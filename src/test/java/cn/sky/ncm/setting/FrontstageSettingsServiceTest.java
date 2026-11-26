@@ -13,6 +13,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -57,6 +59,39 @@ class FrontstageSettingsServiceTest {
                 return copy(incoming);
             });
         });
+    }
+
+    @Test
+    void freshInstallDoesNotPublishOwnerContent() {
+        putTechnical(Map.of());
+        service.initialize().block(WAIT);
+
+        var settings = service.read().block(WAIT).settings();
+        assertThat(settings.finder(AdvancedSetting.DEFAULT))
+            .returns(false, FinderSetting::profileOpen)
+            .returns(false, FinderSetting::playlistsOpen)
+            .returns(false, FinderSetting::rankOpen);
+        assertThat(settings.pageSize()).isEqualTo(PageSetting.DEFAULT.size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"80, 80, 80", "250, 250, 200", "250, , 200"})
+    void preservesLegacyPageSizeWhenSavingOtherSettings(int legacyPageSize, Integer submittedPageSize,
+                                                       int effectivePageSize) {
+        putTechnical(Map.of("page", """
+            {"enabled":true,"pageSize":%d}
+            """.formatted(legacyPageSize)));
+        service.initialize().block(WAIT);
+        var initial = service.read().block(WAIT);
+        var edited = new NcmFrontstageSettings(true, "音乐馆", "", submittedPageSize, true, true,
+            false, false, false, "loop", 100, true);
+
+        var saved = service.save(new NcmFrontstageConfig(initial.revision(), edited)).block(WAIT);
+
+        assertThat(saved.settings().title()).isEqualTo("音乐馆");
+        assertThat(saved.settings().pageSize()).isEqualTo(legacyPageSize);
+        assertThat(saved.settings().page(AdvancedSetting.DEFAULT).size()).isEqualTo(effectivePageSize);
+        assertThat(service.read().block(WAIT)).isEqualTo(saved);
     }
 
     @Test

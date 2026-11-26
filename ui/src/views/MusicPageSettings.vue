@@ -48,8 +48,7 @@ function applySettings(data: NcmFrontstageConfig) {
 }
 
 function showInvalidSection() {
-  const metadata = form.value?.settings.metadata
-  section.value = metadata?.iconSource === 'custom' && !metadata.icon ? 'page' : 'playback'
+  section.value = 'page'
 }
 
 async function load() {
@@ -79,7 +78,6 @@ async function save() {
         settings: {
           ...settings,
           metadata: { ...settings.metadata, icon: settings.metadata.icon ?? '' },
-          pageSize: Number(settings.pageSize),
         },
       },
     })
@@ -306,16 +304,6 @@ onMounted(() => {
               name="resume"
               label="跨页自动续播"
               help="在同一标签页切换博客和音乐页时，接续正在播放的曲目。整页跳转需要浏览器允许自动播放。"
-            />
-            <FormKit
-              v-model="form.settings.pageSize"
-              type="number"
-              name="pageSize"
-              label="每批曲目数量"
-              help="用于歌单首批加载和个人曲库分页。曲库每页最多 100 首。"
-              :min="10"
-              :max="200"
-              validation="required|min:10|max:200"
             />
           </div>
 

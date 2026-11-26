@@ -14,11 +14,11 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record FinderSetting(Boolean siteProfile, Boolean sitePlaylists, Boolean siteRank, Integer cacheSeconds) {
 
-    /** 默认公开资料和歌单。 */
-    public static final FinderSetting DEFAULT = new FinderSetting(true, true, false, 600);
-
     /** 读取失败时使用。 */
     public static final FinderSetting CLOSED = new FinderSetting(false, false, false, 600);
+
+    /** 初次安装默认关闭站长内容的公开展示。 */
+    public static final FinderSetting DEFAULT = CLOSED;
 
     public boolean profileOpen() {
         return Boolean.TRUE.equals(siteProfile);

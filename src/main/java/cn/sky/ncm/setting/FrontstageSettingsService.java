@@ -58,7 +58,7 @@ public class FrontstageSettingsService {
             return store.read().flatMap(stored -> {
                 // 保留旧播放器字段用于兼容与回滚。站点播放偏好由独立发布接口写入。
                 var settings = request.settings().withStoredDefaults(stored.settings());
-                settings.validateForSave();
+                settings.validateForSave(stored.settings().pageSize());
                 return store.save(request.revision(), settings).map(this::snapshot);
             });
         });

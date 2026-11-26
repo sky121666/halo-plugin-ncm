@@ -26,7 +26,7 @@ public record NcmFrontstageSettings(Boolean enabled, String title, String descri
 
     static NcmFrontstageSettings fromLegacy(PageSetting page, FinderSetting finder, PlayerSetting player) {
         return new NcmFrontstageSettings(page.open(), requireNonNullElse(page.title(), PageSetting.DEFAULT_TITLE),
-            requireNonNullElse(page.description(), ""), requireNonNullElse(page.pageSize(), 50),
+            requireNonNullElse(page.description(), ""), requireNonNullElse(page.pageSize(), PageSetting.DEFAULT.size()),
             !Boolean.FALSE.equals(page.searchEnabled()), !Boolean.FALSE.equals(page.suggestEnabled()),
             finder.profileOpen(), finder.playlistsOpen(), finder.rankOpen(),
             requireNonNullElse(player.mode(), PlayerSetting.DEFAULT.mode()),
@@ -47,19 +47,22 @@ public record NcmFrontstageSettings(Boolean enabled, String title, String descri
     }
 
     NcmFrontstageSettings withStoredDefaults(NcmFrontstageSettings stored) {
+        var savedPageSize = pageSize == null
+            ? requireNonNullElse(stored.pageSize(), PageSetting.DEFAULT.size()) : pageSize;
         var savedMetadata = metadata == null ? stored.metadata()
             : metadata.withStoredDefaults(requireNonNullElse(stored.metadata(), NcmMusicPageMetadata.DEFAULT));
-        return new NcmFrontstageSettings(enabled, title, description, pageSize, searchEnabled, suggestEnabled,
+        return new NcmFrontstageSettings(enabled, title, description, savedPageSize, searchEnabled, suggestEnabled,
             siteProfile, sitePlaylists, siteRank, stored.mode(), stored.volume(),
             resume, savedMetadata);
     }
 
-    void validateForSave() {
+    void validateForSave(Integer storedPageSize) {
         if (Stream.of(enabled, title, description, pageSize, searchEnabled, suggestEnabled, siteProfile,
                 sitePlaylists, siteRank, mode, volume, resume).anyMatch(Objects::isNull)) {
             throw new ServerWebInputException("音乐页设置不完整");
         }
-        if (pageSize < 10 || pageSize > 200) {
+        // 已有旧值由 PageSetting.size() 限制运行范围，保存其他设置时沿用原值。
+        if ((pageSize < 10 || pageSize > 200) && !Objects.equals(pageSize, storedPageSize)) {
             throw new ServerWebInputException("曲目加载数量须为 10–200");
         }
         if (!PlayerSetting.MODES.contains(mode) || volume < 0 || volume > 100) {
