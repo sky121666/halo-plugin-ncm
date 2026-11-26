@@ -9,6 +9,8 @@ import {
   pluginDisplayName,
   pluginEntryTabId,
 } from '@/consoleNavigation'
+import { enablePluginDetailTabbar } from './views/console-tabbar'
+import './views/console-settings.css'
 
 const legacySiteAccountTab = markRaw(
   defineAsyncComponent(() => import('./views/NcmSiteAccountTab.vue')),
@@ -68,6 +70,7 @@ export default definePlugin({
   ],
   extensionPoints: {
     'plugin:self:tabs:create': (): PluginTab[] => {
+      enablePluginDetailTabbar()
       const query = new URLSearchParams(window.location.search)
       const legacyDebugRedirect =
         query.get('tab') === maintenanceTabId &&

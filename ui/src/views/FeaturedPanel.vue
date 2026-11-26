@@ -2,6 +2,8 @@
 import { submitForm } from '@formkit/core'
 import {
   Dialog,
+  IconArrowDownLine,
+  IconExternalLinkLine,
   Toast,
   VAlert,
   VButton,
@@ -363,7 +365,22 @@ function stopAudio() {
 }
 
 function onTracksToggle(event: Event) {
-  if (event.target instanceof HTMLDetailsElement && !event.target.open) stopAudio()
+  const details = event.currentTarget
+  if (!(details instanceof HTMLDetailsElement)) return
+  if (!details.open) {
+    stopAudio()
+    return
+  }
+
+  const body = details.closest('.modal-body')
+  const firstTrack = details.querySelector('.ncm-preview-track')
+  if (
+    body &&
+    firstTrack &&
+    firstTrack.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom
+  ) {
+    details.querySelector('summary')?.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }
 }
 
 audio?.addEventListener('play', () => (paused.value = false))
@@ -384,7 +401,7 @@ onBeforeUnmount(stopAudio)
 </script>
 
 <template>
-  <section class="min-w-0 max-w-3xl" aria-labelledby="ncm-featured-list-title">
+  <section class="min-w-0" aria-labelledby="ncm-featured-list-title">
     <VModal v-model:visible="addVisible" title="添加精选歌单" :width="720" :layer-closable="false">
       <div v-if="adding">
         <div class="ncm-add__row">
@@ -456,10 +473,16 @@ onBeforeUnmount(stopAudio)
             <p class="ncm-muted">预估基于曲目权限。试听使用当前登录账号。</p>
           </div>
 
-          <details v-if="preview.tracks.length" class="ncm-track-details" @toggle="onTracksToggle">
-            <summary>曲目与试听</summary>
+          <details
+            v-if="preview.tracks.length"
+            class="ncm-track-details ncm-settings-disclosure"
+            @toggle="onTracksToggle"
+          >
+            <summary class="text-sm font-medium">
+              曲目与试听 <IconArrowDownLine aria-hidden="true" />
+            </summary>
             <VEntityContainer class="ncm-featured-entries">
-              <VEntity v-for="t in visibleTracks" :key="t.id">
+              <VEntity v-for="t in visibleTracks" :key="t.id" class="ncm-preview-track">
                 <template #start>
                   <VEntityField
                     :title="t.name"
@@ -551,7 +574,8 @@ onBeforeUnmount(stopAudio)
       <template #footer>
         <div class="w-full space-y-2">
           <VAlert v-if="addError" type="error" :title="addError" :closable="false" />
-          <div class="flex flex-wrap justify-end gap-2">
+          <div class="ncm-settings-actions">
+            <VButton :disabled="addBusy" @click="closeAdd">取消</VButton>
             <template v-if="preview && !preview.existing">
               <VButton :disabled="addBusy" @click="submitAdd(false)">保存草稿</VButton>
               <VButton
@@ -563,7 +587,6 @@ onBeforeUnmount(stopAudio)
                 发布到音乐页
               </VButton>
             </template>
-            <VButton :disabled="addBusy" @click="closeAdd">取消</VButton>
           </div>
         </div>
       </template>
@@ -571,14 +594,14 @@ onBeforeUnmount(stopAudio)
 
     <VCard role="region" class="min-w-0" aria-labelledby="ncm-featured-list-title" :aria-busy="loading">
       <template #header>
-        <div class="flex min-h-12 w-full flex-wrap items-center justify-between gap-2 px-4 py-2">
+        <div class="ncm-settings-heading">
           <div class="min-w-0">
             <h2 id="ncm-featured-list-title" class="font-medium">精选歌单</h2>
             <p class="text-sm text-gray-600">已发布的歌单展示在音乐页，也可供站点小播放器使用。</p>
           </div>
-          <div class="flex flex-wrap items-center gap-3">
-            <a :href="musicPageUrl" target="_blank" rel="noopener" class="text-sm underline underline-offset-4">
-              查看音乐页
+          <div class="ncm-settings-heading-actions">
+            <a :href="musicPageUrl" target="_blank" rel="noopener" class="ncm-settings-action-link">
+              查看音乐页 <IconExternalLinkLine aria-hidden="true" />
             </a>
             <VButton type="secondary" size="sm" :disabled="listLocked" @click="openAdd">添加歌单</VButton>
           </div>
@@ -722,7 +745,8 @@ onBeforeUnmount(stopAudio)
         />
       </FormKit>
       <template #footer>
-        <VSpace class="flex-wrap">
+        <div class="ncm-settings-actions">
+          <VButton :disabled="!!busy" @click="editing = undefined">取消</VButton>
           <VButton
             type="secondary"
             :loading="!!editing && busy === editing.name"
@@ -730,19 +754,15 @@ onBeforeUnmount(stopAudio)
           >
             保存展示信息
           </VButton>
-          <VButton :disabled="!!busy" @click="editing = undefined">取消</VButton>
-        </VSpace>
+        </div>
       </template>
     </VModal>
   </section>
 </template>
 
 <style scoped>
-.ncm-track-details > summary {
-  cursor: pointer;
-  margin-bottom: 8px;
-  font-size: 13px;
-  font-weight: 500;
+.ncm-track-details[open] > summary {
+  margin-block-end: 0.5rem;
 }
 .ncm-add__row {
   display: grid;
@@ -861,6 +881,17 @@ onBeforeUnmount(stopAudio)
   }
   .ncm-row__actions {
     justify-content: flex-start;
+  }
+
+  .ncm-add__btn,
+  .ncm-row__actions :deep(.btn),
+  .ncm-preview__actions :deep(.btn) {
+    min-height: 2.75rem;
+  }
+
+  .ncm-row__actions :deep(.btn) {
+    min-width: 2.75rem;
+    padding-inline: 0.5rem;
   }
 }
 </style>

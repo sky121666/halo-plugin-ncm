@@ -41,19 +41,19 @@ watch(
 
 <template>
   <section v-if="!legacyLink && canMaintain" class="p-4" aria-label="维护">
-    <div class="mb-4 flex max-w-3xl flex-wrap items-center justify-between gap-3">
+    <div class="ncm-settings-heading mb-4">
       <h2 class="font-medium">维护</h2>
-      <nav aria-label="维护相关入口" class="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+      <nav aria-label="维护相关入口" class="ncm-settings-heading-actions">
         <RouterLink
           v-if="canManageAccounts"
           :to="accountsRoute"
-          class="text-gray-700 underline underline-offset-4"
+          class="ncm-settings-action-link"
         >
           账号与游客
         </RouterLink>
         <RouterLink
           :to="pluginSettingsRoute(networkSettingsTabId)"
-          class="text-gray-700 underline underline-offset-4"
+          class="ncm-settings-action-link"
         >
           网络与限流
         </RouterLink>

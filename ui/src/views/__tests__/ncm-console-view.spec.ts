@@ -1,16 +1,20 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { VButton } from '@halo-dev/components'
+import { VButton, VTabbar } from '@halo-dev/components'
 import { RouterLink } from 'vue-router'
 import { maintenanceTabId, miniPlayerSettingsRoute, pluginEntryTabId } from '@/consoleNavigation'
 import plugin from '@/index'
 import NcmConsoleView from '../NcmConsoleView.vue'
 import NcmPluginEntryTab from '../NcmPluginEntryTab.vue'
 
-const { permissions, currentQuery, push } = vi.hoisted(() => ({
+const { permissions, currentQuery, push, routeUpdate, routeLeave, warning, draft } = vi.hoisted(() => ({
   permissions: new Set<string>(),
   currentQuery: {} as { tab?: string },
   push: vi.fn(),
+  routeUpdate: vi.fn<(guard: (to: { query: { tab?: string; section?: string } }) => boolean | Promise<boolean>) => void>(),
+  routeLeave: vi.fn<(guard: () => Promise<boolean>) => void>(),
+  warning: vi.fn<(options: { onConfirm: () => void; onCancel: () => void }) => void>(),
+  draft: { changed: false },
 }))
 
 vi.mock('@halo-dev/ui-shared', () => ({
@@ -21,21 +25,43 @@ vi.mock('@halo-dev/ui-shared', () => ({
 }))
 
 vi.mock('@halo-dev/components', () => ({
+  Dialog: { warning },
   VCard: { template: '<div><slot name="header" /><slot /></div>' },
   VPageHeader: { template: '<div><slot name="actions" /></div>' },
   VButton: { props: ['route'], template: '<button><slot /></button>' },
+  VTabbar: {
+    props: ['activeId', 'items'],
+    emits: ['update:activeId'],
+    template: `
+      <div class="tabbar-items">
+        <div v-for="item in items" :key="item.id" class="tabbar-item"
+          :class="{ 'tabbar-item-active': item.id === activeId }"
+          @click="$emit('update:activeId', item.id)">{{ item.label }}</div>
+      </div>
+    `,
+  },
 }))
 
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: routeLeave,
+  onBeforeRouteUpdate: routeUpdate,
   RouterLink: { props: ['to'], template: '<a><slot /></a>' },
   useRoute: () => ({ name: 'NcmConsole', query: currentQuery }),
   useRouter: () => ({ push, replace: vi.fn() }),
 }))
 
-vi.mock('../MusicPageSettings.vue', () => ({
-  __esModule: true,
-  default: { template: '<div data-panel="settings" />' },
-}))
+vi.mock('../MusicPageSettings.vue', async () => {
+  const { registerSettingsDraft } = await import('../settings-drafts')
+  return {
+    __esModule: true,
+    default: {
+      setup() {
+        registerSettingsDraft(() => draft.changed)
+      },
+      template: '<div data-panel="settings" />',
+    },
+  }
+})
 
 vi.mock('../FeaturedPanel.vue', () => ({
   default: { template: '<div data-panel="featured" />' },
@@ -46,6 +72,10 @@ describe('网抑云工具入口', () => {
     permissions.clear()
     delete currentQuery.tab
     push.mockClear()
+    routeUpdate.mockClear()
+    routeLeave.mockClear()
+    warning.mockClear()
+    draft.changed = false
   })
 
   it('允许任一管理权限进入工具页', () => {
@@ -85,8 +115,12 @@ describe('网抑云工具入口', () => {
     await vi.dynamicImportSettled()
     await flushPromises()
 
-    const navigation = view.get('nav[aria-label="网抑云管理分区"]')
-    expect(navigation.findAll('button').map((button) => button.text())).toEqual(['音乐首页', '工具设置'])
+    const navigation = view.getComponent(VTabbar)
+    expect(
+      ((navigation.props('items') as Array<Record<string, string>>) ?? []).map(
+        (item) => item.label,
+      ),
+    ).toEqual(['音乐页设置', '工具设置'])
     expect(view.find('[data-panel="settings"]').exists()).toBe(true)
     expect(view.find('[data-panel="featured"]').exists()).toBe(false)
     expect(view.getComponent(VButton).text()).toBe('插件详情')
@@ -102,8 +136,11 @@ describe('网抑云工具入口', () => {
     permissions.add('plugin:ncm:manage')
     const home = mount(NcmConsoleView)
     await vi.dynamicImportSettled()
-    expect(home.get('[aria-current="page"]').text()).toBe('音乐首页')
-    await home.findAll('nav button').find((button) => button.text() === '精选歌单')?.trigger('click')
+    expect(home.getComponent(VTabbar).props('activeId')).toBe('music-page')
+    const featuredTab = home.get('nav [role="button"][aria-pressed="false"]')
+    expect(featuredTab.attributes('tabindex')).toBe('0')
+    await featuredTab.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(push).toHaveBeenCalledWith({
       query: { tab: 'featured', view: undefined, section: undefined, playlist: undefined },
     })
@@ -119,11 +156,43 @@ describe('网抑云工具入口', () => {
     permissions.add('plugin:ncm:manage')
     const view = mount(NcmConsoleView)
 
-    const navigation = view.get('nav[aria-label="网抑云管理分区"]')
-    expect(navigation.findAll('button').map((button) => button.text())).toEqual(['精选歌单'])
+    const navigation = view.getComponent(VTabbar)
+    expect(
+      ((navigation.props('items') as Array<Record<string, string>>) ?? []).map(
+        (item) => item.label,
+      ),
+    ).toEqual(['精选歌单'])
     expect(view.find('[data-panel="featured"]').exists()).toBe(true)
     expect(view.find('[data-panel="settings"]').exists()).toBe(false)
     expect(view.findAllComponents(VButton).some((button) => button.text() === '插件详情')).toBe(false)
+    view.unmount()
+  })
+
+  it('仅在离开未保存的设置表单时要求确认', async () => {
+    permissions.add('system:plugins:manage')
+    permissions.add('plugin:ncm:manage')
+    const view = mount(NcmConsoleView)
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    const update = routeUpdate.mock.calls[0]![0]
+    const leave = routeLeave.mock.calls[0]![0]
+    expect(await update({ query: { tab: 'featured' } })).toBe(true)
+    draft.changed = true
+    expect(await update({ query: { tab: 'music-page', section: 'playback' } })).toBe(true)
+    expect(warning).not.toHaveBeenCalled()
+
+    const switchTab = update({ query: { tab: 'featured' } })
+    await flushPromises()
+    expect(warning).toHaveBeenCalledTimes(1)
+    warning.mock.calls[0]![0].onCancel()
+    expect(await switchTab).toBe(false)
+    expect(view.find('[data-panel="settings"]').exists()).toBe(true)
+
+    const leavePage = leave()
+    await flushPromises()
+    warning.mock.calls[1]![0].onConfirm()
+    expect(await leavePage).toBe(true)
     view.unmount()
   })
 

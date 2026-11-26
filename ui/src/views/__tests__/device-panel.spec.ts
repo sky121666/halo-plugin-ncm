@@ -17,6 +17,7 @@ vi.mock('@/api', () => ({ ncmConsoleApiClient: { device: api }, ncmWrite: { xNCM
 vi.mock('@halo-dev/ui-shared', () => ({ utils: { date: { format: (value?: string) => value } } }))
 vi.mock('@halo-dev/components', () => ({
   Dialog: { warning: dialog },
+  IconArrowDownLine: { template: '<svg />' },
   Toast: toast,
   VButton: {
     props: { disabled: Boolean, loading: Boolean, type: String },

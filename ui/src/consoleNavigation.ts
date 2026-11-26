@@ -10,6 +10,7 @@ export const musicAiSettingsTabId = 'ai'
 // 沿用旧的访客与接口链接。
 export const apiDebugTabId = 'basic'
 export const pluginDisplayName = '网抑云'
+export const musicPageSettingsLabel = '音乐页设置'
 const pluginName = 'plugin-ncm'
 export const siteAccountConsoleUrl = `/console/ncm?tab=${accountsTabId}`
 export const accountsRoute = { name: 'NcmConsole', query: { tab: accountsTabId } }

@@ -13,7 +13,7 @@ import {
   VStatusDot,
   VTag,
 } from '@halo-dev/components'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   callApi,
   ncmApiClient,
@@ -81,6 +81,9 @@ const current = ref<NcmApiMeta>()
 const rows = ref<{ key: string; value: string }[]>([{ key: '', value: '' }])
 const result = ref<CallResult>()
 const calling = ref(false)
+const choosingApi = ref(true)
+const apiList = ref<HTMLElement>()
+const apiHeading = ref<HTMLElement>()
 
 /** 常用接口的示例参数，选中时自动填入。 */
 const EXAMPLES: Record<string, Record<string, string>> = {
@@ -100,10 +103,25 @@ const EXAMPLES: Record<string, Record<string, string>> = {
 
 function select(a: NcmApiMeta) {
   if (calling.value) return
-  current.value = a
-  result.value = undefined
-  const list = Object.entries(EXAMPLES[a.name] ?? {}).map(([key, value]) => ({ key, value }))
-  rows.value = list.length ? list : [{ key: '', value: '' }]
+  if (a.name !== current.value?.name) {
+    current.value = a
+    result.value = undefined
+    const list = Object.entries(EXAMPLES[a.name] ?? {}).map(([key, value]) => ({ key, value }))
+    rows.value = list.length ? list : [{ key: '', value: '' }]
+  }
+  void showApiDetails()
+}
+
+async function showApiDetails() {
+  choosingApi.value = false
+  await nextTick()
+  if (apiList.value?.getClientRects().length === 0) apiHeading.value?.focus()
+}
+
+async function showApiList() {
+  choosingApi.value = true
+  await nextTick()
+  apiList.value?.querySelector('input')?.focus()
 }
 
 const params = computed(() => {
@@ -158,13 +176,16 @@ onMounted(load)
 <template>
   <div class="ncm-debug">
     <!-- 接口列表 -->
-    <aside class="ncm-debug__list">
+    <aside ref="apiList" class="ncm-debug__list" :class="{ 'ncm-debug__list--collapsed': !choosingApi }">
       <VSpace direction="column" align="stretch">
         <SearchInput v-model="keyword" placeholder="搜索接口名" />
         <VSpace spacing="lg">
           <FilterDropdown v-model="tier" label="能力" :items="TIER_ITEMS" />
           <FilterDropdown v-model="availability" label="状态" :items="AVAILABILITY_ITEMS" />
         </VSpace>
+        <VButton v-if="current" size="sm" class="ncm-debug__mobile-action" @click="showApiDetails">
+          返回当前接口
+        </VButton>
       </VSpace>
 
       <VLoading v-if="loading" />
@@ -182,6 +203,8 @@ onMounted(load)
               :key="a.name"
               :is-selected="current?.name === a.name"
               :aria-label="`选择接口 ${a.name}`"
+              :aria-pressed="current?.name === a.name"
+              role="button"
               tabindex="0"
               class="cursor-pointer"
               @click="select(a)"
@@ -217,13 +240,16 @@ onMounted(load)
     </aside>
 
     <!-- 调用面板 -->
-    <section class="ncm-debug__main">
+    <section class="ncm-debug__main" :class="{ 'ncm-debug__main--choosing': choosingApi }">
       <VEmpty v-if="!current" title="选择要调试的接口" />
       <VSpace v-else direction="column" align="stretch" spacing="lg" class="ncm-debug__controls">
         <VSpace class="ncm-debug__toolbar">
-          <span class="ncm-debug__name">{{ current.name }}</span>
+          <h3 ref="apiHeading" class="ncm-debug__name" tabindex="-1">{{ current.name }}</h3>
           <VTag :theme="TIER_THEME[current.tier]">{{ TIER_LABEL[current.tier] }}</VTag>
           <VTag>{{ STATUS_LABEL[current.status] ?? current.status }}</VTag>
+          <VButton size="sm" class="ncm-debug__mobile-action" :disabled="calling" @click="showApiList">
+            切换接口
+          </VButton>
         </VSpace>
 
         <VAlert
@@ -272,17 +298,21 @@ onMounted(load)
           </template>
         </VAlert>
 
-        <VSpace class="ncm-debug__toolbar">
-          <VButton type="secondary" :loading="calling" v-if="current.debuggable" @click="send">
-            发送
-          </VButton>
+        <div
+          v-if="current.debuggable || result"
+          class="ncm-settings-actions border-t border-gray-200 pt-3"
+        >
           <VStatusDot
             v-if="result"
+            class="mr-auto"
             :state="result.status === 200 ? 'success' : 'error'"
             :text="`HTTP ${result.status || '请求失败'} · ${result.ms} ms`"
           />
-          <VButton v-if="result" size="sm" @click="copy(resultText)">复制结果</VButton>
-        </VSpace>
+          <VButton v-if="result" @click="copy(resultText)">复制结果</VButton>
+          <VButton v-if="current.debuggable" type="secondary" :loading="calling" @click="send">
+            发送
+          </VButton>
+        </div>
 
         <VCodemirror v-if="result" :model-value="resultText" language="json" height="480px" />
       </VSpace>
@@ -313,6 +343,13 @@ onMounted(load)
 .ncm-debug__name {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+.ncm-debug__name:focus-visible {
+  outline: 2px solid rgb(var(--colors-secondary));
+  outline-offset: 2px;
+}
+.ncm-debug__mobile-action {
+  display: none;
 }
 .ncm-debug__api-name {
   font-size: 14px;
@@ -375,6 +412,20 @@ onMounted(load)
   }
   .ncm-debug__entities {
     max-height: 19rem;
+  }
+  .ncm-debug__list--collapsed,
+  .ncm-debug__main--choosing {
+    display: none;
+  }
+  .ncm-debug__mobile-action {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 640px) {
+  .ncm-debug__mobile-action,
+  .ncm-debug__controls :deep(.btn) {
+    min-height: 2.75rem;
   }
 }
 </style>

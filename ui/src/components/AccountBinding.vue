@@ -319,7 +319,7 @@ onBeforeUnmount(() => {
   </VAlert>
 
   <!-- 已绑定 -->
-  <VSpace v-else-if="bound" direction="column" align="stretch" spacing="lg">
+  <VSpace v-else-if="bound" direction="column" align="stretch" spacing="lg" class="ncm-account-bound">
     <VAlert
       v-if="unreadable"
       type="error"

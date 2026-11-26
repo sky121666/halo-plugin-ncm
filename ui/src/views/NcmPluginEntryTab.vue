@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { VButton, VCard } from '@halo-dev/components'
+import { VButton } from '@halo-dev/components'
 import { utils } from '@halo-dev/ui-shared'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import RiArrowRightSLine from '~icons/ri/arrow-right-s-line'
 import {
   accountsRoute,
   apiDebugTabId,
   featuredRoute,
   maintenanceTabId,
+  musicPageSettingsLabel,
   musicPageSettingsRoute,
   ncmToolsRoute,
   networkSettingsTabId,
@@ -15,20 +17,20 @@ import {
   toolSettingsRoute,
 } from '@/consoleNavigation'
 
-const groups = computed(() => [
+const groups = [
   {
     id: 'tools',
-    title: '音乐页与账号',
+    title: '站点内容与设置',
     links: [
       {
         label: '精选歌单',
-        description: '添加歌单、保存草稿和发布。',
+        description: '预览、排序和发布精选歌单。',
         route: featuredRoute,
         permission: 'plugin:ncm:manage',
       },
       {
-        label: '音乐首页',
-        description: '设置标题、图标、搜索、探索、播放和 SEO。',
+        label: musicPageSettingsLabel,
+        description: '设置名称、图标、搜索和分享。',
         route: musicPageSettingsRoute,
         permission: 'system:plugins:manage',
       },
@@ -58,7 +60,7 @@ const groups = computed(() => [
       },
       {
         label: '接口调试',
-        description: '查看接口能力，以游客身份调试公开只读接口。',
+        description: '以游客身份调试公开只读接口。',
         route: pluginSettingsRoute(apiDebugTabId),
         permission: 'plugin:ncm:debug',
       },
@@ -70,10 +72,10 @@ const groups = computed(() => [
       },
     ],
   },
-])
+]
 
 const availableGroups = computed(() =>
-  groups.value
+  groups
     .map((group) => ({
       ...group,
       links: group.links.filter(({ permission }) => utils.permission.has([permission])),
@@ -84,44 +86,61 @@ const canOpenTools = computed(() => availableGroups.value.some((group) => group.
 </script>
 
 <template>
-  <section class="p-4" aria-labelledby="ncm-plugin-entry-title">
-    <div class="max-w-3xl">
-      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="ncm-plugin-entry-title" class="font-medium">管理入口</h2>
-        <VButton v-if="canOpenTools" :route="ncmToolsRoute">打开工具页</VButton>
-      </div>
-
-      <div class="grid grid-cols-1 gap-4">
-        <VCard
-          v-for="group in availableGroups"
-          :key="group.id"
-          class="min-w-0"
-          role="region"
-          :aria-labelledby="`ncm-plugin-entry-${group.id}`"
-        >
-          <template #header>
-            <h3
-              :id="`ncm-plugin-entry-${group.id}`"
-              class="flex min-h-12 items-center px-4 py-2 font-medium"
-            >
-              {{ group.title }}
-            </h3>
-          </template>
-          <ul class="divide-y divide-gray-100">
-            <li v-for="link in group.links" :key="link.label">
-              <RouterLink
-                :to="link.route"
-                class="group block rounded px-2 py-2.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"
-              >
-                <span class="block text-sm font-medium group-hover:underline">{{
-                  link.label
-                }}</span>
-                <span class="mt-1 block text-sm text-gray-600">{{ link.description }}</span>
-              </RouterLink>
-            </li>
-          </ul>
-        </VCard>
-      </div>
+  <section class="ncm-entry" aria-labelledby="ncm-plugin-entry-title">
+    <div class="ncm-settings-heading mb-4">
+      <h2 id="ncm-plugin-entry-title" class="font-medium">管理入口</h2>
+      <VButton v-if="canOpenTools" size="sm" :route="ncmToolsRoute">打开工具页</VButton>
+    </div>
+    <div class="ncm-entry-groups">
+      <section v-for="group in availableGroups" :key="group.id" class="min-w-0">
+        <h3 class="mb-2 text-sm font-medium text-gray-700">{{ group.title }}</h3>
+        <ul class="ncm-entry-list divide-y divide-gray-100">
+          <li v-for="link in group.links" :key="link.label">
+            <RouterLink :to="link.route" class="ncm-entry-link">
+              <span class="min-w-0">
+                <span class="block font-medium">{{ link.label }}</span>
+                <span class="mt-1 block text-xs text-gray-600">{{ link.description }}</span>
+              </span>
+              <RiArrowRightSLine class="shrink-0 text-gray-500" aria-hidden="true" />
+            </RouterLink>
+          </li>
+        </ul>
+      </section>
     </div>
   </section>
 </template>
+
+<style scoped>
+.ncm-entry {
+  padding: 1rem;
+}
+
+.ncm-entry-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1rem 1.5rem;
+}
+
+.ncm-entry-list {
+  border-block: 1px solid #e5e7eb;
+}
+
+.ncm-entry-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.5rem;
+  gap: 0.75rem;
+  padding: 0.625rem 0.5rem;
+  font-size: 0.875rem;
+}
+
+.ncm-entry-link:hover {
+  background: #f9fafb;
+}
+
+.ncm-entry-link:focus-visible {
+  outline: 2px solid rgb(var(--colors-secondary));
+  outline-offset: -2px;
+}
+</style>

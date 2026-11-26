@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   Dialog,
+  IconArrowDownLine,
   Toast,
   VAlert,
   VButton,
@@ -97,7 +98,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="ncm-device grid max-w-3xl grid-cols-1 gap-4">
+  <div class="ncm-device grid min-w-0 grid-cols-1 gap-4">
     <VCard
       class="min-w-0"
       role="region"
@@ -105,7 +106,7 @@ onMounted(load)
       :aria-busy="operation === 'read'"
     >
       <template #header>
-        <div class="flex min-h-12 w-full flex-wrap items-center justify-between gap-2 px-4 py-2">
+        <div class="ncm-settings-heading">
           <h3 id="ncm-device-status-title" class="font-medium">运行状态</h3>
           <VButton size="sm" :loading="operation === 'read'" :disabled="!!operation" @click="load">
             刷新状态
@@ -144,7 +145,7 @@ onMounted(load)
           </template>
         </VAlert>
 
-        <VDescription>
+        <VDescription class="ncm-settings-description">
           <VDescriptionItem label="游客会话">
             <VStatusDot v-bind="guestStatusLabels[guestState]" />
           </VDescriptionItem>
@@ -166,16 +167,34 @@ onMounted(load)
           </VDescriptionItem>
           <VDescriptionItem label="出站代理" :content="status.proxy || '直连'" />
         </VDescription>
+
+        <details class="ncm-settings-disclosure mt-3">
+          <summary class="text-sm font-medium">
+            设备与凭据详情 <IconArrowDownLine aria-hidden="true" />
+          </summary>
+          <VDescription class="ncm-settings-description">
+            <VDescriptionItem label="设备 ID" :content="status.deviceId" />
+            <VDescriptionItem label="公钥版本" :content="String(status.xeapiKeyVersion ?? '-')" />
+            <VDescriptionItem label="公钥获取时间" :content="fmt(status.xeapiKeyFetchedAt)" />
+            <VDescriptionItem label="xeapi 会话" :content="status.xeapiSession ? '已建立' : '未建立'" />
+            <VDescriptionItem label="NMTID" :content="status.nmtidReady ? '已获取' : '未获取'" />
+            <VDescriptionItem
+              label="密钥来源"
+              :content="KEY_SOURCE[status.secretKeySource] ?? status.secretKeySource"
+            />
+            <VDescriptionItem label="上次保存" :content="fmt(status.persistedAt)" />
+          </VDescription>
+        </details>
       </template>
     </VCard>
 
     <VCard v-if="status" class="min-w-0" role="region" aria-labelledby="ncm-device-actions-title">
       <template #header>
-        <h3 id="ncm-device-actions-title" class="flex min-h-12 items-center px-4 py-2 font-medium">
-          维护操作
-        </h3>
+        <div class="ncm-settings-heading">
+          <h3 id="ncm-device-actions-title" class="font-medium">维护操作</h3>
+        </div>
       </template>
-      <div class="flex flex-wrap items-center justify-between gap-3 pb-3">
+      <div class="ncm-settings-heading pb-3">
         <p class="min-w-0 flex-1 basis-52 text-sm text-gray-600">重新获取网易云公钥并注册游客。</p>
         <VButton
           :disabled="!!operation"
@@ -185,7 +204,7 @@ onMounted(load)
           重新初始化游客
         </VButton>
       </div>
-      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3">
+      <div class="ncm-settings-heading border-t border-gray-100 pt-3">
         <p class="min-w-0 flex-1 basis-52 text-sm text-gray-600">
           重新生成设备 ID。多次初始化失败时使用。
         </p>
@@ -195,21 +214,6 @@ onMounted(load)
       </div>
     </VCard>
 
-    <details v-if="status" class="ncm-device-details rounded border border-gray-200 bg-white">
-      <summary class="cursor-pointer px-4 py-3 text-sm font-medium">设备与凭据详情</summary>
-      <VDescription>
-        <VDescriptionItem label="设备 ID" :content="status.deviceId" />
-        <VDescriptionItem label="公钥版本" :content="String(status.xeapiKeyVersion ?? '-')" />
-        <VDescriptionItem label="公钥获取时间" :content="fmt(status.xeapiKeyFetchedAt)" />
-        <VDescriptionItem label="xeapi 会话" :content="status.xeapiSession ? '已建立' : '未建立'" />
-        <VDescriptionItem label="NMTID" :content="status.nmtidReady ? '已获取' : '未获取'" />
-        <VDescriptionItem
-          label="密钥来源"
-          :content="KEY_SOURCE[status.secretKeySource] ?? status.secretKeySource"
-        />
-        <VDescriptionItem label="上次保存" :content="fmt(status.persistedAt)" />
-      </VDescription>
-    </details>
   </div>
 </template>
 
