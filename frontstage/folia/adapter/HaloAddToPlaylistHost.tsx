@@ -3,7 +3,7 @@ import { useAddToPlaylistStore } from '../stores/useAddToPlaylistStore';
 import { selectDisplaySong, usePlaybackStore } from '../stores/usePlaybackStore';
 import { canSaveHaloTrack, libraryHref, type LibraryNavigate } from './haloApi';
 import { playlistTrackChanges } from './haloLibraryApi';
-import { haloSessionChanges } from './HaloAccount';
+import { haloSessionChanges } from './haloFoliaBinding';
 
 const Picker = lazy(() => import('./HaloPlaylistPicker'));
 

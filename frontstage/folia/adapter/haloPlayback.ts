@@ -3,10 +3,12 @@ import { dropPlaysInFlight, makeSongCurrent } from '../components/app/playback/c
 import { findPlaybackDecks } from '../components/hifi/useWebEngineYield';
 import { clearPrefetchRuntime } from '../services/prefetchService';
 import { PlayerState, type SongResult } from '../types';
+import type { PlaybackNavigationOptions } from '../types/appPlayback';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
 import { haloSettings, haloTrackId, isPrivateHaloSong, toSong } from './haloApi';
-import { haloSessionChanges } from './HaloAccount';
+import { isRevokedHaloAudioSource } from './haloAudioSource';
+import { haloSessionChanges } from './haloFoliaBinding';
 import {
     canResumePlayback, forgetPlayback, isNewerPlaybackSession, playbackOwnership,
     owningFoliaFrame, playbackTime, readPlaybackSession, rememberPlayback, type PlaybackTrack,
@@ -75,11 +77,68 @@ function snapshotTrack(song: SongResult): PlaybackTrack | null {
     };
 }
 
-export function useHaloPlaybackSession(
-    audioRef: RefObject<HTMLAudioElement | null>, pausePlayback: () => void, abortTransition: () => void,
+type PlaybackControls = {
+    playSong: (song: SongResult, queue: SongResult[], isFm: boolean, options: PlaybackNavigationOptions) => Promise<void>;
+    abortTransition: () => void;
+    getDisplayElement: () => HTMLAudioElement | null;
+    keepDisplayedTrack: (resume: boolean) => HTMLAudioElement | null;
+};
+
+export function invalidateHaloPlaybackIdentity(
+    active: HTMLAudioElement | null, controls: Omit<PlaybackControls, 'playSong'>,
 ) {
-    const pause = useRef(pausePlayback);
-    pause.current = pausePlayback;
+    dropPlaysInFlight();
+    clearPrefetchRuntime();
+    const state = usePlaybackStore.getState();
+    const { currentSong, transitionDisplay, audioSrc, playQueue } = state;
+    const queue = playQueue.filter(song => !isPrivateHaloSong(song));
+    const tail = controls.getDisplayElement();
+    const revoked = new Set(findPlaybackDecks(active).filter(deck =>
+        isRevokedHaloAudioSource(deck.currentSrc) || isRevokedHaloAudioSource(deck.getAttribute('src'))));
+    const privateCurrent = Boolean(currentSong && isPrivateHaloSong(currentSong));
+    const privateTail = Boolean(transitionDisplay?.song && isPrivateHaloSong(transitionDisplay.song));
+    const currentDeck = tail && audioSrc && (tail.currentSrc === audioSrc || tail.getAttribute('src') === audioSrc)
+        ? tail : active;
+    if (privateCurrent && currentDeck) revoked.add(currentDeck);
+    if (privateTail && tail) revoked.add(tail);
+    const currentRevoked = privateCurrent || isRevokedHaloAudioSource(audioSrc) || Boolean(active && revoked.has(active));
+    const tailRevoked = privateTail || Boolean(tail && revoked.has(tail));
+    const time = playbackTime(currentDeck?.currentTime);
+    const autoplay = Boolean(currentDeck && !currentDeck.ended && state.playerState !== PlayerState.PAUSED &&
+        (!currentDeck.paused || state.playerState === PlayerState.PLAYING));
+
+    // If only the arriving deck lost access, Folia can keep the outgoing track on the same element.
+    const keptTail = currentRevoked && !tailRevoked && tail?.currentSrc && !tail.ended
+        && controls.keepDisplayedTrack(!tail.paused);
+    if (!keptTail && (currentRevoked || tailRevoked)) controls.abortTransition();
+    for (const deck of revoked) {
+        deck.pause();
+        deck.removeAttribute('src');
+        deck.load();
+    }
+
+    if (!currentRevoked || keptTail) {
+        if (queue.length !== playQueue.length) state.setPlayQueue(queue);
+        return null;
+    }
+
+    const song = privateCurrent ? null : currentSong;
+    // A recovery for the old source must give up even when the same song is selected again.
+    makeSongCurrent(song);
+    usePlaybackStore.setState({
+        playQueue: queue, audioSrc: null, lyrics: null,
+        cachedCoverUrl: null, duration: 0, currentLineIndex: -1, handoffLineIndex: -1,
+        playerState: PlayerState.IDLE, isLoadingToPlay: false, transitionDisplay: null,
+        activePlaybackContext: 'main',
+    });
+    return song ? { song, startAtSec: time, autoplay } : null;
+}
+
+export function useHaloPlaybackSession(
+    audioRef: RefObject<HTMLAudioElement | null>, pausePlayback: () => void, controls: PlaybackControls,
+) {
+    const latest = useRef({ pausePlayback, controls });
+    latest.current = { pausePlayback, controls };
     useEffect(() => {
         // Embedding can restore a paused selection before the parent makes a resume request.
         // Acquire ownership on actual playback so that passive restore cannot clear that intent.
@@ -89,7 +148,7 @@ export function useHaloPlaybackSession(
         let lastWrittenAt = 0;
         const ownership = playbackOwnership(() => {
             ownsPlayback = false;
-            if (audioRef.current && !audioRef.current.paused) pause.current();
+            if (audioRef.current && !audioRef.current.paused) latest.current.pausePlayback();
         });
         const save = (force: boolean) => {
             const media = audioRef.current;
@@ -128,33 +187,21 @@ export function useHaloPlaybackSession(
             }
             save(event.type !== 'timeupdate');
         };
+        let renewing: ReturnType<typeof invalidateHaloPlaybackIdentity> = null;
         const onIdentityChange = () => {
-            dropPlaysInFlight();
-            clearPrefetchRuntime();
-            const { currentSong, playQueue, transitionDisplay, setPlayQueue } = usePlaybackStore.getState();
-            const queue = playQueue.filter(song => !isPrivateHaloSong(song));
-            const privateCurrent = currentSong && isPrivateHaloSong(currentSong);
-            const transitionSong = transitionDisplay?.song;
-            const privateTransition = transitionSong && isPrivateHaloSong(transitionSong);
-            if (privateCurrent || privateTransition) abortTransition();
-            if (privateCurrent) {
-                pause.current();
-                for (const deck of findPlaybackDecks(audioRef.current)) {
-                    deck.pause();
-                    deck.removeAttribute('src');
-                    deck.load();
-                }
-                makeSongCurrent(null);
-                usePlaybackStore.setState({
-                    playQueue: queue, audioSrc: null, lyrics: null,
-                    cachedCoverUrl: null, duration: 0, currentLineIndex: -1, handoffLineIndex: -1,
-                    playerState: PlayerState.IDLE, isLoadingToPlay: false, transitionDisplay: null,
-                    activePlaybackContext: 'main',
-                });
-            } else {
-                if (queue.length !== playQueue.length) setPlayQueue(queue);
-                if (privateTransition) usePlaybackStore.setState({ transitionDisplay: null });
-            }
+            const controls = latest.current.controls;
+            const replacement = invalidateHaloPlaybackIdentity(audioRef.current, controls);
+            const { currentSong, playQueue, audioSrc, isFmMode } = usePlaybackStore.getState();
+            // A second change while taking a new address still needs to resolve the same selection.
+            const pending = !audioSrc && renewing?.song === currentSong ? renewing : null;
+            const selection = replacement ?? pending;
+            renewing = selection && { ...selection };
+            if (!renewing) return;
+            const attempt = renewing;
+            const { song, startAtSec, autoplay } = attempt;
+            const complete = () => { if (renewing === attempt) renewing = null; };
+            void controls.playSong(song, playQueue, isFmMode, { startAtSec, autoplay, shouldNavigateToPlayer: false })
+                .then(complete, complete);
         };
         const onHide = () => { save(true); departing = true; };
         const onVisibility = () => { if (document.visibilityState === 'hidden') save(true); };
@@ -179,5 +226,5 @@ export function useHaloPlaybackSession(
             haloSessionChanges.removeEventListener('identitychange', onIdentityChange);
             ownership.close();
         };
-    }, [audioRef, abortTransition]);
+    }, [audioRef]);
 }

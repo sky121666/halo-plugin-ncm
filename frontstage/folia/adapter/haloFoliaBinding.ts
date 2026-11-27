@@ -4,6 +4,7 @@ import type { NcmAccountView } from './generated/ncm-account-view';
 let account: NcmAccountView | undefined;
 let session = new AbortController();
 let bindingObserved = false;
+export const haloSessionChanges = new EventTarget();
 
 export function foliaBindingKey(binding?: NcmAccountView) {
     return binding?.bound && binding.readable !== false && binding.userId
@@ -19,8 +20,10 @@ export function setFoliaBinding(binding?: NcmAccountView) {
     if (previous === next) return false;
     // The initial read describes the same Halo session already used by in-flight public playback requests.
     if (!initialRead) {
-        session.abort();
+        const previousSession = session;
         session = new AbortController();
+        previousSession.abort();
+        haloSessionChanges.dispatchEvent(new Event('identitychange'));
     }
     return true;
 }

@@ -35,4 +35,22 @@ describe('Folia 取址与账号状态', () => {
         expect(rebound.aborted).toBe(true);
         expect(() => requireFoliaBinding()).toThrow();
     });
+
+    it('换绑和解绑只通知一次，监听者立即使用新的凭据', async () => {
+        const { foliaSessionSignal, foliaUser, haloSessionChanges, setFoliaBinding } =
+            await import('../../../src/halo/haloFoliaBinding');
+        setFoliaBinding(account);
+        const observed = vi.fn(() => ({ id: foliaUser()?.id, signal: foliaSessionSignal() }));
+        haloSessionChanges.addEventListener('identitychange', observed);
+        const before = foliaSessionSignal();
+        const rebound = { ...account, boundAt: '2026-01-02T00:00:00Z' };
+        setFoliaBinding(rebound);
+        setFoliaBinding(rebound);
+        setFoliaBinding();
+        expect(before.aborted).toBe(true);
+        expect(observed.mock.results.map(result => result.value.id)).toEqual(['42', undefined]);
+        expect(observed.mock.results[0].value.signal.aborted).toBe(true);
+        expect(observed.mock.results[1].value.signal).toBe(foliaSessionSignal());
+        expect(foliaSessionSignal().aborted).toBe(false);
+    });
 });

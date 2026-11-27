@@ -16973,3 +16973,81 @@ diff --git a/src/services/onlineMusic/netease/neteaseRaw.ts b/src/services/onlin
          font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
          transition: opacity 320ms ease;
        }
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -130,6 +130,7 @@
+ import { useLyricApiPublisher } from './hooks/useLyricApiPublisher';
+ import { useSessionRestoreController } from './components/app/playback/restore/useSessionRestoreController';
+ import { useHaloPlaybackSession } from './halo/haloPlayback';
++import { playableHaloAudioSource } from './halo/haloAudioSource';
+ import { useHaloEmbeddedPlayback } from './halo/haloEmbeddedPlayback';
+ import { resumeTimeForMedia } from './halo/playbackSession';
+ import { DeferredSurface } from './halo/DeferredSurface';
+@@ -1455,8 +1456,6 @@
+         incomingLyricTimelineOffsetMs,
+     });
+
+-    useHaloPlaybackSession(audioRef, pausePlayback, automix.abortTransition);
+-
+     const {
+         togglePlay,
+         toggleLoop,
+@@ -1959,6 +1958,12 @@
+         );
+         return tailElement;
+     };
++    useHaloPlaybackSession(audioRef, pausePlayback, {
++        playSong,
++        abortTransition: automix.abortTransition,
++        getDisplayElement: automix.getDisplayElement,
++        keepDisplayedTrack: cancelBlendToDisplayedTrack,
++    });
+     /**
+      * A seek that lands during an automix blend, or false when there is no blend to cancel.
+      *
+@@ -2430,7 +2435,7 @@
+             key={deck}
+             ref={register}
+             data-playback-deck={deck}
+-            src={playbackRoute === 'hifi' ? undefined : automix.deckSrc(deck)}
++            src={playbackRoute === 'hifi' ? undefined : playableHaloAudioSource(automix.deckSrc(deck))}
+             preload="auto"
+             crossOrigin="anonymous"
+             loop={effectiveLoopMode === 'one' && automix.activeDeck === deck}
+--- a/src/services/onlinePlayback.ts
++++ b/src/services/onlinePlayback.ts
+@@ -1,5 +1,6 @@
+ import { LyricData, OnlineLyricsState, ReplayGainInfo, SongResult } from '../types';
+ import { canUseCachedAudio } from './audioCache';
++import { inheritHaloAudioSource, isRevokedHaloAudioSource } from '../halo/haloAudioSource';
+ import { saveToCache } from './db';
+ import { PrefetchedSongData, isUrlValid, updatePrefetchedAudioUrl } from './prefetchService';
+ import { isPureMusicLyricText } from '../utils/lyrics/pureMusic';
+@@ -153,12 +154,17 @@
+             if (requiresHaloAuthorization && canUseCachedAudio(cacheKey, url)) {
+                 const cached = await playCopy(await readCopy(source?.quality));
+                 if (cached) {
+-                    if (canUseCachedAudio(cacheKey, url)) return { ...cached, replayGain: replayGain ?? cached.replayGain };
++                    if (canUseCachedAudio(cacheKey, url) && !isRevokedHaloAudioSource(url)) {
++                        inheritHaloAudioSource(url, cached.blobUrl);
++                        return { ...cached, replayGain: replayGain ?? cached.replayGain };
++                    }
+                     URL.revokeObjectURL(cached.blobUrl);
+                 }
+             }
+-            updatePrefetchedAudioUrl(song, url, audioQuality, replayGain);
+-            return { kind: 'ok', audioSrc: url, replayGain, preview: omni.isPreviewAudioSource(url) };
++            if (!isRevokedHaloAudioSource(url)) {
++                updatePrefetchedAudioUrl(song, url, audioQuality, replayGain);
++                return { kind: 'ok', audioSrc: url, replayGain, preview: omni.isPreviewAudioSource(url) };
++            }
+         }
+         const failure = thrown === undefined
+             // A provider (a mod's) that answers null, or an address that may not be played.
+--- a/src/components/app/playback/start/usePlaybackQueueController.ts
++++ b/src/components/app/playback/start/usePlaybackQueueController.ts
+@@ -1090,3 +1090,4 @@
+             currentOnlineAudioUrlFetchedAtRef.current = audioResult.audioSrc.startsWith('http') ? audioResult.fetchedAt : null;
+             setAudioSrc(audioResult.audioSrc);
++            if (options.autoplay === false && !shouldAutoPlayRef.current) setPlayerState(PlayerState.PAUSED);
+         }

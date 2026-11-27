@@ -13,6 +13,7 @@ import {
     haloTrackId, type HaloCollection, type HaloSong,
 } from './haloApi';
 import { foliaSessionSignal, foliaUser, requireFoliaBinding } from './haloFoliaBinding';
+import { noteHaloAudioSource } from './haloAudioSource';
 import {
     getFoliaAlbums, getFoliaPlaylists, haloExplore, haloRecommendations, personalCollection, toFoliaCollection,
 } from './haloHomeData';
@@ -93,21 +94,21 @@ async function getAudioSource(song: SongResult, quality: AudioQualityPreference)
         const play = cloud ? await readOwnMusic<PlayAddress>(
             'cloud/' + encodeURIComponent(id) + '/play', { level: playbackLevel(quality) }, requireFoliaBinding(),
         ) : await haloGet<PlayAddress>(playbackPath(id, quality), {}, signal);
+        signal.throwIfAborted();
         if (play.status !== 'ok' || !play.url) {
             const status = play.status === 'unavailable' ? 404 : play.status === 'rate_limited' ? 429 : 503;
             throw new OnlineProviderError('unavailable', play.message || '音源暂不可用。', 'netease', undefined, status);
         }
         const url = new URL(play.url);
         if (url.protocol !== 'https:') throw new OnlineProviderError('invalid-response', '音源地址格式错误。', 'netease');
+        noteHaloAudioSource(url.href, !cloud && play.identity === 'guest' ? null : signal);
         const level = servedQuality(play.level, quality);
         // Ordinary quality on a free catalog track is safe for a bound listener too.
         const freeCatalogAudio = play.identity === 'user' && (song.fee === 0 || song.fee === 8)
             && (play.level === 'standard' || play.level === 'higher' || play.level === 'exhigh');
         const cacheable = !cloud && !isPrivateHaloSong(song) && !play.trial
             && (play.identity === 'guest' || freeCatalogAudio);
-        if (!signal.aborted) {
-            setAudioCacheSource(cacheKey, cacheable ? { url: url.href, level, signal } : undefined);
-        }
+        setAudioCacheSource(cacheKey, cacheable ? { url: url.href, level, signal } : undefined);
         if (play.trial) {
             feedback('试听 ' + Math.round((play.trial.end - play.trial.start) / 1000) + ' 秒', true);
         }
@@ -118,7 +119,8 @@ async function getAudioSource(song: SongResult, quality: AudioQualityPreference)
                 ? { replayGain: { trackGain: play.gain } } : {}),
         };
     } catch (error) {
-        if (!signal.aborted) setAudioCacheSource(cacheKey);
+        if (signal.aborted) throw error;
+        setAudioCacheSource(cacheKey);
         const status = error instanceof OnlineProviderError ? error.httpStatus
             : error instanceof LibraryRequestError ? error.status : undefined;
         if (status === 404) {

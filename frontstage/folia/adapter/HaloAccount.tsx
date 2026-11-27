@@ -4,7 +4,7 @@ import { PlatformMark } from '../components/login/PlatformMark';
 import { useOnlineProviderAccountStore } from '../stores/useOnlineProviderAccountStore';
 import { omni } from '../services/onlineMusic/omni';
 import { libraryApi, LibraryRequestError, readOwnMusic } from './haloLibraryApi';
-import { foliaUser, setFoliaBinding } from './haloFoliaBinding';
+import { setFoliaBinding } from './haloFoliaBinding';
 import type { NcmAccountView } from './generated/ncm-account-view';
 import type { NcmMeProfile } from './generated/ncm-me-profile';
 import { HaloAuthDialog } from './HaloAuthDialog';
@@ -32,12 +32,9 @@ const AccountContext = createContext<{
     openDialog: (mode: AccountDialog, control: HTMLElement) => void;
     bindingSheet: ReactNode;
 } | null>(null);
-export const haloSessionChanges = new EventTarget();
 
 function updateFoliaBinding(account?: NcmAccountView) {
-    const previous = foliaUser();
     if (!setFoliaBinding(account)) return;
-    if (previous && account) haloSessionChanges.dispatchEvent(new Event('identitychange'));
     useOnlineProviderAccountStore.getState().clearAccount('netease');
     void omni.readAccount('netease', 'sign-in');
 }
@@ -77,7 +74,6 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
     const origin = useRef<DialogOrigin | undefined>(undefined);
     const bindingSession = useRef(0);
     const request = useRef<AbortController | null>(null);
-    const lastSignedIn = useRef<boolean | undefined>(undefined);
     const lastCheck = useRef(0);
 
     const closeDialog = useCallback(() => {
@@ -115,12 +111,8 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
         }
         if (controller.signal.aborted) return undefined;
         request.current = null;
-        if (next.kind === 'account' || next.kind === 'guest') {
-            const signedIn = next.kind === 'account';
-            if (lastSignedIn.current && !signedIn) haloSessionChanges.dispatchEvent(new Event('identitychange'));
-            lastSignedIn.current = signedIn;
-        }
-        updateFoliaBinding(next.kind === 'account' ? next.account : undefined);
+        if (next.kind === 'account') updateFoliaBinding(next.account);
+        if (next.kind === 'guest') updateFoliaBinding();
         setState(next);
         if (origin.current?.mode === 'login' && next.kind === 'account') {
             if (origin.current.resumeBinding) {
@@ -169,7 +161,6 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
 
     function acceptBinding(account: NcmAccountView) {
         request.current?.abort();
-        lastSignedIn.current = true;
         updateFoliaBinding(account);
         setState({ kind: 'account', account });
     }
