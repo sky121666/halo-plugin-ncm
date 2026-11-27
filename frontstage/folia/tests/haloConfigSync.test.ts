@@ -92,6 +92,7 @@ describe('配置同步', () => {
 
     it('游客使用公开默认，本地调节跨刷新保留且没有上传', async () => {
         let page = fixture();
+        await page.service.checkAccount('guest');
         await page.service.loadSite(true);
         await advance();
         expect(page.volume()).toBe(0.6);
@@ -152,15 +153,74 @@ describe('配置同步', () => {
         refreshed.close();
     });
 
-    it('继续使用浏览器已保存的关闭选择', async () => {
+    it('关闭同步时按账号保存本机设置，刷新和切换身份后仍各自独立', async () => {
         localStorage.setItem('ncm-config:folia:v1:a', JSON.stringify({ enabled: false }));
-        const page = fixture();
+        localStorage.setItem('ncm-config:folia:v1:b', JSON.stringify({ enabled: false }));
+        vi.mocked(configApi.mine).mockResolvedValue(config('a', 0.35));
+        let page = fixture();
         await page.service.checkAccount('account');
         await advance();
         expect(page.service.status()).toMatchObject({ auth: 'account', enabled: false, status: 'local' });
+        expect(page.volume()).toBe(0.35);
+        page.change(0.55);
+        await advance(1200);
+        page.close();
+
+        page = fixture(0.55);
+        await page.service.loadSite(true);
+        await page.service.checkAccount('account');
+        await advance();
+        expect(page.volume()).toBe(0.55);
+
+        vi.mocked(configApi.mine).mockResolvedValue(config('b', 0.25));
+        await page.service.checkAccount('account');
+        await advance();
+        expect(page.volume()).toBe(0.25);
+        page.change(0.2);
+        await page.service.checkAccount('guest');
+        await advance();
+        expect(page.volume()).toBe(0.6);
+
+        vi.mocked(configApi.mine).mockResolvedValue(config('a', 0.35));
+        await page.service.checkAccount('account');
+        await advance();
+        expect(page.volume()).toBe(0.55);
+        expect(configApi.save).not.toHaveBeenCalled();
+        page.close();
+    });
+
+    it('关闭同步时保留当前选择，重新开启后同步本机修改', async () => {
+        vi.mocked(configApi.mine).mockResolvedValue(config('a', 0.35));
+        const page = fixture();
+        await page.service.checkAccount('account');
+        await advance();
+        page.service.setEnabled(false);
+        await advance();
+        expect(page.volume()).toBe(0.35);
         page.change(0.55);
         await advance(1200);
         expect(configApi.save).not.toHaveBeenCalled();
+        page.service.setEnabled(true);
+        await advance(1200);
+        expect(page.volume()).toBe(0.55);
+        expect(configApi.save).toHaveBeenCalledExactlyOnceWith('mine', revision(0),
+            playback(0.55), expect.any(AbortSignal));
+        page.close();
+    });
+
+    it('账号身份待确认时不会把设置写进游客配置', async () => {
+        const page = fixture();
+        await page.service.checkAccount('guest');
+        await advance();
+        page.change(0.65);
+        await advance();
+        vi.mocked(configApi.mine).mockReturnValueOnce(new Promise(() => {}));
+        void page.service.checkAccount('account');
+        page.change(0.21);
+        await advance();
+        await page.service.checkAccount('guest');
+        await advance();
+        expect(page.volume()).toBe(0.65);
         page.close();
     });
 

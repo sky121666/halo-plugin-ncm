@@ -75,7 +75,7 @@ export function HaloConfigPanel() {
     return <Group def={group}>
         <Row label="个人配置"
             hint={state.auth === 'guest' ? '登录 Halo 后可跨设备同步设置。'
-                : state.enabled ? '调节后自动同步到 Halo。' : '启用后同步外观、播放、歌词等设置。'}>
+                : state.enabled ? '调节后自动同步到 Halo。' : '关闭时，设置只保存在当前浏览器，并按账号区分。'}>
             {state.viewer && <Toggle checked={state.enabled} disabled={state.status === 'clearing'}
                 onChange={enabled => service.setEnabled(enabled)} />}
             {!state.viewer && state.auth === 'loading' && <span role="status">正在读取…</span>}

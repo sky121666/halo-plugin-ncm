@@ -135,16 +135,18 @@ export class HaloConfigSync {
         }
         if (isEmpty(change)) return;
         const profile = this.profile;
-        if (profile?.draft.enabled) {
+        if (profile) {
             this.recordChanges(profile, change);
-            if (this.state.status !== 'conflict' && this.state.status !== 'clearing') {
+            if (profile.draft.enabled && this.state.status !== 'conflict' && this.state.status !== 'clearing') {
                 this.set({ status: 'pending' });
                 this.scheduleSave();
             }
             return;
         }
-        this.guest = overlayConfig(this.guest, change);
-        writeLocal('guest', this.guest);
+        if (this.state.auth === 'guest') {
+            this.guest = overlayConfig(this.guest, change);
+            writeLocal('guest', this.guest);
+        }
     };
 
     private updateSiteDirty(baseline: ConfigDocument, current: ConfigDocument) {
@@ -161,8 +163,8 @@ export class HaloConfigSync {
             if (id !== this.projectionId) return;
             try {
                 if (!driver || !this.base) return;
-                const draft = this.profile?.draft;
-                const desired = overlayConfig(this.base, this.floor, draft?.enabled ? draft.config : this.guest);
+                const desired = overlayConfig(this.base, this.floor,
+                    this.profile ? this.profile.draft.config : this.guest);
                 const delta = changedConfig(driver.capture(), desired);
                 if (!isEmpty(delta)) {
                     await driver.restore(delta);
@@ -208,6 +210,10 @@ export class HaloConfigSync {
             return;
         }
         if (auth === 'error') this.set({ auth, viewer: undefined, status: 'error' });
+        else if (this.state.auth === 'guest') {
+            this.flushChanges();
+            this.set({ auth: 'loading', status: 'loading' });
+        }
         const request = new AbortController();
         this.viewerRequest = request;
         try {
@@ -225,7 +231,7 @@ export class HaloConfigSync {
 
     private switchToLocal(auth: AuthState) {
         this.flushChanges();
-        const restore = Boolean(this.profile?.draft.enabled);
+        const restore = Boolean(this.profile) || this.state.auth !== auth;
         this.abortWrites();
         this.profile = undefined;
         this.siteEditBaseline = undefined;
@@ -298,9 +304,6 @@ export class HaloConfigSync {
             this.set({ enabled: false, status: 'local' });
         } else {
             profile.draft.enabled = true;
-            if (!profile.draft.config) {
-                this.recordChanges(profile, this.driver.capture());
-            }
             const status = this.readDraft(profile, viewer.snapshot);
             this.set({ enabled: true, status });
             if (status === 'pending') this.scheduleSave();
