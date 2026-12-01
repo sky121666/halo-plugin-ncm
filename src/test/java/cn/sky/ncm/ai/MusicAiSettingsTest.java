@@ -23,8 +23,10 @@ class MusicAiSettingsTest {
         "reader", "unused", List.of(new SimpleGrantedAuthority("ROLE_guest")));
 
     @Test
-    void freshInstallDefaultsToSignedIn() {
+    void freshInstallRequiresOptInAndExplicitSignedInAccessStillWorks() {
         setAi(NcmToolSettings.Ai.DEFAULT);
+        StepVerifier.create(settings.access(viewer)).expectNext(MusicAiSettings.Access.DISABLED).verifyComplete();
+        setAi(new NcmToolSettings.Ai(true, "signed-in", List.of()));
         StepVerifier.create(settings.access(viewer)).expectNext(MusicAiSettings.Access.ALLOWED).verifyComplete();
         verifyNoInteractions(roles);
     }

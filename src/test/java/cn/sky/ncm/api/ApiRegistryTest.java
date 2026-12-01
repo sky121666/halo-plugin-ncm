@@ -74,5 +74,8 @@ class ApiRegistryTest {
             assertEquals("personal", registry.find(name).orElseThrow().tier(), name);
         }
         assertFalse(registry.find("song_like_check").map(d -> "write".equals(d.tier())).orElse(true));
+        for (String name : List.of("scrobble", "scrobble_v1", "weblog")) {
+            assertFalse(registry.find(name).orElseThrow().executable(), name);
+        }
     }
 }

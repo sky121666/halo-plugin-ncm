@@ -34,8 +34,8 @@ class PhoneLoginServiceTest {
         var accounts = mock(AccountService.class);
         var settings = mock(SettingService.class);
         when(settings.advanced()).thenReturn(Mono.just(AdvancedSetting.DEFAULT));
-        when(accounts.requireOwner("alice")).thenReturn(Mono.just(new AccountService.Owner("alice", Instant.EPOCH)));
-        when(accounts.requireOwner("bob")).thenReturn(Mono.just(new AccountService.Owner("bob", Instant.EPOCH)));
+        var alice = new AccountService.Owner("alice", Instant.EPOCH);
+        var bob = new AccountService.Owner("bob", Instant.EPOCH);
         var result = new ObjectMapper().createObjectNode().put("code", 200);
         String endpoint = "/api/sms/captcha/sent";
         when(client.request(eq(endpoint), anyMap(), any()))
@@ -45,10 +45,10 @@ class PhoneLoginServiceTest {
         var request = MockServerRequest.builder().uri(URI.create("https://music.example.test")).build();
         var params = Map.of("phone", "12345", "ctcode", "86");
 
-        StepVerifier.create(service.sendCaptcha(params, "alice", request))
+        StepVerifier.create(service.sendCaptcha(params, alice, request))
             .assertNext(response -> assertEquals(200, response.path("code").asInt()))
             .verifyComplete();
-        StepVerifier.create(service.sendCaptcha(params, "bob", request))
+        StepVerifier.create(service.sendCaptcha(params, bob, request))
             .expectErrorSatisfies(error -> assertEquals(429, ((ResponseStatusException) error).getStatusCode().value()))
             .verify();
         verify(client, times(1)).request(eq(endpoint), anyMap(), any());

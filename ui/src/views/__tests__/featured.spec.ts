@@ -82,8 +82,8 @@ describe('模板用的查表函数', () => {
 describe('playButtonText', () => {
   it('只有正在播放且没暂停时显示“暂停”', () => {
     expect(playButtonText('1', '1', false)).toBe('暂停')
-    expect(playButtonText('1', '1', true)).toBe('用当前账号试听')
-    expect(playButtonText('1', '2', false)).toBe('用当前账号试听')
-    expect(playButtonText('1', '', true)).toBe('用当前账号试听')
+    expect(playButtonText('1', '1', true)).toBe('用游客权限试听')
+    expect(playButtonText('1', '2', false)).toBe('用游客权限试听')
+    expect(playButtonText('1', '', true)).toBe('用游客权限试听')
   })
 })

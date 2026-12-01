@@ -18,6 +18,7 @@ import cn.sky.ncm.api.more.ToolApis;
 import cn.sky.ncm.api.more.ToolApis.SongUrl;
 import cn.sky.ncm.bootstrap.NcmBootstrap;
 import cn.sky.ncm.client.NcmResponse;
+import cn.sky.ncm.me.MeFixture;
 import cn.sky.ncm.security.SecretBox;
 import cn.sky.ncm.security.SecretStore;
 import cn.sky.ncm.setting.AdvancedSetting;
@@ -157,10 +158,13 @@ class PlayServiceTest {
         metadata.setName("user-qa");
         metadata.setCreationTimestamp(Instant.parse("2026-11-02T00:00:00Z"));
         account.setMetadata(metadata);
+        var user = MeFixture.testUser("qa");
         var spec = new NcmAccount.Spec();
         spec.setOwner("qa");
+        spec.setOwnerCreatedAt(user.getMetadata().getCreationTimestamp().toString());
+        spec.setOwnerVerified(true);
         account.setSpec(spec);
-        when(client.fetch(User.class, "qa")).thenReturn(Mono.just(cn.sky.ncm.me.MeFixture.testUser("qa")));
+        when(client.fetch(User.class, "qa")).thenReturn(Mono.just(user));
         when(client.fetch(NcmAccount.class, "user-qa")).thenReturn(Mono.just(account));
         var credential = new AtomicReference<>(secret("first-version"));
         when(client.fetch(Secret.class, "ncm-account-user-qa")).thenAnswer(

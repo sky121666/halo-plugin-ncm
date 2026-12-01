@@ -78,7 +78,7 @@
 
 Windows 使用 `gradlew.bat assemble`。默认生成 `build/libs/plugin-ncm-0.1.0-SNAPSHOT.jar`。构建本文对应的 rc.4 源码时，可追加 `-Pversion=0.1.0-rc.4` 生成带版本号的安装包。
 
-完整回归使用 `./gradlew check`。rc.4 源码里的部分历史测试仍引用已移除的上传类和后台页面，完整检查会在这些测试处失败。[开发调试与发布](docs/构建与发布.md)
+运行 `./gradlew check` 检查后端、管理界面和播放器。需要同时打包和检查时，运行 `./gradlew build`。[开发调试与发布](docs/构建与发布.md)
 
 ## 开源来源与许可
 

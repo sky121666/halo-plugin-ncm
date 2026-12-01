@@ -9,9 +9,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import cn.sky.ncm.account.AccountService;
-import cn.sky.ncm.setting.FinderSetting;
-import cn.sky.ncm.setting.SettingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -21,25 +18,16 @@ import reactor.test.StepVerifier;
 class NcmFinderImplTest {
 
     final FinderSource source = mock(FinderSource.class);
-    final SettingService settings = mock(SettingService.class);
-    final AccountService accounts = mock(AccountService.class);
-    final NcmFinderImpl finder = new NcmFinderImpl(source, settings, accounts);
+    final NcmFinderImpl finder = new NcmFinderImpl(source);
 
     @Test
-    void siteDataIsNotFetchedWhenSwitchIsOff() {
-        when(settings.finder()).thenReturn(Mono.just(FinderSetting.CLOSED));
+    void retiredSiteFindersReturnEmptyWithoutReadingNetease() {
         StepVerifier.create(finder.siteRecentSongs(10)).verifyComplete();
         StepVerifier.create(finder.siteDailyRecommend()).verifyComplete();
         StepVerifier.create(finder.siteWeekRank()).verifyComplete();
         StepVerifier.create(finder.siteProfile()).verifyComplete();
-        verify(source, never()).call(anyString(), anyMap());
-        verify(accounts, never()).siteAccount();
-    }
-
-    @Test
-    void settingErrorFailsClosed() {
-        when(settings.finder()).thenReturn(Mono.error(new IllegalStateException("boom")));
         StepVerifier.create(finder.sitePlaylists()).verifyComplete();
+        StepVerifier.create(finder.siteAllRank(10)).verifyComplete();
         verify(source, never()).call(anyString(), anyMap());
     }
 

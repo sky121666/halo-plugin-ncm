@@ -23,6 +23,7 @@ import reactor.test.StepVerifier;
 import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.plugin.ReactiveSettingFetcher;
 import tools.jackson.databind.json.JsonMapper;
 
 class FrontstageSettingsServiceTest {
@@ -30,10 +31,14 @@ class FrontstageSettingsServiceTest {
     private static final Duration WAIT = Duration.ofSeconds(3);
     private final Map<String, ConfigMap> resources = new LinkedHashMap<>();
     private final ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
-    private final FrontstageSettingsService service = new FrontstageSettingsService(client);
+    private final ReactiveSettingFetcher fetcher = mock(ReactiveSettingFetcher.class);
+    private final FrontstageSettingsService service = new FrontstageSettingsService(client, fetcher);
 
     @BeforeEach
     void configureStorage() {
+        when(fetcher.fetch(VersionedSettingsStore.GROUP, Map.class)).thenReturn(Mono.defer(() -> Mono.justOrEmpty(
+            resources.get(ProxySettings.CONFIG).getData().get(VersionedSettingsStore.GROUP))
+            .map(json -> JsonMapper.shared().readValue(json, Map.class))));
         when(client.fetch(eq(ConfigMap.class), anyString())).thenAnswer(invocation -> {
             String name = invocation.getArgument(1);
             return Mono.defer(() -> Mono.justOrEmpty(resources.get(name)).map(FrontstageSettingsServiceTest::copy));
@@ -67,10 +72,9 @@ class FrontstageSettingsServiceTest {
         service.initialize().block(WAIT);
 
         var settings = service.read().block(WAIT).settings();
-        assertThat(settings.finder(AdvancedSetting.DEFAULT))
-            .returns(false, FinderSetting::profileOpen)
-            .returns(false, FinderSetting::playlistsOpen)
-            .returns(false, FinderSetting::rankOpen);
+        assertThat(settings).returns(false, NcmFrontstageSettings::siteProfile)
+            .returns(false, NcmFrontstageSettings::sitePlaylists)
+            .returns(false, NcmFrontstageSettings::siteRank);
         assertThat(settings.pageSize()).isEqualTo(PageSetting.DEFAULT.size());
     }
 
@@ -141,25 +145,28 @@ class FrontstageSettingsServiceTest {
 
         var saved = service.save(new NcmFrontstageConfig(initial.revision(), edited)).block(WAIT);
         assertThat(saved).isNotNull();
+        assertThat(saved.settings().siteProfile()).isFalse();
+        assertThat(saved.settings().sitePlaylists()).isFalse();
         assertThat(saved.revision()).isGreaterThan(initial.revision());
         var expected = edited.withStoredDefaults(initial.settings());
         assertThat(saved.settings()).isEqualTo(expected);
         assertThat(service.current().block(WAIT)).isEqualTo(expected);
         assertThat(service.legacyPlayer().block(WAIT)).isEqualTo(new PlayerSetting("loop", 100, false));
-        assertThat(resources.get(ProxySettings.CONFIG).getData()).isEqualTo(storedBefore);
+        assertThat(resources.get(ProxySettings.CONFIG).getData().get("advanced"))
+            .isEqualTo(storedBefore.get("advanced"));
 
         var technical = copy(resources.get(ProxySettings.CONFIG));
-        technical.setData(Map.of("advanced", "{\"rateLimitPublic\":99}"));
+        technical.getData().put("advanced", "{\"rateLimitPublic\":99}");
         client.update(technical).block(WAIT);
         service.initialize().block(WAIT);
-        assertThat(service.read().block(WAIT)).isEqualTo(saved);
+        assertThat(service.read().block(WAIT).settings()).isEqualTo(saved.settings());
         assertThat(resources.get(ProxySettings.CONFIG).getData().get("advanced")).contains("\"rateLimitPublic\":99");
 
         StepVerifier.create(service.save(initial))
             .expectErrorSatisfies(error -> assertThat(((ResponseStatusException) error).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT))
             .verify(WAIT);
-        assertThat(service.read().block(WAIT)).isEqualTo(saved);
+        assertThat(service.read().block(WAIT).settings()).isEqualTo(saved.settings());
     }
 
     @Test
@@ -167,7 +174,7 @@ class FrontstageSettingsServiceTest {
         putTechnical(Map.of());
         service.initialize().block(WAIT);
         var initial = service.read().block(WAIT);
-        var metadata = new NcmMusicPageMetadata("/media/icon.svg", "歌单推荐", "https://img.example.org/share.jpg");
+        var metadata = new NcmMusicPageMetadata("/media/icon.svg", "歌单推荐", "https://img.example.org/share.jpg", "custom");
         var edited = new NcmFrontstageSettings(true, "音乐馆", "简介", 50, true, true,
             true, true, false, "loop", 100, false, metadata);
         var saved = service.save(new NcmFrontstageConfig(initial.revision(), edited)).block(WAIT);
@@ -178,7 +185,7 @@ class FrontstageSettingsServiceTest {
             true, true, false, "loop", 100, false, new NcmMusicPageMetadata("", null, null));
         var cleared = service.save(new NcmFrontstageConfig(legacy.revision(), clearing)).block(WAIT);
         assertThat(cleared.settings().metadata())
-            .isEqualTo(new NcmMusicPageMetadata("", metadata.seoTitle(), metadata.shareImage()));
+            .isEqualTo(new NcmMusicPageMetadata("", metadata.seoTitle(), metadata.shareImage(), "site"));
 
         var invalid = new NcmFrontstageSettings(true, "音乐馆", "简介", 50, true, true,
             true, true, false, "loop", 100, false, new NcmMusicPageMetadata("//example.org/icon.svg", "", ""));
@@ -283,6 +290,7 @@ class FrontstageSettingsServiceTest {
         metadata.setName(source.getMetadata().getName());
         metadata.setVersion(source.getMetadata().getVersion());
         metadata.setLabels(source.getMetadata().getLabels());
+        metadata.setAnnotations(source.getMetadata().getAnnotations());
         var copy = new ConfigMap();
         copy.setMetadata(metadata);
         copy.setData(new LinkedHashMap<>(source.getData()));

@@ -186,6 +186,8 @@ class AccountServiceTest {
             entry.setMetadata(metadata);
             var spec = new NcmAccount.Spec();
             spec.setOwner("alice");
+            spec.setOwnerCreatedAt(BORN.toString());
+            spec.setOwnerVerified(true);
             entry.setSpec(spec);
             entry.setStatus(new NcmAccount.Status());
             account.set(entry);

@@ -45,8 +45,14 @@ class ProxySettingsTest {
     void resolvesCredentialsFromTheSelectedSecret() {
         configure("http://127.0.0.1:7890", "proxy-fixture");
         var secret = new Secret();
+        var metadata = new Metadata();
+        metadata.setName("proxy-fixture");
+        metadata.setLabels(Map.of(SecretStore.LABEL_PLUGIN, SecretStore.PLUGIN_NAME));
+        secret.setMetadata(metadata);
         secret.setStringData(Map.of("username", "reader", "password", "fixture-pass"));
         when(client.fetch(Secret.class, "proxy-fixture")).thenReturn(Mono.just(secret));
+        when(secrets.read("proxy-fixture", "proxy-credentials"))
+            .thenReturn(Mono.just(Map.of("username", "reader", "password", "fixture-pass")));
 
         var configuration = service.current().block(WAIT).orElseThrow();
         assertEquals("reader", configuration.username());

@@ -55,15 +55,15 @@ class MeServiceTest {
     }
 
     @Test
-    void adminWithoutPersonalBindingUsesOwnSiteAccount() {
+    void retiredSiteBindingCannotAuthorizeItsOwner() {
         f.givenSiteAccount("admin", 101L);
         StepVerifier.create(f.service.identity("admin"))
-            .assertNext(id -> {
-                assertEquals("101", id.uid());
-                assertTrue(id.viaSiteAccount());
-                assertEquals("fixture-site", id.cookie().get("MUSIC_U"));
+            .expectErrorSatisfies(e -> {
+                var response = (ResponseStatusException) e;
+                assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
+                assertEquals(MeService.UNBOUND, response.getReason());
             })
-            .verifyComplete();
+            .verify();
     }
 
     @Test
@@ -73,7 +73,7 @@ class MeServiceTest {
         StepVerifier.create(f.service.identity("admin"))
             .assertNext(id -> {
                 assertEquals("202", id.uid());
-                assertFalse(id.viaSiteAccount());
+                assertEquals("fixture-user-admin", id.cookie().get("MUSIC_U"));
             })
             .verifyComplete();
     }

@@ -16,11 +16,13 @@ import cn.sky.ncm.endpoint.dto.NcmCaptchaRequest;
 import cn.sky.ncm.endpoint.dto.NcmCellphoneLoginRequest;
 import cn.sky.ncm.gateway.NcmGateway;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.mock.web.reactive.function.server.MockServerRequest;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.server.ServerWebInputException;
-import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
 class EndpointsTest {
@@ -33,8 +35,7 @@ class EndpointsTest {
             .put("lastAttempt", "1970-01-01T00:00:00Z")
             .put("deviceId", "internal-device")
             .put("secretKeySource", "internal-detail"));
-        var endpoint = new NcmConsoleEndpoint(mock(AccountService.class), mock(QrLoginService.class),
-            mock(NcmGateway.class), bootstrap, mock(PhoneLoginService.class));
+        var endpoint = new NcmConsoleEndpoint(bootstrap);
         WebTestClient.bindToRouterFunction(endpoint.endpoint()).build().get()
             .uri("/guest-status/-").exchange()
             .expectStatus().isOk()
@@ -50,13 +51,13 @@ class EndpointsTest {
         assertNotNull(new NcmApiEndpoint(mock(NcmGateway.class), mock(ApiRegistry.class)).endpoint());
         assertNotNull(new NcmUcEndpoint(mock(AccountService.class), mock(QrLoginService.class),
             mock(PhoneLoginService.class)).endpoint());
-        assertNotNull(new NcmConsoleEndpoint(mock(AccountService.class), mock(QrLoginService.class),
-            mock(NcmGateway.class), mock(NcmBootstrap.class),
-            mock(PhoneLoginService.class)).endpoint());
+        assertNotNull(new NcmConsoleEndpoint(mock(NcmBootstrap.class)).endpoint());
     }
 
     static MockServerRequest body(Object b) {
-        return MockServerRequest.builder().body(Mono.just(b));
+        var bytes = cn.sky.ncm.client.Js.json(b).getBytes(StandardCharsets.UTF_8);
+        return MockServerRequest.builder().header("Content-Type", "application/json")
+            .body(Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(bytes)));
     }
 
     @Test
@@ -65,8 +66,8 @@ class EndpointsTest {
         ok.setPhone(" 13800138000 ");
         StepVerifier.create(EndpointSupport.captchaBody(body(ok)))
             .assertNext(p -> {
-                assertEquals("13800138000", p.get("phone"));
-                assertEquals("86", p.get("ctcode"));
+                assertEquals("13800138000", p.params().get("phone"));
+                assertEquals("86", p.params().get("ctcode"));
             })
             .verifyComplete();
 
@@ -83,8 +84,8 @@ class EndpointsTest {
         byCaptcha.setPassword("ignored");
         StepVerifier.create(EndpointSupport.cellphoneBody(body(byCaptcha)))
             .assertNext(p -> {
-                assertEquals("1234", p.get("captcha"));
-                assertEquals(null, p.get("password"), "有验证码时不应再带上密码");
+                assertEquals("1234", p.params().get("captcha"));
+                assertEquals(null, p.params().get("password"), "有验证码时不应再带上密码");
             })
             .verifyComplete();
 

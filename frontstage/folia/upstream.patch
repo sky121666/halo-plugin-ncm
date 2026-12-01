@@ -19156,3 +19156,259 @@ diff --git a/test/unit/cache/persistPlaybackCache.test.ts b/test/unit/cache/pers
    },
    "optionalDependencies": {
      "@lox-audioserver/node-librespot": "0.5.1"
+--- a/test/unit/command-palette/commandRegistry.test.ts
++++ b/test/unit/command-palette/commandRegistry.test.ts
+@@ -163,8 +163,6 @@
+             toggleHideCursorWhenIdle: vi.fn(),
+             canAutoScanLocalLibrary: vi.fn(() => false),
+             toggleLocalLibraryAutoScan: vi.fn(),
+-            canReportPlayback: vi.fn(() => false),
+-            togglePlaybackReport: vi.fn(),
+             toggleAutoAiLyricSegmentation: vi.fn(),
+             toggleKeepProviderWordTiming: vi.fn(),
+             voiceInputPauseSupported: false,
+--- a/test/unit/navigation/homeStageEntry.test.ts
++++ b/test/unit/navigation/homeStageEntry.test.ts
+@@ -74,7 +74,7 @@
+         onMatchNavidromeSong: vi.fn(),
+         navidromeFocusedAlbumIndex: 0,
+         setNavidromeFocusedAlbumIndex: vi.fn(),
+-        stageSource: 'stage-api' as const,
++        stageEnabled: true,
+         activePlaybackContext: 'stage' as const,
+         openStagePlayer,
+         stageStatus: null,
+@@ -112,7 +112,7 @@
+         const params = createBaseParams();
+         const model = buildHomeModel({
+             ...params,
+-            stageSource: undefined,
++            stageEnabled: false,
+             activePlaybackContext: 'main',
+         });
+
+@@ -124,16 +124,17 @@
+ describe('home stage entry source contracts', () => {
+     it('keeps the app-level home surface forwarding legacy props into Grid3D', async () => {
+         // R3 起 Home 经 Library registry 解析首页 surface（`<Grid3D` 不再写在 Home 里）；含义不变：
+-        // Home 把首页模型的 surfaceProps 与宿主的 openGridView 交给首页 surface，而默认 suite 的首页就是 Grid3D。
++        // Home 经 NativeHome 把首页模型的 surfaceProps 与宿主的 openCollection 交给首页 surface，而默认 suite 的首页就是 Grid3D。
+         const content = await readRepoFile('src/components/app/Home.tsx');
+
+         expect(content).toContain("resolveLibrarySurface('home'");
+         expect(content).toContain('<HomeSurface');
+         expect(content).toContain('{...model.surfaceProps}');
+-        expect(content).toContain('onOpenGridView={openGridView}');
++        expect(content).toContain('onOpenGridView={onOpenGridView}');
++        expect(content).toContain('onOpenGridView={openCollection}');
+
+         const gridEntry = await readRepoFile('src/library/suites/grid/entry.ts');
+-        expect(gridEntry).toContain("import Grid3D from './home/Grid3D';");
++        expect(gridEntry).toContain("const Grid3D = React.lazy(() => import('./home/Grid3D'))");
+         expect(gridEntry).toContain('home: { component: Grid3D');
+     });
+
+--- a/test/unit/obs/webObsTarget.test.ts
++++ b/test/unit/obs/webObsTarget.test.ts
+@@ -3,21 +3,20 @@
+ import { useStageSettingsStore } from '@/stores/useStageSettingsStore';
+
+ // test/unit/obs/webObsTarget.test.ts
+-// Web stage source derivation for the copy-OBS-URL buttons: PlayerCap takes precedence over
+-// Now Playing, and PlayerCap URLs carry only its non-default connection params.
++// Web OBS links use the external stage source and its non-default connection params.
+
+ describe('selectWebObsSource', () => {
+-    it('prefers playercap, then now-playing, else null', () => {
+-        expect(selectWebObsSource({ enablePlayerCapStage: true, enableNowPlayingStage: false })).toBe('playercap');
+-        expect(selectWebObsSource({ enablePlayerCapStage: false, enableNowPlayingStage: true })).toBe('now-playing');
+-        expect(selectWebObsSource({ enablePlayerCapStage: true, enableNowPlayingStage: true })).toBe('playercap');
+-        expect(selectWebObsSource({ enablePlayerCapStage: false, enableNowPlayingStage: false })).toBeNull();
++    it('exposes a link target only for an external source', () => {
++        expect(selectWebObsSource({ webStageSource: 'playercap' })).toBe('playercap');
++        expect(selectWebObsSource({ webStageSource: 'now-playing' })).toBe('now-playing');
++        expect(selectWebObsSource({ webStageSource: 'site' })).toBeNull();
++        expect(selectWebObsSource({ webStageSource: null })).toBeNull();
+     });
+ });
+
+ describe('resolveWebObsTarget', () => {
+     beforeEach(() => {
+-        useStageSettingsStore.setState({ enableNowPlayingStage: false, enablePlayerCapStage: false, playerCapHost: 'localhost:8765', playerCapPlayer: '', playerCapTimeBasis: 'play_time', playerCapSticky: true });
++        useStageSettingsStore.setState({ webStageSource: null, playerCapHost: 'localhost:8765', playerCapPlayer: '', playerCapTimeBasis: 'play_time', playerCapSticky: true });
+     });
+
+     it('returns null when no web stage source is on', () => {
+@@ -25,17 +24,17 @@
+     });
+
+     it('returns a bare now-playing target', () => {
+-        useStageSettingsStore.setState({ enableNowPlayingStage: true });
++        useStageSettingsStore.setState({ webStageSource: 'now-playing' });
+         expect(resolveWebObsTarget()).toEqual({ source: 'now-playing', host: '', extra: {} });
+     });
+
+     it('omits playercap params equal to the OBS defaults', () => {
+-        useStageSettingsStore.setState({ enablePlayerCapStage: true });
++        useStageSettingsStore.setState({ webStageSource: 'playercap' });
+         expect(resolveWebObsTarget()).toEqual({ source: 'playercap', host: '', extra: {} });
+     });
+
+     it('carries non-default playercap host/nxpcPlayer/nxpcBasis/nxpcSticky', () => {
+-        useStageSettingsStore.setState({ enablePlayerCapStage: true, playerCapHost: '192.168.1.9:8765', playerCapPlayer: 'foobar2000', playerCapTimeBasis: 'timestamp', playerCapSticky: false });
++        useStageSettingsStore.setState({ webStageSource: 'playercap', playerCapHost: '192.168.1.9:8765', playerCapPlayer: 'foobar2000', playerCapTimeBasis: 'timestamp', playerCapSticky: false });
+         expect(resolveWebObsTarget()).toEqual({
+             source: 'playercap',
+             host: '192.168.1.9:8765',
+--- a/test/unit/playback/currentSongStageRoutes.test.ts
++++ b/test/unit/playback/currentSongStageRoutes.test.ts
+@@ -91,7 +91,7 @@
+
+ beforeEach(() => {
+     resetPlaybackStore();
+-    useStageSettingsStore.setState({ enableNowPlayingStage: false, enablePlayerCapStage: false });
++    useStageSettingsStore.setState({ webStageSource: null });
+     env.effects.length = 0;
+     env.parsedLyrics = lyricLines;
+     env.playerCap = { track: null, lyrics: null, activePlayer: null, clock: { durationSec: 0 }, connectionStatus: 'disabled', playerState: 'paused' };
+@@ -258,7 +258,7 @@
+
+     it('clears the key and then the store when the stage is left', async () => {
+         usePlaybackStore.setState({ activePlaybackContext: 'stage' });
+-        useStageSettingsStore.setState({ enableNowPlayingStage: true });
++        useStageSettingsStore.setState({ webStageSource: 'now-playing' });
+         const { refs, watch, stage } = mount();
+         await stage.loadStageSessionIntoPlayback(mediaSession as never);
+         watch.take();
+@@ -313,7 +313,7 @@
+ describe('the PlayerCap mirror and the current song', () => {
+     it('records the song\'s key, as every other route does', () => {
+         usePlaybackStore.setState({ activePlaybackContext: 'stage' });
+-        useStageSettingsStore.setState({ enablePlayerCapStage: true });
++        useStageSettingsStore.setState({ webStageSource: 'playercap' });
+         env.playerCap = {
+             track: { title: 'Cap', name: 'Cap', artist: 'Band', coverUrl: 'https://cap.test/c.jpg' }, lyrics: null,
+             activePlayer: 'player', clock: { durationSec: 10 }, connectionStatus: 'connected', playerState: 'playing',
+--- a/test/unit/playback/stageHifiSnapshot.test.ts
++++ b/test/unit/playback/stageHifiSnapshot.test.ts
+@@ -172,7 +172,7 @@
+     env.refs.length = 0;
+     env.restoreCalls.length = 0;
+     vi.mocked(restorePlaybackSourceForSong).mockClear();
+-    useStageSettingsStore.setState({ enableNowPlayingStage: false, enablePlayerCapStage: false });
++    useStageSettingsStore.setState({ webStageSource: null });
+     vi.spyOn(console, 'warn').mockImplementation(() => {});
+ });
+ afterEach(() => {
+--- a/test/unit/playback/onlineRecoveryController.test.ts
++++ b/test/unit/playback/onlineRecoveryController.test.ts
+@@ -202,7 +202,7 @@
+         loadAudioSourceMock.mockResolvedValue({ kind: 'ok', audioSrc: streamUrl('two') });
+
+         await controller.recoverOnlinePlaybackSource({ failedSrc: 'blob:folia/cached', autoplay: true, bypassMediaCache: true });
+-        expect(loadAudioSourceMock).toHaveBeenCalledWith(song, 'high', null, { bypassMediaCache: true });
++        expect(loadAudioSourceMock).toHaveBeenCalledWith(song, 'high', null, { bypassMediaCache: true, fresh: true });
+     });
+
+     it('hands on a loader failure as it was, touching neither queue nor cache', async () => {
+--- a/test/unit/onlinePlayback.test.ts
++++ b/test/unit/onlinePlayback.test.ts
+@@ -1,11 +1,11 @@
+-import { beforeEach, describe, expect, it, vi } from 'vitest';
++import 'fake-indexeddb/auto';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+ const cachedAudioMock = vi.hoisted(() => vi.fn());
+ const songCacheMock = vi.hoisted(() => vi.fn());
+ const sourceMock = vi.hoisted(() => vi.fn());
+ const lyricsMock = vi.hoisted(() => vi.fn());
+ const autoMatchMock = vi.hoisted(() => vi.fn());
+-const loadLyricsStateMock = vi.hoisted(() => vi.fn());
+ const isUrlValidMock = vi.hoisted(() => vi.fn(() => true));
+ const updatePrefetchedAudioUrlMock = vi.hoisted(() => vi.fn());
+ vi.mock('@/services/onlineMusic/resourceCache', () => ({
+@@ -32,15 +32,15 @@
+     updatePrefetchedAudioUrl: updatePrefetchedAudioUrlMock,
+ }));
+
+-vi.mock('@/services/db', () => ({
+-    getFromCacheWithMigration: loadLyricsStateMock,
+-    saveToCache: vi.fn(),
+-}));
+-
+ vi.mock('@/utils/blobGuards', () => ({
+     createSafeObjectUrl: vi.fn(() => 'blob:test'),
+ }));
+
++import { configApi } from '@/halo/haloConfigApi';
++import { lyricSongPrefix } from '@/halo/haloLyricScope';
++import { putCacheEntry, removeCacheEntry } from '@/services/repositories/cacheRepository';
++import { getPlaybackSongKey } from '@/utils/appPlaybackGuards';
++import { migrateLyricDataRenderHints } from '@/utils/lyrics/renderHints';
+ import { loadOnlineSongAudioSource, loadOnlineSongLyrics } from '@/services/onlinePlayback';
+ import type { SongResult } from '@/types';
+ import { OnlineProviderError } from '@/types/onlineMusic';
+@@ -357,14 +357,16 @@
+         id: 483378334,
+         sourceRef: { kind: 'online', providerId: 'netease', mediaId: '483378334' },
+     };
+-    const providerLyrics = {
++    const profileKey = 'a'.repeat(48);
++    const stateKey = lyricSongPrefix(getPlaybackSongKey(track)) + profileKey;
++    const providerLyrics = migrateLyricDataRenderHints({
+         lines: [{ startTime: 0, endTime: 1, fullText: 'NetEase', words: [] }],
+         isWordByWord: false,
+-    };
+-    const oldMatch = {
++    }).value;
++    const oldMatch = migrateLyricDataRenderHints({
+         lines: [{ startTime: 0, endTime: 1, fullText: 'Other source', words: [] }],
+         isWordByWord: true,
+-    };
++    }).value;
+     const callbacks = () => ({
+         isCurrent: () => true,
+         onLyrics: vi.fn(),
+@@ -373,15 +375,21 @@
+         onDone: vi.fn(),
+     });
+
+-    beforeEach(() => {
++    beforeEach(async () => {
+         vi.clearAllMocks();
++        vi.spyOn(configApi, 'mine').mockResolvedValue({
++            profileKey, snapshot: { schemaVersion: 1, revision: '0'.repeat(48) },
++            canPublishSite: false, canViewDiagnostics: false,
++        });
++        await removeCacheEntry(stateKey);
+         songCacheMock.mockResolvedValue(null);
+-        loadLyricsStateMock.mockResolvedValue(null);
+         lyricsMock.mockResolvedValue({ lyrics: providerLyrics, isPureMusic: false });
+     });
+
++    afterEach(() => vi.restoreAllMocks());
++
+     it.each(['qq', 'kugou', 'amll'])('reads the original song when a saved match used %s', async source => {
+-        loadLyricsStateMock.mockResolvedValue({
++        await putCacheEntry(stateKey, {
+             lyricsSource: 'online',
+             hasOnlineOverride: true,
+             matchedLyricsSource: source,
+@@ -398,7 +406,7 @@
+     });
+
+     it('prefers a selected imported lyric over an old online match', async () => {
+-        loadLyricsStateMock.mockResolvedValue({
++        await putCacheEntry(stateKey, {
+             lyricsSource: 'imported',
+             importedLyrics: providerLyrics,
+             hasOnlineOverride: true,
+@@ -413,7 +421,7 @@
+     });
+
+     it('keeps a manual match to another NetEase song', async () => {
+-        loadLyricsStateMock.mockResolvedValue({
++        await putCacheEntry(stateKey, {
+             lyricsSource: 'online',
+             hasOnlineOverride: true,
+             matchedLyricsSource: 'netease',

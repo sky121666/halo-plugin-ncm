@@ -9,7 +9,6 @@ import cn.sky.ncm.api.more.ToolApis;
 import cn.sky.ncm.bootstrap.NcmBootstrap;
 import cn.sky.ncm.client.NcmHttp;
 import cn.sky.ncm.featured.FeaturedInput.Kind;
-import cn.sky.ncm.gateway.IdentityResolver;
 import cn.sky.ncm.setting.SettingService;
 import org.junit.jupiter.api.Test;
 import reactor.test.StepVerifier;
@@ -33,8 +32,8 @@ class FeaturedRemoteTest {
 
     @Test
     void invalidCodeIsRejectedWithoutRequest() {
-        var remote = new FeaturedRemote(mock(ApiRegistry.class), mock(ApiExecutor.class), mock(IdentityResolver.class),
-            mock(SettingService.class), mock(NcmBootstrap.class), mock(ToolApis.class), mock(NcmHttp.class));
+        var remote = new FeaturedRemote(mock(ApiRegistry.class), mock(ApiExecutor.class), mock(SettingService.class),
+            mock(NcmBootstrap.class), mock(ToolApis.class), mock(NcmHttp.class));
         StepVerifier.create(remote.expandShort("../etc"))
             .assertNext(p -> assertEquals("bad_short", p.error()))
             .verifyComplete();

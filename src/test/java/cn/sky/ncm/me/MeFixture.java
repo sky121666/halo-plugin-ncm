@@ -33,6 +33,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 public class MeFixture {
 
     static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Instant USER_CREATED_AT = Instant.parse("2026-11-01T00:00:00Z");
 
     public final ReactiveExtensionClient client = mock(ReactiveExtensionClient.class);
     public final SecretStore secrets = mock(SecretStore.class);
@@ -48,12 +49,13 @@ public class MeFixture {
         var user = new User();
         var metadata = new Metadata();
         metadata.setName(name);
-        metadata.setCreationTimestamp(Instant.parse("2026-11-01T00:00:00Z"));
+        metadata.setCreationTimestamp(USER_CREATED_AT);
         user.setMetadata(metadata);
         return user;
     }
 
     public MeFixture() {
+        when(secrets.expireVersion(anyString(), anyString(), anyString(), anyString())).thenReturn(Mono.empty());
         when(settings.advanced()).thenReturn(Mono.just(AdvancedSetting.DEFAULT));
         when(client.fetch(org.mockito.ArgumentMatchers.eq(User.class), any())).thenAnswer(
             request -> Mono.just(testUser(request.getArgument(1))));
@@ -68,7 +70,7 @@ public class MeFixture {
 
     /** 后台绑定的站长账号，owner 为绑定它的管理员。 */
     public void givenSiteAccount(String owner, long ncmUid) {
-        givenAccount(AccountService.SITE, owner, ncmUid);
+        givenAccount("site", owner, ncmUid);
     }
 
     void givenAccount(String name, String owner, long ncmUid) {
@@ -79,6 +81,8 @@ public class MeFixture {
         account.setMetadata(metadata);
         var spec = new NcmAccount.Spec();
         spec.setOwner(owner);
+        spec.setOwnerCreatedAt(USER_CREATED_AT.toString());
+        spec.setOwnerVerified(true);
         account.setSpec(spec);
         var status = new NcmAccount.Status();
         status.setUserId(ncmUid);
@@ -105,6 +109,6 @@ public class MeFixture {
     }
 
     public MeIdentity identity(String username, String uid) {
-        return new MeIdentity(username, Map.of("MUSIC_U", "fixture"), uid, false);
+        return new MeIdentity(username, Map.of("MUSIC_U", "fixture"), uid);
     }
 }

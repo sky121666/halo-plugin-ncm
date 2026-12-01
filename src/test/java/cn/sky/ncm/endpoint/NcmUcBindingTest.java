@@ -8,10 +8,10 @@ import cn.sky.ncm.account.AccountService;
 import cn.sky.ncm.account.NcmAccount;
 import cn.sky.ncm.account.PhoneLoginService;
 import cn.sky.ncm.account.QrLoginService;
+import cn.sky.ncm.me.MeFixture;
 import cn.sky.ncm.security.SecretBox;
 import cn.sky.ncm.security.SecretStore;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
@@ -31,15 +31,15 @@ class NcmUcBindingTest {
         mock(PhoneLoginService.class));
 
     @Test
-    void showsConsoleBindingToItsOwner() {
+    void ignoresRetiredConsoleBindingEvenForItsOwner() {
         givenAccount("site", "owner", 101L);
         givenNoPersonalAccount("owner");
 
-        bindingAs("owner").jsonPath("$.bound").isEqualTo(true)
-            .jsonPath("$.userId").isEqualTo(101)
-            .jsonPath("$.readable").isEqualTo(true)
-            .jsonPath("$.managedInConsole").isEqualTo(true)
+        bindingAs("owner").jsonPath("$.bound").isEqualTo(false)
+            .jsonPath("$.userId").doesNotExist()
+            .jsonPath("$.managedInConsole").doesNotExist()
             .jsonPath("$.cookie").doesNotExist();
+        verifyNoInteractions(secrets);
     }
 
     @Test
@@ -48,6 +48,7 @@ class NcmUcBindingTest {
         givenNoPersonalAccount("reader");
 
         bindingAs("reader").jsonPath("$.bound").isEqualTo(false)
+            .jsonPath("$.bindingContext").isNotEmpty()
             .jsonPath("$.userId").doesNotExist()
             .jsonPath("$.managedInConsole").doesNotExist();
         verifyNoInteractions(secrets);
@@ -61,6 +62,7 @@ class NcmUcBindingTest {
         bindingAs("owner").jsonPath("$.bound").isEqualTo(true)
             .jsonPath("$.userId").isEqualTo(202)
             .jsonPath("$.readable").isEqualTo(true)
+            .jsonPath("$.sessionExpired").isEqualTo(false)
             .jsonPath("$.managedInConsole").doesNotExist();
     }
 
@@ -79,11 +81,12 @@ class NcmUcBindingTest {
     }
 
     private void givenNoPersonalAccount(String username) {
-        when(client.fetch(User.class, username)).thenReturn(Mono.just(cn.sky.ncm.me.MeFixture.testUser(username)));
+        when(client.fetch(User.class, username)).thenReturn(Mono.just(MeFixture.testUser(username)));
         when(client.fetch(NcmAccount.class, AccountService.userAccountName(username))).thenReturn(Mono.empty());
     }
 
     private void givenAccount(String name, String owner, long userId) {
+        var user = MeFixture.testUser(owner);
         var account = new NcmAccount();
         var metadata = new Metadata();
         metadata.setName(name);
@@ -91,12 +94,14 @@ class NcmUcBindingTest {
         account.setMetadata(metadata);
         var spec = new NcmAccount.Spec();
         spec.setOwner(owner);
+        spec.setOwnerCreatedAt(user.getMetadata().getCreationTimestamp().toString());
+        spec.setOwnerVerified(true);
         account.setSpec(spec);
         var status = new NcmAccount.Status();
         status.setUserId(userId);
         account.setStatus(status);
         when(client.fetch(NcmAccount.class, name)).thenReturn(Mono.just(account));
-        when(client.fetch(User.class, owner)).thenReturn(Mono.just(cn.sky.ncm.me.MeFixture.testUser(owner)));
+        when(client.fetch(User.class, owner)).thenReturn(Mono.just(user));
         when(secrets.readVersionedValue(AccountService.secretNameOf(name), "account", "cookie"))
             .thenReturn(Mono.just(new SecretStore.VersionedValue("MUSIC_U=fixture", "revision")));
     }

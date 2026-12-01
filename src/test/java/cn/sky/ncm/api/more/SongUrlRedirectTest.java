@@ -57,7 +57,7 @@ class SongUrlRedirectTest {
 
     private NcmResponse redirect() {
         var options = new RequestOptions("", Map.of(), null, null, false);
-        return tools.handle("song_url_v1_302", Map.of("id", "123"), Map.of(), options)
+        return tools.handle("song_url_v1_302", Map.of("id", "123"), options)
             .block(Duration.ofSeconds(1));
     }
 

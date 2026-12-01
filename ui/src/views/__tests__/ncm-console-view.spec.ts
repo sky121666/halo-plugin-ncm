@@ -1,34 +1,76 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { VButton, VTabbar } from '@halo-dev/components'
-import { RouterLink } from 'vue-router'
-import { maintenanceTabId, miniPlayerSettingsRoute, pluginEntryTabId } from '@/consoleNavigation'
+import { h, type Component } from 'vue'
+import { createMemoryHistory, createRouter, RouterView, type LocationQuery } from 'vue-router'
+import {
+  maintenanceTabId,
+  miniPlayerSettingsRoute,
+  positionSettingsTabId,
+  settingsTabId,
+} from '@/consoleNavigation'
+import type { NcmConfigSnapshot } from '@/api/generated'
 import plugin from '@/index'
 import NcmConsoleView from '../NcmConsoleView.vue'
-import NcmPluginEntryTab from '../NcmPluginEntryTab.vue'
 
-const { permissions, currentQuery, push, routeUpdate, routeLeave, warning, draft } = vi.hoisted(() => ({
+type TestRoute = { path: string; query: LocationQuery }
+
+const {
+  permissions,
+  currentRoute,
+  push,
+  replace,
+  routeUpdate,
+  routeLeave,
+  warning,
+  success,
+  configApi,
+} = vi.hoisted(() => ({
   permissions: new Set<string>(),
-  currentQuery: {} as { tab?: string },
+  currentRoute: { path: '/console/tools/ncm', query: {} } as TestRoute,
   push: vi.fn(),
-  routeUpdate: vi.fn<(guard: (to: { query: { tab?: string; section?: string } }) => boolean | Promise<boolean>) => void>(),
-  routeLeave: vi.fn<(guard: () => Promise<boolean>) => void>(),
+  replace: vi.fn(),
+  routeUpdate: vi.fn<(guard: (to: TestRoute) => boolean | Promise<boolean>) => void>(),
+  routeLeave: vi.fn<(guard: () => boolean | Promise<boolean>) => void>(),
   warning: vi.fn<(options: { onConfirm: () => void; onCancel: () => void }) => void>(),
-  draft: { changed: false },
+  success: vi.fn(),
+  configApi: {
+    getNcmMyConfig: vi.fn(),
+    getNcmConfigDefaults: vi.fn(),
+    publishNcmConfigDefaults: vi.fn(),
+  },
+}))
+
+vi.mock('@/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api')>()),
+  ncmApiClient: { clientConfig: configApi },
 }))
 
 vi.mock('@halo-dev/ui-shared', () => ({
   definePlugin: (definition: unknown) => definition,
   utils: {
-    permission: { has: (required: string[]) => required.some((id) => permissions.has(id)) },
+    permission: {
+      has: (required: string[], any = true) =>
+        any
+          ? required.some((id) => permissions.has(id))
+          : required.every((id) => permissions.has(id)),
+    },
   },
 }))
 
 vi.mock('@halo-dev/components', () => ({
   Dialog: { warning },
-  VCard: { template: '<div><slot name="header" /><slot /></div>' },
+  Toast: { success },
+  VCard: { template: '<section><slot /><slot name="footer" /></section>' },
+  VAlert: {
+    props: ['title'],
+    template: '<div role="alert">{{ title }}<slot name="actions" /></div>',
+  },
   VPageHeader: { template: '<div><slot name="actions" /></div>' },
-  VButton: { props: ['route'], template: '<button><slot /></button>' },
+  VButton: {
+    props: ['route', 'disabled'],
+    template: '<button :disabled="disabled"><slot /></button>',
+  },
   VTabbar: {
     props: ['activeId', 'items'],
     emits: ['update:activeId'],
@@ -42,223 +84,297 @@ vi.mock('@halo-dev/components', () => ({
   },
 }))
 
-vi.mock('vue-router', () => ({
-  onBeforeRouteLeave: routeLeave,
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
   onBeforeRouteUpdate: routeUpdate,
-  RouterLink: { props: ['to'], template: '<a><slot /></a>' },
-  useRoute: () => ({ name: 'NcmConsole', query: currentQuery }),
-  useRouter: () => ({ push, replace: vi.fn() }),
+  onBeforeRouteLeave: routeLeave,
+  useRoute: () => currentRoute,
+  useRouter: () => ({ push, replace }),
 }))
 
-vi.mock('../MusicPageSettings.vue', async () => {
-  const { registerSettingsDraft } = await import('../settings-drafts')
-  return {
-    __esModule: true,
-    default: {
-      setup() {
-        registerSettingsDraft(() => draft.changed)
-      },
-      template: '<div data-panel="settings" />',
-    },
-  }
-})
+vi.mock('../NcmAccountsView.vue', () => ({
+  __esModule: true,
+  default: { template: '<div data-panel="guest" />' },
+}))
 
 vi.mock('../FeaturedPanel.vue', () => ({
   default: { template: '<div data-panel="featured" />' },
 }))
 
-describe('网抑云工具入口', () => {
+async function detailTabs(search: string) {
+  const url = window.location.href
+  try {
+    window.history.replaceState(null, '', `?${search}`)
+    return await plugin.extensionPoints!['plugin:self:tabs:create']!()
+  } finally {
+    window.history.replaceState(null, '', url)
+  }
+}
+
+async function mountDetailTab(component: Component) {
+  const view = mount(
+    { render: () => h(component) },
+    {
+      global: { stubs: { FormKit: true, RouterLink: RouterLinkStub } },
+    },
+  )
+  await vi.dynamicImportSettled()
+  await flushPromises()
+  return view
+}
+
+describe('网抑云工具与插件设置', () => {
   beforeEach(() => {
     permissions.clear()
-    delete currentQuery.tab
-    push.mockClear()
-    routeUpdate.mockClear()
-    routeLeave.mockClear()
-    warning.mockClear()
-    draft.changed = false
+    currentRoute.path = '/console/tools/ncm'
+    currentRoute.query = {}
+    vi.resetAllMocks()
   })
 
-  it('允许任一管理权限进入工具页', () => {
+  it('作为 Halo 系统工具的子菜单注册，同时保留原链接跳转', async () => {
     const entry = plugin.routes?.[0]
     const route = entry && 'route' in entry ? entry.route : entry
-    expect(route?.meta?.permissions).toEqual(['plugin:ncm:manage', 'plugin:ncm:account', 'system:plugins:manage'])
-  })
-
-  it('仅有调试权限时旧调试链接使用临时调试入口', async () => {
-    permissions.add('plugin:ncm:debug')
-    const url = window.location.href
-    const createTabs = plugin.extensionPoints?.['plugin:self:tabs:create']
-    const findMaintenance = async () =>
-      (await createTabs?.())?.find((t) => t.id === maintenanceTabId)
-
-    try {
-      window.history.replaceState(null, '', `?tab=${maintenanceTabId}&view=api`)
-      expect(await findMaintenance()).toMatchObject({
-        label: '接口调试',
-        permissions: ['plugin:ncm:debug'],
-      })
-
-      window.history.replaceState(null, '', '?tab=basic&view=debug')
-      expect(await findMaintenance()).toMatchObject({
-        label: '维护',
-        permissions: ['system:plugins:manage'],
-      })
-    } finally {
-      window.history.replaceState(null, '', url)
+    expect(entry).toMatchObject({ parentName: 'ToolsRoot' })
+    expect(route?.path).toBe('ncm')
+    expect(route?.meta?.permissions).toEqual(['plugin:ncm:manage', 'plugin:ncm:account'])
+    expect(route?.meta?.menu).not.toHaveProperty('group')
+    expect(plugin.routes?.[1]).toMatchObject({ parentName: 'Root', route: { path: '/ncm' } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', name: 'Root', component: RouterView },
+        { path: '/tools', name: 'ToolsRoot', component: RouterView },
+        { path: '/plugins/:name', name: 'PluginDetail', component: RouterView },
+      ],
+    })
+    for (const entry of plugin.routes ?? []) {
+      if ('route' in entry) router.addRoute(entry.parentName, entry.route)
+      else router.addRoute(entry)
+    }
+    for (const [search, destination] of [
+      ['tab=music-page', '/plugins/plugin-ncm?tab=ncm-general'],
+      ['tab=tool-settings&playlist=123', '/plugins/plugin-ncm?tab=ncm-general#ncm-mini-settings'],
+      ['tab=tool-settings&section=music-ai', '/plugins/plugin-ncm?tab=ncm-general#ncm-ai-settings'],
+      ['tab=maintenance&view=api', '/plugins/plugin-ncm?tab=ncm-maintenance'],
+      ['tab=account', '/tools/ncm?tab=account'],
+      ['tab=featured', '/tools/ncm?tab=featured'],
+    ]) {
+      await router.push(`/ncm?${search}`)
+      expect(router.currentRoute.value.fullPath).toBe(destination)
     }
   })
 
-  it('插件管理员从工具页进入插件详情的管理入口', async () => {
-    permissions.add('system:plugins:view')
-    permissions.add('system:plugins:manage')
+  it('系统工具页只展示数据操作，插件权限另给设置入口', async () => {
+    for (const permission of [
+      'plugin:ncm:manage',
+      'plugin:ncm:account',
+      'system:plugins:view',
+      'system:plugins:manage',
+    ]) {
+      permissions.add(permission)
+    }
     const view = mount(NcmConsoleView)
-    await vi.dynamicImportSettled()
-    await flushPromises()
-
-    const navigation = view.getComponent(VTabbar)
-    expect(
-      ((navigation.props('items') as Array<Record<string, string>>) ?? []).map(
-        (item) => item.label,
-      ),
-    ).toEqual(['音乐页设置', '工具设置'])
-    expect(view.find('[data-panel="settings"]').exists()).toBe(true)
-    expect(view.find('[data-panel="featured"]').exists()).toBe(false)
-    expect(view.getComponent(VButton).text()).toBe('插件详情')
-    expect(view.getComponent(VButton).props('route')).toMatchObject({
-      name: 'PluginDetail',
-      query: { tab: pluginEntryTabId },
-    })
-    view.unmount()
-  })
-
-  it('管理员默认打开首页，并保留精选歌单的直达链接', async () => {
-    permissions.add('system:plugins:manage')
-    permissions.add('plugin:ncm:manage')
-    const home = mount(NcmConsoleView)
-    await vi.dynamicImportSettled()
-    expect(home.getComponent(VTabbar).props('activeId')).toBe('music-page')
-    const featuredTab = home.get('nav [role="button"][aria-pressed="false"]')
-    expect(featuredTab.attributes('tabindex')).toBe('0')
-    await featuredTab.trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-    expect(push).toHaveBeenCalledWith({
-      query: { tab: 'featured', view: undefined, section: undefined, playlist: undefined },
-    })
-    home.unmount()
-
-    currentQuery.tab = 'featured'
-    const featured = mount(NcmConsoleView)
-    expect(featured.find('[data-panel="featured"]').exists()).toBe(true)
-    featured.unmount()
-  })
-
-  it('只有网抑云管理权限时保留精选歌单', () => {
-    permissions.add('plugin:ncm:manage')
-    const view = mount(NcmConsoleView)
-
-    const navigation = view.getComponent(VTabbar)
-    expect(
-      ((navigation.props('items') as Array<Record<string, string>>) ?? []).map(
-        (item) => item.label,
-      ),
-    ).toEqual(['精选歌单'])
+    const data = view.getComponent(VTabbar)
+    expect(data.props('items')).toEqual([
+      { id: 'featured', label: '精选歌单' },
+      { id: 'account', label: '游客状态' },
+    ])
+    expect(data.props('activeId')).toBe('featured')
     expect(view.find('[data-panel="featured"]').exists()).toBe(true)
-    expect(view.find('[data-panel="settings"]').exists()).toBe(false)
-    expect(view.findAllComponents(VButton).some((button) => button.text() === '插件详情')).toBe(false)
+    expect(view.getComponent(VButton).text()).toBe('插件设置')
+    expect(view.getComponent(VButton).props('route')).toEqual({
+      name: 'PluginDetail',
+      params: { name: 'plugin-ncm' },
+      query: { tab: settingsTabId },
+    })
+    const guestTab = view.get('nav [role="button"][aria-pressed="false"]')
+    expect(guestTab.attributes('tabindex')).toBe('0')
+    await guestTab.trigger('keydown', { key: 'Enter' })
+    expect(push).toHaveBeenCalledExactlyOnceWith({ query: { tab: 'account' } })
     view.unmount()
+
+    currentRoute.query = { tab: 'account' }
+    const guest = mount(NcmConsoleView)
+    await vi.dynamicImportSettled()
+    expect(guest.getComponent(VTabbar).props('activeId')).toBe('account')
+    expect(guest.find('[data-panel="guest"]').exists()).toBe(true)
+    expect(guest.find('[data-panel="featured"]').exists()).toBe(false)
+    guest.unmount()
   })
 
-  it('仅在离开未保存的设置表单时要求确认', async () => {
-    permissions.add('system:plugins:manage')
-    permissions.add('plugin:ncm:manage')
+  it.each([
+    { grants: ['plugin:ncm:manage'], requested: 'account', panel: 'featured' },
+    { grants: ['plugin:ncm:account'], requested: 'featured', panel: 'guest' },
+    {
+      grants: ['plugin:ncm:manage', 'system:plugins:view'],
+      requested: 'account',
+      panel: 'featured',
+    },
+    {
+      grants: ['plugin:ncm:account', 'system:plugins:manage'],
+      requested: 'featured',
+      panel: 'guest',
+    },
+  ])('只有 $grants 时显示 $panel，禁止进入其他分区和设置', async ({ grants, requested, panel }) => {
+    grants.forEach((id) => permissions.add(id))
+    currentRoute.query.tab = requested
     const view = mount(NcmConsoleView)
     await vi.dynamicImportSettled()
-    await flushPromises()
-
-    const update = routeUpdate.mock.calls[0]![0]
-    const leave = routeLeave.mock.calls[0]![0]
-    expect(await update({ query: { tab: 'featured' } })).toBe(true)
-    draft.changed = true
-    expect(await update({ query: { tab: 'music-page', section: 'playback' } })).toBe(true)
-    expect(warning).not.toHaveBeenCalled()
-
-    const switchTab = update({ query: { tab: 'featured' } })
-    await flushPromises()
-    expect(warning).toHaveBeenCalledTimes(1)
-    warning.mock.calls[0]![0].onCancel()
-    expect(await switchTab).toBe(false)
-    expect(view.find('[data-panel="settings"]').exists()).toBe(true)
-
-    const leavePage = leave()
-    await flushPromises()
-    warning.mock.calls[1]![0].onConfirm()
-    expect(await leavePage).toBe(true)
-    view.unmount()
-  })
-
-  it('内容管理员拥有插件查看权限时也能打开管理入口', () => {
-    permissions.add('plugin:ncm:manage')
-    permissions.add('system:plugins:view')
-    const view = mount(NcmConsoleView)
-
-    expect(view.getComponent(VButton).text()).toBe('插件详情')
-    expect(view.getComponent(VButton).props('route')).toMatchObject({
-      name: 'PluginDetail',
-      query: { tab: pluginEntryTabId },
-    })
+    expect(view.findComponent(VTabbar).exists()).toBe(false)
+    expect(view.findAll('[data-panel]').map((item) => item.attributes('data-panel'))).toEqual([
+      panel,
+    ])
+    expect(view.findComponent(VButton).exists()).toBe(false)
     view.unmount()
   })
 
   it.each([
-    {
-      permission: 'plugin:ncm:manage',
-      destinations: ['featured'],
-      tools: true,
-    },
-    {
-      permission: 'plugin:ncm:account',
-      destinations: ['account'],
-      tools: true,
-    },
-    {
-      permission: 'system:plugins:manage',
-      destinations: ['music-page', 'tool-settings', 'ncm-maintenance', 'advanced'],
-      tools: true,
-    },
-    {
-      permission: 'plugin:ncm:debug',
-      destinations: ['basic'],
-      tools: false,
-    },
-  ])('管理入口按 $permission 显示对应链接', ({ permission, destinations, tools }) => {
-    permissions.add(permission)
-    const view = mount(NcmPluginEntryTab)
-    const links = view.findAllComponents(RouterLink).map((link) => {
-      const to = link.props('to') as { query: { tab: string; view?: string } }
-      return [to.query.tab, to.query.view].filter(Boolean).join(':')
-    })
+    { grants: ['plugin:ncm:debug'] },
+    { grants: ['plugin:ncm:debug', 'system:plugins:manage'] },
+  ])('持有 $grants 时插件详情常驻页签只保留播放器位置和维护', async ({ grants }) => {
+    grants.forEach((id) => permissions.add(id))
+    const tabs = await detailTabs(`tab=${maintenanceTabId}&view=api`)
+    expect(tabs.map(({ id, label, permissions }) => ({ id, label, permissions }))).toEqual([
+      { id: positionSettingsTabId, label: '播放器位置', permissions: ['system:plugins:manage'] },
+      { id: maintenanceTabId, label: '维护', permissions: ['system:plugins:manage'] },
+    ])
+  })
 
-    expect(links).toEqual(destinations)
-    expect(view.findComponent(VButton).exists()).toBe(tools)
+  it.each([
+    { search: 'tab=ncm-entry', tab: settingsTabId, hash: '' },
+    { search: 'tab=ncm-entry&section=music-ai', tab: settingsTabId, hash: '#ncm-ai-settings' },
+    { search: 'tab=ncm-entry&playlist=123', tab: settingsTabId, hash: '#ncm-mini-settings' },
+    { search: 'tab=ai', tab: settingsTabId, hash: '#ncm-ai-settings' },
+    { search: 'tab=basic&view=debug', tab: maintenanceTabId, hash: '' },
+  ])('旧插件页签 $search 只向管理员提供跳转', async ({ search, tab, hash }) => {
+    currentRoute.query = Object.fromEntries(new URLSearchParams(search))
+    const tabs = await detailTabs(search)
+    const legacy = tabs.find((item) => item.id === currentRoute.query.tab)
+    expect(legacy).toMatchObject({ label: '设置', permissions: ['system:plugins:manage'] })
+    const view = await mountDetailTab(legacy!.component)
+    const destination = {
+      name: 'PluginDetail',
+      params: { name: 'plugin-ncm' },
+      query: { tab },
+      ...(hash ? { hash } : {}),
+    }
+    expect(replace).toHaveBeenCalledExactlyOnceWith(destination)
+    expect(view.getComponent(RouterLinkStub).props('to')).toEqual(destination)
     view.unmount()
   })
 
-  it('管理者同时拥有接口调试权限时直接显示接口调试', () => {
-    permissions.add('system:plugins:manage')
-    permissions.add('plugin:ncm:debug')
-    const view = mount(NcmPluginEntryTab)
-    const apiLinks = view.findAllComponents(RouterLink)
-      .filter((link) => (link.props('to') as { query: { tab: string } }).query.tab === 'basic')
+  it('精选歌单页打开基本设置中的小播放器区', () => {
+    expect(miniPlayerSettingsRoute).toEqual({
+      name: 'PluginDetail',
+      params: { name: 'plugin-ncm' },
+      query: { tab: settingsTabId },
+      hash: '#ncm-mini-settings',
+    })
+  })
 
-    expect(apiLinks).toHaveLength(1)
-    expect(apiLinks[0]?.text()).toContain('接口调试')
+  const defaults = {
+    schemaVersion: 1,
+    revision: 'r1',
+    config: { wide: { x: 0.2, y: 0.7 }, compact: { x: 0.4, y: 0.6 } },
+  } satisfies NcmConfigSnapshot
+
+  async function openPositionSettings(canPublishSite = true) {
+    currentRoute.path = '/console/plugins/plugin-ncm'
+    currentRoute.query = { tab: positionSettingsTabId }
+    configApi.getNcmMyConfig.mockResolvedValue({ data: { canPublishSite } })
+    configApi.getNcmConfigDefaults.mockResolvedValue({ data: defaults })
+    const tabs = await detailTabs(`tab=${positionSettingsTabId}`)
+    const position = tabs.find((tab) => tab.id === positionSettingsTabId)!
+    return mountDetailTab(position.component)
+  }
+
+  function positionButtons(view: VueWrapper) {
+    const buttons = view.findAll('button')
+    return {
+      reset: buttons.find((button) => button.text() === '使用右下角')!,
+      save: buttons.find((button) => button.text() === '保存默认位置')!,
+    }
+  }
+
+  it('没有站点发布权限时不读取默认位置或显示保存操作', async () => {
+    const view = await openPositionSettings(false)
+    expect(configApi.getNcmMyConfig).toHaveBeenCalledExactlyOnceWith({ clientId: 'mini-player' })
+    expect(configApi.getNcmConfigDefaults).not.toHaveBeenCalled()
+    expect(view.find('button').exists()).toBe(false)
+    expect(configApi.publishNcmConfigDefaults).not.toHaveBeenCalled()
     view.unmount()
   })
 
-  it('配置精选歌单时直接打开小播放器分区', () => {
-    expect(miniPlayerSettingsRoute('123')).toMatchObject({
-      name: 'NcmConsole',
-      query: { tab: 'tool-settings', section: 'mini-player', playlist: '123' },
+  it('仅在离开未保存的播放器位置设置时要求确认', async () => {
+    const view = await openPositionSettings()
+    const { reset, save } = positionButtons(view)
+    const update = routeUpdate.mock.calls[0]![0]
+    const leave = routeLeave.mock.calls[0]![0]
+    const maintenance = { path: currentRoute.path, query: { tab: maintenanceTabId } }
+    expect(await update(maintenance)).toBe(true)
+    expect(await leave()).toBe(true)
+    expect(save.element.disabled).toBe(true)
+
+    await reset.trigger('click')
+    expect(
+      await update({
+        path: currentRoute.path,
+        query: { tab: positionSettingsTabId, section: 'preview' },
+      }),
+    ).toBe(true)
+    expect(warning).not.toHaveBeenCalled()
+    const switchTab = update(maintenance)
+    expect(warning).toHaveBeenCalledTimes(1)
+    warning.mock.calls[0]![0].onCancel()
+    expect(await switchTab).toBe(false)
+    expect(save.element.disabled).toBe(false)
+
+    const leavePage = leave()
+    expect(warning).toHaveBeenCalledTimes(2)
+    warning.mock.calls[1]![0].onConfirm()
+    expect(await leavePage).toBe(true)
+    expect(configApi.publishNcmConfigDefaults).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('保存默认位置按读取的版本发布，失败保留草稿，成功后允许直接离开', async () => {
+    const config = { compact: defaults.config.compact }
+    configApi.publishNcmConfigDefaults
+      .mockRejectedValueOnce(new Error('写入失败'))
+      .mockResolvedValueOnce({ data: { ...defaults, revision: 'r2', config } })
+    const view = await openPositionSettings()
+    const { reset, save } = positionButtons(view)
+    const leave = routeLeave.mock.calls[0]![0]
+    expect(configApi.getNcmMyConfig).toHaveBeenCalledExactlyOnceWith({ clientId: 'mini-player' })
+    expect(configApi.getNcmConfigDefaults).toHaveBeenCalledExactlyOnceWith({
+      clientId: 'mini-player',
     })
+    await reset.trigger('click')
+    await save.trigger('click')
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toBe('默认位置保存失败，请重试。')
+    expect(success).not.toHaveBeenCalled()
+    expect(save.element.disabled).toBe(false)
+    const pending = leave()
+    warning.mock.calls[0]![0].onCancel()
+    expect(await pending).toBe(false)
+
+    await save.trigger('click')
+    await flushPromises()
+    const request = {
+      clientId: 'mini-player',
+      xNCMRequest: '1',
+      ncmConfigWrite: {
+        schemaVersion: defaults.schemaVersion,
+        revision: defaults.revision,
+        config,
+      },
+    }
+    expect(configApi.publishNcmConfigDefaults.mock.calls).toEqual([[request], [request]])
+    expect(success).toHaveBeenCalledExactlyOnceWith('已保存站点默认位置')
+    expect(save.element.disabled).toBe(true)
+    expect(await leave()).toBe(true)
+    expect(warning).toHaveBeenCalledTimes(1)
+    view.unmount()
   })
 })

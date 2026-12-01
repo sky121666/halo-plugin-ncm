@@ -16,7 +16,6 @@ import static org.mockito.Mockito.when;
 import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.featured.FeaturedInput.Kind;
 import cn.sky.ncm.finder.vo.PlaylistVo;
-import cn.sky.ncm.gateway.Identity;
 import cn.sky.ncm.setting.PageSetting;
 import cn.sky.ncm.setting.SettingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -113,9 +112,8 @@ class FeaturedServiceTest {
             marker = inv.getArgument(0);
             return Mono.just(marker);
         });
-        when(remote.site()).thenReturn(Mono.empty());
-        when(remote.detail(anyString(), any(Identity.class))).thenReturn(Mono.just(resp(404, "{'code':404}")));
-        when(remote.tracks(anyString(), any(Identity.class)))
+        when(remote.detail(anyString())).thenReturn(Mono.just(resp(404, "{'code':404}")));
+        when(remote.tracks(anyString()))
             .thenReturn(Mono.just(resp(200, "{'songs':[],'privileges':[]}")));
         service = new FeaturedService(client, remote, settings);
     }
@@ -128,12 +126,12 @@ class FeaturedServiceTest {
         put("4", 30, true, "ok");
         put("5", 40, true, "ok");
         store.get("playlist-1").getSpec().setTitle("站长起的名字");
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
-        when(remote.detail(eq("2"), any(Identity.class))).thenReturn(Mono.just(playlist("2", "二", 0)));
-        when(remote.detail(eq("3"), any(Identity.class))).thenReturn(Mono.just(playlist("3", "草稿", 0)));
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.detail(eq("2"))).thenReturn(Mono.just(playlist("2", "二", 0)));
+        when(remote.detail(eq("3"))).thenReturn(Mono.just(playlist("3", "草稿", 0)));
         // 4 已经变成私密，5 已经删除
-        when(remote.detail(eq("4"), any(Identity.class))).thenReturn(Mono.just(playlist("4", "私密", 10)));
-        when(remote.detail(eq("5"), any(Identity.class))).thenReturn(Mono.just(resp(404, "{'code':404}")));
+        when(remote.detail(eq("4"))).thenReturn(Mono.just(playlist("4", "私密", 10)));
+        when(remote.detail(eq("5"))).thenReturn(Mono.just(resp(404, "{'code':404}")));
 
         StepVerifier.create(service.forHome().map(p -> p.getId() + ":" + p.getName()).collectList())
             .assertNext(list -> assertEquals(List.of("2:二", "1:站长起的名字"), list))
@@ -146,7 +144,7 @@ class FeaturedServiceTest {
         store.get("playlist-6").getStatus().setName("上次核对的名字");
         put("7", 20, true, "unchecked");
         put("8", 30, true, "private");
-        when(remote.detail(anyString(), any(Identity.class))).thenReturn(Mono.just(resp(503, "{'code':503}")));
+        when(remote.detail(anyString())).thenReturn(Mono.just(resp(503, "{'code':503}")));
 
         StepVerifier.create(service.forHome().map(p -> p.getId() + ":" + p.getName()).collectList())
             .assertNext(list -> assertEquals(List.of("6:上次核对的名字"), list))
@@ -157,8 +155,8 @@ class FeaturedServiceTest {
     void homeDisclosesPartialFailureAndRetriesCachedErrors() {
         put("1", 10, true, "ok");
         put("2", 20, true, "unchecked");
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
-        when(remote.detail(eq("2"), any(Identity.class)))
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.detail(eq("2")))
             .thenReturn(Mono.just(resp(503, "{'code':503}")))
             .thenReturn(Mono.just(playlist("2", "二", 0)));
 
@@ -172,13 +170,13 @@ class FeaturedServiceTest {
                 assertFalse(view.unavailable());
                 assertEquals(List.of("1", "2"), view.playlists().stream().map(PlaylistVo::getId).toList());
             }).verifyComplete();
-        verify(remote, times(1)).detail(eq("1"), any(Identity.class));
-        verify(remote, times(2)).detail(eq("2"), any(Identity.class));
+        verify(remote, times(1)).detail(eq("1"));
+        verify(remote, times(2)).detail(eq("2"));
     }
 
     @Test
     void createDraftThenConflict() {
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
         StepVerifier.create(service.create("1", "  标题  ", "", false))
             .assertNext(p -> {
                 assertEquals("playlist-1", p.getMetadata().getName());
@@ -201,8 +199,8 @@ class FeaturedServiceTest {
     void publishOnlyWhenPublicAndUnpublish() {
         put("1", 10, false, "unchecked");
         put("4", 20, false, "unchecked");
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
-        when(remote.detail(eq("4"), any(Identity.class))).thenReturn(Mono.just(playlist("4", "私密", 10)));
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.detail(eq("4"))).thenReturn(Mono.just(playlist("4", "私密", 10)));
 
         StepVerifier.create(service.setPublished("playlist-4", true))
             .expectErrorMatches(e -> e instanceof ResponseStatusException r && r.getStatusCode() == HttpStatus.CONFLICT
@@ -222,7 +220,7 @@ class FeaturedServiceTest {
     @Test
     void publishIsRefusedWhileUnconfirmed() {
         put("9", 10, false, "unchecked");
-        when(remote.detail(eq("9"), any(Identity.class))).thenReturn(Mono.just(resp(429, "{'code':429}")));
+        when(remote.detail(eq("9"))).thenReturn(Mono.just(resp(429, "{'code':429}")));
         StepVerifier.create(service.setPublished("playlist-9", true))
             .expectErrorMatches(e -> e instanceof ResponseStatusException r && r.getReason().contains("没能确认"))
             .verify();
@@ -283,7 +281,7 @@ class FeaturedServiceTest {
     @Test
     void deleteRemovesFromHome() {
         put("1", 10, true, "ok");
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
         StepVerifier.create(service.delete("playlist-1")).verifyComplete();
         StepVerifier.create(service.forHome().collectList()).assertNext(l -> assertTrue(l.isEmpty())).verifyComplete();
     }
@@ -322,7 +320,7 @@ class FeaturedServiceTest {
         p.getStatus().setState(FeaturedCheck.OK);
         p.getStatus().setName("旧名字");
         var err = new FeaturedService.CheckResult(
-            new FeaturedCheck.Access(FeaturedCheck.ERROR, null, "暂时无法确认"), null, null, null, null, false);
+            new FeaturedCheck.Access(FeaturedCheck.ERROR, null, "暂时无法确认"), null, null);
         FeaturedService.applyStatus(p, err, Instant.parse("2026-11-21T10:00:00Z"));
         assertEquals(FeaturedCheck.OK, p.getStatus().getState());
         assertEquals("旧名字", p.getStatus().getName());
@@ -347,13 +345,13 @@ class FeaturedServiceTest {
     void publishUsesThisCheckEvenIfLastWasOk() {
         // 上一次核对是可公开，这一次限流 / 超时：只能保留草稿
         put("9", 10, false, "ok");
-        when(remote.detail(eq("9"), any(Identity.class))).thenReturn(Mono.just(resp(429, "{'code':429}")));
+        when(remote.detail(eq("9"))).thenReturn(Mono.just(resp(429, "{'code':429}")));
         StepVerifier.create(service.setPublished("playlist-9", true))
             .expectErrorMatches(e -> e instanceof ResponseStatusException r && r.getStatusCode() == HttpStatus.CONFLICT)
             .verify();
         assertFalse(store.get("playlist-9").getSpec().getPublished());
 
-        when(remote.detail(eq("9"), any(Identity.class)))
+        when(remote.detail(eq("9")))
             .thenReturn(Mono.error(new java.util.concurrent.TimeoutException()));
         StepVerifier.create(service.setPublished("playlist-9", true))
             .expectError(ResponseStatusException.class)
@@ -363,34 +361,34 @@ class FeaturedServiceTest {
 
     @Test
     void createAndPublishChecksOnlyOnce() {
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
         StepVerifier.create(service.create("1", null, null, true))
             .assertNext(p -> {
                 assertTrue(p.getSpec().getPublished());
                 assertEquals(FeaturedCheck.OK, p.getStatus().getState());
             })
             .verifyComplete();
-        verify(remote, times(1)).detail(eq("1"), any(Identity.class));
-        verify(remote, times(1)).tracks(eq("1"), any(Identity.class));
+        verify(remote, times(1)).detail(eq("1"));
+        verify(remote, times(1)).tracks(eq("1"));
     }
 
     @Test
     void createAndPublishRefusedKeepsDraft() {
-        when(remote.detail(eq("4"), any(Identity.class))).thenReturn(Mono.just(playlist("4", "私密", 10)));
+        when(remote.detail(eq("4"))).thenReturn(Mono.just(playlist("4", "私密", 10)));
         StepVerifier.create(service.create("4", null, null, true))
             .expectErrorMatches(e -> e instanceof ResponseStatusException r && r.getStatusCode() == HttpStatus.CONFLICT
                 && r.getReason().contains("草稿"))
             .verify();
         assertFalse(store.get("playlist-4").getSpec().getPublished());
         assertEquals(FeaturedCheck.PRIVATE, store.get("playlist-4").getStatus().getState());
-        verify(remote, times(1)).detail(eq("4"), any(Identity.class));
+        verify(remote, times(1)).detail(eq("4"));
     }
 
     @Test
     void emptyShellOrBusinessFailureTracksArePending() {
         // 歌单有 2 首歌，曲目接口却返回空列表：全部待确认
-        when(remote.detail(eq("1"), any(Identity.class))).thenReturn(Mono.just(playlist("1", "一", 0)));
-        when(remote.tracks(eq("1"), any(Identity.class)))
+        when(remote.detail(eq("1"))).thenReturn(Mono.just(playlist("1", "一", 0)));
+        when(remote.tracks(eq("1")))
             .thenReturn(Mono.just(resp(200, "{'code':200,'songs':[],'privileges':[]}")));
         StepVerifier.create(service.inspect("1"))
             .assertNext(r -> {
@@ -400,7 +398,7 @@ class FeaturedServiceTest {
             })
             .verifyComplete();
         // 业务失败（body.code 不是 200）
-        when(remote.tracks(eq("1"), any(Identity.class)))
+        when(remote.tracks(eq("1")))
             .thenReturn(Mono.just(resp(200, "{'code':-460,'msg':'Cheating'}")));
         StepVerifier.create(service.inspect("1"))
             .assertNext(r -> assertEquals(2, r.guest().getPending()))

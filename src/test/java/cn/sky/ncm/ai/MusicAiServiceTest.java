@@ -3,6 +3,7 @@ package cn.sky.ncm.ai;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -11,6 +12,8 @@ import cn.sky.ncm.ai.MusicAiService.SegmentationInput;
 import cn.sky.ncm.ai.MusicAiService.SegmentationTruncatedException;
 import cn.sky.ncm.ai.MusicAiService.ThemeInput;
 import cn.sky.ncm.ai.MusicAiService.ThemeWordColor;
+import cn.sky.ncm.setting.NcmToolSettings;
+import cn.sky.ncm.setting.ToolSettingsService;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +40,8 @@ import run.halo.aifoundation.chat.GenerateTextResult;
 import run.halo.aifoundation.chat.LanguageModel;
 import run.halo.aifoundation.chat.ReasoningOptions;
 import run.halo.aifoundation.exception.StructuredOutputTerminationException;
+import run.halo.app.extension.ConfigMap;
+import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.plugin.extensionpoint.ExtensionGetter;
 
 class MusicAiServiceTest {
@@ -48,6 +53,7 @@ class MusicAiServiceTest {
     private final ExtensionGetter extensions = mock(ExtensionGetter.class);
     private final AiModelService models = mock(AiModelService.class);
     private final LanguageModel model = mock(LanguageModel.class);
+    private final ReactiveExtensionClient ledger = mock(ReactiveExtensionClient.class);
     private MusicAiService service;
 
     @BeforeEach
@@ -65,7 +71,17 @@ class MusicAiServiceTest {
         when(foundation.getPluginClassLoader()).thenReturn(AiModelService.class.getClassLoader());
         when(extensions.getEnabledExtension(AiModelService.class)).thenReturn(Mono.just(models));
         when(models.languageModel()).thenReturn(Mono.just(model));
-        service = new MusicAiService(settings, consumer, extensions, new MusicAiBudget());
+        when(ledger.fetch(ConfigMap.class, MusicAiBudget.LEDGER)).thenReturn(Mono.empty());
+        when(ledger.create(any(ConfigMap.class))).thenAnswer(call -> {
+            var created = call.getArgument(0, ConfigMap.class);
+            created.getMetadata().setVersion(1L);
+            return Mono.just(created);
+        });
+        when(ledger.update(any(ConfigMap.class))).thenAnswer(call -> Mono.just(call.getArgument(0, ConfigMap.class)));
+        var toolSettings = mock(ToolSettingsService.class);
+        when(toolSettings.current()).thenReturn(Mono.just(new NcmToolSettings(
+            new NcmToolSettings.Ai(true, "signed-in", List.of()), null)));
+        service = new MusicAiService(settings, consumer, extensions, new MusicAiBudget(ledger, toolSettings));
     }
 
     @Test
@@ -75,7 +91,7 @@ class MusicAiServiceTest {
         StepVerifier.create(service.theme(viewer("user"), new ThemeInput("歌词", "测试", false)))
             .expectErrorMatches(error -> status(error, HttpStatus.SERVICE_UNAVAILABLE))
             .verify();
-        verifyNoInteractions(manager, extensions, model);
+        verifyNoInteractions(manager, extensions, model, ledger);
     }
 
     @Test
@@ -95,7 +111,7 @@ class MusicAiServiceTest {
         client.post().uri("/segmentations").header("Origin", "http://localhost:8090")
             .header("X-NCM-Request", "1").contentType(MediaType.APPLICATION_JSON)
             .bodyValue(new SegmentationInput(List.of("听风"))).exchange().expectStatus().isForbidden();
-        verifyNoInteractions(manager, extensions, model);
+        verifyNoInteractions(manager, extensions, model, ledger);
     }
 
     @Test
@@ -121,13 +137,13 @@ class MusicAiServiceTest {
         StepVerifier.create(service.segment(viewer("user"), new SegmentationInput(List.of("歌词"))))
             .expectErrorMatches(error -> status(error, HttpStatus.SERVICE_UNAVAILABLE))
             .verify();
-        verifyNoInteractions(model);
+        verifyNoInteractions(model, ledger);
     }
 
     @Test
     void availabilityDoesNotGenerateAnything() {
         StepVerifier.create(service.available(viewer("user"))).expectNext(true).verifyComplete();
-        verifyNoInteractions(model);
+        verifyNoInteractions(model, ledger);
     }
 
     @Test
@@ -241,7 +257,7 @@ class MusicAiServiceTest {
     void rejectsOversizeInputBeforeResolvingModel() {
         StepVerifier.create(service.theme(viewer("user"), new ThemeInput("词".repeat(12001), null, false)))
             .expectErrorMatches(error -> status(error, HttpStatus.BAD_REQUEST)).verify();
-        verifyNoInteractions(extensions);
+        verifyNoInteractions(extensions, ledger);
     }
 
     @Test
@@ -254,6 +270,7 @@ class MusicAiServiceTest {
         StepVerifier.create(service.segment(viewer("user"), input))
             .expectErrorMatches(error -> status(error, HttpStatus.TOO_MANY_REQUESTS)).verify();
         StepVerifier.create(service.segment(viewer("another-user"), input)).expectNextCount(1).verifyComplete();
+        verify(ledger, times(9)).update(any(ConfigMap.class));
     }
 
     private void answer(Object output) {

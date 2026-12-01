@@ -88,16 +88,6 @@ class NcmVoMapperTest {
     }
 
     @Test
-    void playlistSummariesMarkOwnAndLiked() throws Exception {
-        JsonNode body = json("{'playlist':[{'id':10,'name':'我喜欢的音乐','specialType':5,'creator':{'userId':99}},"
-            + "{'id':11,'name':'收藏的','specialType':0,'creator':{'userId':1}}]}");
-        var list = NcmVoMapper.playlistSummaries(body, "99");
-        assertTrue(list.get(0).getOwn());
-        assertTrue(list.get(0).getLikedSongs());
-        assertFalse(list.get(1).getOwn());
-    }
-
-    @Test
     void lyricInstrumental() throws Exception {
         var vo = NcmVoMapper.lyric("1", json("{'pureMusic':true,'lrc':{'lyric':'[00:00.00]纯音乐，请欣赏'}}"));
         assertTrue(vo.getInstrumental());

@@ -31,7 +31,7 @@ class FeaturedCheckTest {
 
     @Test
     void publicPlaylist() throws Exception {
-        var a = FeaturedCheck.access(r(200, PUBLIC), null);
+        var a = FeaturedCheck.access(r(200, PUBLIC));
         assertEquals(FeaturedCheck.OK, a.state());
         assertEquals("深夜", a.playlist().getName());
         assertEquals("站长", a.playlist().getCreator().getNickname());
@@ -40,29 +40,23 @@ class FeaturedCheckTest {
 
     @Test
     void privateAndMissing() throws Exception {
-        // 游客直接拿到了私密歌单（例如站长身份）：也不能公开
-        assertEquals(FeaturedCheck.PRIVATE, FeaturedCheck.access(r(200, PRIVATE), null).state());
-        // 游客看不到、站长看得到：私密
-        var a = FeaturedCheck.access(r(404, "{'code':404,'message':'无权限'}"), r(200, PRIVATE));
+        var a = FeaturedCheck.access(r(200, PRIVATE));
         assertEquals(FeaturedCheck.PRIVATE, a.state());
-        assertEquals("私藏", a.playlist().getName());
-        // 都看不到：不存在
-        assertEquals(FeaturedCheck.MISSING, FeaturedCheck.access(r(404, "{'code':404}"), r(404, "{'code':404}")).state());
+        assertNull(a.playlist());
+        assertEquals(FeaturedCheck.MISSING, FeaturedCheck.access(r(404, "{'code':404}")).state());
         // 插件把业务码 400 记成了 HTTP 200
-        assertEquals(FeaturedCheck.MISSING, FeaturedCheck.access(r(200, "{'code':400,'msg':'参数错误'}"), null).state());
-        assertEquals(FeaturedCheck.MISSING, FeaturedCheck.access(r(200, "{'code':20001}"), null).state());
+        assertEquals(FeaturedCheck.MISSING, FeaturedCheck.access(r(200, "{'code':400,'msg':'参数错误'}")).state());
+        assertEquals(FeaturedCheck.MISSING, FeaturedCheck.access(r(200, "{'code':20001}")).state());
     }
 
     @Test
     void transientErrorsArePendingNotMissing() throws Exception {
-        var a = FeaturedCheck.access(r(503, "{'code':503,'msg':'xeapi 公钥尚未获取'}"), null);
+        var a = FeaturedCheck.access(r(503, "{'code':503,'msg':'xeapi 公钥尚未获取'}"));
         assertEquals(FeaturedCheck.ERROR, a.state());
         assertTrue(a.message().contains("503"));
-        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(r(429, "{}"), null).state());
-        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(r(200, "{'code':502}"), null).state());
-        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(null, null).state());
-        // 游客出错时不拿站长结果下结论
-        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(r(500, "{}"), r(200, PRIVATE)).state());
+        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(r(429, "{}")).state());
+        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(r(200, "{'code':502}")).state());
+        assertEquals(FeaturedCheck.ERROR, FeaturedCheck.access(null).state());
     }
 
     @Test

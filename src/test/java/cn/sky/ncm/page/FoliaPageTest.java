@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -12,7 +14,6 @@ import cn.sky.ncm.finder.NcmFinderImpl;
 import cn.sky.ncm.finder.NcmUnavailableException;
 import cn.sky.ncm.finder.vo.AlbumVo;
 import cn.sky.ncm.finder.vo.ArtistVo;
-import cn.sky.ncm.finder.vo.PlaylistSummaryVo;
 import cn.sky.ncm.finder.vo.PlaylistVo;
 import cn.sky.ncm.finder.vo.SongVo;
 import cn.sky.ncm.security.RateLimiter;
@@ -31,7 +32,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.util.HtmlUtils;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.json.JsonMapper;
 import run.halo.app.extension.ConfigMap;
@@ -62,23 +62,21 @@ class FoliaPageTest {
     }
 
     @Test
-    void galleryKeepsPublicationOrderAndExcludesDuplicatesFromPublicShelf() {
-        when(finder.siteProfile()).thenReturn(Mono.empty());
-        when(finder.siteWeekRank(10)).thenReturn(Flux.empty());
+    void galleryOnlyShowsPublishedPlaylistsInOrder() {
         var lead = PlaylistVo.builder().id("21").name("主推").build();
         var second = PlaylistVo.builder().id("22").name("第二张").build();
         when(featured.homePlaylists(false)).thenReturn(Mono.just(
             new FeaturedService.HomePlaylists(List.of(lead, second), false)));
-        when(finder.sitePlaylists(24)).thenReturn(Flux.just(
-            PlaylistSummaryVo.builder().id("21").name("公开重复项").build(),
-            PlaylistSummaryVo.builder().id("23").name("站长公开").build()));
 
         web.get().uri("/music?format=json").exchange().expectStatus().isOk()
             .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
             .expectBody().jsonPath("$.leadPlaylist.id").isEqualTo("21")
             .jsonPath("$.featuredPlaylists[1].id").isEqualTo("22")
-            .jsonPath("$.publicPlaylistShelf.length()").isEqualTo(1)
-            .jsonPath("$.publicPlaylistShelf[0].id").isEqualTo("23");
+            .jsonPath("$.publicPlaylistShelf").isEmpty()
+            .jsonPath("$.weekRank").isEmpty()
+            .jsonPath("$.profile").doesNotExist();
+        verify(finder).strict();
+        verifyNoMoreInteractions(finder);
     }
 
     @Test
