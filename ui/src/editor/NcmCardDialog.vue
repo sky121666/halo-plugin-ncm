@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Toast, VButton, VModal, VSpace } from '@halo-dev/components'
+import { Toast, VAlert, VButton, VModal, VSpace } from '@halo-dev/components'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CardPreview from './CardPreview.vue'
 import { CardError, fetchCard, type CardData } from './card-api'
@@ -143,6 +143,12 @@ onBeforeUnmount(() => clearTimeout(timer))
     @close="emit('close')"
   >
     <div class="ncm-cd">
+      <VAlert
+        type="warning"
+        title="高风险 · 公开发布"
+        description="公开发布文章前，请确认卡片中的音乐和封面可在本站公开使用。"
+        :closable="false"
+      />
       <label class="ncm-cd__label" for="ncm-card-input">网易云链接、分享文案或数字 ID</label>
       <textarea
         id="ncm-card-input"

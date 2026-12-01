@@ -73,7 +73,6 @@
 .halo-account-action > svg, .halo-account-action > img { flex: none; }
 .halo-account-action > img { border-radius: 50%; object-fit: cover; }
 .halo-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.halo-account-scope { flex: none; font-size: .75rem; opacity: .75; }
 .halo-account-action--panel {
     min-height: 2rem;
     max-width: min(11rem, 100%);

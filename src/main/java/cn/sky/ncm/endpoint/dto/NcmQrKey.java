@@ -13,4 +13,9 @@ public class NcmQrKey {
 
     @Schema(description = "二维码内容（网易云登录链接），由前端渲染成二维码", requiredMode = Schema.RequiredMode.REQUIRED)
     private String qrurl;
+
+    @Override
+    public String toString() {
+        return "NcmQrKey[redacted]";
+    }
 }

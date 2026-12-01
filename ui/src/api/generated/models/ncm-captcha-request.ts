@@ -21,6 +21,12 @@
  */
 export interface NcmCaptchaRequest {
     /**
+     * 打开本人绑定表单时取得的会话上下文
+     * @type {string}
+     * @memberof NcmCaptchaRequest
+     */
+    'bindingContext': string;
+    /**
      * 国家/地区代码，默认 86
      * @type {string}
      * @memberof NcmCaptchaRequest

@@ -17,6 +17,6 @@ public class NcmFeaturedSaveRequest {
     @Schema(description = "简介，留空使用网易云的（最多 500 字）")
     private String description;
 
-    @Schema(description = "新建后是否直接发布（编辑时忽略）")
+    @Schema(description = "新建时为 true 将先保存草稿，再以 307 转到需要独立权限的发布路由。编辑时忽略。")
     private Boolean publish;
 }

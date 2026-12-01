@@ -48,9 +48,9 @@ export function previewDotState(state: unknown): 'success' | 'warning' | 'error'
   return 'warning'
 }
 
-/** 试听按钮文字：只有正在播放这一首（没有暂停）时显示“暂停”。 */
+/** 试听按钮文字：预览固定使用游客权限。 */
 export function playButtonText(trackId: string, playingId: string, paused: boolean): string {
-  return playingId === trackId && !paused ? '暂停' : '用当前账号试听'
+  return playingId === trackId && !paused ? '暂停' : '用游客权限试听'
 }
 
 /** “完整 32 · 试听 11 · 不可播 7 · 待确认 0”，统计不全时注明。 */

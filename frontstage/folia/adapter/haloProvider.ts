@@ -1,12 +1,14 @@
 import type { SongResult, UnifiedSong } from '../types';
 import { create } from 'zustand';
 import { setAudioCacheSource } from '../services/audioCache';
+import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { getSongResourceCacheKey } from '../services/onlineMusic/resourceKeys';
 import {
     LISTENING_RANK_RANGES, listeningRankCollection, listeningRankPage, withListenCount,
 } from '../services/onlineMusic/listeningRank';
 import {
     OnlineProviderError, type AudioQualityPreference, type MediaId, type OnlineMusicProvider, type ProviderCollection,
+    type ProviderAudioSourceOptions,
 } from '../types/onlineMusic';
 import {
     catalogPath, haloGet, haloSettings, isPrivateHaloSong, musicSearch, playbackLevel, playbackPath, readPlaylist, toCollection, toSong,
@@ -17,7 +19,7 @@ import { noteHaloAudioSource } from './haloAudioSource';
 import {
     getFoliaAlbums, getFoliaPlaylists, haloExplore, haloRecommendations, personalCollection, toFoliaCollection,
 } from './haloHomeData';
-import { libraryApi, LibraryRequestError, readOwnMusic, toPrivateSong, writeOwnMusic } from './haloLibraryApi';
+import { libraryApi, LibraryRequestError, readOwnMusic, toPrivateSong } from './haloLibraryApi';
 
 type Kind = 'song' | 'playlist' | 'album' | 'artist';
 const searchSize = 30;
@@ -44,7 +46,7 @@ function collectionSearch(type: 'album' | 'playlist' | 'artist', query: string, 
 }
 
 interface PlayAddress {
-    status: 'ok' | 'unavailable' | 'service' | 'rate_limited';
+    status: 'ok' | 'unavailable' | 'service' | 'rate_limited' | 'rebind_required';
     url?: string;
     level?: string;
     identity?: 'guest' | 'user';
@@ -67,7 +69,8 @@ function servedQuality(level: string | undefined, requested: AudioQualityPrefere
     }
 }
 
-export const useHaloTrackFeedback = create<Map<string, { request: symbol; text?: string; trial?: boolean }>>(() => new Map());
+type TrackFeedback = { request: symbol; text?: string; trial?: boolean; failed?: boolean };
+export const useHaloTrackFeedback = create<Map<string, TrackFeedback>>(() => new Map());
 
 function trackFeedback(id: string) {
     const request = Symbol();
@@ -78,25 +81,30 @@ function trackFeedback(id: string) {
         if (next.size > 200) next.delete(next.keys().next().value!);
         return next;
     }, true);
-    return (text: string, trial = false) => {
+    return (text: string, details: Pick<TrackFeedback, 'trial' | 'failed'> = {}) => {
         useHaloTrackFeedback.setState(previous => previous.get(id)?.request === request
-            ? new Map(previous).set(id, { request, text, trial }) : previous, true);
+            ? new Map(previous).set(id, { request, text, ...details }) : previous, true);
     };
 }
 
-async function getAudioSource(song: SongResult, quality: AudioQualityPreference) {
+async function getAudioSource(song: SongResult, quality: AudioQualityPreference, options: ProviderAudioSourceOptions = {}) {
     const id = String(song.id);
     const cacheKey = getSongResourceCacheKey('audio', song);
     const signal = foliaSessionSignal();
     const feedback = trackFeedback(id);
     try {
         const cloud = song.sourceRef?.kind === 'online' && song.sourceRef.variant === 'cloud';
+        const privateSong = isPrivateHaloSong(song);
+        const params: Record<string, string | number> = {};
+        if (privateSong) params.binding = 'required';
+        if (options.fresh) params.fresh = 1;
         const play = cloud ? await readOwnMusic<PlayAddress>(
             'cloud/' + encodeURIComponent(id) + '/play', { level: playbackLevel(quality) }, requireFoliaBinding(),
-        ) : await haloGet<PlayAddress>(playbackPath(id, quality), {}, signal);
+        ) : await haloGet<PlayAddress>(playbackPath(id, quality), params, signal);
         signal.throwIfAborted();
         if (play.status !== 'ok' || !play.url) {
-            const status = play.status === 'unavailable' ? 404 : play.status === 'rate_limited' ? 429 : 503;
+            const status = play.status === 'unavailable' ? 404 : play.status === 'rate_limited' ? 429
+                : play.status === 'rebind_required' ? 403 : 503;
             throw new OnlineProviderError('unavailable', play.message || '音源暂不可用。', 'netease', undefined, status);
         }
         const url = new URL(play.url);
@@ -106,12 +114,22 @@ async function getAudioSource(song: SongResult, quality: AudioQualityPreference)
         // Ordinary quality on a free catalog track is safe for a bound listener too.
         const freeCatalogAudio = play.identity === 'user' && (song.fee === 0 || song.fee === 8)
             && (play.level === 'standard' || play.level === 'higher' || play.level === 'exhigh');
-        const cacheable = !cloud && !isPrivateHaloSong(song) && !play.trial
-            && (play.identity === 'guest' || freeCatalogAudio);
-        setAudioCacheSource(cacheKey, cacheable ? { url: url.href, level, signal } : undefined);
+        let cacheSkipReason: string | undefined;
         if (play.trial) {
-            feedback('试听 ' + Math.round((play.trial.end - play.trial.start) / 1000) + ' 秒', true);
+            cacheSkipReason = 'preview';
+        } else if (cloud || privateSong) {
+            cacheSkipReason = 'private-source';
+        } else if (play.identity !== 'guest' && !freeCatalogAudio) {
+            cacheSkipReason = 'account-permission-or-quality';
         }
+        setAudioCacheSource(cacheKey, cacheSkipReason ? undefined : { url: url.href, level, signal });
+        if (cacheSkipReason && useAudioSettingsStore.getState().enableMediaCache) {
+            console.debug('[Cache] Audio skipped', { songId: id, reason: cacheSkipReason, level: play.level });
+        }
+        const guestFallback = play.identity === 'guest' && Boolean(play.message);
+        const trialNote = play.trial ? '试听 ' + Math.round((play.trial.end - play.trial.start) / 1000) + ' 秒' : '';
+        const note = guestFallback ? (trialNote || '游客播放') + ' · 需重绑' : trialNote;
+        if (note) feedback(note, { trial: Boolean(play.trial) });
         return {
             url: url.href, quality: level, fetchedAt: Date.now(), expiresAt: Date.now(),
             ...(play.trial ? { preview: true, clipStartMs: play.trial.start } : {}),
@@ -124,11 +142,11 @@ async function getAudioSource(song: SongResult, quality: AudioQualityPreference)
         const status = error instanceof OnlineProviderError ? error.httpStatus
             : error instanceof LibraryRequestError ? error.status : undefined;
         if (status === 404) {
-            feedback('暂无音源');
+            feedback('暂无音源', { failed: true });
             throw new OnlineProviderError('not-playable', error instanceof Error ? error.message : '暂无音源。',
                 'netease', error, 404);
         }
-        feedback(status === 429 ? '请求过于频繁' : '音源暂不可用');
+        feedback(status === 429 ? '请稍后重试' : status === 403 ? '需重新绑定' : '暂不可播', { failed: true });
         throw error;
     }
 }
@@ -190,7 +208,7 @@ export const haloProvider: OnlineMusicProvider = {
         userAlbums: true, explore: true, mutations: true, wordByWordLyrics: true, listeningRank: true,
         likes: true, playlistSubscription: true, playlistTrackMutations: true,
         personalFmModes: true, historyRecommendations: true, dailyStyleRecommendations: true,
-        userCloud: true, playbackReports: true,
+        userCloud: true,
     },
     auth: {
         getLoginStatus: async () => foliaUser(),
@@ -256,21 +274,6 @@ export const haloProvider: OnlineMusicProvider = {
         // 目录版权信息只用于提示。点播时由 Halo 按当前访客身份取址。
         getAvailability: () => ({ state: 'unknown' }),
         audioQualityLevels: ['standard', 'high', 'lossless', 'hires'],
-    },
-    playbackReports: {
-        canReport: song => Boolean(foliaUser() && haloTrackId(song)),
-        async reportPlayback(song, report) {
-            const songId = haloTrackId(song);
-            if (!songId) return;
-            const signal = requireFoliaBinding();
-            await writeOwnMusic<void>('records/playback', 'POST', signal, {
-                songId,
-                playedSeconds: Math.round(report.playedSeconds),
-                totalSeconds: report.totalSeconds ? Math.round(report.totalSeconds) : undefined,
-                quality: report.quality,
-            });
-            signal.throwIfAborted();
-        },
     },
     lyrics: {
         getChorusRanges,

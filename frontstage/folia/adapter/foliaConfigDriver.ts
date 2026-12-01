@@ -53,7 +53,7 @@ export function createFoliaConfigDriver(getTheme: () => FoliaThemeDriver): Confi
             const theme = getTheme();
             const colors = useThemeSettingsStore.getState();
             return selectConfig({
-                visual: buildVisualSettingsConfig(),
+                visual: buildVisualSettingsConfig('all'),
                 appearance: {
                     mode: theme.bgMode,
                     palette: theme.customTheme ?? null,

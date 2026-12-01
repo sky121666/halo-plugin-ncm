@@ -83,6 +83,7 @@ export function CreatePlaylistDialog({ isDaylight, onClose, onReview, onCreated 
             </SheetButton>
         </>}>
         <form ref={form} className="halo-playlist-form" onSubmit={submit} data-halo-playlist-form>
+            <p className="halo-playlist-description">歌单会创建在当前绑定的网易云账号下。</p>
             <label>
                 <span>歌单名称</span>
                 <input data-autofocus autoComplete="off" value={name} maxLength={80} required disabled={busy}
@@ -109,7 +110,7 @@ function ConfirmPlaylistEdit({ edit, isDaylight, onClose, onReview, onSaved }: D
     const playlist = edit.playlist;
     const label = playlist.name ?? '此歌单';
     const description = deleting ? '将从你的网易云账号删除「' + label + '」。'
-        : '将「' + (edit.song.name ?? '这首歌') + '」从「' + label + '」移除。';
+        : '将「' + (edit.song.name ?? '这首歌') + '」从网易云歌单「' + label + '」移除。';
     const confirm = () => void run(async () => {
         if (edit.kind === 'delete') await libraryApi.deletePlaylist(playlist.id);
         else await libraryApi.removeTracks(playlist.id, [edit.song.id]);
@@ -197,7 +198,7 @@ function AddTracksDialog({ playlist, present, isDaylight, onClose, onReview, onS
                 {busy ? '正在添加…' : selection.size ? '添加 ' + selection.size + ' 首' : '添加'}
             </SheetButton>
         </>}>
-        <p className="halo-playlist-description">加入「{playlist.name ?? '此歌单'}」</p>
+        <p className="halo-playlist-description">添加到网易云歌单「{playlist.name ?? '此歌单'}」。</p>
         <PlaylistFeedback issue={issue} onReview={onReview} />
         {haloSettings.search && <form className="halo-playlist-search" onSubmit={event => {
             event.preventDefault();

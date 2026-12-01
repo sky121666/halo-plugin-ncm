@@ -7,24 +7,33 @@ let bindingObserved = false;
 export const haloSessionChanges = new EventTarget();
 
 export function foliaBindingKey(binding?: NcmAccountView) {
-    return binding?.bound && binding.readable !== false && binding.userId
-        ? JSON.stringify([binding.userId, binding.boundAt, Boolean(binding.managedInConsole)]) : '';
+    return binding?.bound && binding.readable !== false && binding.sessionExpired !== true && binding.userId
+        ? JSON.stringify([binding.userId, binding.boundAt]) : '';
 }
 
-export function setFoliaBinding(binding?: NcmAccountView) {
+function rotateSession() {
+    const previousSession = session;
+    session = new AbortController();
+    previousSession.abort();
+    haloSessionChanges.dispatchEvent(new Event('identitychange'));
+}
+
+export function invalidateFoliaBinding() {
+    account = undefined;
+    // Requests started after a confirmed change already use the new browser session.
+    bindingObserved = false;
+    rotateSession();
+}
+
+export function setFoliaBinding(binding?: NcmAccountView, forceChange = false) {
     const previous = foliaBindingKey(account);
     const next = foliaBindingKey(binding);
     const initialRead = !bindingObserved;
     bindingObserved = true;
     account = next ? binding : undefined;
-    if (previous === next) return false;
+    if (previous === next && !forceChange) return false;
     // The initial read describes the same Halo session already used by in-flight public playback requests.
-    if (!initialRead) {
-        const previousSession = session;
-        session = new AbortController();
-        previousSession.abort();
-        haloSessionChanges.dispatchEvent(new Event('identitychange'));
-    }
+    if (!initialRead || forceChange) rotateSession();
     return true;
 }
 

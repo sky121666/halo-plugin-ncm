@@ -15,19 +15,19 @@ import { submitForm } from '@formkit/core'
 import { utils } from '@halo-dev/ui-shared'
 import QRCode from 'qrcode'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { notifyHaloAccountChange } from '../../../frontstage/folia/adapter/haloAccountNotice'
+import { watchHaloAccount } from '../../../frontstage/folia/adapter/haloAccountWatch'
 import type { BindingApi } from '@/api'
 import type { NcmAccountView } from '@/api/generated'
-import { siteAccountConsoleUrl } from '@/consoleNavigation'
 import MusicTabs from './MusicTabs.vue'
 import NcmConfirmDialog, { type ConfirmAction } from './NcmConfirmDialog.vue'
 
 /**
  * 网易云账号绑定：扫码 / 验证码 / 密码三种方式。
- * 后台的站长账号和个人中心的个人账号共用这个组件，只是传入的接口不同。
  */
 const props = defineProps<{
   api: BindingApi
-  /** 展示用，例如“站长网易云账号” */
+  /** 账号显示名称 */
   label: string
   unboundDescription?: string
 }>()
@@ -46,6 +46,8 @@ const bindingModes = ref<InstanceType<typeof MusicTabs>>()
 const rebindAction = ref<InstanceType<typeof VButton>>()
 const unbindAction = ref<InstanceType<typeof VButton>>()
 let active = true
+let loadRun = 0
+let stopAccountChanges: (() => void) | undefined
 
 const MODES = [
   { id: 'qr', label: '扫码登录' },
@@ -54,34 +56,44 @@ const MODES = [
 ]
 const mode = ref<string>('qr')
 
-async function load() {
-  loading.value = true
+function responseStatus(error: unknown) {
+  return (error as { response?: { status?: number } } | null)?.response?.status
+}
+
+async function load(background = false) {
+  const run = ++loadRun
+  if (!background) loading.value = true
   try {
     const result = await props.api.status()
-    if (active) account.value = result
-  } catch {
-    if (active) account.value = undefined
+    if (active && run === loadRun) account.value = result
+  } catch (error) {
+    const status = responseStatus(error)
+    if (active && run === loadRun && (!background || status === 401 || status === 403)) account.value = undefined
   } finally {
-    loading.value = false
+    if (active && run === loadRun) loading.value = false
   }
 }
 
 const bound = computed(() => account.value?.bound === true && !rebinding.value)
-const managedInConsole = computed(() => account.value?.managedInConsole === true)
-const unreadable = computed(
-  () => account.value?.bound === true && account.value?.readable === false,
-)
+const bindingIssue = computed(() => {
+  if (account.value?.readable === false) return { state: 'error', text: '登录信息不可用' } as const
+  if (account.value?.sessionExpired) return { state: 'warning', text: '登录已过期' } as const
+})
 const isVip = computed(() => (account.value?.vipType ?? 0) > 0)
 
 async function done(result?: NcmAccountView) {
   if (!active) return
+  notifyHaloAccountChange()
   Toast.success('绑定成功')
+  mode.value = 'qr'
   rebinding.value = false
   stopPolling()
   qrImg.value = ''
   qrState.value = 'idle'
   if (result) {
-    account.value = result
+    loadRun++
+    loading.value = false
+    account.value = { ...result, bindingContext: result.bindingContext ?? account.value?.bindingContext }
   } else {
     await load()
   }
@@ -185,9 +197,9 @@ watch([mode, bound], ([currentMode, isBound]) => {
 const QR_STATE = {
   idle: { state: 'default', text: '' },
   waiting: { state: 'default', text: '请用网易云音乐 App 扫码' },
-  scanned: { state: 'success', text: '已扫码，请在手机上确认登录' },
-  authorized: { state: 'success', text: '网易云已授权，请确认绑定' },
-  expired: { state: 'warning', text: '二维码已过期，请刷新' },
+  scanned: { state: 'success', text: '请在手机上确认授权' },
+  authorized: { state: 'success', text: '已授权' },
+  expired: { state: 'warning', text: '二维码已过期' },
 } as const
 
 // ---------- 手机号 ----------
@@ -203,10 +215,43 @@ const sending = ref(false)
 const submitting = ref(false)
 const savingBinding = computed(() => qrSaving.value || submitting.value)
 let countdownTimer: ReturnType<typeof setInterval> | undefined
+const phoneContext = ref<string>()
+let phoneRun = 0
 watch(savingBinding, (value) => { busy.value = value }, { flush: 'sync' })
 
+watch(mode, (method) => {
+  phoneRun++
+  phoneContext.value = method === 'qr' ? undefined : account.value?.bindingContext
+  phoneForm.value = { countrycode: '86', phone: '' }
+  if (countdownTimer) clearInterval(countdownTimer)
+  countdown.value = 0
+  sending.value = false
+  submitting.value = false
+}, { flush: 'sync' })
+
+function expirePhone() {
+  mode.value = 'qr'
+  rebinding.value = false
+  Toast.warning('登录状态已变化，请重新打开绑定')
+}
+
+watch(() => account.value?.bindingContext, (context) => {
+  if (mode.value !== 'qr' && context !== phoneContext.value) expirePhone()
+}, { flush: 'sync' })
+
+function handlePhoneError(error: unknown, run: number) {
+  if (!active || run !== phoneRun) return
+  const status = responseStatus(error)
+  if (status === 412 || status === 401 || status === 403) {
+    expirePhone()
+    void load()
+  }
+}
+
 async function sendCaptcha() {
-  if (sending.value || countdown.value > 0 || savingBinding.value) return
+  const bindingContext = phoneContext.value
+  if (!bindingContext || sending.value || countdown.value > 0 || savingBinding.value) return
+  const run = phoneRun
   const { phone, countrycode } = phoneForm.value
   if (!PHONE_REGEX.test(phone ?? '') || !CTCODE_REGEX.test(countrycode ?? '')) {
     Toast.warning('请先填写正确的国家/地区代码和手机号')
@@ -214,8 +259,8 @@ async function sendCaptcha() {
   }
   sending.value = true
   try {
-    const r = await props.api.captcha(phone, countrycode)
-    if (!active) return
+    const r = await props.api.captcha({ bindingContext, phone, ctcode: countrycode })
+    if (!active || run !== phoneRun) return
     if (r.code !== 200) {
       Toast.error(r.message || `发送失败（${r.code}）`)
       return
@@ -226,35 +271,61 @@ async function sendCaptcha() {
       countdown.value -= 1
       if (countdown.value <= 0 && countdownTimer) clearInterval(countdownTimer)
     }, 1000)
-  } catch {
-    // 请求错误由 Halo 的拦截器提示。
+  } catch (error) {
+    handlePhoneError(error, run)
   } finally {
-    sending.value = false
+    if (run === phoneRun) sending.value = false
   }
 }
 
 async function phoneLogin() {
-  if (savingBinding.value) return
+  const bindingContext = phoneContext.value
+  if (!bindingContext || savingBinding.value) return
+  const run = phoneRun
   const f = phoneForm.value
   submitting.value = true
   try {
     const r = await props.api.cellphone({
+      bindingContext,
       phone: f.phone,
       countrycode: f.countrycode,
       ...(mode.value === 'password' ? { password: f.password } : { captcha: f.captcha }),
     })
-    if (!active) return
+    if (!active || run !== phoneRun) return
     if (r.code !== 200) {
       // 网易云对新设备的密码登录经常要求安全验证，此时建议改用扫码或验证码
       Toast.error(r.message || `登录失败（${r.code}）`)
       return
     }
-    phoneForm.value = { countrycode: f.countrycode, phone: f.phone }
-    await done(r.account)
-  } catch {
-    // 请求错误由 Halo 的拦截器提示。
+    let current: NcmAccountView
+    try {
+      current = await props.api.status()
+    } catch {
+      if (active && run === phoneRun) {
+        mode.value = 'qr'
+        rebinding.value = false
+        Toast.warning('绑定已提交，请刷新确认')
+        await load()
+      }
+      return
+    }
+    if (!active || run !== phoneRun) return
+    if (current.bindingContext !== bindingContext) {
+      expirePhone()
+      account.value = current
+    } else if (current.bound && current.readable !== false && !current.sessionExpired
+      && (!r.account?.userId || current.userId === r.account.userId)) {
+      await done(current)
+    } else {
+      mode.value = 'qr'
+      rebinding.value = false
+      account.value = current
+      Toast.warning('绑定状态已变化，请核对账号')
+    }
+  } catch (error) {
+    handlePhoneError(error, run)
   } finally {
-    submitting.value = false
+    if (run === phoneRun) submitting.value = false
   }
 }
 
@@ -272,8 +343,7 @@ async function beginRebinding() {
 
 async function cancelRebinding() {
   if (savingBinding.value) return
-  const { phone, countrycode } = phoneForm.value
-  phoneForm.value = { phone, countrycode }
+  mode.value = 'qr'
   rebinding.value = false
   await nextTick()
   focusRebindAction()
@@ -286,6 +356,8 @@ const unbindConfirmation = computed<ConfirmAction>(() => ({
   confirmText: '解除绑定',
   run: async () => {
     await props.api.unbind()
+    notifyHaloAccountChange()
+    if (!active) return
     Toast.success('已解除绑定')
     await load()
   },
@@ -300,10 +372,12 @@ async function closeUnbind() {
 }
 
 onMounted(() => {
+  stopAccountChanges = watchHaloAccount(() => { void load(true) }, () => mode.value !== 'qr')
   if (!account.value) void load()
 })
 onBeforeUnmount(() => {
   active = false
+  stopAccountChanges?.()
   busy.value = false
   resetQr()
   if (countdownTimer) clearInterval(countdownTimer)
@@ -311,30 +385,41 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <VAlert
+    v-if="account && !loading && !bound"
+    type="warning"
+    title="绑定风险"
+    :closable="false"
+    class="mb-3"
+  >
+    <template #description>
+      非官方接入，账号可能受限或封禁。请在信任的站点绑定。
+      <a
+        href="https://y.music.163.com/g/yida/36a81250504747a19283b29e4e9ff38c"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="underline underline-offset-2"
+      >服务条款</a>
+    </template>
+  </VAlert>
   <VLoading v-if="loading" />
-  <VAlert v-else-if="!account" type="error" title="网易云账号状态读取失败" :closable="false">
+  <VAlert v-else-if="!account" type="error" title="无法读取账号" :closable="false">
     <template #actions>
-      <VButton size="sm" @click="load">重试</VButton>
+      <VButton size="sm" @click="load()">重试</VButton>
     </template>
   </VAlert>
 
   <!-- 已绑定 -->
   <VSpace v-else-if="bound" direction="column" align="stretch" spacing="lg" class="ncm-account-bound">
-    <VAlert
-      v-if="unreadable"
-      type="error"
-      title="登录信息无法读取"
-      :description="
-        managedInConsole ? '请在 Halo 后台重新绑定站长账号。' : '请重新绑定网易云账号。'
-      "
-      :closable="false"
-    />
     <div class="ncm-account">
       <div class="ncm-account__identity">
         <VAvatar :src="account?.avatarUrl || undefined" alt="" size="lg" circle />
         <VSpace spacing="sm" class="ncm-account__name">
           <span class="ncm-account__nickname">{{ account?.nickname || '网易云账号' }}</span>
-          <VTag :theme="isVip ? 'primary' : 'default'" rounded>{{ isVip ? '会员' : '非会员' }}</VTag>
+          <span v-if="bindingIssue" class="ncm-account__status" role="status">
+            <VStatusDot :state="bindingIssue.state" :text="bindingIssue.text" />
+          </span>
+          <VTag v-else :theme="isVip ? 'primary' : 'default'" rounded>{{ isVip ? '会员' : '非会员' }}</VTag>
         </VSpace>
       </div>
       <div class="ncm-account__info">
@@ -344,11 +429,6 @@ onBeforeUnmount(() => {
             label="绑定时间"
             :content="utils.date.format(account?.boundAt) || '-'"
           />
-          <VDescriptionItem
-            v-if="managedInConsole"
-            label="绑定来源"
-            content="Halo 后台 · 站长账号"
-          />
         </VDescription>
       </div>
     </div>
@@ -357,16 +437,12 @@ onBeforeUnmount(() => {
       :aria-label="`${label}操作`"
       class="ncm-account__actions flex flex-wrap items-center gap-2 border-t border-gray-100 pt-3"
     >
-      <template v-if="managedInConsole">
-        <VButton ref="rebindAction" @click="beginRebinding">单独绑定个人账号</VButton>
-        <a :href="siteAccountConsoleUrl" class="ncm-account__manage">管理站长账号</a>
-      </template>
-      <template v-else>
-        <VButton ref="rebindAction" @click="beginRebinding">重新绑定</VButton>
-        <VButton ref="unbindAction" type="danger" @click="confirmingUnbind = true">
-          解除绑定
-        </VButton>
-      </template>
+      <VButton ref="rebindAction" :type="bindingIssue ? 'secondary' : 'default'" @click="beginRebinding">
+        重新绑定
+      </VButton>
+      <VButton ref="unbindAction" type="danger" @click="confirmingUnbind = true">
+        解除绑定
+      </VButton>
     </div>
   </VSpace>
 
@@ -375,11 +451,7 @@ onBeforeUnmount(() => {
     <VAlert
       v-if="rebinding"
       type="warning"
-      :title="
-        managedInConsole
-          ? '绑定成功后，曲库会切换到该账号'
-          : '新账号绑定成功后会替换当前绑定'
-      "
+      title="绑定后替换当前账号"
       :closable="false"
     >
       <template #actions>
@@ -391,11 +463,8 @@ onBeforeUnmount(() => {
     <VAlert
       v-else
       type="info"
-      :title="`还没有绑定${label}`"
-      :description="
-        unboundDescription ??
-        '绑定后可以使用每日推荐、私人 FM、听歌记录、点赞收藏等个人功能。登录信息只保存在服务端，并且加密存储，不会返回给浏览器。'
-      "
+      :title="`尚未绑定${label}`"
+      :description="unboundDescription"
       :closable="false"
     />
 
@@ -439,9 +508,13 @@ onBeforeUnmount(() => {
     </VSpace>
 
     <!-- 手机号 -->
+    <VAlert v-else-if="!phoneContext" type="warning" title="请重新打开绑定" :closable="false">
+      <template #actions><VButton size="sm" @click="mode = 'qr'; load()">刷新</VButton></template>
+    </VAlert>
     <div v-else class="ncm-phone">
       <!-- @vue-ignore -->
       <FormKit
+        :key="mode"
         :id="formId"
         v-model="phoneForm"
         type="form"
@@ -532,14 +605,8 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   font-weight: 600;
 }
-.ncm-account__manage {
-  display: inline-flex;
-  min-height: 36px;
-  align-items: center;
-  padding: 0 .25rem;
-  font-size: .875rem;
-  text-decoration: underline;
-  text-underline-offset: .25rem;
+.ncm-account__status {
+  flex: none;
 }
 @media (max-width: 640px), (pointer: coarse) {
   .ncm-account__info :deep(.description-item-wrapper) {
@@ -556,7 +623,6 @@ onBeforeUnmount(() => {
     padding: 0;
     overflow-wrap: anywhere;
   }
-  .ncm-account__manage,
   .ncm-account__actions :deep(button),
   .ncm-phone__actions :deep(button),
   .ncm-binding__action {

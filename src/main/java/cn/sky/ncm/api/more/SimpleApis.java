@@ -7,7 +7,6 @@ import static cn.sky.ncm.api.more.Support.map;
 import static cn.sky.ncm.api.more.Support.or;
 
 import cn.sky.ncm.api.ApiGroup;
-import cn.sky.ncm.api.UploadFile;
 import cn.sky.ncm.client.Js;
 import cn.sky.ncm.client.NcmClient;
 import cn.sky.ncm.client.NcmResponse;
@@ -58,14 +57,16 @@ public class SimpleApis implements ApiGroup {
     }
 
     @Override
-    public Mono<NcmResponse> handle(String name, Map<String, String> q, Map<String, UploadFile> files,
-                                    RequestOptions opt) {
+    public Mono<NcmResponse> handle(String name, Map<String, String> q, RequestOptions opt) {
         try {
             return switch (name) {
                 case "aidj_content_rcmd" -> aidj(q, opt);
                 case "album_songsaleboard" -> {
                     Map<String, Object> data = map("albumType", or(q.get("albumType"), (Object) 0L));
                     String type = or(q.get("type"), "daily");
+                    if (!Set.of("daily", "week", "year", "total").contains(type)) {
+                        yield Mono.just(NcmResponse.error(400, "榜单类型无效"));
+                    }
                     if ("year".equals(type)) {
                         data.put("year", q.get("year"));
                         data.values().removeIf(v -> v == null);
@@ -209,8 +210,11 @@ public class SimpleApis implements ApiGroup {
                 }
                 case "summary_annual" -> {
                     String year = q.get("year");
-                    String key = year != null && Set.of("2017", "2018", "2019").contains(year) ? "userdata" : "data";
-                    yield client.request("/api/activity/summary/annual/" + Js.string(year) + "/" + key, Map.of(),
+                    if (year == null || !year.matches("[0-9]{4}")) {
+                        yield Mono.just(NcmResponse.error(400, "年份须为四位数字"));
+                    }
+                    String key = Set.of("2017", "2018", "2019").contains(year) ? "userdata" : "data";
+                    yield client.request("/api/activity/summary/annual/" + year + "/" + key, Map.of(),
                         opt.withCrypto(""));
                 }
                 case "user_cloud_detail" -> {
@@ -267,7 +271,7 @@ public class SimpleApis implements ApiGroup {
                 default -> Mono.just(NcmResponse.error(501, "接口 " + name + " 尚未移植"));
             };
         } catch (Exception e) {
-            return Mono.just(NcmResponse.error(500, String.valueOf(e.getMessage())));
+            return Mono.just(NcmResponse.error(500, "网易云接口处理失败"));
         }
     }
 

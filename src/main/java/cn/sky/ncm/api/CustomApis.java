@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigInteger;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -18,7 +19,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
@@ -44,14 +44,9 @@ public class CustomApis {
     }
 
     public Mono<NcmResponse> handle(String name, Map<String, String> q, RequestOptions opt) {
-        return handle(name, q, Map.of(), opt);
-    }
-
-    public Mono<NcmResponse> handle(String name, Map<String, String> q, Map<String, UploadFile> files,
-                                    RequestOptions opt) {
         ApiGroup group = groups.get(name);
         if (group != null) {
-            return group.handle(name, q, files == null ? Map.of() : files, opt);
+            return group.handle(name, q, opt);
         }
         return switch (name) {
             case "login_qr_key" -> loginQrKey(opt);
@@ -98,6 +93,9 @@ public class CustomApis {
     public Mono<NcmResponse> loginQrKey(RequestOptions opt) {
         return client.request("/api/login/qrcode/unikey", map("type", 3), opt.withCrypto(""))
             .map(r -> {
+                if (!r.ok()) {
+                    return r;
+                }
                 ObjectNode body = JSON.objectNode();
                 body.set("data", r.body());
                 body.put("code", 200);
@@ -124,6 +122,9 @@ public class CustomApis {
     public Mono<NcmResponse> loginQrCheck(String key, RequestOptions opt) {
         return client.request("/api/login/qrcode/client/login", map("key", key, "type", 3), opt.withCrypto(""))
             .map(r -> {
+                if (!r.ok()) {
+                    return r;
+                }
                 ObjectNode body = r.body() instanceof ObjectNode on ? on.deepCopy() : JSON.objectNode();
                 body.put("cookie", String.join(";", r.cookies()));
                 return new NcmResponse(200, body, r.cookies());
@@ -161,8 +162,16 @@ public class CustomApis {
         Object br = ExprEval.parseInt(or(q.get("br"), "999000"));
         Map<String, Object> data = map("ids", "[" + Js.string(id) + "]", "br", br);
         return client.request("/api/song/enhance/player/url", data, opt.withCrypto("weapi")).map(r -> {
-            boolean playable = r.body().path("code").asInt() == 200
-                && r.body().path("data").path(0).path("code").asInt() == 200;
+            if (!r.successful() && (r.status() != 404 || r.transportStatus() >= 500)) {
+                int code = r.transportStatus() >= 400 ? r.transportStatus() : r.businessCode();
+                return r.withBody(JSON.objectNode().put("code", code)
+                    .put("message", "暂时无法检查该曲目"));
+            }
+            int code = r.bodyObject().path("data").path(0).path("code").asInt();
+            if (code == 429 || code >= 500 && code < 600) {
+                return NcmResponse.error(code, "暂时无法检查该曲目");
+            }
+            boolean playable = r.successful() && code == 200;
             ObjectNode body = JSON.objectNode();
             body.put("code", 200);
             body.put("success", playable);
@@ -173,29 +182,44 @@ public class CustomApis {
 
     /** module/song_detail.js */
     Mono<NcmResponse> songDetail(String ids, RequestOptions opt) {
-        String c = "[" + Arrays.stream(String.valueOf(ids).split("\\s*,\\s*"))
-            .map(id -> "{\"id\":" + id + "}").collect(Collectors.joining(",")) + "]";
-        return client.request("/api/v3/song/detail", map("c", c), opt);
+        if (ids == null || ids.isBlank()) {
+            return Mono.just(NcmResponse.error(400, "缺少曲目 ID"));
+        }
+        ArrayNode tracks = JSON.arrayNode();
+        for (String id : ids.split(",", -1)) {
+            if (!PlaylistTracks.validId(id)) {
+                return Mono.just(NcmResponse.error(400, "曲目 ID 应为 1~20 位数字"));
+            }
+            tracks.addObject().put("id", new BigInteger(id.trim()));
+        }
+        return client.request("/api/v3/song/detail", map("c", tracks.toString()), opt);
     }
 
     /** module/playlist_track_all.js：先取歌单 trackIds，再批量取歌曲详情。 */
     Mono<NcmResponse> playlistTrackAll(Map<String, String> q, RequestOptions opt) {
         Object limitV = ExprEval.parseInt(q.get("limit"));
         Object offsetV = ExprEval.parseInt(q.get("offset"));
-        int limit = limitV instanceof Long l && l != 0 ? l.intValue() : 1000;
-        int offset = offsetV instanceof Long l ? l.intValue() : 0;
+        long limit = limitV instanceof Long l && l != 0 ? l : 1000;
+        long offset = offsetV instanceof Long l ? l : 0;
         Map<String, Object> data = map("id", q.get("id"), "n", 100000, "s", or(q.get("s"), "8"));
         RequestOptions o = opt.withCrypto("");
         return client.request("/api/v6/playlist/detail", data, o).flatMap(r -> {
-            JsonNode trackIds = r.body().path("playlist").path("trackIds");
-            if (!trackIds.isArray()) {
+            if (!r.successful()) {
                 return Mono.just(r);
             }
-            List<String> ids = new ArrayList<>();
-            for (int i = Math.max(0, offset); i < Math.min(trackIds.size(), offset + limit); i++) {
-                ids.add(trackIds.get(i).path("id").asText());
+            JsonNode trackIds = r.body().path("playlist").path("trackIds");
+            if (!trackIds.isArray()) {
+                return Mono.just(NcmResponse.error(502, "网易云返回的歌单缺少曲目列表"));
             }
-            return songDetail(String.join(",", ids), o);
+            List<String> ids = PlaylistTracks.slice(trackIds, offset, limit);
+            if (ids.isEmpty()) {
+                ObjectNode empty = JSON.objectNode().put("code", 200);
+                empty.putArray("songs");
+                empty.putArray("privileges");
+                return Mono.just(r.withBody(empty));
+            }
+            return songDetail(String.join(",", ids), o)
+                .map(batch -> batch.successful() ? batch.withBody(PlaylistTracks.inOrder(batch.body(), ids)) : batch);
         });
     }
 

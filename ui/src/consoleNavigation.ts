@@ -1,40 +1,49 @@
+import type { LocationQuery, LocationQueryRaw } from 'vue-router'
+
 export const accountsTabId = 'account'
 export const featuredTabId = 'featured'
 export const musicPageTabId = 'music-page'
-export const toolSettingsTabId = 'tool-settings'
-export const pluginEntryTabId = 'ncm-entry'
-export const legacySiteAccountTabId = 'ncm-site-account'
+export const settingsTabId = 'ncm-general'
+export const legacySettingsTabId = 'ncm-entry'
+export const positionSettingsTabId = 'ncm-position'
 export const maintenanceTabId = 'ncm-maintenance'
 export const networkSettingsTabId = 'advanced'
 export const musicAiSettingsTabId = 'ai'
-// 沿用旧的访客与接口链接。
-export const apiDebugTabId = 'basic'
+export const legacyDebugTabId = 'basic'
 export const pluginDisplayName = '网抑云'
-export const musicPageSettingsLabel = '音乐页设置'
 const pluginName = 'plugin-ncm'
-export const siteAccountConsoleUrl = `/console/ncm?tab=${accountsTabId}`
 export const accountsRoute = { name: 'NcmConsole', query: { tab: accountsTabId } }
-export const ncmToolsRoute = { name: 'NcmConsole' }
 export const featuredRoute = { name: 'NcmConsole', query: { tab: featuredTabId } }
-export const musicPageSettingsRoute = { name: 'NcmConsole', query: { tab: musicPageTabId } }
-export const toolSettingsRoute = { name: 'NcmConsole', query: { tab: toolSettingsTabId } }
 export const musicPageUrl = '/music'
 
-export const toolSettingsSections = [
-  { id: 'mini-player', label: '站点小播放器' },
-  { id: 'music-ai', label: '音乐 AI' },
-] as const
-export type ToolSettingsSection = (typeof toolSettingsSections)[number]['id']
-
-export function toolSettingsSectionRoute(section: ToolSettingsSection) {
-  return { ...toolSettingsRoute, query: { ...toolSettingsRoute.query, section } }
+export function pluginSettingsRoute(tab: string, query: LocationQueryRaw = {}) {
+  return { name: 'PluginDetail', params: { name: pluginName }, query: { ...query, tab } }
 }
 
-export function miniPlayerSettingsRoute(playlistId: string) {
-  const route = toolSettingsSectionRoute('mini-player')
-  return { ...route, query: { ...route.query, playlist: playlistId } }
+export function settingsSectionRoute(section: 'music-page' | 'mini-player' | 'music-ai') {
+  const route = pluginSettingsRoute(settingsTabId)
+  if (section === 'mini-player') return { ...route, hash: '#ncm-mini-settings' }
+  if (section === 'music-ai') return { ...route, hash: '#ncm-ai-settings' }
+  return route
 }
 
-export function pluginSettingsRoute(tab: string) {
-  return { name: 'PluginDetail', params: { name: pluginName }, query: { tab } }
+export const musicPageSettingsRoute = settingsSectionRoute('music-page')
+export const miniPlayerSettingsRoute = settingsSectionRoute('mini-player')
+
+export function legacyConsoleDestination(query: LocationQuery) {
+  switch (query.tab) {
+    case musicPageTabId:
+      return musicPageSettingsRoute
+    case 'tool-settings':
+      if (query.section === 'music-ai') return settingsSectionRoute('music-ai')
+      return miniPlayerSettingsRoute
+    case 'maintenance':
+      return pluginSettingsRoute(maintenanceTabId)
+    case accountsTabId:
+      return accountsRoute
+    case featuredTabId:
+      return featuredRoute
+    default:
+      return { name: 'NcmConsole' }
+  }
 }

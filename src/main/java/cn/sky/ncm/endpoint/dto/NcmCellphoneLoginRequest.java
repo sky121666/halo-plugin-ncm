@@ -8,6 +8,9 @@ import lombok.Data;
 @Schema(description = "手机号登录，captcha 和 password 二选一")
 public class NcmCellphoneLoginRequest {
 
+    @Schema(description = "打开本人绑定表单时取得的会话上下文", requiredMode = Schema.RequiredMode.REQUIRED)
+    private String bindingContext;
+
     @Schema(description = "手机号（5~15 位数字）", requiredMode = Schema.RequiredMode.REQUIRED)
     private String phone;
 
@@ -19,4 +22,9 @@ public class NcmCellphoneLoginRequest {
 
     @Schema(description = "网易云密码（服务端做 MD5 后发送，不保存）")
     private String password;
+
+    @Override
+    public String toString() {
+        return "NcmCellphoneLoginRequest[redacted]";
+    }
 }

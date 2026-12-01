@@ -329,7 +329,8 @@
  },
  "avatar_upload": {
   "tier": "write",
-  "status": "custom"
+  "status": "disabled",
+  "reason": "经 Halo 转发文件的上传接口已停用"
  },
  "banner": {
   "tier": "public",
@@ -497,7 +498,8 @@
  },
  "cloud": {
   "tier": "write",
-  "status": "custom"
+  "status": "disabled",
+  "reason": "经 Halo 转发文件的上传接口已停用"
  },
  "cloud_import": {
   "tier": "write",
@@ -516,7 +518,7 @@
   }
  },
  "cloud_match": {
-  "tier": "personal",
+  "tier": "write",
   "status": "ready",
   "uri": "/api/cloud/user/song/match",
   "crypto": "weapi",
@@ -1981,7 +1983,8 @@
  },
  "playlist_cover_update": {
   "tier": "write",
-  "status": "custom"
+  "status": "disabled",
+  "reason": "经 Halo 转发文件的上传接口已停用"
  },
  "playlist_create": {
   "tier": "write",
@@ -2159,9 +2162,9 @@
   "uri": "/api/batch",
   "crypto": "default",
   "fields": {
-   "/api/playlist/desc/update": "`{\"id\":${query.id},\"desc\":\"${query.desc}\"}`",
-   "/api/playlist/tags/update": "`{\"id\":${query.id},\"tags\":\"${query.tags}\"}`",
-   "/api/playlist/update/name": "`{\"id\":${query.id},\"name\":\"${query.name}\"}`"
+   "/api/playlist/desc/update": "JSON.stringify({id:query.id,desc:query.desc})",
+   "/api/playlist/tags/update": "JSON.stringify({id:query.id,tags:query.tags})",
+   "/api/playlist/update/name": "JSON.stringify({id:query.id,name:query.name})"
   },
   "pre": [
    [
@@ -2521,11 +2524,11 @@
  },
  "scrobble": {
   "tier": "write",
-  "status": "custom"
+  "status": "unsupported"
  },
  "scrobble_v1": {
   "tier": "write",
-  "status": "custom"
+  "status": "unsupported"
  },
  "search": {
   "tier": "public",
@@ -3816,7 +3819,8 @@
  },
  "voice_upload": {
   "tier": "write",
-  "status": "custom"
+  "status": "disabled",
+  "reason": "经 Halo 转发文件的上传接口已停用"
  },
  "voicelist_detail": {
   "tier": "personal",
@@ -3890,7 +3894,7 @@
  },
  "weblog": {
   "tier": "admin",
-  "status": "custom"
+  "status": "unsupported"
  },
  "yunbei": {
   "tier": "personal",

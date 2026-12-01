@@ -11,50 +11,77 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 import run.halo.app.extension.ConfigMap;
-import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.plugin.ReactiveSettingFetcher;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-/** 独立设置的存储、版本校验和运行时缓存。 */
+/** 迁移独立设置，兼容原设置 API 的版本校验。配置与 Halo 设置表单共用。 */
 final class VersionedSettingsStore<T> {
 
     static final String SETTINGS = "settings";
+    static final String GROUP = "ncm-general";
     private static final JsonMapper JSON = JsonMapper.shared();
-    private static final Duration CACHE_TIME = Duration.ofSeconds(10);
 
-    record Snapshot<T>(Long revision, T settings) {
-    }
+    record Snapshot<T>(Long revision, T settings) {}
 
     private final ReactiveExtensionClient client;
-    private final String name;
+    private final ReactiveSettingFetcher fetcher;
+    private final String legacyName;
     private final String purpose;
     private final String label;
+    private final String section;
     private final Class<T> type;
-    private volatile Mono<T> cached;
+    private final Function<JsonNode, T> decode;
 
-    VersionedSettingsStore(ReactiveExtensionClient client, String name, String purpose, String label, Class<T> type) {
+    VersionedSettingsStore(ReactiveExtensionClient client, ReactiveSettingFetcher fetcher, String legacyName,
+                           String purpose, String label, String section, Class<T> type, Function<JsonNode, T> decode) {
         this.client = client;
-        this.name = name;
+        this.fetcher = fetcher;
+        this.legacyName = legacyName;
         this.purpose = purpose;
         this.label = label;
+        this.section = section;
         this.type = type;
-        this.cached = cache();
+        this.decode = decode;
     }
 
-    Mono<Void> initialize(Supplier<Mono<T>> legacy) {
-        return client.fetch(ConfigMap.class, name)
-            .switchIfEmpty(Mono.defer(() -> legacy.get().flatMap(this::create)))
-            .doOnNext(this::snapshot)
-            .then();
+    Mono<Void> initialize(Supplier<Mono<T>> fallback) {
+        var marker = "ncm.halo.run/native-settings-" + section;
+        return Mono.defer(() -> nativeConfig().flatMap(config -> {
+            var metadata = config.getMetadata();
+            var annotations = new LinkedHashMap<>(Objects.requireNonNullElse(metadata.getAnnotations(), Map.of()));
+            if ("true".equals(annotations.get(marker))) {
+                return Mono.empty();
+            }
+            var group = group(config);
+            var write = group.has(section) ? Mono.just(group)
+                : legacy().switchIfEmpty(Mono.defer(fallback)).map(settings -> {
+                    var normalized = decode.apply(JSON.valueToTree(settings));
+                    return group.set(section, JSON.valueToTree(normalized));
+                });
+            return write.flatMap(updated -> {
+                annotations.put(marker, "true");
+                metadata.setAnnotations(annotations);
+                putGroup(config, updated);
+                return client.update(config);
+            });
+        })).retryWhen(Retry.backoff(3, Duration.ofMillis(50))
+            .filter(OptimisticLockingFailureException.class::isInstance)).then();
     }
 
     Mono<T> current() {
-        return Mono.defer(() -> cached);
+        // 用 Java 集合跨越 Halo 与插件的类加载器边界，在插件内解析配置。
+        return Mono.defer(() -> fetcher.fetch(GROUP, Map.class))
+            .defaultIfEmpty(Map.of())
+            .map(values -> decode.apply(JSON.<JsonNode>valueToTree(values).path(section)));
     }
 
     Mono<Snapshot<T>> read() {
-        return required().map(this::snapshot);
+        return nativeConfig().map(this::snapshot);
     }
 
     Mono<Snapshot<T>> save(Long revision, T settings) {
@@ -62,56 +89,47 @@ final class VersionedSettingsStore<T> {
     }
 
     Mono<Snapshot<T>> save(Long revision, T settings, Function<T, Mono<Void>> validate) {
-        return required().flatMap(config -> {
+        return nativeConfig().flatMap(config -> {
             var current = snapshot(config);
             if (!Objects.equals(revision, current.revision())) {
                 return Mono.error(conflict());
             }
             return validate.apply(current.settings()).then(Mono.defer(() -> {
-                var data = new LinkedHashMap<>(config.getData());
-                data.put(SETTINGS, JSON.writeValueAsString(settings));
-                config.setData(data);
+                putGroup(config, group(config).set(section, JSON.valueToTree(settings)));
                 return client.update(config).map(this::snapshot);
             }));
-        }).onErrorMap(OptimisticLockingFailureException.class, error -> conflict())
-            .doOnNext(saved -> cached = cache());
+        }).onErrorMap(OptimisticLockingFailureException.class, error -> conflict());
     }
 
-    private Mono<ConfigMap> create(T settings) {
-        var metadata = new Metadata();
-        metadata.setName(name);
-        metadata.setLabels(Map.of(SecretStore.LABEL_PLUGIN, SecretStore.PLUGIN_NAME,
-            SecretStore.LABEL_PURPOSE, purpose));
-        var config = new ConfigMap();
-        config.setMetadata(metadata);
-        config.setData(Map.of(SETTINGS, JSON.writeValueAsString(settings)));
-        return client.create(config)
-            .onErrorResume(error -> client.fetch(ConfigMap.class, name).switchIfEmpty(Mono.error(error)));
+    private Mono<T> legacy() {
+        return client.fetch(ConfigMap.class, legacyName).map(config -> {
+            if (!SecretStore.ownedConfigMap(config)
+                || !purpose.equals(config.getMetadata().getLabels().get(SecretStore.LABEL_PURPOSE))) {
+                throw new IllegalStateException(label + "资源归属不匹配");
+            }
+            var settings = readGroup(config.getData(), SETTINGS, type, null);
+            if (settings == null) throw new IllegalStateException(label + "尚未初始化");
+            return settings;
+        });
     }
 
-    private Mono<ConfigMap> required() {
-        return client.fetch(ConfigMap.class, name)
-            .switchIfEmpty(Mono.error(new IllegalStateException(label + "尚未初始化")));
-    }
-
-    private Mono<T> cache() {
-        return Mono.defer(this::read).map(Snapshot::settings).cache(CACHE_TIME);
+    private Mono<ConfigMap> nativeConfig() {
+        return client.fetch(ConfigMap.class, ProxySettings.CONFIG)
+            .switchIfEmpty(Mono.error(new IllegalStateException("网抑云配置资源尚未初始化")));
     }
 
     private Snapshot<T> snapshot(ConfigMap config) {
-        requireOwnership(config);
-        var settings = readGroup(config.getData(), SETTINGS, type, null);
-        if (settings == null || config.getMetadata().getVersion() == null) {
-            throw new IllegalStateException(label + "尚未初始化");
-        }
-        return new Snapshot<>(config.getMetadata().getVersion(), settings);
+        return new Snapshot<>(config.getMetadata().getVersion(), decode.apply(group(config).path(section)));
     }
 
-    private void requireOwnership(ConfigMap config) {
-        if (!SecretStore.ownedConfigMap(config)
-            || !purpose.equals(config.getMetadata().getLabels().get(SecretStore.LABEL_PURPOSE))) {
-            throw new IllegalStateException(label + "资源归属不匹配");
-        }
+    private static ObjectNode group(ConfigMap config) {
+        return readGroup(config.getData(), GROUP, ObjectNode.class, JSON.createObjectNode());
+    }
+
+    private static void putGroup(ConfigMap config, ObjectNode values) {
+        var data = new LinkedHashMap<>(Objects.requireNonNullElse(config.getData(), Map.of()));
+        data.put(GROUP, values.toString());
+        config.setData(data);
     }
 
     static <T> T readGroup(Map<String, String> data, String group, Class<T> type, T defaults) {

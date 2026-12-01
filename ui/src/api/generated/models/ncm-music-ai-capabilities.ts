@@ -17,13 +17,13 @@
 /**
  *
  * @export
- * @interface Capabilities
+ * @interface NcmMusicAiCapabilities
  */
-export interface Capabilities {
+export interface NcmMusicAiCapabilities {
     /**
      *
      * @type {boolean}
-     * @memberof Capabilities
+     * @memberof NcmMusicAiCapabilities
      */
     'available'?: boolean;
 }

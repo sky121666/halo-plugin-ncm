@@ -8,7 +8,6 @@ import cn.sky.ncm.setting.SettingService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.security.SecureRandom;
@@ -19,11 +18,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.core.io.buffer.DataBufferLimitException;
+import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.BodyExtractors;
+import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
 /** 对应上游 util/request.js（weapi / linuxapi / eapi / api / xeapi 五种分支）。 */
@@ -34,6 +39,9 @@ public class NcmClient {
     public static final String API_DOMAIN = "https://interface.music.163.com";
     public static final String EAPI_DOMAIN = "https://interfacepc.music.163.com";
     public static final String XEAPI_DOMAIN = "https://interface3.music.163.com";
+    public static final int MAX_EVENT_PAGE_SIZE = 100;
+    private static final String EVENT_PATH = "/api/event/get/";
+    private static final int MAX_EVENT_RESPONSE_BYTES = 1024 * 1024;
 
     static final String UA_WEAPI = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0";
     static final String UA_LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36";
@@ -52,17 +60,24 @@ public class NcmClient {
         "osx", new OsInfo("osx", "3.1.10.5100", "15.5", "netease"));
 
     static final Set<Integer> SPECIAL_STATUS_CODES = Set.of(201, 302, 400, 502, 800, 801, 802, 803);
+    // 仅用已支持游客的搜索和取址判断游客失效，登录专用接口的 301 不参与。
+    private static final Set<String> GUEST_SESSION_CHECKS = Set.of("/api/cloudsearch/pc", "/api/search/get",
+        "/api/song/enhance/player/url", "/api/song/enhance/player/url/v1");
     static final Pattern NMTID_PATTERN = Pattern.compile("(?:^|;\\s*)NMTID=([^;]+)");
     static final Pattern DOMAIN_ATTR = Pattern.compile("\\s*Domain=[^;]+;*", Pattern.CASE_INSENSITIVE);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final HexFormat HEX = HexFormat.of();
+    private static final int BREAKER_THRESHOLD = 4;
+    private static final long BREAKER_COOLDOWN_MS = 30_000;
 
     private final NcmHttp http;
     private final SettingService settings;
     private final DeviceState device;
     private final CheckTokenService checkTokens;
+    private final Map<String, Breaker> breakers = new LinkedHashMap<>();
+    private long breakerRevision = -1;
 
     public NcmClient(DeviceState device, CheckTokenService checkTokens, NcmHttp http, SettingService settings) {
         this.device = device;
@@ -76,13 +91,104 @@ public class NcmClient {
     }
 
     public Mono<NcmResponse> request(String uri, Map<String, Object> data, RequestOptions options) {
+        if (uri.startsWith(EVENT_PATH)) {
+            try {
+                int limit = Integer.parseInt(String.valueOf(data.getOrDefault("limit", 30)));
+                if (limit < 1 || limit > MAX_EVENT_PAGE_SIZE) {
+                    return Mono.just(NcmResponse.error(400, "动态每页须为 1–100 条"));
+                }
+            } catch (NumberFormatException ignored) {
+                return Mono.just(NcmResponse.error(400, "动态每页须为 1–100 条"));
+            }
+        }
         // 先读一次网络设置，保证代理是最新的（设置有 10 秒缓存）
         return settings.advanced()
             .then(Mono.defer(() -> checkTokens.token(options.checkToken())))
-            .flatMap(token -> doRequest(uri, data, options, token));
+            .flatMap(token -> http.route().flatMap(route -> {
+                Breaker breaker = breakerFor(route.revision(), circuitKey(options));
+                if (breaker.isOpen(System.currentTimeMillis())) {
+                    return Mono.just(NcmResponse.error(503, "网易云服务暂时不可用，请稍后再试"));
+                }
+                return doRequest(uri, data, options, token, route.client())
+                    .map(response -> {
+                        breaker.record(response);
+                        return response;
+                    })
+                    .onErrorResume(error -> {
+                        breaker.failure();
+                        return Mono.just(NcmResponse.error(502, "网易云网络请求失败"));
+                    });
+            }).onErrorResume(error -> Mono.just(NcmResponse.error(502, "网易云网络连接不可用"))));
     }
 
-    private Mono<NcmResponse> doRequest(String uri, Map<String, Object> data, RequestOptions options, String token) {
+    private synchronized Breaker breakerFor(long revision, String key) {
+        if (revision < breakerRevision) {
+            return new Breaker();
+        }
+        if (revision != breakerRevision) {
+            breakerRevision = revision;
+            breakers.clear();
+        }
+        return breakers.computeIfAbsent(key, ignored -> new Breaker());
+    }
+
+    private static String circuitKey(RequestOptions options) {
+        String crypto = options.crypto();
+        if (crypto == null || crypto.isBlank() || "default".equals(crypto)) {
+            crypto = "eapi";
+        }
+        String domain = options.domain();
+        if (domain == null || domain.isBlank()) {
+            domain = switch (crypto) {
+                case "weapi", "linuxapi" -> DOMAIN;
+                case "xeapi" -> XEAPI_DOMAIN;
+                default -> EAPI_DOMAIN;
+            };
+        }
+        try {
+            String host = URI.create(domain).getHost();
+            return host == null ? crypto : host + "|" + crypto;
+        } catch (IllegalArgumentException ignored) {
+            return crypto;
+        }
+    }
+
+    private static final class Breaker {
+        private int failures;
+        private long openUntil;
+
+        synchronized boolean isOpen(long now) {
+            if (openUntil == 0) {
+                return false;
+            }
+            if (openUntil > now) {
+                return true;
+            }
+            openUntil = 0;
+            failures = 0;
+            return false;
+        }
+
+        synchronized void failure() {
+            failures++;
+            if (failures >= BREAKER_THRESHOLD) {
+                openUntil = System.currentTimeMillis() + BREAKER_COOLDOWN_MS;
+            }
+        }
+
+        synchronized void record(NcmResponse response) {
+            if (response.transportStatus() >= 500 || response.status() >= 500) {
+                failure();
+            } else if (response.status() != 429 && response.businessCode() != 502) {
+                // 业务 502 也可能是个人写操作的冲突，保留现有的传输失败计数。
+                failures = 0;
+                openUntil = 0;
+            }
+        }
+    }
+
+    private Mono<NcmResponse> doRequest(String uri, Map<String, Object> data, RequestOptions options, String token,
+                                       WebClient transport) {
         String crypto = options.crypto();
         if (crypto == null || crypto.isEmpty() || "default".equals(crypto)) {
             crypto = "eapi";
@@ -90,7 +196,11 @@ public class NcmClient {
         final String cryptoName = crypto;
         final boolean withToken = notEmpty(options.checkToken());
         Map<String, Object> body = new LinkedHashMap<>(data);
-        Map<String, String> cookie = processCookie(options.cookie() == null ? Map.of() : options.cookie(), cryptoName);
+        var guest = device.anonymousSession();
+        Map<String, String> cookie = processCookie(options.cookieOrEmpty(), cryptoName);
+        boolean managedGuest = guest != null && GUEST_SESSION_CHECKS.contains(uri)
+            && !notEmpty(cookie.get("MUSIC_U")) && !notEmpty(options.cookieOrEmpty().get("MUSIC_A"))
+            && guest.token().equals(cookie.get("MUSIC_A"));
         Map<String, String> headers = new LinkedHashMap<>();
         if (options.headers() != null) {
             options.headers().forEach((k, v) -> {
@@ -214,8 +324,9 @@ public class NcmClient {
             && device.nmtidRetries().get() > 0 && !notEmpty(options.cookie() == null ? null : options.cookie().get("NMTID"));
         boolean xeapi = "xeapi".equals(cryptoName);
 
-        return http.current().post()
-            .uri(URI.create(url))
+        URI target = URI.create(url);
+        return transport.post()
+            .uri(target)
             .headers(h -> {
                 headers.forEach((k, v) -> {
                     if (v != null) {
@@ -225,12 +336,43 @@ public class NcmClient {
                 h.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
             })
             .bodyValue(formEncode(form))
-            .exchangeToMono(resp -> resp.bodyToMono(byte[].class)
-                .defaultIfEmpty(new byte[0])
-                .map(bytes -> toResponse(resp.statusCode().value(), resp.headers().asHttpHeaders(), bytes,
-                    probeNmtid, xeapi)))
+            .exchangeToMono(resp -> {
+                int status = resp.statusCode().value();
+                if (status == 429) {
+                    return resp.releaseBody().thenReturn(NcmResponse.error(429, "网易云请求过于频繁，请稍后再试"));
+                }
+                boolean eventPage = uri.startsWith(EVENT_PATH);
+                var responseBytes = eventPage ? limitedBody(resp, MAX_EVENT_RESPONSE_BYTES) : resp.bodyToMono(byte[].class);
+                return responseBytes.defaultIfEmpty(new byte[0]).map(bytes -> {
+                    NcmResponse response = toResponse(status, resp.headers().asHttpHeaders(), bytes, probeNmtid, xeapi);
+                    if (response.status() == 429) {
+                        http.backoff(target, resp.headers().asHttpHeaders().getFirst(HttpHeaders.RETRY_AFTER));
+                        return NcmResponse.error(429, "网易云请求过于频繁，请稍后再试");
+                    }
+                    if (managedGuest && response.sessionExpired()) {
+                        device.expireAnonymousSession(guest);
+                    }
+                    return response;
+                }).onErrorResume(DataBufferLimitException.class, error -> Mono.just(eventPage
+                    ? NcmResponse.error(413, "动态数据过大，请减小每页数量")
+                    : NcmResponse.error(502, "网易云返回的数据过大")));
+            })
             .timeout(Duration.ofSeconds(15))
-            .onErrorResume(e -> Mono.just(NcmResponse.error(502, String.valueOf(e.getMessage()))));
+            .onErrorResume(TimeoutException.class, error ->
+                Mono.just(NcmResponse.error(504, "请求网易云超时")))
+            .onErrorReturn(NcmResponse.error(502, "网易云网络请求失败"));
+    }
+
+    static Mono<byte[]> limitedBody(ClientResponse response, int maxBytes) {
+        return DataBufferUtils.join(response.body(BodyExtractors.toDataBuffers()), maxBytes).map(buffer -> {
+            try {
+                byte[] bytes = new byte[buffer.readableByteCount()];
+                buffer.read(bytes);
+                return bytes;
+            } finally {
+                DataBufferUtils.release(buffer);
+            }
+        });
     }
 
     private NcmResponse toResponse(int httpStatus, HttpHeaders respHeaders, byte[] bytes, boolean probeNmtid,
@@ -266,13 +408,13 @@ public class NcmClient {
                 status = 200;
             }
         } catch (Exception e) {
-            node = TextNode.valueOf(new String(bytes, UTF_8));
-            status = httpStatus;
+            int safeStatus = httpStatus >= 400 && httpStatus < 600 ? httpStatus : 502;
+            return NcmResponse.error(safeStatus, "网易云返回的数据无效");
         }
         if (status <= 100 || status >= 600) {
             status = 400;
         }
-        return new NcmResponse(status, node, cookies);
+        return new NcmResponse(status, node, cookies, null, httpStatus);
     }
 
     static JsonNode parseBody(byte[] bytes, boolean xeapi) throws Exception {

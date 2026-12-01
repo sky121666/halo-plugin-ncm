@@ -7,10 +7,10 @@ metadata:
     halo.run/hidden: "true"
     rbac.authorization.halo.run/aggregate-to-anonymous: "true"
 rules:
-  - apiGroups: [ "api.ncm.halo.run" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
     resources: [ "public", "meta" ]
     verbs: [ "get" ]
-  - apiGroups: [ "api.ncm.halo.run" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
     resources: [ "config-defaults" ]
     verbs: [ "get" ]
 ---
@@ -23,54 +23,63 @@ metadata:
     halo.run/hidden: "true"
     rbac.authorization.halo.run/aggregate-to-authenticated: "true"
 rules:
-  - apiGroups: [ "api.ncm.halo.run" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
     resources: [ "personal" ]
     verbs: [ "get" ]
-  - apiGroups: [ "api.ncm.halo.run" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
+    resources: [ "public" ]
+    verbs: [ "get" ]
+  # Halo 将带名称且无子资源的 POST 识别为非资源请求。
+  - nonResourceURLs:
+      - "/apis/api.ncm.5ee.net/v1alpha1/public/*"
+      - "/apis/api.ncm.5ee.net/v1alpha1/personal/*"
+      - "/apis/api.ncm.halo.run/v1alpha1/public/*"
+      - "/apis/api.ncm.halo.run/v1alpha1/personal/*"
+    verbs: [ "create" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
     resources: [ "my-configs" ]
     verbs: [ "get", "update" ]
-  - apiGroups: [ "api.ncm-ai.halo.run" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm-ai.halo.run" ]
     resources: [ "capabilities" ]
     resourceNames: [ "-" ]
     verbs: [ "get" ]
-  - apiGroups: [ "api.ncm-ai.halo.run" ]
+  - apiGroups: [ "api.ncm.5ee.net", "api.ncm-ai.halo.run" ]
     resources: [ "themes", "segmentations" ]
     verbs: [ "create" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "binding" ]
     verbs: [ "list", "get", "delete" ]
   - nonResourceURLs:
+      - "/apis/uc.api.ncm.5ee.net/v1alpha1/binding/qr-key"
       - "/apis/uc.api.ncm.halo.run/v1alpha1/binding/qr-key"
+      - "/apis/uc.api.ncm.5ee.net/v1alpha1/binding/captcha"
       - "/apis/uc.api.ncm.halo.run/v1alpha1/binding/captcha"
+      - "/apis/uc.api.ncm.5ee.net/v1alpha1/binding/cellphone"
       - "/apis/uc.api.ncm.halo.run/v1alpha1/binding/cellphone"
     verbs: [ "create" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "binding/qr-confirm" ]
     resourceNames: [ "-" ]
     verbs: [ "create" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "me/profile", "me/playlists", "me/albums", "me/recommendations", "me/likes", "me/records", "me/subscriptions", "me/cloud" ]
     resourceNames: [ "-" ]
     verbs: [ "get" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "me/playlists" ]
     resourceNames: [ "-" ]
     verbs: [ "create", "delete" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "playlists/tracks" ]
     verbs: [ "get", "create", "delete" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "me/likes", "me/subscriptions", "me/albums" ]
     resourceNames: [ "-" ]
     verbs: [ "update", "delete" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
+  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
     resources: [ "me/recommendations" ]
     resourceNames: [ "-" ]
     verbs: [ "create", "update" ]
-  - apiGroups: [ "uc.api.ncm.halo.run" ]
-    resources: [ "me/records" ]
-    resourceNames: [ "-" ]
-    verbs: [ "create" ]
 ---
 apiVersion: v1alpha1
 kind: Role
@@ -83,18 +92,18 @@ metadata:
     rbac.authorization.halo.run/display-name: "网抑云精选歌单"
     rbac.authorization.halo.run/ui-permissions: '["plugin:ncm:manage"]'
 rules:
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "featured-playlists" ]
     verbs: [ "list", "create", "update", "delete" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "featured-playlists/resolve", "featured-playlists/reorder" ]
     resourceNames: [ "-" ]
     verbs: [ "create" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "featured-playlists/preview" ]
     resourceNames: [ "-" ]
     verbs: [ "get" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "featured-playlists/publish", "featured-playlists/unpublish", "featured-playlists/check" ]
     verbs: [ "create" ]
 ---
@@ -106,29 +115,13 @@ metadata:
     halo.run/role-template: "true"
   annotations:
     rbac.authorization.halo.run/module: "网抑云"
-    rbac.authorization.halo.run/display-name: "网抑云账号与游客"
+    rbac.authorization.halo.run/display-name: "网抑云游客状态"
     rbac.authorization.halo.run/ui-permissions: '["plugin:ncm:account"]'
 rules:
-  - apiGroups: [ "console.api.ncm.halo.run" ]
-    resources: [ "site-account" ]
-    verbs: [ "list", "delete" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "guest-status" ]
     resourceNames: [ "-" ]
     verbs: [ "get" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
-    resources: [ "site-account" ]
-    resourceNames: [ "qr-check" ]
-    verbs: [ "get" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
-    resources: [ "site-account/qr-confirm" ]
-    resourceNames: [ "-" ]
-    verbs: [ "create" ]
-  - nonResourceURLs:
-      - "/apis/console.api.ncm.halo.run/v1alpha1/site-account/qr-key"
-      - "/apis/console.api.ncm.halo.run/v1alpha1/site-account/captcha"
-      - "/apis/console.api.ncm.halo.run/v1alpha1/site-account/cellphone"
-    verbs: [ "create" ]
 ---
 apiVersion: v1alpha1
 kind: Role
@@ -138,12 +131,8 @@ metadata:
     halo.run/role-template: "true"
   annotations:
     rbac.authorization.halo.run/module: "网抑云"
-    rbac.authorization.halo.run/display-name: "网抑云接口调试"
-    rbac.authorization.halo.run/ui-permissions: '["plugin:ncm:debug"]'
-rules:
-  - apiGroups: [ "console.api.ncm.halo.run" ]
-    resources: [ "calls" ]
-    verbs: [ "get" ]
+    rbac.authorization.halo.run/display-name: "网抑云前台开发者日志"
+rules: []
 ---
 apiVersion: v1alpha1
 kind: Role
@@ -154,7 +143,7 @@ metadata:
     halo.run/hidden: "true"
     rbac.authorization.halo.run/aggregate-to-role-template-manage-plugins: "true"
 rules:
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "frontstage-settings" ]
     resourceNames: [ "-" ]
     verbs: [ "get", "update" ]
@@ -168,15 +157,17 @@ metadata:
     halo.run/hidden: "true"
     rbac.authorization.halo.run/aggregate-to-role-template-manage-plugins: "true"
 rules:
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "tool-settings" ]
     resourceNames: [ "-" ]
     verbs: [ "get", "update" ]
-  - apiGroups: [ "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "device" ]
     verbs: [ "list" ]
   - nonResourceURLs:
+      - "/apis/console.api.ncm.5ee.net/v1alpha1/device/refresh"
       - "/apis/console.api.ncm.halo.run/v1alpha1/device/refresh"
+      - "/apis/console.api.ncm.5ee.net/v1alpha1/device/reset"
       - "/apis/console.api.ncm.halo.run/v1alpha1/device/reset"
     verbs: [ "create" ]
 ---

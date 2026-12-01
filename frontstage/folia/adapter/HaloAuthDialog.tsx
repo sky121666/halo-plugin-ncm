@@ -84,6 +84,15 @@ export function HaloAuthDialog({ verify, onClose }: {
         if (!await verify()) setPhase('check-error');
     }
 
+    useEffect(() => {
+        if (phase !== 'load-error' && phase !== 'check-error') return;
+        const onFocus = () => {
+            if (document.visibilityState === 'visible') void confirmSession();
+        };
+        window.addEventListener('focus', onFocus);
+        return () => window.removeEventListener('focus', onFocus);
+    }, [phase]);
+
     function frameLoaded() {
         cleanFrame.current?.();
         cleanFrame.current = undefined;
@@ -113,13 +122,18 @@ export function HaloAuthDialog({ verify, onClose }: {
             {phase !== 'ready' && <div className="halo-auth-status" role={failure ? 'alert' : 'status'}>
                 <p>{phase === 'loading' ? '正在打开认证表单…' : phase === 'checking' ? '正在确认账号状态…' :
                     phase === 'load-error' ? '认证表单暂时无法加载。' : '暂时无法确认账号状态。'}</p>
-                {failure && <button type="button" className="halo-account-action" onClick={() => {
-                    if (phase === 'check-error') void confirmSession();
-                    else {
-                        setPhase('loading');
-                        setAttempt(value => value + 1);
-                    }
-                }}>重试</button>}
+                {failure && <div className="flex flex-wrap items-center gap-2">
+                    <a href={frameUrl} target="_blank" rel="noopener noreferrer" className="halo-account-action">
+                        在独立页面登录
+                    </a>
+                    <button type="button" className="halo-account-action" onClick={() => {
+                        if (phase === 'check-error') void confirmSession();
+                        else {
+                            setPhase('loading');
+                            setAttempt(value => value + 1);
+                        }
+                    }}>重试</button>
+                </div>}
             </div>}
         </div>
     </HaloDialog>;

@@ -84,15 +84,17 @@ export interface NcmFeaturedPreview {
      */
     'probed': boolean;
     /**
-     * 
+     * 旧客户端兼容字段
      * @type {NcmFeaturedStats}
      * @memberof NcmFeaturedPreview
+     * @deprecated
      */
     'site'?: NcmFeaturedStats;
     /**
-     * 是否绑定了站长账号
+     * 旧客户端兼容字段，固定为 false
      * @type {boolean}
      * @memberof NcmFeaturedPreview
+     * @deprecated
      */
     'siteBound': boolean;
     /**
@@ -114,4 +116,3 @@ export interface NcmFeaturedPreview {
      */
     'tracks': Array<NcmFeaturedTrack>;
 }
-

@@ -34,11 +34,6 @@ public class SettingService {
             .onErrorReturn(PageSetting.CLOSED);
     }
 
-    public Mono<FinderSetting> finder() {
-        return Mono.zip(frontstage.current(), advanced(), NcmFrontstageSettings::finder)
-            .onErrorReturn(FinderSetting.CLOSED);
-    }
-
     /** 旧推荐歌单归集完成后，发布列表由精选歌单资源管理。 */
     public Mono<List<String>> legacyFeaturedIds() {
         return fetcher.fetch("page", PageSetting.class)

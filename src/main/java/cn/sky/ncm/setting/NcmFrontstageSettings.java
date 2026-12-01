@@ -14,7 +14,10 @@ import org.springframework.web.server.ServerWebInputException;
     "siteProfile", "sitePlaylists", "siteRank", "mode", "volume", "resume"})
 public record NcmFrontstageSettings(Boolean enabled, String title, String description, Integer pageSize,
                                   Boolean searchEnabled, Boolean suggestEnabled,
-                                  Boolean siteProfile, Boolean sitePlaylists, Boolean siteRank, String mode, Integer volume,
+                                  @Schema(description = "旧版配置兼容字段", deprecated = true) Boolean siteProfile,
+                                  @Schema(description = "旧版配置兼容字段", deprecated = true) Boolean sitePlaylists,
+                                  @Schema(description = "旧版配置兼容字段", deprecated = true) Boolean siteRank,
+                                  String mode, Integer volume,
                                   Boolean resume, NcmMusicPageMetadata metadata) {
 
     public NcmFrontstageSettings(Boolean enabled, String title, String description, Integer pageSize,
@@ -38,10 +41,6 @@ public record NcmFrontstageSettings(Boolean enabled, String title, String descri
             advanced.musicSearchPerMinute(), suggestEnabled, advanced.musicSuggestPerMinute(), metadata);
     }
 
-    FinderSetting finder(AdvancedSetting advanced) {
-        return new FinderSetting(siteProfile, sitePlaylists, siteRank, advanced.siteContentCacheSeconds());
-    }
-
     PlayerSetting player() {
         return new PlayerSetting(mode, volume, resume);
     }
@@ -52,13 +51,13 @@ public record NcmFrontstageSettings(Boolean enabled, String title, String descri
         var savedMetadata = metadata == null ? stored.metadata()
             : metadata.withStoredDefaults(requireNonNullElse(stored.metadata(), NcmMusicPageMetadata.DEFAULT));
         return new NcmFrontstageSettings(enabled, title, description, savedPageSize, searchEnabled, suggestEnabled,
-            siteProfile, sitePlaylists, siteRank, stored.mode(), stored.volume(),
+            stored.siteProfile(), stored.sitePlaylists(), stored.siteRank(), stored.mode(), stored.volume(),
             resume, savedMetadata);
     }
 
     void validateForSave(Integer storedPageSize) {
-        if (Stream.of(enabled, title, description, pageSize, searchEnabled, suggestEnabled, siteProfile,
-                sitePlaylists, siteRank, mode, volume, resume).anyMatch(Objects::isNull)) {
+        if (Stream.of(enabled, title, description, pageSize, searchEnabled, suggestEnabled,
+                mode, volume, resume).anyMatch(Objects::isNull)) {
             throw new ServerWebInputException("音乐页设置不完整");
         }
         // 已有旧值由 PageSetting.size() 限制运行范围，保存其他设置时沿用原值。

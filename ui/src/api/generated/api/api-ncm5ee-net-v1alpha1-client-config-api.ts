@@ -30,10 +30,10 @@ import type { NcmConfigWrite } from '../models';
 // @ts-ignore
 import type { NcmMyConfig } from '../models';
 /**
- * ApiNcmHaloRunV1alpha1ClientConfigApi - axios parameter creator
+ * ApiNcm5eeNetV1alpha1ClientConfigApi - axios parameter creator
  * @export
  */
-export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (configuration?: Configuration) {
+export const ApiNcm5eeNetV1alpha1ClientConfigApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
          * 读取站点默认
@@ -44,7 +44,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (c
         getNcmConfigDefaults: async (clientId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'clientId' is not null or undefined
             assertParamExists('getNcmConfigDefaults', 'clientId', clientId)
-            const localVarPath = `/apis/api.ncm.halo.run/v1alpha1/config-defaults/{clientId}`
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/config-defaults/{clientId}`
                 .replace(`{${"clientId"}}`, encodeURIComponent(String(clientId)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -85,7 +85,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (c
         getNcmMyConfig: async (clientId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'clientId' is not null or undefined
             assertParamExists('getNcmMyConfig', 'clientId', clientId)
-            const localVarPath = `/apis/api.ncm.halo.run/v1alpha1/my-configs/{clientId}`
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/my-configs/{clientId}`
                 .replace(`{${"clientId"}}`, encodeURIComponent(String(clientId)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -132,7 +132,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (c
             assertParamExists('publishNcmConfigDefaults', 'xNCMRequest', xNCMRequest)
             // verify required parameter 'ncmConfigWrite' is not null or undefined
             assertParamExists('publishNcmConfigDefaults', 'ncmConfigWrite', ncmConfigWrite)
-            const localVarPath = `/apis/api.ncm.halo.run/v1alpha1/config-defaults/{clientId}`
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/config-defaults/{clientId}`
                 .replace(`{${"clientId"}}`, encodeURIComponent(String(clientId)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -186,7 +186,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (c
             assertParamExists('restoreNcmConfigDefaults', 'xNCMRequest', xNCMRequest)
             // verify required parameter 'ncmConfigRestore' is not null or undefined
             assertParamExists('restoreNcmConfigDefaults', 'ncmConfigRestore', ncmConfigRestore)
-            const localVarPath = `/apis/api.ncm.halo.run/v1alpha1/config-defaults/{clientId}/restore`
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/config-defaults/{clientId}/restore`
                 .replace(`{${"clientId"}}`, encodeURIComponent(String(clientId)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -240,7 +240,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (c
             assertParamExists('saveNcmMyConfig', 'xNCMRequest', xNCMRequest)
             // verify required parameter 'ncmConfigWrite' is not null or undefined
             assertParamExists('saveNcmMyConfig', 'ncmConfigWrite', ncmConfigWrite)
-            const localVarPath = `/apis/api.ncm.halo.run/v1alpha1/my-configs/{clientId}`
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/my-configs/{clientId}`
                 .replace(`{${"clientId"}}`, encodeURIComponent(String(clientId)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -283,11 +283,11 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator = function (c
 };
 
 /**
- * ApiNcmHaloRunV1alpha1ClientConfigApi - functional programming interface
+ * ApiNcm5eeNetV1alpha1ClientConfigApi - functional programming interface
  * @export
  */
-export const ApiNcmHaloRunV1alpha1ClientConfigApiFp = function(configuration?: Configuration) {
-    const localVarAxiosParamCreator = ApiNcmHaloRunV1alpha1ClientConfigApiAxiosParamCreator(configuration)
+export const ApiNcm5eeNetV1alpha1ClientConfigApiFp = function(configuration?: Configuration) {
+    const localVarAxiosParamCreator = ApiNcm5eeNetV1alpha1ClientConfigApiAxiosParamCreator(configuration)
     return {
         /**
          * 读取站点默认
@@ -298,7 +298,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiFp = function(configuration?: C
         async getNcmConfigDefaults(clientId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmConfigSnapshot>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getNcmConfigDefaults(clientId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmHaloRunV1alpha1ClientConfigApi.getNcmConfigDefaults']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1ClientConfigApi.getNcmConfigDefaults']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -310,7 +310,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiFp = function(configuration?: C
         async getNcmMyConfig(clientId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmMyConfig>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getNcmMyConfig(clientId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmHaloRunV1alpha1ClientConfigApi.getNcmMyConfig']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1ClientConfigApi.getNcmMyConfig']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -324,7 +324,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiFp = function(configuration?: C
         async publishNcmConfigDefaults(clientId: string, xNCMRequest: string, ncmConfigWrite: NcmConfigWrite, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmConfigSnapshot>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.publishNcmConfigDefaults(clientId, xNCMRequest, ncmConfigWrite, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmHaloRunV1alpha1ClientConfigApi.publishNcmConfigDefaults']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1ClientConfigApi.publishNcmConfigDefaults']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -338,7 +338,7 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiFp = function(configuration?: C
         async restoreNcmConfigDefaults(clientId: string, xNCMRequest: string, ncmConfigRestore: NcmConfigRestore, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmConfigSnapshot>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.restoreNcmConfigDefaults(clientId, xNCMRequest, ncmConfigRestore, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmHaloRunV1alpha1ClientConfigApi.restoreNcmConfigDefaults']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1ClientConfigApi.restoreNcmConfigDefaults']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -352,238 +352,238 @@ export const ApiNcmHaloRunV1alpha1ClientConfigApiFp = function(configuration?: C
         async saveNcmMyConfig(clientId: string, xNCMRequest: string, ncmConfigWrite: NcmConfigWrite, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmConfigSnapshot>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.saveNcmMyConfig(clientId, xNCMRequest, ncmConfigWrite, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmHaloRunV1alpha1ClientConfigApi.saveNcmMyConfig']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1ClientConfigApi.saveNcmMyConfig']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
 };
 
 /**
- * ApiNcmHaloRunV1alpha1ClientConfigApi - factory interface
+ * ApiNcm5eeNetV1alpha1ClientConfigApi - factory interface
  * @export
  */
-export const ApiNcmHaloRunV1alpha1ClientConfigApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
-    const localVarFp = ApiNcmHaloRunV1alpha1ClientConfigApiFp(configuration)
+export const ApiNcm5eeNetV1alpha1ClientConfigApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
+    const localVarFp = ApiNcm5eeNetV1alpha1ClientConfigApiFp(configuration)
     return {
         /**
          * 读取站点默认
-         * @param {ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getNcmConfigDefaults(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
+        getNcmConfigDefaults(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
             return localVarFp.getNcmConfigDefaults(requestParameters.clientId, options).then((request) => request(axios, basePath));
         },
         /**
          * 读取我的配置
-         * @param {ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfigRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfigRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getNcmMyConfig(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfigRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmMyConfig> {
+        getNcmMyConfig(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfigRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmMyConfig> {
             return localVarFp.getNcmMyConfig(requestParameters.clientId, options).then((request) => request(axios, basePath));
         },
         /**
          * 仅 Halo 超级管理员可发布站点默认
-         * @param {ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        publishNcmConfigDefaults(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
+        publishNcmConfigDefaults(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
             return localVarFp.publishNcmConfigDefaults(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigWrite, options).then((request) => request(axios, basePath));
         },
         /**
          * 恢复上一版站点默认
-         * @param {ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        restoreNcmConfigDefaults(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
+        restoreNcmConfigDefaults(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
             return localVarFp.restoreNcmConfigDefaults(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigRestore, options).then((request) => request(axios, basePath));
         },
         /**
          * 保存当前 Halo 用户的配置
-         * @param {ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfigRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfigRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        saveNcmMyConfig(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfigRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
+        saveNcmMyConfig(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfigRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmConfigSnapshot> {
             return localVarFp.saveNcmMyConfig(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigWrite, options).then((request) => request(axios, basePath));
         },
     };
 };
 
 /**
- * Request parameters for getNcmConfigDefaults operation in ApiNcmHaloRunV1alpha1ClientConfigApi.
+ * Request parameters for getNcmConfigDefaults operation in ApiNcm5eeNetV1alpha1ClientConfigApi.
  * @export
- * @interface ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest
+ * @interface ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest
  */
-export interface ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest {
+export interface ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest {
     /**
      * 已登记的配置客户端标识
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaults
      */
     readonly clientId: string
 }
 
 /**
- * Request parameters for getNcmMyConfig operation in ApiNcmHaloRunV1alpha1ClientConfigApi.
+ * Request parameters for getNcmMyConfig operation in ApiNcm5eeNetV1alpha1ClientConfigApi.
  * @export
- * @interface ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfigRequest
+ * @interface ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfigRequest
  */
-export interface ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfigRequest {
+export interface ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfigRequest {
     /**
      * 已登记的配置客户端标识
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfig
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfig
      */
     readonly clientId: string
 }
 
 /**
- * Request parameters for publishNcmConfigDefaults operation in ApiNcmHaloRunV1alpha1ClientConfigApi.
+ * Request parameters for publishNcmConfigDefaults operation in ApiNcm5eeNetV1alpha1ClientConfigApi.
  * @export
- * @interface ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest
+ * @interface ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest
  */
-export interface ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest {
+export interface ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest {
     /**
      * 客户端标识
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaults
      */
     readonly clientId: string
 
     /**
      * 同源写入请求填写 1
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaults
      */
     readonly xNCMRequest: string
 
     /**
      *
      * @type {NcmConfigWrite}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaults
      */
     readonly ncmConfigWrite: NcmConfigWrite
 }
 
 /**
- * Request parameters for restoreNcmConfigDefaults operation in ApiNcmHaloRunV1alpha1ClientConfigApi.
+ * Request parameters for restoreNcmConfigDefaults operation in ApiNcm5eeNetV1alpha1ClientConfigApi.
  * @export
- * @interface ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest
+ * @interface ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest
  */
-export interface ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest {
+export interface ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest {
     /**
      * 客户端标识
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaults
      */
     readonly clientId: string
 
     /**
      * 同源写入请求填写 1
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaults
      */
     readonly xNCMRequest: string
 
     /**
      *
      * @type {NcmConfigRestore}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaults
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaults
      */
     readonly ncmConfigRestore: NcmConfigRestore
 }
 
 /**
- * Request parameters for saveNcmMyConfig operation in ApiNcmHaloRunV1alpha1ClientConfigApi.
+ * Request parameters for saveNcmMyConfig operation in ApiNcm5eeNetV1alpha1ClientConfigApi.
  * @export
- * @interface ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfigRequest
+ * @interface ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfigRequest
  */
-export interface ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfigRequest {
+export interface ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfigRequest {
     /**
      * 客户端标识
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfig
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfig
      */
     readonly clientId: string
 
     /**
      * 同源写入请求填写 1
      * @type {string}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfig
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfig
      */
     readonly xNCMRequest: string
 
     /**
      *
      * @type {NcmConfigWrite}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfig
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfig
      */
     readonly ncmConfigWrite: NcmConfigWrite
 }
 
 /**
- * ApiNcmHaloRunV1alpha1ClientConfigApi - object-oriented interface
+ * ApiNcm5eeNetV1alpha1ClientConfigApi - object-oriented interface
  * @export
- * @class ApiNcmHaloRunV1alpha1ClientConfigApi
+ * @class ApiNcm5eeNetV1alpha1ClientConfigApi
  * @extends {BaseAPI}
  */
-export class ApiNcmHaloRunV1alpha1ClientConfigApi extends BaseAPI {
+export class ApiNcm5eeNetV1alpha1ClientConfigApi extends BaseAPI {
     /**
      * 读取站点默认
-     * @param {ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApi
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApi
      */
-    public getNcmConfigDefaults(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmHaloRunV1alpha1ClientConfigApiFp(this.configuration).getNcmConfigDefaults(requestParameters.clientId, options).then((request) => request(this.axios, this.basePath));
+    public getNcmConfigDefaults(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1ClientConfigApiFp(this.configuration).getNcmConfigDefaults(requestParameters.clientId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * 读取我的配置
-     * @param {ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfigRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfigRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApi
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApi
      */
-    public getNcmMyConfig(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiGetNcmMyConfigRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmHaloRunV1alpha1ClientConfigApiFp(this.configuration).getNcmMyConfig(requestParameters.clientId, options).then((request) => request(this.axios, this.basePath));
+    public getNcmMyConfig(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiGetNcmMyConfigRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1ClientConfigApiFp(this.configuration).getNcmMyConfig(requestParameters.clientId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * 仅 Halo 超级管理员可发布站点默认
-     * @param {ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApi
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApi
      */
-    public publishNcmConfigDefaults(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmHaloRunV1alpha1ClientConfigApiFp(this.configuration).publishNcmConfigDefaults(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigWrite, options).then((request) => request(this.axios, this.basePath));
+    public publishNcmConfigDefaults(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiPublishNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1ClientConfigApiFp(this.configuration).publishNcmConfigDefaults(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigWrite, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * 恢复上一版站点默认
-     * @param {ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApi
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApi
      */
-    public restoreNcmConfigDefaults(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmHaloRunV1alpha1ClientConfigApiFp(this.configuration).restoreNcmConfigDefaults(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigRestore, options).then((request) => request(this.axios, this.basePath));
+    public restoreNcmConfigDefaults(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiRestoreNcmConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1ClientConfigApiFp(this.configuration).restoreNcmConfigDefaults(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigRestore, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * 保存当前 Halo 用户的配置
-     * @param {ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfigRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfigRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmHaloRunV1alpha1ClientConfigApi
+     * @memberof ApiNcm5eeNetV1alpha1ClientConfigApi
      */
-    public saveNcmMyConfig(requestParameters: ApiNcmHaloRunV1alpha1ClientConfigApiSaveNcmMyConfigRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmHaloRunV1alpha1ClientConfigApiFp(this.configuration).saveNcmMyConfig(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigWrite, options).then((request) => request(this.axios, this.basePath));
+    public saveNcmMyConfig(requestParameters: ApiNcm5eeNetV1alpha1ClientConfigApiSaveNcmMyConfigRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1ClientConfigApiFp(this.configuration).saveNcmMyConfig(requestParameters.clientId, requestParameters.xNCMRequest, requestParameters.ncmConfigWrite, options).then((request) => request(this.axios, this.basePath));
     }
 }

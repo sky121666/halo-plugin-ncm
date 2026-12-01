@@ -58,7 +58,7 @@ function TileScene({ phase, image = '', user, avatarRef, onRefresh }: TileProps)
         transition={kitTransition('move', reduced)}>
         <LoginTile scene={scenes[phase]} providerId="netease" label={providerLabel} inBrowser={false}
             codeImage={image} user={user ?? null} failedKind={phase === 'expired' ? 'A' : 'B'} pendingText=""
-            onRefreshCode={onRefresh} refreshLabel="重新获取二维码"
+            onRefreshCode={onRefresh} refreshLabel="刷新二维码"
             doneLayer={picture ? () => picture : undefined} />
     </motion.div>;
 }

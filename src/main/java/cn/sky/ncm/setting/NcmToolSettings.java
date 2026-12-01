@@ -10,9 +10,15 @@ import org.springframework.web.server.ServerWebInputException;
 @Schema(requiredProperties = {"ai", "miniPlayer"})
 public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
     @Schema(name = "NcmToolAiSettings", requiredProperties = {"enabled", "audience", "allowedRoles"})
-    public record Ai(Boolean enabled, String audience, List<String> allowedRoles) {
-        public static final Ai DEFAULT = new Ai(true, "signed-in", List.of());
-        static final Ai CLOSED = new Ai(false, "roles", List.of());
+    public record Ai(Boolean enabled, String audience, List<String> allowedRoles,
+                     @Schema(description = "全站每日模型调用上限，0 表示不限。旧客户端保存时可省略。",
+                         minimum = "0", defaultValue = "100") Integer dailyCallLimit) {
+        public static final int DEFAULT_DAILY_CALL_LIMIT = 100;
+        public static final Ai DEFAULT = new Ai(false, "roles", List.of());
+
+        public Ai(Boolean enabled, String audience, List<String> allowedRoles) {
+            this(enabled, audience, allowedRoles, DEFAULT_DAILY_CALL_LIMIT);
+        }
     }
 
     @Schema(name = "NcmMiniPlayerSettings", requiredProperties = {"enabled", "playlistId"})
@@ -28,6 +34,9 @@ public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
         if (!Set.of("signed-in", "roles").contains(ai.audience())
             || ai.allowedRoles().size() > 100 || ai.allowedRoles().stream().anyMatch(Objects::isNull)) {
             throw new ServerWebInputException("音乐 AI 使用范围无效");
+        }
+        if (ai.dailyCallLimit() != null && ai.dailyCallLimit() < 0) {
+            throw new ServerWebInputException("每日调用上限须为非负整数");
         }
         String playlist = miniPlayer.playlistId();
         if ((Boolean.TRUE.equals(miniPlayer.enabled()) || !playlist.isEmpty()) && !FeaturedInput.validId(playlist)) {

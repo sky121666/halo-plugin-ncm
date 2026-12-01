@@ -46,6 +46,7 @@ import {
 const INPUT_ID = 'ncm-featured-input'
 const ADD_FORM_ID = 'ncm-featured-add-metadata'
 const EDIT_FORM_ID = 'ncm-featured-edit-metadata'
+const PUBLISH_RIGHTS_NOTICE = '发布前，请确认歌单中的音乐、歌词和封面可在本站公开使用。'
 const featuredApi = ncmConsoleApiClient.featuredPlaylist
 const writeOptions = { headers: { [NCM_REQUEST_HEADER]: '1' } }
 const ACTIONS = {
@@ -325,7 +326,7 @@ async function saveEdit() {
   }
 }
 
-// ---------- 预览里试听：走插件的播放地址，按当前登录账号取址（管理员为站长账号），按钮从不禁用 ----------
+// ---------- 预览里的试听固定按游客权限取址 ----------
 
 const audio = typeof Audio === 'function' ? new Audio() : undefined
 const playing = ref('')
@@ -466,11 +467,7 @@ onBeforeUnmount(stopAudio)
               <span class="ncm-stats__label">游客视角</span>
               <span>{{ statsSummary(preview.guest) }}</span>
             </div>
-            <div v-if="preview.siteBound">
-              <span class="ncm-stats__label">站长账号</span>
-              <span>{{ statsSummary(preview.site) }}</span>
-            </div>
-            <p class="ncm-muted">预估基于曲目权限。试听使用当前登录账号。</p>
+            <p class="ncm-muted">试听使用网易云游客权限，实际能否播放以网易云返回为准。</p>
           </div>
 
           <details
@@ -574,6 +571,13 @@ onBeforeUnmount(stopAudio)
       <template #footer>
         <div class="w-full space-y-2">
           <VAlert v-if="addError" type="error" :title="addError" :closable="false" />
+          <VAlert
+            v-if="preview && !preview.existing"
+            type="warning"
+            title="高风险 · 公开发布"
+            :description="PUBLISH_RIGHTS_NOTICE"
+            :closable="false"
+          />
           <div class="ncm-settings-actions">
             <VButton :disabled="addBusy" @click="closeAdd">取消</VButton>
             <template v-if="preview && !preview.existing">
@@ -607,6 +611,13 @@ onBeforeUnmount(stopAudio)
           </div>
         </div>
       </template>
+      <VAlert
+        type="warning"
+        title="高风险 · 公开发布"
+        :description="PUBLISH_RIGHTS_NOTICE"
+        :closable="false"
+        class="mb-3"
+      />
       <VAlert
         v-if="panelError"
         type="error"
@@ -661,10 +672,10 @@ onBeforeUnmount(stopAudio)
                       v-if="canEditSettings && item.published && item.state === 'ok'"
                       size="sm"
                       :disabled="listLocked"
-                      :route="miniPlayerSettingsRoute(item.playlistId)"
-                      :aria-label="`配置小播放器 ${item.displayTitle}`"
+                      :route="miniPlayerSettingsRoute"
+                      :aria-label="`小播放器设置 ${item.displayTitle}`"
                     >
-                      配置小播放器
+                      小播放器设置
                     </VButton>
                     <VButton size="sm" :disabled="listLocked" @click="edit(item)">编辑展示</VButton>
                     <VButton

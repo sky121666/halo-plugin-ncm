@@ -57,9 +57,10 @@ export interface NcmMeProfile {
      */
     'userId': string;
     /**
-     * true 表示没有单独绑定、用的是本人在后台绑定的站长账号
+     * 旧客户端兼容字段，固定为 false
      * @type {boolean}
      * @memberof NcmMeProfile
+     * @deprecated
      */
     'viaSiteAccount': boolean;
     /**
@@ -69,4 +70,3 @@ export interface NcmMeProfile {
      */
     'vipType'?: number;
 }
-

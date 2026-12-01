@@ -45,14 +45,14 @@ public class PhoneLoginService {
     }
 
     /** 对应 module/captcha_sent.js。 */
-    public Mono<ObjectNode> sendCaptcha(Map<String, String> p, String username, ServerRequest request) {
+    public Mono<ObjectNode> sendCaptcha(Map<String, String> p, AccountService.Owner owner, ServerRequest request) {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("ctcode", p.getOrDefault("ctcode", p.getOrDefault("countrycode", "86")));
         data.put("secrete", "music_middleuser_pclogin");
         data.put("cellphone", p.get("phone"));
         data.values().removeIf(v -> v == null || "".equals(v));
         data.putIfAbsent("ctcode", "86");
-        return authorize(p, username, request, true)
+        return checkBudget(p, owner, request, true)
             .then(Mono.defer(() -> client.request("/api/sms/captcha/sent", data, anonymous().withCrypto("weapi"))))
             .map(r -> {
                 ObjectNode out = JsonNodeFactory.instance.objectNode();
@@ -64,9 +64,9 @@ public class PhoneLoginService {
     }
 
     /** 参数：phone、captcha 或 password、countrycode（默认 86）。 */
-    public Mono<ObjectNode> login(Map<String, String> p, String accountName, String username,
-                                  ServerRequest request) {
-        return authorize(p, username, request, false).flatMap(owner -> accounts.begin(accountName, owner))
+    public Mono<ObjectNode> login(Map<String, String> p, AccountService.Owner owner, ServerRequest request) {
+        return checkBudget(p, owner, request, false)
+            .then(Mono.defer(() -> accounts.begin(AccountService.userAccountName(owner.username()), owner)))
             .flatMap(change -> userApis.loginCellphone(p, anonymous()).flatMap(response -> {
                 int code = response.bodyObject().path("code").asInt(response.status());
                 var result = JsonNodeFactory.instance.objectNode().put("code", code);
@@ -81,22 +81,21 @@ public class PhoneLoginService {
             }));
     }
 
-    private Mono<AccountService.Owner> authorize(Map<String, String> params, String username,
-                                                 ServerRequest request, boolean captcha) {
+    private Mono<Void> checkBudget(Map<String, String> params, AccountService.Owner owner,
+                                   ServerRequest request, boolean captcha) {
         String code = params.getOrDefault("ctcode", params.getOrDefault("countrycode", "86"));
         String target = code.replaceFirst("^0+(?!$)", "") + ":" + params.get("phone").replaceFirst("^0+(?!$)", "");
         String phoneKey = HexFormat.of().formatHex(SecretBox.sha256(target));
         String operation = captcha ? "ncm-captcha:" : "ncm-cellphone:";
-        return accounts.requireOwner(username).zipWith(settings.advanced()).flatMap(pair -> {
-            var owner = pair.getT1();
-            String ip = ClientIp.resolve(request, pair.getT2());
+        return settings.advanced().flatMap(advanced -> {
+            String ip = ClientIp.resolve(request, advanced);
             if (!limiter.tryAcquire(operation + "owner:" + owner, captcha ? 2 : 6)
                 || !limiter.tryAcquire(operation + "phone:" + phoneKey, captcha ? 1 : 6)
                 || !limiter.tryAcquire(operation + "ip:" + ip, captcha ? 10 : 25)
                 || !limiter.tryAcquire(operation + "total", captcha ? 30 : 120)) {
                 return Mono.error(new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试"));
             }
-            return Mono.just(owner);
+            return Mono.empty();
         });
     }
 }

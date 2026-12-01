@@ -1,5 +1,6 @@
 package cn.sky.ncm.featured;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import run.halo.app.extension.AbstractExtension;
@@ -13,14 +14,17 @@ import run.halo.app.extension.GVK;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@GVK(group = "ncm.halo.run", version = "v1alpha1", kind = "NcmFeaturedPlaylist",
+@GVK(group = "ncm.5ee.net", version = "v1alpha1", kind = "NcmFeaturedPlaylist",
     plural = "ncmfeaturedplaylists", singular = "ncmfeaturedplaylist")
+@Schema(description = "网抑云精选歌单。metadata.name 为 playlist-{网易云歌单 ID}。")
 public class NcmFeaturedPlaylist extends AbstractExtension {
 
     public static final String NAME_PREFIX = "playlist-";
 
+    @Schema(description = "精选歌单内容、排序与发布状态")
     private Spec spec;
 
+    @Schema(description = "插件以网易云游客身份核对后写入的结果，由插件维护")
     private Status status;
 
     public static String nameOf(String playlistId) {
@@ -29,22 +33,22 @@ public class NcmFeaturedPlaylist extends AbstractExtension {
 
     @Data
     public static class Spec {
-        /** 网易云歌单 ID */
+        @Schema(description = "网易云歌单 ID，使用数字字符串", example = "123456789")
         private String playlistId;
 
-        /** 显示标题，空则用网易云的歌单名 */
+        @Schema(description = "展示标题，留空时使用网易云歌单名")
         private String title;
 
-        /** 显示简介，空则用网易云的简介 */
+        @Schema(description = "展示简介，留空时使用网易云歌单简介")
         private String description;
 
         /** 显示封面，空则用网易云的封面（预留，后台暂不提供编辑） */
         private String coverUrl;
 
-        /** 排序，越小越靠前 */
+        @Schema(description = "排序值，越小越靠前", example = "0")
         private Integer priority;
 
-        /** 是否在 /music 首页显示（false 为草稿或已下架） */
+        @Schema(description = "发布开关。设为 true 且最近一次游客核对为 ok 时，歌单才在 /music 显示")
         private Boolean published;
 
         /** 歌单页是否对访客隐藏不可播的歌（预留，默认 false：保留并标明状态） */
@@ -53,10 +57,8 @@ public class NcmFeaturedPlaylist extends AbstractExtension {
 
     @Data
     public static class Status {
-        /**
-         * 最近一次核对的结果：ok 游客可公开访问 / private 私密或访客无权访问 / missing 已删除或不存在 /
-         * error 核对失败（网络、限流等，状态待确认）/ unchecked 还没有核对过
-         */
+        @Schema(description = "游客核对结果：ok 可公开访问，private 私密或无权访问，missing 不存在，"
+            + "error 核对失败，unchecked 尚未核对", example = "ok")
         private String state;
 
         /** 最近一次核对时的歌单名 */
@@ -68,13 +70,13 @@ public class NcmFeaturedPlaylist extends AbstractExtension {
 
         private Integer trackCount;
 
-        /** 游客视角的可播放预估 */
+        @Schema(description = "游客可播性预估，实际结果以播放时的取址为准")
         private Stats guest;
 
-        /** 站长账号视角的可播放预估；没绑定站长账号时为 null */
+        @Schema(description = "历史版本的核对统计字段", deprecated = true)
         private Stats site;
 
-        /** 最近一次核对时间（ISO-8601） */
+        @Schema(description = "最近一次游客核对时间，ISO 8601", example = "2026-01-01T12:00:00Z")
         private String checkedAt;
 
         /** 最近一次核对的说明（不能公开的原因或错误），没有时为 null */

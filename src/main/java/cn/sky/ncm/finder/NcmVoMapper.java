@@ -6,8 +6,6 @@ import cn.sky.ncm.finder.vo.ArtistBriefVo;
 import cn.sky.ncm.finder.vo.ArtistVo;
 import cn.sky.ncm.finder.vo.HotKeywordVo;
 import cn.sky.ncm.finder.vo.LyricVo;
-import cn.sky.ncm.finder.vo.PlayRecordVo;
-import cn.sky.ncm.finder.vo.PlaylistSummaryVo;
 import cn.sky.ncm.finder.vo.PlaylistVo;
 import cn.sky.ncm.finder.vo.SearchResultVo;
 import cn.sky.ncm.finder.vo.SongVo;
@@ -15,7 +13,6 @@ import cn.sky.ncm.finder.vo.SuggestGroupVo;
 import cn.sky.ncm.finder.vo.SuggestItemVo;
 import cn.sky.ncm.finder.vo.SuggestVo;
 import cn.sky.ncm.finder.vo.UserBriefVo;
-import cn.sky.ncm.finder.vo.UserVo;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
 import java.time.Instant;
@@ -201,22 +198,8 @@ final class NcmVoMapper {
         return body.path("playlist").hasNonNull("id");
     }
 
-    /** user_playlist 的返回：{ playlist: [...] }。 */
-    static List<PlaylistSummaryVo> playlistSummaries(JsonNode body, String ownerUid) {
-        List<PlaylistSummaryVo> list = new ArrayList<>();
-        for (JsonNode p : body.path("playlist")) {
-            list.add(PlaylistSummaryVo.builder()
-                .id(idOf(p))
-                .name(p.path("name").asText(null))
-                .coverUrl(https(p.path("coverImgUrl").asText(null)))
-                .trackCount(p.path("trackCount").asInt(0))
-                .playCount(p.path("playCount").asLong(0))
-                .own(ownerUid != null && ownerUid.equals(p.path("creator").path("userId").asText(p.path("userId").asText())))
-                .likedSongs(p.path("specialType").asInt(0) == 5)
-                .url("https://music.163.com/#/playlist?id=" + idOf(p))
-                .build());
-        }
-        return list;
+    static boolean isPrivatePlaylist(JsonNode playlist) {
+        return playlist.path("privacy").asInt(0) == 10;
     }
 
     /** album 的返回：{ album, songs }。 */
@@ -444,7 +427,7 @@ final class NcmVoMapper {
         return out;
     }
 
-    // ---------- 歌词 / 用户 / 记录 ----------
+    // ---------- 歌词 ----------
 
     /** 同时保留逐行数据和 Folia 所需的原始歌词格式。 */
     static LyricVo lyric(String songId, JsonNode body) {
@@ -486,49 +469,6 @@ final class NcmVoMapper {
             }
         }
         return result;
-    }
-
-    /** user_detail 的返回：{ level, listenSongs, profile }。 */
-    static UserVo user(JsonNode body) {
-        JsonNode p = body.path("profile");
-        String uid = p.path("userId").asText(null);
-        return UserVo.builder()
-            .userId(uid)
-            .nickname(p.path("nickname").asText(null))
-            .avatarUrl(https(p.path("avatarUrl").asText(null)))
-            .backgroundUrl(https(p.path("backgroundUrl").asText(null)))
-            .signature(p.path("signature").asText(null))
-            .level(body.path("level").asInt(0))
-            .listenSongs(body.path("listenSongs").asInt(0))
-            .vip(p.path("vipType").asInt(0) > 0)
-            .follows(p.path("follows").asInt(0))
-            .followeds(p.path("followeds").asInt(0))
-            .playlistCount(p.path("playlistCount").asInt(0))
-            .url(uid == null ? null : "https://music.163.com/#/user/home?id=" + uid)
-            .build();
-    }
-
-    static boolean hasUser(JsonNode body) {
-        return body.path("profile").hasNonNull("userId");
-    }
-
-    /** user_record 的返回：{ weekData | allData: [{ playCount, score, song }] }。 */
-    static List<PlayRecordVo> rank(JsonNode body, boolean week, int limit) {
-        List<PlayRecordVo> list = new ArrayList<>();
-        for (JsonNode r : body.path(week ? "weekData" : "allData")) {
-            if (list.size() >= limit) {
-                break;
-            }
-            JsonNode s = r.path("song");
-            if (s.hasNonNull("id")) {
-                list.add(PlayRecordVo.builder()
-                    .song(song(s, null))
-                    .playCount(r.path("playCount").asInt(0))
-                    .score(r.path("score").asInt(0))
-                    .build());
-            }
-        }
-        return list;
     }
 
     // ---------- 工具 ----------

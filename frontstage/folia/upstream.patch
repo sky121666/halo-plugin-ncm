@@ -16975,6 +16975,562 @@ diff --git a/src/services/onlineMusic/netease/neteaseRaw.ts b/src/services/onlin
        }
 --- a/src/App.tsx
 +++ b/src/App.tsx
+@@ -120,7 +120,6 @@
+ import { usePlaybackUiEffects } from './components/app/playback/bridges/usePlaybackUiEffects';
+ import { useLibraryPlaybackController } from './components/app/playback/start/useLibraryPlaybackController';
+ import { useNavidromeScrobbleReporter } from './hooks/useNavidromeScrobbleReporter';
+-import { usePlaybackReporter } from './components/app/playback/bridges/usePlaybackReporter';
+ import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
+ import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
+ import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
+@@ -840,6 +839,7 @@
+         loadStageSessionIntoPlayback,
+         restoreStagePlaybackHandoff,
+         clearPersistedStagePlaybackCache,
++        stageEnabled,
+         openStagePlayer,
+         leaveStagePlayback,
+         interruptStagePlaybackForMainTransition,
+@@ -1380,11 +1380,6 @@
+     useHifiPlaybackBridge({ handleNextTrack, playSong, shouldAutoPlayRef: shouldAutoPlay, isLyricsLoading, effectiveLoopMode, isFmMode });
+     useExternalPlaybackBridge({ handleNextTrack });
+     useNavidromeScrobbleReporter({
+-        audioRef,
+-        currentSong,
+-        activeDeck: automix.activeDeck,
+-    });
+-    usePlaybackReporter({
+         audioRef,
+         currentSong,
+         activeDeck: automix.activeDeck,
+@@ -2196,7 +2191,7 @@
+         onAddNavidromeSongsToQueue: addNavidromeSongsToQueue,
+         navidromeFocusedAlbumIndex,
+         setNavidromeFocusedAlbumIndex,
+-        stageSource,
++        stageEnabled,
+         openStagePlayer,
+         theme,
+         playAll: playOnlineQueueFromStart,
+--- a/src/components/app/command-palette-context/buildSettingsCommandContext.ts
++++ b/src/components/app/command-palette-context/buildSettingsCommandContext.ts
+@@ -10,7 +10,6 @@
+ import { useDesktopSettingsStore } from '../../../stores/useDesktopSettingsStore';
+ import { useLocalLibrarySettingsStore } from '../../../stores/useLocalLibrarySettingsStore';
+ import { isLocalLibraryAutoScanSupported } from '../../../services/localLibraryAutoScan';
+-import { isPlaybackReportReady } from '../../../services/onlineMusic/playbackReportGate';
+ import { useLyricSettingsStore } from '../../../stores/useLyricSettingsStore';
+ import { useGridViewSettingsStore } from '../../../stores/useGridViewSettingsStore';
+ import { useLatticeSettingsStore } from '../../../stores/useLatticeSettingsStore';
+@@ -220,10 +219,6 @@
+         ),
+         canAutoScanLocalLibrary: isLocalLibraryAutoScanSupported,
+         toggleLocalLibraryAutoScan: () => useLocalLibrarySettingsStore.getState().toggleAutoScan(),
+-        canReportPlayback: () => isPlaybackReportReady(),
+-        togglePlaybackReport: () => audio.handleToggleNeteaseScrobble(
+-            !useAudioSettingsStore.getState().neteaseScrobbleEnabled,
+-        ),
+         toggleAutoAiLyricSegmentation: () => {
+             const lyric = useLyricSettingsStore.getState();
+             lyric.handleToggleAutoAiLyricSegmentation(!lyric.autoAiLyricSegmentation);
+--- a/src/components/app/home/buildHomeModel.ts
++++ b/src/components/app/home/buildHomeModel.ts
+@@ -1,4 +1,4 @@
+-import type { SongResult, StageSource } from '../../../types';
++import type { SongResult } from '../../../types';
+ import type { GridViewCollectionDescriptor } from './gridViewCollectionAdapters';
+ import type { HomeSurfaceProps } from './homeSurfaceTypes';
+ import { resolveSearchSource, type SearchSource } from '../../../stores/useSearchNavigationStore';
+@@ -56,7 +56,7 @@
+     onAddNavidromeSongsToQueue?: HomeSurfaceProps['onAddNavidromeSongsToQueue'];
+     navidromeFocusedAlbumIndex?: HomeSurfaceProps['navidromeFocusedAlbumIndex'];
+     setNavidromeFocusedAlbumIndex?: HomeSurfaceProps['setNavidromeFocusedAlbumIndex'];
+-    stageSource?: StageSource | null;
++    stageEnabled: boolean;
+     openStagePlayer: () => Promise<void>;
+     theme: HomeSurfaceProps['theme'];
+     playAll: (songs: SongResult[]) => void;
+@@ -100,7 +100,7 @@
+     onAddNavidromeSongsToQueue,
+     navidromeFocusedAlbumIndex,
+     setNavidromeFocusedAlbumIndex,
+-    stageSource,
++    stageEnabled,
+     activePlaybackContext,
+     openStagePlayer,
+     theme,
+@@ -165,7 +165,7 @@
+             onAddNavidromeSongsToQueue,
+             navidromeFocusedAlbumIndex,
+             setNavidromeFocusedAlbumIndex,
+-            stageEnabled: Boolean(stageSource),
++            stageEnabled,
+             stageIsActive: activePlaybackContext === 'stage',
+             onOpenStagePlayer: () => {
+                 void openStagePlayer();
+--- a/src/components/app/playback/useStagePlaybackController.ts
++++ b/src/components/app/playback/useStagePlaybackController.ts
+@@ -114,8 +114,7 @@
+ }: UseStagePlaybackControllerParams) {
+     // Read here rather than passed in: all store fields, a module-level motion signal, or i18n.
+     const { t } = useTranslation();
+-    const enableNowPlayingStage = useStageSettingsStore(state => state.enableNowPlayingStage);
+-    const enablePlayerCapStage = useStageSettingsStore(state => state.enablePlayerCapStage);
++    const webStageSource = useStageSettingsStore(state => state.webStageSource);
+     const playerCapHost = useStageSettingsStore(state => state.playerCapHost);
+     const playerCapPlayer = useStageSettingsStore(state => state.playerCapPlayer);
+     const playerCapTimeBasis = useStageSettingsStore(state => state.playerCapTimeBasis);
+@@ -199,9 +198,10 @@
+     const stageActiveEntryKind = stageStatus?.activeEntryKind ?? null;
+     const stageLyricsSession = stageStatus?.lyricsSession ?? null;
+     const stageMediaSession = stageStatus?.mediaSession ?? null;
++    const isSiteStage = !isElectronWindow && webStageSource === 'site';
+     const stageSource: StageSource | null = isElectronWindow
+         ? (stageStatus?.modeEnabled ? (stageStatus?.source ?? 'stage-api') : null)
+-        : (enablePlayerCapStage ? 'playercap' : (enableNowPlayingStage ? 'now-playing' : null));
++        : (webStageSource === 'site' ? null : webStageSource);
+     const isNowPlayingStageActive = activePlaybackContext === 'stage' && stageSource === 'now-playing';
+     const shouldPublishNowPlayingState = isDev || isNowPlayingStageActive;
+     shouldPublishNowPlayingStateRef.current = shouldPublishNowPlayingState;
+@@ -970,6 +970,14 @@
+     }, []);
+
+     const openStagePlayer = useCallback(async () => {
++        if (isSiteStage) {
++            if (usePlaybackStore.getState().currentSong) {
++                navigateToPlayer();
++            } else {
++                setStatusMsg({ type: 'info', text: t('status.noSongPlaying') });
++            }
++            return;
++        }
+         if ((stageSource === 'now-playing' || stageSource === 'playercap') && activePlaybackContext === 'stage') {
+             navigateToPlayer();
+             return;
+@@ -1047,6 +1055,7 @@
+         applyPlaybackSnapshot,
+         buildPlaybackSnapshot,
+         clearMainPlaybackContext,
++        isSiteStage,
+         loadNowPlayingIntoPlayback,
+         loadStageLyricsIntoPlayback,
+         loadStageSessionIntoPlayback,
+@@ -1517,6 +1526,7 @@
+     // are all invoked from events or effects, and their churn was what kept every build*Model memo
+     // in App.tsx from ever holding - see useStableCallbacks.ts.
+     return useStableActionSurface({
++        stageEnabled: isSiteStage || Boolean(stageSource),
+         stageStatus,
+         setStageStatus,
+         stageSource,
+--- a/src/components/command-palette/commands/settingsCommands.ts
++++ b/src/components/command-palette/commands/settingsCommands.ts
+@@ -154,18 +154,6 @@
+     createSettingsAnchorCommand('settings-grid-action-button', 'Grid action button', 'Jump to what the grid action button slides to', ['grid button', 'action button', '海报墙按钮'], 'gridActionButton', GRID_ONLY),
+     createSettingsCommand('settings-playback', 'Playback settings', 'Open playback behavior settings', ['playback', '播放', '播放设置'], 'options', 'playback'),
+     createSettingsAnchorCommand('settings-queue-behavior', 'Queue behavior', 'Jump to how the play queue is built and kept', ['queue settings', 'queue behaviour', '队列行为'], 'queueSettings'),
+-    createSettingsAnchorCommand('settings-netease-scrobble', 'NetEase listening report', 'Jump to whether finished plays are reported to NetEase Cloud Music', ['scrobble', 'netease scrobble', 'listening report', 'play count', '听歌打卡', '打卡', '听歌排行'], 'scrobbleSettings'),
+-    createToggleCommand(
+-        'netease-scrobble-toggle',
+-        'settings',
+-        'NetEase listening report',
+-        'Turn reporting of finished NetEase plays on or off',
+-        ['scrobble toggle', 'netease scrobble', 'report plays', '听歌打卡', '打卡', '听歌排行'],
+-        context => context.settings.togglePlaybackReport(),
+-        // Same predicate the settings panel greys the toggle out with, and a function because
+-        // signing out has to close the command off while the palette is already open.
+-        { isAvailable: context => context?.settings.canReportPlayback() ?? true },
+-    ),
+     createSettingsAnchorCommand('settings-audio-output', 'Audio output', 'Jump to the audio output device and format settings', ['output device', 'audio device', 'sound card', '输出设备'], 'audioOutputSettings'),
+     createSettingsAnchorCommand('settings-transition', 'Smart transition', 'Jump to the FOLIA transition settings', ['automix', 'crossfade', 'transition', '智能过渡', '转场'], 'transitionSettings'),
+     createSettingsAnchorCommand('settings-local-lyrics-priority', 'Local song lyrics priority', 'Choose whether local songs prefer local or online lyrics', ['local lyrics priority', 'online lyrics first', 'local song lyrics', '本地歌曲歌词优先级', '在线优先', '本地歌词', 'bendigeciyouxianji', 'bdgcyxj'], 'lyrics'),
+--- a/src/components/command-palette/types.ts
++++ b/src/components/command-palette/types.ts
+@@ -378,8 +378,6 @@
+      * account is signed in. A getter because signing in and out changes the answer while the palette
+      * is open, and the settings panel gates its toggle on the same predicate.
+      */
+-    canReportPlayback: () => boolean;
+-    togglePlaybackReport: () => void;
+     /** 自动 AI 分词: segment songs with no saved split by themselves (issue #960). */
+     toggleAutoAiLyricSegmentation: () => void;
+     toggleKeepProviderWordTiming: () => void;
+--- a/src/components/modal/settings/navigation/settingsAnchorModel.ts
++++ b/src/components/modal/settings/navigation/settingsAnchorModel.ts
+@@ -43,7 +43,6 @@
+     replayGainSettings: { section: 'playback' },
+     audioOutputSettings: { section: 'playback' },
+     lyrics: { section: 'lyrics' },
+-    scrobbleSettings: { section: 'integration' },
+
+     // pages/hifi/ on pages/PlaybackPage (desktop app only); the mpv output group only while mpv is the engine.
+     hifiEngine: { section: 'playback' },
+--- a/src/components/modal/settings/pages/IntegrationPage.tsx
++++ b/src/components/modal/settings/pages/IntegrationPage.tsx
+@@ -1,7 +1,5 @@
+ import React from 'react';
+ import { useTranslation } from 'react-i18next';
+-import { usePlaybackReportReady } from '../../../../services/onlineMusic/playbackReportGate';
+-import { useAudioSettingsStore } from '../../../../stores/useAudioSettingsStore';
+ import { usePlayerChromeSettingsStore } from '../../../../stores/usePlayerChromeSettingsStore';
+ import { useStageSettingsStore } from '../../../../stores/useStageSettingsStore';
+ import { Button, CopyValue, Group, Reveal, Row, Status, Toggle, Value, type SettingsOptionDef } from '../kit';
+@@ -11,7 +9,7 @@
+
+ // src/components/modal/settings/pages/IntegrationPage.tsx
+ // The 连接与集成 page: what Folia connects to and what it shows to other programs. Services first
+-// (the sync server, Discord, the NetEase listening report), then streaming and stage
++// (Discord), then streaming and stage
+ // (the transparent player background, the OBS browser source, the lyric interface, stage mode).
+ // Discord, OBS and the lyric interface exist in the desktop app only.
+
+@@ -28,39 +26,25 @@
+     const transparentPlayerBackground = usePlayerChromeSettingsStore(state => state.transparentPlayerBackground);
+     const obsKeepAnimation = useStageSettingsStore(state => state.obsKeepMainWindowAnimation);
+     const setObsKeepAnimation = useStageSettingsStore(state => state.handleToggleObsKeepMainWindowAnimation);
+-    const scrobbleEnabled = useAudioSettingsStore(state => state.neteaseScrobbleEnabled);
+-    const setScrobbleEnabled = useAudioSettingsStore(state => state.handleToggleNeteaseScrobble);
+-    // Subscribed to, so the row follows the reporting account signing in or out while the page is open.
+-    const canScrobble = usePlaybackReportReady();
+-
+     return (
+         <>
+-            <Group def={SERVICES}>
+-                {isElectron && (
+-                    <>
+-                        <Row option={O.discord} hint={t('options.discordRichPresenceDesc')}>
+-                            {discord.enabled && (
+-                                <Status tone={!discord.status?.enabled ? undefined : discord.status.connected ? 'ok' : 'warn'}>
+-                                    {t(!discord.status?.enabled
+-                                        ? 'options.discordPresenceDisabled'
+-                                        : discord.status.connected ? 'options.discordPresenceConnected' : 'options.discordPresenceDisconnected')}
+-                                </Status>
+-                            )}
+-                            <Toggle checked={discord.enabled} onChange={enabled => void discord.onToggle(enabled)} />
+-                        </Row>
+-                        <Reveal when={Boolean(discord.status?.error)}>
+-                            <Row sub label={<Status tone="error">{discord.status?.error}</Status>} />
+-                        </Reveal>
+-                    </>
+-                )}
+-                <Row
+-                    option={O.scrobble}
+-                    hint={t(canScrobble ? 'options.neteaseScrobbleDesc' : 'options.neteaseScrobbleSignInHint')}
+-                    disabled={!canScrobble}
+-                >
+-                    <Toggle checked={scrobbleEnabled} onChange={setScrobbleEnabled} />
+-                </Row>
+-            </Group>
++            {isElectron && (
++                <Group def={SERVICES}>
++                    <Row option={O.discord} hint={t('options.discordRichPresenceDesc')}>
++                        {discord.enabled && (
++                            <Status tone={!discord.status?.enabled ? undefined : discord.status.connected ? 'ok' : 'warn'}>
++                                {t(!discord.status?.enabled
++                                    ? 'options.discordPresenceDisabled'
++                                    : discord.status.connected ? 'options.discordPresenceConnected' : 'options.discordPresenceDisconnected')}
++                            </Status>
++                        )}
++                        <Toggle checked={discord.enabled} onChange={enabled => void discord.onToggle(enabled)} />
++                    </Row>
++                    <Reveal when={Boolean(discord.status?.error)}>
++                        <Row sub label={<Status tone="error">{discord.status?.error}</Status>} />
++                    </Reveal>
++                </Group>
++            )}
+
+             <Group def={STREAMING}>
+                 <Row option={O.transparentBackground} hint={t('options.transparentPlayerBackgroundDesc')}>
+--- a/src/components/modal/settings/pages/integration/StageModeRows.tsx
++++ b/src/components/modal/settings/pages/integration/StageModeRows.tsx
+@@ -1,7 +1,6 @@
+ import React, { useEffect, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { useShallow } from 'zustand/react/shallow';
+-import { selectWebObsSource } from '../../../../../services/obs/webObsTarget';
+ import { useStageSettingsStore } from '../../../../../stores/useStageSettingsStore';
+ import type { NowPlayingConnectionStatus, StageSource } from '../../../../../types';
+ import type { PlayerCapConnectionStatus } from '../../../../../types/playerCap';
+@@ -183,22 +182,23 @@
+     );
+ };
+
+-/** The web build's stage mode: lyrics come from a service on this machine, and the page can be shown in OBS through a link. */
++/** The web stage follows site playback by default, with optional external sources. */
+ export const WebStageRows: React.FC = () => {
+     const { t } = useTranslation();
+-    const source = useStageSettingsStore(selectWebObsSource);
++    const source = useStageSettingsStore(state => state.webStageSource);
+     const setSource = useStageSettingsStore(state => state.setWebStageSource);
+
+     return (
+         <>
+             <Row option={O.stage} hint={t('options.enableStageModeDescWeb')}>
+-                <Toggle checked={source !== null} onChange={enabled => setSource(enabled ? 'now-playing' : null)} />
++                <Toggle checked={source !== null} onChange={enabled => setSource(enabled ? 'site' : null)} />
+             </Row>
+             <Reveal when={source !== null}>
+                 <Row sub option={O.stageSource}>
+                     <Segmented
+-                        value={source ?? 'now-playing'}
++                        value={source ?? 'site'}
+                         options={[
++                            { value: 'site', label: t('options.stageSiteSource') },
+                             { value: 'now-playing', label: 'Now Playing' },
+                             { value: 'playercap', label: 'PlayerCap' },
+                         ]}
+@@ -211,7 +211,7 @@
+                 <Reveal when={source === 'now-playing'}>
+                     <NowPlayingRow />
+                 </Reveal>
+-                <ObsLinkRows sub />
++                {source !== null && source !== 'site' && <ObsLinkRows sub />}
+             </Reveal>
+         </>
+     );
+--- a/src/components/modal/settings/pages/integration/options.ts
++++ b/src/components/modal/settings/pages/integration/options.ts
+@@ -3,7 +3,7 @@
+ // src/components/modal/settings/pages/integration/options.ts
+ // The groups and options of the 连接与集成 page, declared apart from the page so the files that
+ // draw its rows name the same ones. The ids other code opens the settings on (
+-// discordRichPresence, scrobbleSettings, obsBrowserSource, lyricApi, stageMode) are rows here.
++// discordRichPresence, obsBrowserSource, lyricApi, stageMode) are rows here.
+
+ export const SERVICES: SettingsGroupDef = { id: 'services', titleKey: 'options.settingsHeadingServices' };
+ export const STREAMING: SettingsGroupDef = { id: 'streaming', titleKey: 'options.settingsHeadingStreaming' };
+@@ -11,7 +11,6 @@
+
+ export const O = {
+     discord: option(SERVICES, 'discordRichPresence', 'options.discordRichPresence', { electronOnly: true }),
+-    scrobble: option(SERVICES, 'scrobbleSettings', 'options.neteaseScrobble'),
+     transparentBackground: option(STREAMING, 'transparentPlayerBackground', 'options.transparentPlayerBackground'),
+     obs: option(STREAMING, 'obsBrowserSource', 'options.obsBrowserSource', { electronOnly: true }),
+     obsKeepAnimation: option(STREAMING, 'obsKeepMainWindowAnimation', 'options.obsKeepMainWindowAnimation', { electronOnly: true }),
+--- a/src/i18n/locales/en.ts
++++ b/src/i18n/locales/en.ts
+@@ -2646,7 +2646,7 @@
+     "mediaFiles": "Media Files",
+     "mediaCache": "Media Cache",
+     "enableMediaCache": "Cache Songs",
+-    "enableMediaCacheDesc": "Stores songs in this browser for repeat playback and smart transitions.",
++    "enableMediaCacheDesc": "Stores audio in this browser. Guests can cache full tracks. Linked accounts can cache free tracks up to High quality. Previews and private or cloud-drive tracks are excluded.",
+     "mediaCacheUsage": "{{count}} songs · {{size}}",
+     "mediaCacheLimit": "Cache Limit",
+     "mediaCacheLimitDesc": "Past this, the songs you have not played in longest are dropped first.",
+@@ -2950,7 +2950,8 @@
+     "enableNowPlaying": "Enable Now Playing",
+     "enableNowPlayingDesc": "When enabled, the home page shows a Stage entry point and connects via localhost to the now-playing service.",
+     "nowPlayingFixedConnectionDesc": "Start now-playing on this machine first (ws://localhost:9863).",
+-    "enableStageModeDescWeb": "Adds a Stage entry to the home page, fed by a local service.",
++    "enableStageModeDescWeb": "Adds a Stage entry that follows this site's playback and lyrics by default. Confirm you have permission to use the music and lyrics before broadcasting.",
++    "stageSiteSource": "This site",
+     "playerCapAddress": "Nexus PlayerCap address",
+     "playerCapAddressHint": "Leave blank for localhost:8765.",
+     "playerCapPlayer": "Player",
+--- a/src/i18n/locales/in.ts
++++ b/src/i18n/locales/in.ts
+@@ -2646,7 +2646,7 @@
+     "mediaFiles": "File Media",
+     "mediaCache": "Cache Media",
+     "enableMediaCache": "Cache Lagu",
+-    "enableMediaCacheDesc": "Cache audio untuk offline; transisi bisa membaca lagu berikutnya lebih awal.",
++    "enableMediaCacheDesc": "Audio disimpan di browser ini. Tamu dapat menyimpan sumber audio lengkap. Akun tertaut dapat menyimpan lagu gratis hingga kualitas tinggi. Cuplikan, lagu privat, dan lagu cloud tidak disimpan.",
+     "mediaCacheLimit": "Batas Cache",
+     "mediaCacheLimitDesc": "Setelah melewati batas ini, lagu yang paling lama tidak diputar akan dihapus lebih dulu.",
+     "mediaCacheLimitNone": "Tanpa batas",
+@@ -2949,7 +2949,8 @@
+     "enableNowPlaying": "Aktifkan Now Playing",
+     "enableNowPlayingDesc": "Saat diaktifkan, halaman beranda menampilkan titik masuk Stage dan terhubung via localhost ke layanan now-playing.",
+     "nowPlayingFixedConnectionDesc": "Jalankan now-playing di mesin ini dulu (ws://localhost:9863).",
+-    "enableStageModeDescWeb": "Menambah entri Stage di beranda, diisi oleh layanan lokal.",
++    "enableStageModeDescWeb": "Menambah entri Stage yang mengikuti pemutaran dan lirik situs ini secara bawaan. Pastikan Anda memiliki izin untuk menggunakan musik dan lirik sebelum menyiarkan.",
++    "stageSiteSource": "Situs ini",
+     "playerCapAddress": "Alamat Nexus PlayerCap",
+     "playerCapAddressHint": "Kosongkan untuk localhost:8765.",
+     "playerCapPlayer": "Pemutar",
+--- a/src/i18n/locales/vi.ts
++++ b/src/i18n/locales/vi.ts
+@@ -2646,7 +2646,7 @@
+     "mediaFiles": "Tệp phương tiện",
+     "mediaCache": "Bộ nhớ đệm phương tiện",
+     "enableMediaCache": "Lưu đệm bài hát",
+-    "enableMediaCacheDesc": "Lưu đệm âm thanh để nghe ngoại tuyến và phân tích trước bài kế tiếp khi chuyển bài hòa trộn.",
++    "enableMediaCacheDesc": "Âm thanh được lưu trong trình duyệt này. Khách có thể lưu bài đầy đủ. Tài khoản đã liên kết có thể lưu bài miễn phí đến chất lượng cao. Bản nghe thử, bài riêng tư và bài trên đám mây không được lưu.",
+     "mediaCacheLimit": "Giới hạn bộ nhớ đệm",
+     "mediaCacheLimitDesc": "Khi vượt mức, các bài hát lâu chưa phát nhất sẽ bị xóa trước.",
+     "mediaCacheLimitNone": "Không giới hạn",
+@@ -2949,7 +2949,8 @@
+     "enableNowPlaying": "Bật Now Playing",
+     "enableNowPlayingDesc": "Khi bật, trang chủ hiển thị lối vào Stage và kết nối qua localhost tới dịch vụ now-playing.",
+     "nowPlayingFixedConnectionDesc": "Kết nối cố định ws://localhost:9863/api/ws/lyric. Cần khởi chạy dịch vụ now-playing trên máy trước.",
+-    "enableStageModeDescWeb": "Khi bật, lối vào Stage sẽ xuất hiện ở trang chủ; chọn nguồn lời bài hát để kết nối tới dịch vụ nội bộ.",
++    "enableStageModeDescWeb": "Thêm lối vào sân khấu, mặc định dùng bài hát và lời đang phát trên trang này. Hãy xác nhận quyền sử dụng nhạc và lời trước khi phát sóng.",
++    "stageSiteSource": "Trang này",
+     "playerCapAddress": "Địa chỉ Nexus PlayerCap",
+     "playerCapAddressHint": "Để trống dùng mặc định localhost:8765; tự lưu và kết nối lại khi rời tiêu điểm.",
+     "playerCapPlayer": "Trình phát",
+--- a/src/i18n/locales/zh-CN.ts
++++ b/src/i18n/locales/zh-CN.ts
+@@ -2648,7 +2648,7 @@
+     "mediaFiles": "媒体文件",
+     "mediaCache": "媒体缓存",
+     "enableMediaCache": "歌曲缓存",
+-    "enableMediaCacheDesc": "缓存保存在当前浏览器，可供再次播放和智能过渡使用。",
++    "enableMediaCacheDesc": "音频保存在当前浏览器。游客可缓存完整音源，绑定账号可缓存免费歌曲的普通至极高音质。试听、云盘和私有曲目不计入。",
+     "mediaCacheUsage": "{{count}} 首 · {{size}}",
+     "mediaCacheLimit": "缓存上限",
+     "mediaCacheLimitDesc": "超过上限后，最久没听的歌会被先删掉。",
+@@ -2952,7 +2952,8 @@
+     "enableNowPlaying": "启用 Now Playing",
+     "enableNowPlayingDesc": "开启后首页显示舞台入口，并通过本机 localhost 连接 now-playing 服务。",
+     "nowPlayingFixedConnectionDesc": "请先在本机启动 now-playing（ws://localhost:9863）。",
+-    "enableStageModeDescWeb": "首页出现舞台入口，歌词来自本机服务。",
++    "enableStageModeDescWeb": "在首页显示舞台入口，默认跟随本站播放。公开直播前，请确认音乐和歌词可用于直播。",
++    "stageSiteSource": "本站播放",
+     "playerCapAddress": "Nexus PlayerCap 地址",
+     "playerCapAddressHint": "留空用本机 localhost:8765。",
+     "playerCapPlayer": "播放器",
+--- a/src/services/audioCache.ts
++++ b/src/services/audioCache.ts
+@@ -110,10 +110,15 @@
+       || !isBlob(blob) || blob.size === 0 || blob.size > 128 * 1024 * 1024) return false;
+     const key = storageKey(cacheKey);
+     const entry: AudioCacheEntry = { key, data: blob, level: source.level, timestamp: Date.now() };
+-    await appDatabase.transaction('rw', appDatabase.media_cache, appDatabase.metadata_cache, async () => {
+-      await appDatabase.media_cache.put(entry);
+-      await appDatabase.metadata_cache.delete('audioLevel_' + cacheKey.slice('audio_'.length));
+-    });
++    try {
++      await appDatabase.transaction('rw', appDatabase.media_cache, appDatabase.metadata_cache, async () => {
++        await appDatabase.media_cache.put(entry);
++        await appDatabase.metadata_cache.delete('audioLevel_' + cacheKey.slice('audio_'.length));
++      });
++    } catch (error) {
++      console.warn('[Cache] Browser audio cache write failed', error instanceof Error ? error.name : 'storage-error');
++      return false;
++    }
+     notifyAudioCached(cacheKey);
+     return true;
+   };
+--- a/src/services/automix/profileService.ts
++++ b/src/services/automix/profileService.ts
+@@ -447,9 +447,11 @@
+                 console.log(`[Automix] "${song.name}" not saved to the media cache from the analysis read, the file fetched at ${level ?? 'an unknown level'} is ${check.why}`);
+                 return { skipped: noteNotTheSong(notTheSongDownloads, downloadKey, `the file fetched is ${check.why}`) };
+             }
+-            await writeAudio(blob);
+-            console.log(`[Automix] "${song.name}" saved to the media cache from the analysis read, fetched at ${level ?? 'an unknown level'}`);
+-            return { bytes: await blob.arrayBuffer(), partial: false, held: true };
++            const held = await writeAudio(blob);
++            if (held) {
++                console.log(`[Automix] "${song.name}" saved to the media cache from the analysis read, fetched at ${level ?? 'an unknown level'}`);
++            }
++            return { bytes: await blob.arrayBuffer(), partial: false, held };
+         }
+         return { bytes: await blob.arrayBuffer(), partial: false };
+     } catch (error) {
+--- a/src/services/obs/webObsTarget.ts
++++ b/src/services/obs/webObsTarget.ts
+@@ -1,4 +1,4 @@
+-import { useStageSettingsStore } from '../../stores/useStageSettingsStore';
++import { useStageSettingsStore, type StageSettingsState } from '../../stores/useStageSettingsStore';
+
+ // src/services/obs/webObsTarget.ts
+ // Resolve which browser-direct OBS source the web stage selection targets, plus its connection
+@@ -10,9 +10,9 @@
+ // Stable module-scope selector so it can drive both a store subscription and URL building
+ // (null = no web stage source is on).
+ export function selectWebObsSource(
+-  s: { enableNowPlayingStage: boolean; enablePlayerCapStage: boolean },
++  { webStageSource }: Pick<StageSettingsState, 'webStageSource'>,
+ ): WebObsSource | null {
+-  return s.enablePlayerCapStage ? 'playercap' : s.enableNowPlayingStage ? 'now-playing' : null;
++  return webStageSource === 'site' ? null : webStageSource;
+ }
+
+ export interface WebObsTarget {
+--- a/src/stores/useStageSettingsStore.ts
++++ b/src/stores/useStageSettingsStore.ts
+@@ -15,6 +15,17 @@
+ import i18n from '../i18n/config';
+
+ export type StageTrackPillMode = 'auto' | 'always' | 'never';
++export type WebStageSource = 'site' | 'now-playing' | 'playercap';
++
++const WEB_STAGE_SOURCE_KEY = 'halo_web_stage_source';
++
++const readWebStageSource = (): WebStageSource | null => {
++    const saved = getStoredString(WEB_STAGE_SOURCE_KEY, '');
++    if (saved === 'off') return null;
++    if (saved === 'site' || saved === 'now-playing' || saved === 'playercap') return saved;
++    const wasEnabled = getStoredBoolean('enable_now_playing_stage', false) || getStoredBoolean('enable_playercap_stage', false);
++    return wasEnabled ? 'site' : null;
++};
+
+ // OBS overlay theme mode for the copied web OBS URL (default 'builtin' — per-song follow):
+ //   'static'  – bake the current theme into cfg (the original behavior; frozen in OBS).
+@@ -53,9 +64,7 @@
+ };
+
+ export type StageSettingsState = {
+-    enableNowPlayingStage: boolean;
+-    // PlayerCap lyrics source (third stage source) config. enablePlayerCapStage is Web-only (Electron uses stageStatus.source).
+-    enablePlayerCapStage: boolean;
++    webStageSource: WebStageSource | null;
+     playerCapHost: string;
+     playerCapPlayer: string;
+     playerCapTimeBasis: 'timestamp' | 'play_time';
+@@ -74,8 +83,7 @@
+     handleSetStageTrackPillPosition: (position: NowPlayingCardPosition | null) => void;
+     /** OBS 浏览器源有客户端连接时，主窗口是否继续渲染重动画（默认 false = 主窗口切到 still） */
+     obsKeepMainWindowAnimation: boolean;
+-    // Web stage-source tri-state mutually-exclusive selection: null disables, else one of 'now-playing' or 'playercap'. Electron uses stageStatus.source.
+-    setWebStageSource: (source: 'now-playing' | 'playercap' | null) => void;
++    setWebStageSource: (source: WebStageSource | null) => void;
+     setPlayerCapHost: (host: string) => void;
+     setPlayerCapPlayer: (player: string) => void;
+     setPlayerCapTimeBasis: (basis: 'timestamp' | 'play_time') => void;
+@@ -89,8 +97,7 @@
+ };
+
+ export const useStageSettingsStore = create<StageSettingsState>((set, get) => ({
+-    enableNowPlayingStage: getStoredBoolean('enable_now_playing_stage', false),
+-    enablePlayerCapStage: getStoredBoolean('enable_playercap_stage', false),
++    webStageSource: readWebStageSource(),
+     playerCapHost: getStoredString('playercap_host', 'localhost:8765'),
+     playerCapPlayer: getStoredString('playercap_player', ''),
+     playerCapTimeBasis: getStoredString('playercap_time_basis', 'play_time') === 'timestamp' ? 'timestamp' : 'play_time',
+@@ -108,14 +115,10 @@
+     },
+     obsKeepMainWindowAnimation: getStoredBoolean('obs_keep_main_window_animation', false),
+     setWebStageSource: (source) => {
+-        const wasEnabled = get().enableNowPlayingStage || get().enablePlayerCapStage;
+-        const enableNowPlaying = source === 'now-playing';
+-        const enablePlayerCap = source === 'playercap';
+-        setStoredBoolean('enable_now_playing_stage', enableNowPlaying);
+-        setStoredBoolean('enable_playercap_stage', enablePlayerCap);
+-        set({ enableNowPlayingStage: enableNowPlaying, enablePlayerCapStage: enablePlayerCap });
+-        const nowEnabled = enableNowPlaying || enablePlayerCap;
+-        // Only notify on the enable/disable transition; switching between the two sources is silent. On disable, the controller's stageSource→null reactive effect handles teardown automatically.
++        const wasEnabled = get().webStageSource !== null;
++        const nowEnabled = source !== null;
++        setStoredString(WEB_STAGE_SOURCE_KEY, source ?? 'off');
++        set({ webStageSource: source });
+         if (wasEnabled !== nowEnabled) {
+             setStatusMessage({
+                 type: 'info',
+@@ -177,8 +180,6 @@
+  * legitimately edit this whole domain at once. Ordinary consumers select one field instead.
+  */
+ export const selectStageSettingsSnapshot = (state: StageSettingsState) => ({
+-    enableNowPlayingStage: state.enableNowPlayingStage,
+-    enablePlayerCapStage: state.enablePlayerCapStage,
+     playerCapHost: state.playerCapHost,
+     playerCapPlayer: state.playerCapPlayer,
+     playerCapTimeBasis: state.playerCapTimeBasis,
+--- a/src/App.tsx
++++ b/src/App.tsx
 @@ -130,6 +130,7 @@
  import { useLyricApiPublisher } from './hooks/useLyricApiPublisher';
  import { useSessionRestoreController } from './components/app/playback/restore/useSessionRestoreController';
@@ -17051,3 +17607,1552 @@ diff --git a/src/services/onlineMusic/netease/neteaseRaw.ts b/src/services/onlin
              setAudioSrc(audioResult.audioSrc);
 +            if (options.autoplay === false && !shouldAutoPlayRef.current) setPlayerState(PlayerState.PAUSED);
          }
+--- a/src/types/onlineMusic.ts
++++ b/src/types/onlineMusic.ts
+@@ -129,6 +129,10 @@
+     nextOffset: number;
+ }
+
++export interface ProviderAudioSourceOptions {
++    fresh?: boolean;
++}
++
+ export interface ProviderAudioSource {
+     url: string;
+     fetchedAt: number;
+@@ -417,7 +421,7 @@
+      */
+     songDetailsPerRequest?: number;
+     // 拿不到地址而知道为什么的抛错（provider 的 `describeFailure` 说它的意思）；null 是没有地址、也没有可说的。
+-    getAudioSource(song: SongResult, quality: AudioQualityPreference): Promise<ProviderAudioSource | null>;
++    getAudioSource(song: SongResult, quality: AudioQualityPreference, options?: ProviderAudioSourceOptions): Promise<ProviderAudioSource | null>;
+     /**
+      * The quality levels the provider really tells apart, for one whose audio does not differ at
+      * all four. Without it, all four (standard, high, lossless, hires). The quality option shows these levels only, and
+--- a/src/services/onlineMusic/omni.ts
++++ b/src/services/onlineMusic/omni.ts
+@@ -3,6 +3,7 @@
+ import type { SongResult, UnifiedSong } from '../../types';
+ import type {
+     AudioQualityPreference,
++    ProviderAudioSourceOptions,
+     DailyStyleGroup,
+     DailyStyleSelection,
+     DailyStyleSongs,
+@@ -1205,12 +1206,14 @@
+         return audioQualityFor(providerId, preference);
+     },
+
+-    async getAudioSource(song: SongResult, quality: AudioQualityPreference): Promise<OmniAudioSource | null> {
++    async getAudioSource(
++        song: SongResult, quality: AudioQualityPreference, options?: ProviderAudioSourceOptions,
++    ): Promise<OmniAudioSource | null> {
+         const provider = providerForSong(song);
+         const level = audioQualityFor(provider.id, quality);
+         let source: OmniAudioSource | null;
+         try {
+-            source = await runRequest(provider, 'audio', async () => await (provider.playback?.getAudioSource(song, level) ?? null));
++            source = await runRequest(provider, 'audio', async () => await (provider.playback?.getAudioSource(song, level, options) ?? null));
+         } catch (error) {
+             // The provider gave no address. An extension may still give one, as it may where the provider answers null;
+             // without one the very error goes on, for the caller to sort (failure/onlineFailureCase.ts).
+--- a/src/services/onlinePlayback.ts
++++ b/src/services/onlinePlayback.ts
+@@ -7,7 +7,7 @@
+ import { migrateLyricDataRenderHints } from '../utils/lyrics/renderHints';
+ import { loadOnlineLyricsState, resolveOnlineLyrics, resolveOnlineLyricsPureMusic } from '../utils/onlineLyricsState';
+ import { createSafeObjectUrl } from '../utils/blobGuards';
+-import type { AudioQualityPreference, MediaId, ProviderAudioSource } from '../types/onlineMusic';
++import type { AudioQualityPreference, MediaId, ProviderAudioSource, ProviderAudioSourceOptions } from '../types/onlineMusic';
+ import { omni } from './onlineMusic/omni';
+ import { autoRetryDelaysMs, logOnlineFailure, onlineFailureOf, type OnlineFailure } from './onlineMusic/failure/onlineFailureCase';
+ import { noteOnlineRequestCooldown, onlineRequestCooldown } from './onlineMusic/failure/onlineRequestCooldown';
+@@ -30,7 +30,7 @@
+     | { kind: 'ok'; audioSrc: string; blobUrl?: string; replayGain?: ReplayGainInfo; preview?: boolean }
+     | { kind: 'unavailable'; failure: OnlineFailure };
+
+-export interface LoadOnlineAudioSourceOptions {
++export interface LoadOnlineAudioSourceOptions extends ProviderAudioSourceOptions {
+     // The media cache's copy is passed over: it is the copy that just failed to play.
+     bypassMediaCache?: boolean;
+     // Where the platform could not be reached, asks again by itself (`autoRetryDelaysMs`) as long as
+@@ -143,7 +143,8 @@
+         let source: ProviderAudioSource | null = null;
+         let thrown: unknown;
+         try {
+-            source = await omni.getAudioSource(song, audioQuality);
++            source = options.fresh ? await omni.getAudioSource(song, audioQuality, { fresh: true })
++                : await omni.getAudioSource(song, audioQuality);
+         } catch (error) {
+             thrown = error ?? new Error('The audio source request failed');
+         }
+--- a/src/components/app/playback/restore/createOnlineRecoveryController.ts
++++ b/src/components/app/playback/restore/createOnlineRecoveryController.ts
+@@ -149,7 +149,7 @@
+             }
+
+             try {
+-                const audioResult = await loadOnlineSongAudio(song, audioQuality, null, { bypassMediaCache });
++                const audioResult = await loadOnlineSongAudio(song, audioQuality, null, { bypassMediaCache, fresh: true });
+                 if (askedSongKeyRef.current !== songKey || startOfAskedSong() !== start || !audioRef.current) {
+                     if (audioResult.kind === 'ok' && audioResult.blobUrl) {
+                         URL.revokeObjectURL(audioResult.blobUrl);
+--- a/src/components/login/HomeLoginPanel.tsx
++++ b/src/components/login/HomeLoginPanel.tsx
+@@ -13,6 +13,8 @@
+     const guest = state.kind === 'guest';
+     const error = state.kind === 'error';
+-    const ranOut = state.kind === 'account' && state.account.bound;
+-    const label = error ? '重试账号' : guest ? '登录 Halo' : ranOut ? '重新绑定网易云' : '绑定网易云';
++    const account = state.kind === 'account' ? state.account : undefined;
++    const title = error ? '无法读取账号' : guest ? '登录后查看曲库' : account?.sessionExpired ? '网易云登录已过期'
++        : account?.bound ? '登录信息不可用' : '尚未绑定网易云';
++    const label = error ? '重试' : guest ? '登录 Halo' : account?.bound ? '重新绑定' : '绑定网易云';
+
+     return (
+@@ -23,12 +25,7 @@
+         >
+             <h2 className="login-rise text-xl font-semibold leading-7 [text-wrap:balance]">
+-                {error ? '暂时无法读取账号' : guest ? '登录后查看个人曲库' : ranOut ? '请重新绑定网易云' : '绑定网易云，打开你的曲库'}
++                {title}
+             </h2>
+-            <p className="login-rise mt-2 max-w-[516px] whitespace-pre-line text-[13px] leading-5 text-[color:var(--st-t2)]" style={{ animationDelay: '40ms' }}>
+-                {error ? '请重试。你仍可搜索和播放公开曲目。' : guest
+-                    ? '绑定网易云后，这里会显示你的歌单、推荐和收藏专辑。'
+-                    : '用网易云音乐 App 扫码，即可读取自己的歌单、推荐和收藏专辑。'}
+-            </p>
+-            <div className="login-rise mt-6 flex flex-wrap justify-center gap-2.5" style={{ animationDelay: '80ms' }}>
++            <div className="login-rise mt-4 flex flex-wrap justify-center gap-2.5" style={{ animationDelay: '40ms' }}>
+                 <button
+                     type="button"
+--- a/src/components/app/search/SearchResultRow.tsx
++++ b/src/components/app/search/SearchResultRow.tsx
+@@ -100,10 +100,10 @@
+
+                 <div className="min-w-0 flex-1">
+-                    <TrackName className="flex items-center gap-2">
++                    <TrackName className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                         <button
+                             type="button"
+                             disabled={isUnavailable}
+                             onClick={() => onPlayTrack(track)}
+-                            className="search-row-title truncate text-left text-[15px] font-bold disabled:cursor-not-allowed"
++                            className="search-row-title min-w-0 max-w-full truncate text-left text-[15px] font-bold disabled:cursor-not-allowed"
+                             style={{ color: 'var(--text-primary)' }}
+                         >
+@@ -111,5 +111,6 @@
+                         </button>
+                         {tag && (
+-                            <span aria-live="polite" className="shrink-0 whitespace-nowrap border border-current/20 px-1.5 py-px text-[10px] font-semibold uppercase tracking-wider opacity-60">
++                            <span aria-live="polite" style={{ color: 'var(--text-secondary)' }}
++                                className="max-w-full shrink-0 truncate rounded-full border border-current/20 px-2 py-0.5 text-[11px] font-medium leading-tight">
+                                 {tag}
+                             </span>
+diff --git a/package-lock.json b/package-lock.json
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -80,7 +80,7 @@
+         "typescript": "~7.0.2",
+         "vite": "8.3.8",
+         "vite-plugin-pwa": "^1.3.0",
+-        "vitest": "^4.1.11",
++        "vitest": "4.1.12",
+         "wait-on": "^9.1.0",
+         "wanakana": "^5.3.1",
+         "zustand": "^5.0.15"
+@@ -2262,23 +2262,6 @@
+         "node": ">=16.4"
+       }
+     },
+-    "node_modules/@electron/universal/node_modules/balanced-match": {
+-      "version": "1.0.2",
+-      "resolved": "https://registry.npmjs.org/balanced-match/-/balanced-match-1.0.2.tgz",
+-      "integrity": "sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==",
+-      "dev": true,
+-      "license": "MIT"
+-    },
+-    "node_modules/@electron/universal/node_modules/brace-expansion": {
+-      "version": "2.1.7",
+-      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-2.1.7.tgz",
+-      "integrity": "sha512-uZbew1NqdmPDTMJ8ah1y+b+9QEJrfkXFk3RcTQw3X0jW/xRUvFKsg1CfQdSYGdTbXZWExtU3J3ccxtnfw1Fi0g==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "balanced-match": "^1.0.0"
+-      }
+-    },
+     "node_modules/@electron/universal/node_modules/fs-extra": {
+       "version": "11.4.1",
+       "resolved": "https://registry.npmjs.org/fs-extra/-/fs-extra-11.4.1.tgz",
+@@ -2292,22 +2275,6 @@
+       },
+       "engines": {
+         "node": ">=14.14"
+-      }
+-    },
+-    "node_modules/@electron/universal/node_modules/minimatch": {
+-      "version": "9.0.9",
+-      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-9.0.9.tgz",
+-      "integrity": "sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg==",
+-      "dev": true,
+-      "license": "ISC",
+-      "dependencies": {
+-        "brace-expansion": "^2.0.2"
+-      },
+-      "engines": {
+-        "node": ">=16 || 14 >=14.17"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/isaacs"
+       }
+     },
+     "node_modules/@electron/windows-sign": {
+@@ -2489,16 +2456,6 @@
+         "@hapi/hoek": "^11.0.2"
+       }
+     },
+-    "node_modules/@isaacs/cliui": {
+-      "version": "9.0.0",
+-      "resolved": "https://registry.npmjs.org/@isaacs/cliui/-/cliui-9.0.0.tgz",
+-      "integrity": "sha512-AokJm4tuBHillT+FpMtxQ60n8ObyXBatq7jD2/JA9dxbDDokKQm8KMht5ibGzLVU9IJDIKK4TPKgMHEYMn3lMg==",
+-      "dev": true,
+-      "license": "BlueOak-1.0.0",
+-      "engines": {
+-        "node": ">=18"
+-      }
+-    },
+     "node_modules/@isaacs/fs-minipass": {
+       "version": "4.0.1",
+       "resolved": "https://registry.npmjs.org/@isaacs/fs-minipass/-/fs-minipass-4.0.1.tgz",
+@@ -2511,6 +2468,13 @@
+       "engines": {
+         "node": ">=18.0.0"
+       }
++    },
++    "node_modules/@isaacs/nonrecursive-glob-match": {
++      "version": "1.1.0",
++      "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.0.tgz",
++      "integrity": "sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==",
++      "dev": true,
++      "license": "BlueOak-1.0.0"
+     },
+     "node_modules/@jridgewell/gen-mapping": {
+       "version": "0.3.13",
+@@ -5186,16 +5150,16 @@
+       }
+     },
+     "node_modules/@vitest/expect": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/expect/-/expect-4.1.11.tgz",
+-      "integrity": "sha512-VX2x5vNJXET47KAFzwERI+KRMtTTCSWTfSMKsW7JsUsXV4psq++e3DvZpuTDOpHcxytiDs6p2nhVb2tVDiiUYw==",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/expect/-/expect-4.1.12.tgz",
++      "integrity": "sha512-vFlTt+YEu9WBpNjdGayNmlMVzrWPi1+sv853/7t2FU7hpO5gAFBKHzQmkCq5Xjpr+evegF2994LQT3hF3mRlqQ==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+         "@standard-schema/spec": "^1.1.0",
+         "@types/chai": "^5.2.2",
+-        "@vitest/spy": "4.1.11",
+-        "@vitest/utils": "4.1.11",
++        "@vitest/spy": "4.1.12",
++        "@vitest/utils": "4.1.12",
+         "chai": "^6.2.2",
+         "tinyrainbow": "^3.1.0"
+       },
+@@ -5204,13 +5168,13 @@
+       }
+     },
+     "node_modules/@vitest/mocker": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/mocker/-/mocker-4.1.11.tgz",
+-      "integrity": "sha512-2XJVD55d1o5AZous5CCGKS74g/riOj9odEt2bQpCVZeblHyHdnMeFl4jl0XjU21stf4mbjUkew2eXQZt65g5CQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@vitest/spy": "4.1.11",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/mocker/-/mocker-4.1.12.tgz",
++      "integrity": "sha512-fKShNpKZzupWZuY0z7egydvL0sqW4INEZBEExMBMAa6izlENEVHwoXgdaTCaBZ5fwlr4xf2o1wXC83n9RpO+NA==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/spy": "4.1.12",
+         "estree-walker": "^3.0.3",
+         "magic-string": "^0.30.21"
+       },
+@@ -5231,9 +5195,9 @@
+       }
+     },
+     "node_modules/@vitest/pretty-format": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/pretty-format/-/pretty-format-4.1.11.tgz",
+-      "integrity": "sha512-yiZzPbGTS9Sr/JpFl8zHrcIkAofNbFV6k21vIgQN/cY/oxZeXhJv5sc/MBJ5jFKWmWs+oJHw0UXLZjmf931+Vw==",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/pretty-format/-/pretty-format-4.1.12.tgz",
++      "integrity": "sha512-XW9O8+Mxx4VpCtkYdMJLZQQwsVryP9wk7cPKDxtXFfwSak6yRh5+2fep/Y0XF/ElBvJHq8bcYdi6aeuai0opZA==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -5244,13 +5208,13 @@
+       }
+     },
+     "node_modules/@vitest/runner": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/runner/-/runner-4.1.11.tgz",
+-      "integrity": "sha512-LztvUgdwMNJMIkj3hQnnxiC2Xy1zNxq928W/xhjCLaNCzqTZOudjwbQf6v9IntZGPw132i2Lq2rgTRZHD3JHNw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@vitest/utils": "4.1.11",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/runner/-/runner-4.1.12.tgz",
++      "integrity": "sha512-NKlVKCr5QnCe8jijdMnmkpHHU+WTqiLFR6G0pHji9uRjXK9xJl1k1nTw6F3pOOj2PDcsDt2GKQMI7wIsaT491w==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/utils": "4.1.12",
+         "pathe": "^2.0.3"
+       },
+       "funding": {
+@@ -5258,14 +5222,14 @@
+       }
+     },
+     "node_modules/@vitest/snapshot": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/snapshot/-/snapshot-4.1.11.tgz",
+-      "integrity": "sha512-pN7ikn1ON7h8ee4gIAp4AzyK+zBtJPzVbqOgu5LCEh4VaJVbPQcgYQYJIMGQPXVeJJq1fnfazis7a5pFNPahog==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@vitest/pretty-format": "4.1.11",
+-        "@vitest/utils": "4.1.11",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/snapshot/-/snapshot-4.1.12.tgz",
++      "integrity": "sha512-ko1y1Qgb/slzQ9mr+b89Cuqud8WG1TKtsPD8r7ZUBdvVOGt85Af2HwCqHujrhwJq95hs/9RM7fcAPg57o1vlzw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/pretty-format": "4.1.12",
++        "@vitest/utils": "4.1.12",
+         "magic-string": "^0.30.21",
+         "pathe": "^2.0.3"
+       },
+@@ -5274,9 +5238,9 @@
+       }
+     },
+     "node_modules/@vitest/spy": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/spy/-/spy-4.1.11.tgz",
+-      "integrity": "sha512-apNa/prQy2qCeywhnixOHPRCgGNhvg7T4Dapfl1GahLp/R+uhBm5cPyFoNVyqsNd2h1nJxL6BqqdIjiABL60YA==",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/spy/-/spy-4.1.12.tgz",
++      "integrity": "sha512-RGq9x4JNGNTZHEJxvN0oSiJjeSCExm0n2gZKKJZHY9cX5AVA6M7VJILBT3ZJ/tJ/0J9uWT7fETV9/btoi//vSg==",
+       "dev": true,
+       "license": "MIT",
+       "funding": {
+@@ -5284,13 +5248,13 @@
+       }
+     },
+     "node_modules/@vitest/utils": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/@vitest/utils/-/utils-4.1.11.tgz",
+-      "integrity": "sha512-zTCVGpyFsGWBhllOyKlTw/vnr6D9qxsfSDyfbyZmTyjHw5N/VuvzHpHoQjm2ZJzn4RJgx5w4r7V0er69CmLgPQ==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@vitest/pretty-format": "4.1.11",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/@vitest/utils/-/utils-4.1.12.tgz",
++      "integrity": "sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/pretty-format": "4.1.12",
+         "convert-source-map": "^2.0.0",
+         "tinyrainbow": "^3.1.0"
+       },
+@@ -6481,9 +6445,9 @@
+       "license": "CC-BY-4.0"
+     },
+     "node_modules/chai": {
+-      "version": "6.2.2",
+-      "resolved": "https://registry.npmjs.org/chai/-/chai-6.2.2.tgz",
+-      "integrity": "sha512-NUPRluOfOiTKBKvWPtSD4PhFvWCqOi0BGStNWs57X9js7XGTprSmFoz5F0tWhR4WPjNeR9jXqdC7/UpSJTnlRg==",
++      "version": "6.3.0",
++      "resolved": "https://registry.npmjs.org/chai/-/chai-6.3.0.tgz",
++      "integrity": "sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+@@ -6946,9 +6910,9 @@
+       }
+     },
+     "node_modules/cross-spawn": {
+-      "version": "7.0.6",
+-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
++      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -8479,36 +8443,6 @@
+         "url": "https://github.com/sponsors/ljharb"
+       }
+     },
+-    "node_modules/foreground-child": {
+-      "version": "3.3.1",
+-      "resolved": "https://registry.npmjs.org/foreground-child/-/foreground-child-3.3.1.tgz",
+-      "integrity": "sha512-gIXjKqtFuWEgzFRJA9WCQeSJLZDjgJUOMCMzxtvFq/37KojM1BFGufqsCy0r4qSQmYLsZYMeyRqzIWOMup03sw==",
+-      "dev": true,
+-      "license": "ISC",
+-      "dependencies": {
+-        "cross-spawn": "^7.0.6",
+-        "signal-exit": "^4.0.1"
+-      },
+-      "engines": {
+-        "node": ">=14"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/isaacs"
+-      }
+-    },
+-    "node_modules/foreground-child/node_modules/signal-exit": {
+-      "version": "4.1.0",
+-      "resolved": "https://registry.npmjs.org/signal-exit/-/signal-exit-4.1.0.tgz",
+-      "integrity": "sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw==",
+-      "dev": true,
+-      "license": "ISC",
+-      "engines": {
+-        "node": ">=14"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/isaacs"
+-      }
+-    },
+     "node_modules/form-data": {
+       "version": "4.0.6",
+       "resolved": "https://registry.npmjs.org/form-data/-/form-data-4.0.6.tgz",
+@@ -9962,22 +9896,6 @@
+       },
+       "peerDependencies": {
+         "react": "^19.0.0"
+-      }
+-    },
+-    "node_modules/jackspeak": {
+-      "version": "4.2.3",
+-      "resolved": "https://registry.npmjs.org/jackspeak/-/jackspeak-4.2.3.tgz",
+-      "integrity": "sha512-ykkVRwrYvFm1nb2AJfKKYPr0emF6IiXDYUaFx4Zn9ZuIH7MrzEZ3sD5RlqGXNRpHtvUHJyOnCEFxOlNDtGo7wg==",
+-      "dev": true,
+-      "license": "BlueOak-1.0.0",
+-      "dependencies": {
+-        "@isaacs/cliui": "^9.0.0"
+-      },
+-      "engines": {
+-        "node": "20 || >=22"
+-      },
+-      "funding": {
+-        "url": "https://github.com/sponsors/isaacs"
+       }
+     },
+     "node_modules/jake": {
+@@ -11169,16 +11087,17 @@
+       }
+     },
+     "node_modules/minimatch": {
+-      "version": "10.2.6",
+-      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-10.2.6.tgz",
+-      "integrity": "sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==",
++      "version": "11.0.10",
++      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.10.tgz",
++      "integrity": "sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==",
+       "dev": true,
+       "license": "BlueOak-1.0.0",
+       "dependencies": {
+-        "brace-expansion": "^5.0.8"
+-      },
+-      "engines": {
+-        "node": "18 || 20 || >=22"
++        "@isaacs/nonrecursive-glob-match": "^1.1.0",
++        "brace-expansion": "^5.0.12"
++      },
++      "engines": {
++        "node": "20 || >=22"
+       },
+       "funding": {
+         "url": "https://github.com/sponsors/isaacs"
+@@ -11708,13 +11627,6 @@
+         "node": ">=6"
+       }
+     },
+-    "node_modules/package-json-from-dist": {
+-      "version": "1.0.1",
+-      "resolved": "https://registry.npmjs.org/package-json-from-dist/-/package-json-from-dist-1.0.1.tgz",
+-      "integrity": "sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==",
+-      "dev": true,
+-      "license": "BlueOak-1.0.0"
+-    },
+     "node_modules/parse-svg-path": {
+       "version": "0.2.0",
+       "resolved": "https://registry.npmjs.org/parse-svg-path/-/parse-svg-path-0.2.0.tgz",
+@@ -11780,9 +11692,9 @@
+       "license": "MIT"
+     },
+     "node_modules/path-scurry": {
+-      "version": "2.0.2",
+-      "resolved": "https://registry.npmjs.org/path-scurry/-/path-scurry-2.0.2.tgz",
+-      "integrity": "sha512-3O/iVVsJAPsOnpwWIeD+d6z/7PmqApyQePUtCndjatj/9I5LylHvt5qluFaBT3I5h3r1ejfR056c+FCv+NnNXg==",
++      "version": "3.0.3",
++      "resolved": "https://registry.npmjs.org/path-scurry/-/path-scurry-3.0.3.tgz",
++      "integrity": "sha512-Ie3c3F+7WJOUCr0r8V8uEunY5Sj4PGFDoBZvFw7JmHJs/+H5GZK+GsIM8tHMcZy7c27Zj+U1NOcVzqlC7tBJpg==",
+       "dev": true,
+       "license": "BlueOak-1.0.0",
+       "dependencies": {
+@@ -11797,9 +11709,9 @@
+       }
+     },
+     "node_modules/path-scurry/node_modules/lru-cache": {
+-      "version": "11.5.3",
+-      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.5.3.tgz",
+-      "integrity": "sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==",
++      "version": "11.5.4",
++      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.5.4.tgz",
++      "integrity": "sha512-B8nJCTi8JuSaDBg0tBdnImV6j5O2CXaqKfdj24ZTCFbyivN8KZ2Z+RL3aHjwJAfLutD9cNnObG4SIgW4gMufiw==",
+       "dev": true,
+       "license": "BlueOak-1.0.0",
+       "engines": {
+@@ -13058,9 +12970,9 @@
+       "optional": true
+     },
+     "node_modules/serialize-javascript": {
+-      "version": "7.1.2",
+-      "resolved": "https://registry.npmjs.org/serialize-javascript/-/serialize-javascript-7.1.2.tgz",
+-      "integrity": "sha512-GL2BWwVa6JydKO6l/ljVgjAZF4QJ3S7dWDWi53s5GZT8PJzD2fNxi67HANQGKAqPrwEpL5ba7gUBGi0Ls/sEoQ==",
++      "version": "7.1.4",
++      "resolved": "https://registry.npmjs.org/serialize-javascript/-/serialize-javascript-7.1.4.tgz",
++      "integrity": "sha512-FqlEuoTq/zRmA4Lg6aOqyH3lCHbUtCB0bmHCeFniX2GBdDqMJM3FwdvEhlE5Pim1dlt2FfBdVPmUNNiGhhKqpw==",
+       "dev": true,
+       "license": "BSD-3-Clause",
+       "engines": {
+@@ -13872,9 +13784,9 @@
+       }
+     },
+     "node_modules/tinyrainbow": {
+-      "version": "3.1.1",
+-      "resolved": "https://registry.npmjs.org/tinyrainbow/-/tinyrainbow-3.1.1.tgz",
+-      "integrity": "sha512-yau8yJdTt989Mm0Bd/236QnzEiPf2xLLTqUZRUJOo/3CB078LSwzei343DgtJVmfJKJE3TMINY1u42SQsP6mXw==",
++      "version": "3.2.0",
++      "resolved": "https://registry.npmjs.org/tinyrainbow/-/tinyrainbow-3.2.0.tgz",
++      "integrity": "sha512-LgO3D9yZJjApUiuUfl9iFAwrtaX4+lok3wJIqttGoKCHlWUqHqbQpnxCf82L8FjgKsh4iGo78hqJwgL8F6To2A==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+@@ -14834,19 +14746,19 @@
+       }
+     },
+     "node_modules/vitest": {
+-      "version": "4.1.11",
+-      "resolved": "https://registry.npmjs.org/vitest/-/vitest-4.1.11.tgz",
+-      "integrity": "sha512-fhACrNXUidIbGSBr5FlbuBkO7VWC1ZyLl0DO4CU2DrQoAPxX84Ysxs+HeGQpii5lZWV1Q4gBZTTu49mF+A6Edw==",
+-      "dev": true,
+-      "license": "MIT",
+-      "dependencies": {
+-        "@vitest/expect": "4.1.11",
+-        "@vitest/mocker": "4.1.11",
+-        "@vitest/pretty-format": "4.1.11",
+-        "@vitest/runner": "4.1.11",
+-        "@vitest/snapshot": "4.1.11",
+-        "@vitest/spy": "4.1.11",
+-        "@vitest/utils": "4.1.11",
++      "version": "4.1.12",
++      "resolved": "https://registry.npmjs.org/vitest/-/vitest-4.1.12.tgz",
++      "integrity": "sha512-5eWdz2yb3ajxWF3C8C4TjkXl7FGm3n2E/VlazALrQHzK7nYMSGFnCZto0bbPNl77AwkOZVLk0YnBAejUu0NiWA==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@vitest/expect": "4.1.12",
++        "@vitest/mocker": "4.1.12",
++        "@vitest/pretty-format": "4.1.12",
++        "@vitest/runner": "4.1.12",
++        "@vitest/snapshot": "4.1.12",
++        "@vitest/spy": "4.1.12",
++        "@vitest/utils": "4.1.12",
+         "es-module-lexer": "^2.0.0",
+         "expect-type": "^1.3.0",
+         "magic-string": "^0.30.21",
+@@ -14874,12 +14786,12 @@
+         "@edge-runtime/vm": "*",
+         "@opentelemetry/api": "^1.9.0",
+         "@types/node": "^20.0.0 || ^22.0.0 || >=24.0.0",
+-        "@vitest/browser-playwright": "4.1.11",
+-        "@vitest/browser-preview": "4.1.11",
+-        "@vitest/browser-webdriverio": "4.1.11",
+-        "@vitest/coverage-istanbul": "4.1.11",
+-        "@vitest/coverage-v8": "4.1.11",
+-        "@vitest/ui": "4.1.11",
++        "@vitest/browser-playwright": "4.1.12",
++        "@vitest/browser-preview": "4.1.12",
++        "@vitest/browser-webdriverio": "^4.1.11",
++        "@vitest/coverage-istanbul": "4.1.12",
++        "@vitest/coverage-v8": "4.1.12",
++        "@vitest/ui": "4.1.12",
+         "happy-dom": "*",
+         "jsdom": "*",
+         "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
+@@ -15271,25 +15183,18 @@
+       }
+     },
+     "node_modules/workbox-build/node_modules/glob": {
+-      "version": "11.1.0",
+-      "resolved": "https://registry.npmjs.org/glob/-/glob-11.1.0.tgz",
+-      "integrity": "sha512-vuNwKSaKiqm7g0THUBu2x7ckSs3XJLXE+2ssL7/MfTGPLLcrJQ/4Uq1CjPTtO5cCIiRxqvN6Twy1qOwhL0Xjcw==",
+-      "deprecated": "Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me",
++      "version": "14.0.7",
++      "resolved": "https://registry.npmjs.org/glob/-/glob-14.0.7.tgz",
++      "integrity": "sha512-ob8P0VbyEjcLG2ycNYmzYhZj65kkcN5b7tt5moGhTq3rkXtuU8MB+i0GIzPtLnSHVF2DkK4M+nQRojDvsOGVJw==",
+       "dev": true,
+       "license": "BlueOak-1.0.0",
+       "dependencies": {
+-        "foreground-child": "^3.3.1",
+-        "jackspeak": "^4.1.1",
+-        "minimatch": "^10.1.1",
+-        "minipass": "^7.1.2",
+-        "package-json-from-dist": "^1.0.0",
+-        "path-scurry": "^2.0.0"
+-      },
+-      "bin": {
+-        "glob": "dist/esm/bin.mjs"
+-      },
+-      "engines": {
+-        "node": "20 || >=22"
++        "minimatch": "^11.0.5",
++        "minipass": "^7.1.3",
++        "path-scurry": "^3.0.0"
++      },
++      "engines": {
++        "node": "18 || 20 || >=22"
+       },
+       "funding": {
+         "url": "https://github.com/sponsors/isaacs"
+diff --git a/src/components/app/playback/createLyricsSetter.ts b/src/components/app/playback/createLyricsSetter.ts
+--- a/src/components/app/playback/createLyricsSetter.ts
++++ b/src/components/app/playback/createLyricsSetter.ts
+@@ -1,4 +1,5 @@
+ import type { Dispatch, SetStateAction, MutableRefObject } from 'react';
++import { displayedLyricOwner } from '../../../utils/onlineLyricsState';
+ import type { LyricData, SongResult } from '../../../types';
+ import { applyLyricLineRules, compileLyricLineRules, lyricsBeforeRules, rememberLyricsBeforeRules, type LyricLineRule } from '../../../utils/lyrics/lyricLineRules';
+ import { isPureMusicLyricLines } from '../../../utils/lyrics/pureMusic';
+@@ -55,6 +56,7 @@
+         // pre-transform source, so the extension transform below never stacks, and from the lines
+         // they had before the line rules, so the rules in force now run on them exactly once.
+         const nextLyrics = lyricsBeforeRules(untransformedLyrics(incomingLyrics));
++        if (displayedLyricOwner(nextLyrics)?.signal.aborted) return;
+         const currentSong = currentSongFullRef?.current ?? null;
+         const currentSongId = currentSong ? getPlaybackSongKey(currentSong) : null;
+
+diff --git a/src/components/app/playback/persistPlaybackCache.ts b/src/components/app/playback/persistPlaybackCache.ts
+--- a/src/components/app/playback/persistPlaybackCache.ts
++++ b/src/components/app/playback/persistPlaybackCache.ts
+@@ -1,37 +1,70 @@
+-import { removeFromCache, saveToCache } from '../../../services/db';
++import { appDatabase } from '../../../services/appDatabase';
++import { isPersonalPlaybackSong, withoutPersonalLyrics } from '../../../halo/haloPlaybackPrivacy';
+ import type { SongResult, UnifiedSong } from '../../../types';
+ import { isStagePlaybackSong, normalizePlaybackSongSource } from '../../../utils/appPlaybackGuards';
+
+-// src/components/app/playback/persistPlaybackCache.ts
++const songKey = 'last_song';
++const queueKey = 'last_queue';
+
+-const sanitizePlaybackSong = (song: SongResult): SongResult => {
+-    const unified = normalizePlaybackSongSource(song) as UnifiedSong & { localData?: { id?: string } };
+-    const localSongId = unified.localRef?.songId || unified.localData?.id;
+-    if (!localSongId) return unified;
+-    const { localData: _legacyLocalData, ...snapshot } = unified;
+-    return { ...snapshot, isLocal: true, localRef: { songId: localSongId } } as UnifiedSong;
+-};
++function snapshotSong(song: SongResult | null): SongResult | null {
++    if (!song || (typeof song.id !== 'string' && typeof song.id !== 'number')
++        || isStagePlaybackSong(song) || isPersonalPlaybackSong(song)) return null;
++    let unified = withoutPersonalLyrics(normalizePlaybackSongSource(song)) as UnifiedSong & { localData?: { id?: string } };
++    if ('playbackSourceRevision' in unified) {
++        const { playbackSourceRevision: _revision, ...catalogue } = unified;
++        unified = catalogue;
++    }
++    if (!unified.localData) return unified;
++    const { localData, ...snapshot } = unified;
++    const songId = unified.localRef?.songId || localData.id;
++    return songId ? { ...snapshot, isLocal: true, localRef: { songId } } as UnifiedSong : snapshot;
++}
+
+-// Persists local playback as a lightweight songId reference while excluding Stage snapshots.
+-export const persistPlaybackCache = async (song: SongResult | null, queue: SongResult[]) => {
+-    if (!song || isStagePlaybackSong(song)) {
+-        return;
++const snapshotQueue = (queue: SongResult[]) =>
++    queue.map(snapshotSong).filter((song): song is SongResult => song !== null);
++
++const table = appDatabase.api_cache;
++const store = (key: string, data: SongResult | SongResult[] | null) =>
++    data === null ? table.delete(key) : table.put({ key, data, timestamp: Date.now() });
++
++// The pair is replaced atomically across tabs. A private selection never restores an older song.
++export async function persistPlaybackCache(song: SongResult | null, queue: SongResult[]) {
++    if (!song || isStagePlaybackSong(song)) return;
++    try {
++        await appDatabase.transaction('rw', table, async () => {
++            await store(songKey, snapshotSong(song));
++            await store(queueKey, snapshotQueue(queue));
++        });
++    } catch (error) {
++        console.warn('[Playback] Could not save the session', error);
+     }
++}
+
+-    const sanitizedSong = sanitizePlaybackSong(song);
+-    const sanitizedQueue = queue
+-        .filter(queuedSong => !isStagePlaybackSong(queuedSong))
+-        .map(sanitizePlaybackSong);
+-    await Promise.all([
+-        saveToCache('last_song', sanitizedSong),
+-        saveToCache('last_queue', sanitizedQueue),
+-    ]);
+-};
++export async function forgetPlaybackCache() {
++    try {
++        await table.bulkDelete([songKey, queueKey]);
++    } catch (error) {
++        console.warn('[Playback] Could not clear the session', error);
++    }
++}
+
+-// Forgets the saved song and queue, so the next launch restores nothing: the player was emptied.
+-export const forgetPlaybackCache = async () => {
+-    await Promise.all([
+-        removeFromCache('last_song'),
+-        removeFromCache('last_queue'),
+-    ]);
+-};
++// Repair older snapshots before any consumer displays them, even when mini-player restore is closed.
++// The read and repair share a transaction so they cannot overwrite a newer play from another tab.
++export async function readPublicPlaybackCache() {
++    try {
++        return await appDatabase.transaction('rw', table, async () => {
++            const [selected, list] = await table.bulkGet([songKey, queueKey]);
++            const song = snapshotSong(selected?.data as SongResult | null);
++            const raw = Array.isArray(list?.data) ? list.data as SongResult[] : [];
++            const queue = snapshotQueue(raw);
++            if (selected && song !== selected.data) await store(songKey, song);
++            if (list && (!Array.isArray(list.data) || queue.length !== raw.length || queue.some((s, i) => s !== raw[i]))) {
++                await store(queueKey, queue);
++            }
++            return { song, queue };
++        });
++    } catch (error) {
++        console.warn('[Playback] Could not restore the session', error);
++        return { song: null, queue: [] as SongResult[] };
++    }
++}
+diff --git a/src/components/app/playback/restore/useSessionRestoreController.ts b/src/components/app/playback/restore/useSessionRestoreController.ts
+--- a/src/components/app/playback/restore/useSessionRestoreController.ts
++++ b/src/components/app/playback/restore/useSessionRestoreController.ts
+@@ -1,7 +1,8 @@
+ import { useEffect, useRef } from 'react';
+ import { readHaloPlaybackSession } from '../../../../halo/haloPlayback';
+ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+-import { getFromCache, getLocalSongs } from '../../../../services/db';
++import { readPublicPlaybackCache } from '../persistPlaybackCache';
++import { getLocalSongs } from '../../../../services/db';
+ import { getLocalLibraryCatalogSnapshot } from '../../../../services/localLibraryEntityRepository';
+ import { buildLocalQueue } from '../../../../services/playbackAdapters';
+ import { prefetchNearbySongs } from '../../../../services/prefetchService';
+@@ -106,11 +107,12 @@
+             try {
+                 const playbackState = readHaloPlaybackSession();
+                 const savedSession = playbackState === 'closed' ? null : playbackState;
+-                let lastSong = savedSession?.song ?? await getFromCache<SongResult>('last_song');
++                const cached = await readPublicPlaybackCache();
++                let lastSong = savedSession?.song ?? cached.song;
+                 if (lastSong) lastSong = normalizePlaybackSongSource(lastSong);
+                 if (playbackState === 'closed' && lastSong?.sourceRef?.kind === 'online'
+                     && lastSong.sourceRef.providerId === 'netease') return;
+-                let lastQueue = savedSession?.queue ?? await getFromCache<SongResult[]>('last_queue');
++                let lastQueue: SongResult[] | null = savedSession?.queue ?? cached.queue;
+
+                 if (lastQueue) lastQueue = lastQueue.map(normalizePlaybackSongSource);
+
+diff --git a/src/components/app/playback/start/useLibraryPlaybackController.ts b/src/components/app/playback/start/useLibraryPlaybackController.ts
+--- a/src/components/app/playback/start/useLibraryPlaybackController.ts
++++ b/src/components/app/playback/start/useLibraryPlaybackController.ts
+@@ -46,7 +46,8 @@
+ import type { PlaybackSnapshot, PlaybackNavigationOptions } from '../../../../types/appPlayback';
+ import { getNavidromeMatchCacheKey, type NavidromeMatchData, type NavidromeSong } from '../../../../types/navidrome';
+ import { applyQueueAddBehavior } from '../../../../utils/queueAddBehavior';
+-import { loadOnlineLyricsState, resolveOnlineLyrics, saveOnlineLyricsState, getOnlineLyricsStateCacheKey } from '../../../../utils/onlineLyricsState';
++import { currentLyricScope, requireLyricScope } from '../../../../halo/haloLyricScope';
++import { loadOnlineLyricsState, resolveOnlineLyrics, saveOnlineLyricsState, clearOnlineLyricsState } from '../../../../utils/onlineLyricsState';
+ import { hasLocalSongCover } from '../../../../utils/localSongCover';
+ import { isSameLocalSongRecord } from '../../../../utils/localSongRecordEquality';
+ import { getLocalCoverAssetUrl } from '../../../../services/localCoverAssetUrl';
+@@ -1335,6 +1336,7 @@
+         }
+
+         try {
++            const owner = await requireLyricScope();
+             const importedLyrics = fileName.toLowerCase().endsWith('.txt')
+                 ? await LyricParserFactory.parse({ type: 'embedded', textContent: content })
+                 : await LyricParserFactory.parse({
+@@ -1342,7 +1344,7 @@
+                     lrcContent: content,
+                     formatHint: resolveExplicitFileTimedLyricFormat(fileName),
+                 });
+-            const previousState = await loadOnlineLyricsState(currentSong);
++            const previousState = await loadOnlineLyricsState(currentSong, owner);
+             const nextState: OnlineLyricsState = {
+                 lyricsSource: 'imported',
+                 importedLyrics,
+@@ -1354,7 +1356,8 @@
+                 matchedLyricsSource: previousState?.matchedLyricsSource,
+                 matchedLyricsProviderPlatform: previousState?.matchedLyricsProviderPlatform,
+             };
+-            await saveOnlineLyricsState(currentSong, nextState);
++            await saveOnlineLyricsState(currentSong, nextState, owner);
++            owner.signal.throwIfAborted();
+
+             if (isStillPlaying(currentSong)) {
+                 const updatedSong = { ...currentSong, onlineLyricsState: nextState };
+@@ -1377,26 +1380,29 @@
+             return;
+         }
+
+-        const previousState = await loadOnlineLyricsState(currentSong);
+-        const nextState: OnlineLyricsState = {
+-            lyricsSource: source,
+-            importedLyrics: previousState?.importedLyrics ?? null,
+-            importedLyricsName: previousState?.importedLyricsName ?? null,
+-            hasOnlineOverride: previousState?.hasOnlineOverride ?? false,
+-            onlineOverrideLyrics: previousState?.onlineOverrideLyrics ?? null,
+-            matchedSongId: previousState?.matchedSongId,
+-            matchedIsPureMusic: previousState?.matchedIsPureMusic,
+-            matchedLyricsSource: previousState?.matchedLyricsSource,
+-            matchedLyricsProviderPlatform: previousState?.matchedLyricsProviderPlatform,
+-        };
+-
+-        if (source === 'imported' && !nextState.importedLyrics) {
+-            return;
+-        }
+-
+         try {
+-            await saveOnlineLyricsState(currentSong, nextState);
+-            const baseLyrics = await loadBaseOnlineLyrics(currentSong, lyrics);
++            const owner = await requireLyricScope();
++            const previousState = await loadOnlineLyricsState(currentSong, owner);
++            const nextState: OnlineLyricsState = {
++                lyricsSource: source,
++                importedLyrics: previousState?.importedLyrics ?? null,
++                importedLyricsName: previousState?.importedLyricsName ?? null,
++                hasOnlineOverride: previousState?.hasOnlineOverride ?? false,
++                onlineOverrideLyrics: previousState?.onlineOverrideLyrics ?? null,
++                matchedSongId: previousState?.matchedSongId,
++                matchedIsPureMusic: previousState?.matchedIsPureMusic,
++                matchedLyricsSource: previousState?.matchedLyricsSource,
++                matchedLyricsProviderPlatform: previousState?.matchedLyricsProviderPlatform,
++            };
++
++            if (source === 'imported' && !nextState.importedLyrics) {
++                return;
++            }
++
++            await saveOnlineLyricsState(currentSong, nextState, owner);
++            owner.signal.throwIfAborted();
++            const baseLyrics = await loadBaseOnlineLyrics(currentSong, null);
++            owner.signal.throwIfAborted();
+             const nextLyrics = resolveOnlineLyrics(nextState, baseLyrics);
+             const updatedSong = { ...currentSong, onlineLyricsState: nextState };
+             setCurrentSong(prev => isSamePlaybackSong(prev, currentSong) ? updatedSong : prev);
+@@ -1418,8 +1424,9 @@
+             return;
+         }
+
+-        const resolved = await resolveOnlineSongLyricsState(currentSong, lyrics);
+-        if (!isStillPlaying(matchedFor)) {
++        const owner = currentLyricScope();
++        const resolved = await resolveOnlineSongLyricsState(currentSong, null);
++        if (!owner || owner.signal.aborted || !isStillPlaying(matchedFor)) {
+             return;
+         }
+         const updatedSong = {
+@@ -1445,10 +1452,11 @@
+         }
+
+         try {
+-            const key = getOnlineLyricsStateCacheKey(currentSong);
+-            await removeFromCache(key);
++            const owner = await requireLyricScope();
++            await clearOnlineLyricsState(currentSong, owner);
+
+             const resolved = await resolveOnlineSongLyricsState(currentSong, null);
++            owner.signal.throwIfAborted();
+             const updatedSong = {
+                 ...currentSong,
+                 onlineLyricsState: undefined,
+@@ -1620,6 +1628,7 @@
+                 return true;
+             }
+
++            const owner = await requireLyricScope();
+             const currentSongMetadata = getProviderSongMetadata(currentSong);
+             const artistName = currentSongMetadata.artists.map(artist => artist.name).filter(Boolean).join(', ');
+             const albumName = currentSongMetadata.album?.name || '';
+@@ -1646,7 +1655,7 @@
+                 return false;
+             }
+
+-            const previousState = await loadOnlineLyricsState(currentSong);
++            const previousState = await loadOnlineLyricsState(currentSong, owner);
+             const usesOwnProviderLyrics = sourceRef.kind === 'online' && bestMatch.source === sourceRef.providerId;
+             const nextState: OnlineLyricsState = {
+                 lyricsSource: 'online',
+@@ -1659,7 +1668,8 @@
+                 matchedLyricsSource: bestMatch.source,
+                 matchedLyricsProviderPlatform: bestMatch.matchedLyricsProviderPlatform,
+             };
+-            await saveOnlineLyricsState(currentSong, nextState);
++            await saveOnlineLyricsState(currentSong, nextState, owner);
++            owner.signal.throwIfAborted();
+
+             const updatedSong = { ...currentSong, onlineLyricsState: nextState, isPureMusic: false };
+             setCurrentSong(prev => isSamePlaybackSong(prev, currentSong) ? updatedSong : prev);
+diff --git a/src/components/app/playback/useStagePlaybackController.ts b/src/components/app/playback/useStagePlaybackController.ts
+--- a/src/components/app/playback/useStagePlaybackController.ts
++++ b/src/components/app/playback/useStagePlaybackController.ts
+@@ -2,12 +2,12 @@
+ import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
+ import type { MotionValue } from 'framer-motion';
+ import { LyricParserFactory } from '../../../utils/lyrics/LyricParserFactory';
+-import { getFromCache, removeFromCache, saveToCache } from '../../../services/db';
++import { readPublicPlaybackCache } from './persistPlaybackCache';
+ import { NowPlayingProvider } from '../../../services/nowPlayingProvider';
+ import { usePlayerCapSource } from '../../../hooks/usePlayerCapSource';
+ import { findLatestActiveLineIndex, hasRenderableLyrics } from '../../../utils/appPlaybackHelpers';
+ import { buildStageEntryKey, getStageLyricsSessionTimeline, getStageLyricsTimelineBounds, latestStageLyricsClock, stageLyricsClockTimeSec, withLatestStageLyricsClock } from '../../../utils/appStageHelpers';
+-import { getPlaybackSongKey, isLocalPlaybackSong, isNavidromePlaybackSong, isStagePlaybackSong } from '../../../utils/appPlaybackGuards';
++import { getPlaybackSongKey, isLocalPlaybackSong, isNavidromePlaybackSong } from '../../../utils/appPlaybackGuards';
+ import {
+     buildNowPlayingContentLoadKey,
+     clampNowPlayingTimeSec,
+@@ -947,26 +947,7 @@
+     ]);
+
+     const clearPersistedStagePlaybackCache = useCallback(async () => {
+-        const cachedLastSong = await getFromCache<SongResult>('last_song');
+-        const cachedLastQueue = await getFromCache<SongResult[]>('last_queue');
+-        const tasks: Promise<void>[] = [];
+-
+-        if (isStagePlaybackSong(cachedLastSong)) {
+-            tasks.push(removeFromCache('last_song'));
+-        }
+-
+-        if (cachedLastQueue?.some(queuedSong => isStagePlaybackSong(queuedSong))) {
+-            const sanitizedQueue = cachedLastQueue.filter(queuedSong => !isStagePlaybackSong(queuedSong));
+-            tasks.push(
+-                sanitizedQueue.length > 0
+-                    ? saveToCache('last_queue', sanitizedQueue)
+-                    : removeFromCache('last_queue'),
+-            );
+-        }
+-
+-        if (tasks.length > 0) {
+-            await Promise.all(tasks);
+-        }
++        await readPublicPlaybackCache();
+     }, []);
+
+     const openStagePlayer = useCallback(async () => {
+diff --git a/src/components/modal/lyric-match/onlineSongMatch.ts b/src/components/modal/lyric-match/onlineSongMatch.ts
+--- a/src/components/modal/lyric-match/onlineSongMatch.ts
++++ b/src/components/modal/lyric-match/onlineSongMatch.ts
+@@ -1,4 +1,5 @@
+ import type { LyricProviderSource, OnlineLyricsState, SongResult } from '../../../types';
++import { requireLyricScope } from '../../../halo/haloLyricScope';
+ import { loadOnlineLyricsState, saveOnlineLyricsState } from '../../../utils/onlineLyricsState';
+ import { fetchLyricsForMatchSource } from '../../../utils/lyrics/lyricMatchSources';
+ import { hasRenderableLyrics } from '../../../utils/lyrics/validity';
+@@ -18,13 +19,14 @@
+     source: LyricProviderSource,
+     selectedResult: SongResult,
+ ): Promise<boolean> => {
++    const owner = await requireLyricScope();
+     const processed = await fetchLyricsForMatchSource(source, selectedResult);
+
+     if (!processed || (!hasRenderableLyrics(processed.lyrics) && !processed.isPureMusic)) {
+         return false;
+     }
+
+-    const previousState = await loadOnlineLyricsState(song);
++    const previousState = await loadOnlineLyricsState(song, owner);
+     const nextState: OnlineLyricsState = {
+         lyricsSource: 'online',
+         importedLyrics: previousState?.importedLyrics ?? null,
+@@ -36,6 +38,6 @@
+         matchedLyricsSource: source,
+         matchedLyricsProviderPlatform: processed.matchedLyricsProviderPlatform,
+     };
+-    await saveOnlineLyricsState(song, nextState);
++    await saveOnlineLyricsState(song, nextState, owner);
+     return true;
+ };
+diff --git a/src/components/modal/settings/pages/storage/ConfigTransferRows.tsx b/src/components/modal/settings/pages/storage/ConfigTransferRows.tsx
+--- a/src/components/modal/settings/pages/storage/ConfigTransferRows.tsx
++++ b/src/components/modal/settings/pages/storage/ConfigTransferRows.tsx
+@@ -1,6 +1,7 @@
+ import React, { useEffect, useRef, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { selectWebObsSource } from '../../../../../services/obs/webObsTarget';
++import { useVisualizerSettingsStore } from '../../../../../stores/useVisualizerSettingsStore';
+ import { useStageSettingsStore } from '../../../../../stores/useStageSettingsStore';
+ import { setStatusMessage } from '../../../../../stores/useStatusMessageStore';
+ import { compressConfig } from '../../../../../utils/appearanceCodec';
+@@ -26,6 +27,9 @@
+     const { aiTheme, customTheme } = theme;
+     const webObsSource = useStageSettingsStore(selectWebObsSource);
+     const [importText, setImportText] = useState('');
++    const [includeAllBackgrounds, setIncludeAllBackgrounds] = useState(false);
++    const hasBackgrounds = useVisualizerSettingsStore(state => state.urlBackgroundList.length > 0);
++    const backup = () => buildCurrentConfig(theme, exportThemeType, includeAllBackgrounds ? 'all' : 'selected');
+     // The parsed config, held back until the person confirms which groups to take.
+     const [pendingImport, setPendingImport] = useState<{ config: unknown; plan: ImportPlan } | null>(null);
+     const [exportThemeType, setExportThemeType] = useState<ExportThemeChoice>(() => {
+@@ -87,9 +91,16 @@
+     return (
+         <>
+             <Row option={O.exportConfig}>
++                {hasBackgrounds && (
++                    <label className="flex items-center gap-2 text-sm">
++                        <input type="checkbox" checked={includeAllBackgrounds}
++                            onChange={event => setIncludeAllBackgrounds(event.target.checked)} />
++                        {t('options.backupAllBackgrounds')}
++                    </label>
++                )}
+                 <Select value={exportThemeType} options={exportThemeOptions} onChange={pickExportThemeType} />
+-                <CopyButton text={() => JSON.stringify(buildCurrentConfig(theme, exportThemeType), null, 2)}>{t('options.copyJson')}</CopyButton>
+-                <CopyButton text={() => compressConfig(buildCurrentConfig(theme, exportThemeType))}>{t('options.exportBtn')}</CopyButton>
++                <CopyButton text={() => JSON.stringify(backup(), null, 2)}>{t('options.copyJson')}</CopyButton>
++                <CopyButton text={() => compressConfig(backup())}>{t('options.exportBtn')}</CopyButton>
+             </Row>
+             <Row
+                 option={O.importConfig}
+diff --git a/src/components/modal/settings/pages/storage/visualConfigTransfer.ts b/src/components/modal/settings/pages/storage/visualConfigTransfer.ts
+--- a/src/components/modal/settings/pages/storage/visualConfigTransfer.ts
++++ b/src/components/modal/settings/pages/storage/visualConfigTransfer.ts
+@@ -49,7 +49,7 @@
+ export type ExportThemeChoice = 'custom' | 'ai' | 'none';
+
+ /** The visual settings as they are now, with the chosen theme, in the shape a config code carries. */
+-export const buildCurrentConfig = (theme: ConfigThemeControls, exportThemeType: ExportThemeChoice) => {
++export const buildCurrentConfig = (theme: ConfigThemeControls, exportThemeType: ExportThemeChoice, backgrounds: 'selected' | 'all' = 'selected') => {
+     let exportTheme: DualTheme | null = null;
+     if (exportThemeType === 'custom') {
+         exportTheme = theme.customTheme || readSavedCustomTheme() || null;
+@@ -59,7 +59,7 @@
+     const foliumParams = snapshotFoliumParams();
+     return {
+         theme: exportTheme,
+-        ...buildVisualSettingsConfig(),
++        ...buildVisualSettingsConfig(backgrounds),
+         songThemeAutoSwitchEnabled: theme.songThemeAutoSwitchEnabled,
+         songThemeAutoGenerateEnabled: theme.songThemeAutoGenerateEnabled,
+         // Mod settings and tunings (Folium param store) are visual settings too.
+@@ -78,7 +78,7 @@
+     const customFont = useTypographySettingsStore.getState().lyricsCustomFont;
+     const plan = buildImportPlan({
+         incoming: config,
+-        current: { ...buildVisualSettingsConfig(), theme: theme.customTheme ?? null },
++        current: { ...buildVisualSettingsConfig('all'), theme: theme.customTheme ?? null },
+         switches: {
+             isCustomThemePreferred: theme.isCustomThemePreferred,
+             songThemeAutoSwitchEnabled: theme.songThemeAutoSwitchEnabled,
+diff --git a/src/components/panelTab/LyricFileButton.tsx b/src/components/panelTab/LyricFileButton.tsx
+--- a/src/components/panelTab/LyricFileButton.tsx
++++ b/src/components/panelTab/LyricFileButton.tsx
+@@ -1,4 +1,6 @@
+-import React, { useCallback, useState } from 'react';
++import React, { useCallback, useEffect, useRef, useState } from 'react';
++import { currentLyricScope, lyricOwnerChanges, requireLyricScope, type HaloLyricScope } from '../../halo/haloLyricScope';
++import { getPlaybackSourceRef } from '../../utils/appPlaybackGuards';
+ import { ArrowDownUp } from 'lucide-react';
+ import { useTranslation } from 'react-i18next';
+ import { usePlaybackStore } from '../../stores/usePlaybackStore';
+@@ -34,21 +36,28 @@
+
+     const close = useCallback(() => setIsOpen(false), []);
+
+-    const handleImportChange = (event: React.ChangeEvent<HTMLInputElement>) => {
++    const openedFor = useRef<HaloLyricScope | null>(null);
++    useEffect(() => {
++        lyricOwnerChanges.addEventListener('change', close);
++        return () => lyricOwnerChanges.removeEventListener('change', close);
++    }, [close]);
++
++    const handleImportChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+         const file = event.target.files?.[0];
+         // Emptied, so that choosing the same file again is a change too.
+         event.target.value = '';
+         close();
+         if (!file) return;
+
+-        const reader = new FileReader();
+-        reader.onload = () => {
+-            const content = reader.result as string | null;
+-            if (content) {
+-                onImportLyrics?.(content, file.name);
+-            }
+-        };
+-        reader.readAsText(file);
++        try {
++            const online = currentSong && getPlaybackSourceRef(currentSong).kind === 'online';
++            const owner = online ? await requireLyricScope(openedFor.current) : null;
++            const content = await file.text();
++            if (owner) await requireLyricScope(owner);
++            if (content) onImportLyrics?.(content, file.name);
++        } catch {
++            setStatusMessage({ type: 'error', text: t('options.importFailed') });
++        }
+     };
+
+     const exportCurrent = async (format: LyricExportFormat) => {
+@@ -90,7 +99,10 @@
+                 grow
+                 icon={ArrowDownUp}
+                 data-ponder-panel-source-lyrics-file
+-                onClick={() => setIsOpen(true)}
++                onClick={() => {
++                    openedFor.current = currentLyricScope();
++                    setIsOpen(true);
++                }}
+                 aria-haspopup="dialog"
+             >
+                 {t('lyricFile.button')}
+diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
+--- a/src/i18n/locales/en.ts
++++ b/src/i18n/locales/en.ts
+@@ -4013,6 +4013,7 @@
+     "exportThemeLabel": "Theme included in the config code",
+     "exportAiTheme": "AI Theme",
+     "exportCustomTheme": "Custom Theme",
++    "backupAllBackgrounds": "Include every background URL and note in this backup. Keep it private; addresses may contain access tokens.",
+     "exportNoTheme": "No Theme",
+     "subscribeAlbum": "Subscribe Album",
+     "subscribePlaylist": "Subscribe Playlist",
+diff --git a/src/i18n/locales/in.ts b/src/i18n/locales/in.ts
+--- a/src/i18n/locales/in.ts
++++ b/src/i18n/locales/in.ts
+@@ -4012,6 +4012,7 @@
+     "exportThemeLabel": "Tema disertakan dalam kode konfigurasi",
+     "exportAiTheme": "Tema AI",
+     "exportCustomTheme": "Tema Kustom",
++    "backupAllBackgrounds": "Cadangkan semua URL latar dan catatan. Simpan secara pribadi karena alamat dapat memuat token akses.",
+     "exportNoTheme": "Tidak Ada Tema",
+     "subscribeAlbum": "Berlangganan Album",
+     "subscribePlaylist": "Berlangganan Playlist",
+diff --git a/src/i18n/locales/vi.ts b/src/i18n/locales/vi.ts
+--- a/src/i18n/locales/vi.ts
++++ b/src/i18n/locales/vi.ts
+@@ -4012,6 +4012,7 @@
+     "exportThemeLabel": "Chủ đề đính kèm trong mã cấu hình",
+     "exportAiTheme": "Chủ đề AI",
+     "exportCustomTheme": "Chủ đề tùy chỉnh",
++    "backupAllBackgrounds": "Sao lưu tất cả URL nền và ghi chú. Hãy giữ riêng tư vì địa chỉ có thể chứa mã truy cập.",
+     "exportNoTheme": "Không kèm chủ đề",
+     "subscribeAlbum": "Theo dõi album",
+     "subscribePlaylist": "Theo dõi danh sách phát",
+diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
+--- a/src/i18n/locales/zh-CN.ts
++++ b/src/i18n/locales/zh-CN.ts
+@@ -4016,6 +4016,7 @@
+     "exportThemeLabel": "复制配置码时包含的主题",
+     "exportAiTheme": "AI 主题",
+     "exportCustomTheme": "自定义主题",
++    "backupAllBackgrounds": "完整备份所有背景地址和备注（可能包含访问凭据，请私下保存）",
+     "exportNoTheme": "不包含主题",
+     "subscribeAlbum": "收藏专辑",
+     "subscribePlaylist": "收藏歌单",
+diff --git a/src/services/lyricExport/collectOnlineLyrics.ts b/src/services/lyricExport/collectOnlineLyrics.ts
+--- a/src/services/lyricExport/collectOnlineLyrics.ts
++++ b/src/services/lyricExport/collectOnlineLyrics.ts
+@@ -1,4 +1,5 @@
+ import type { LyricData, OnlineLyricsState } from '../../types';
++import { confirmLyricScope, lyricStateRoot, type HaloLyricScope } from '../../halo/haloLyricScope';
+ import { getSupportedOnlineLyricsState, resolveOnlineLyrics, resolveOnlineLyricsPureMusic } from '../../utils/onlineLyricsState';
+ import { migrateLyricDataRenderHints } from '../../utils/lyrics/renderHints';
+ import { judgeLyricsForExport } from '../../utils/lyrics/exportableLyrics';
+@@ -10,7 +11,7 @@
+ // src/services/lyricExport/collectOnlineLyrics.ts
+ // Gathers every online song's effective lyrics from the `lyric_` cache.
+ //
+-// A song can own three entries: `lyric_netease_<songKey>` (the provider's lyrics), `lyric_<songKey>_state`
++// A song can own three entries: the provider's public lyric, an owner-scoped state
+ // (the listener's choice: an imported file, a manual match, or "this is instrumental") and
+ // `lyric_<songKey>_meta` (display names and the song's own id, see lyricCacheMetadata). What gets
+ // exported is what playback would show, so lyrics and state are read together and
+@@ -52,20 +53,29 @@
+     Boolean(value) && typeof value === 'object' && Array.isArray((value as LyricData).lines)
+ );
+
+-export const collectOnlineLyrics = async (): Promise<LyricCollectionResult> => {
+-    const entries = await readCacheEntriesByKey<unknown>(key => key.startsWith(LYRIC_PREFIX), ['metadata_cache', 'api_cache']);
++export const collectOnlineLyrics = async (verified?: HaloLyricScope | null): Promise<LyricCollectionResult> => {
++    const owner = verified === undefined ? await confirmLyricScope() : verified;
++    const ownerSuffix = owner && STATE_SUFFIX + ':' + owner.key;
++    const ownsState = (key: string) => Boolean(ownerSuffix && key.startsWith(lyricStateRoot) && key.endsWith(ownerSuffix));
++    const entries = await readCacheEntriesByKey<unknown>(key => key.startsWith(NETEASE_LYRIC_CACHE_PREFIX)
++        || (key.startsWith('lyric_online:netease:') && key.endsWith(LYRIC_CACHE_META_SUFFIX))
++        || ownsState(key), ['metadata_cache', 'api_cache']);
+     const groups = new Map<string, CacheGroup>();
+
+     for (const entry of entries) {
+         const isNativeLyric = entry.key.startsWith(NETEASE_LYRIC_CACHE_PREFIX);
+-        const rawBody = entry.key.slice(isNativeLyric ? NETEASE_LYRIC_CACHE_PREFIX.length : LYRIC_PREFIX.length);
++        const isOwnedState = ownsState(entry.key);
++        if (!isNativeLyric && !isOwnedState && !entry.key.endsWith(LYRIC_CACHE_META_SUFFIX)) continue;
++        const rawBody = isOwnedState && owner
++            ? entry.key.slice(lyricStateRoot.length, -(owner.key.length + 1))
++            : entry.key.slice(isNativeLyric ? NETEASE_LYRIC_CACHE_PREFIX.length : LYRIC_PREFIX.length);
+         const suffix = [STATE_SUFFIX, LYRIC_CACHE_META_SUFFIX].find(candidate => rawBody.endsWith(candidate));
+         const identity = parseOnlineLyricCacheKey(suffix ? rawBody.slice(0, -suffix.length) : rawBody);
+         if (!identity || identity.providerId !== 'netease' || !rawBody.startsWith(ONLINE_PREFIX)) continue;
+         if (!isNativeLyric && !suffix) continue;
+
+         const group = groups.get(identity.songKey) ?? { ...identity };
+-        if (suffix === STATE_SUFFIX) {
++        if (isOwnedState && suffix === STATE_SUFFIX) {
+             group.state = getSupportedOnlineLyricsState(entry.data as OnlineLyricsState);
+         } else if (suffix === LYRIC_CACHE_META_SUFFIX) {
+             if (entry.data && typeof entry.data === 'object') group.meta = entry.data as LyricCacheSongMetadata;
+@@ -110,5 +120,6 @@
+         result.entries.push(exportable);
+     }
+
++    owner?.signal.throwIfAborted();
+     return result;
+ };
+diff --git a/src/services/lyricExport/currentSongExport.ts b/src/services/lyricExport/currentSongExport.ts
+--- a/src/services/lyricExport/currentSongExport.ts
++++ b/src/services/lyricExport/currentSongExport.ts
+@@ -10,7 +10,8 @@
+ import type { FoliaLyricDocumentSource } from '../../utils/lyrics/foliaLyricDocument';
+ import { judgeLyricsForExport } from '../../utils/lyrics/exportableLyrics';
+ import { isPureMusicLyricText } from '../../utils/lyrics/pureMusic';
+-import { loadOnlineLyricsState, resolveOnlineLyrics, resolveOnlineLyricsPureMusic } from '../../utils/onlineLyricsState';
++import { confirmLyricScope, type HaloLyricScope } from '../../halo/haloLyricScope';
++import { displayedLyricOwner, loadOnlineLyricsState, resolveOnlineLyrics, resolveOnlineLyricsPureMusic } from '../../utils/onlineLyricsState';
+ import { getLocalSongs } from '../db';
+ import { getSongCacheWithLegacyMigration } from '../onlineMusic/resourceCache';
+ import { applyUserAdjustments } from './applyUserAdjustments';
+@@ -42,9 +43,9 @@
+ /** Lyrics as their source holds them, and that source's own rule for "this is instrumental". */
+ type RawLyrics = { lyrics: LyricData; source: FoliaLyricDocumentSource; isPureMusic: (lyricText: string) => boolean };
+
+-const readOnlineLyrics = async (song: SongResult): Promise<RawLyrics | null> => {
++const readOnlineLyrics = async (song: SongResult, owner: HaloLyricScope | null): Promise<RawLyrics | null> => {
+     const [state, cached] = await Promise.all([
+-        loadOnlineLyricsState(song),
++        owner ? loadOnlineLyricsState(song, owner) : null,
+         getSongCacheWithLegacyMigration<LyricData>('lyric', song, migrateLyricDataRenderHints),
+     ]);
+     const lyrics = resolveOnlineLyrics(state, cached);
+@@ -96,11 +97,16 @@
+     onScreenLyrics,
+     activeLocalLyricsSource,
+     localLyricsPriority,
+-}: CurrentSongExportContext): Promise<ExportableLyric | null> => {
++}: CurrentSongExportContext, expected?: HaloLyricScope | null): Promise<ExportableLyric | null> => {
+     const sourceRef = getPlaybackSourceRef(song);
+     const local = sourceRef.kind === 'local' ? await readLocalLyrics(song, localLyricsPriority) : null;
+-    const raw = sourceRef.kind === 'online' ? await readOnlineLyrics(song) : local?.raw ?? null;
+-    const picked: RawLyrics | null = raw ?? (onScreenLyrics
++    const owner = sourceRef.kind === 'online' && expected === undefined ? await confirmLyricScope() : expected;
++    const raw = sourceRef.kind === 'online' ? await readOnlineLyrics(song, owner ?? null) : local?.raw ?? null;
++    const screenOwner = displayedLyricOwner(onScreenLyrics);
++    const canUseScreen = sourceRef.kind !== 'online' || (screenOwner
++        ? owner === screenOwner && !screenOwner.signal.aborted
++        : !song.onlineLyricsState?.importedLyrics && !song.onlineLyricsState?.hasOnlineOverride);
++    const picked: RawLyrics | null = raw ?? (canUseScreen && onScreenLyrics
+         ? { lyrics: onScreenLyrics, source: fallbackSource(song, activeLocalLyricsSource), isPureMusic: isPureMusicLyricText }
+         : null);
+     // Same verdict the batch collectors reach, so one song never exports alone but not in a batch.
+@@ -122,7 +128,9 @@
+     context: CurrentSongExportContext,
+     format: LyricExportFormat,
+ ): Promise<boolean> => {
+-    const entry = await buildCurrentSongExportEntry(context);
++    const owner = getPlaybackSourceRef(context.song).kind === 'online' ? await confirmLyricScope() : null;
++    const entry = await buildCurrentSongExportEntry(context, owner);
++    if (owner) await confirmLyricScope(owner);
+     if (!entry) return false;
+     downloadLyricFile(entry, format, {
+         includeTranslation: true,
+diff --git a/src/services/lyricExport/lyricCacheMetadata.ts b/src/services/lyricExport/lyricCacheMetadata.ts
+--- a/src/services/lyricExport/lyricCacheMetadata.ts
++++ b/src/services/lyricExport/lyricCacheMetadata.ts
+@@ -1,3 +1,4 @@
++import { isPersonalPlaybackSong } from '../../halo/haloPlaybackPrivacy';
+ import type { SongResult } from '../../types';
+ import type { FoliaLyricDocumentSong } from '../../utils/lyrics/foliaLyricDocument';
+ import { saveToCache } from '../db';
+@@ -40,6 +41,7 @@
+
+ /** Fire-and-forget companion to writing `lyric_<songKey>`; a failure only costs a nicer file name. */
+ export const saveLyricCacheSongMetadata = (song: SongResult): void => {
++    if (isPersonalPlaybackSong(song)) return;
+     const metadata: LyricCacheSongMetadata = { ...songToExportMetadata(song), songId: song.id };
+     void saveToCache(getLyricCacheMetadataKey(song), metadata);
+ };
+diff --git a/src/services/lyricExport/resolveExportMetadata.ts b/src/services/lyricExport/resolveExportMetadata.ts
+--- a/src/services/lyricExport/resolveExportMetadata.ts
++++ b/src/services/lyricExport/resolveExportMetadata.ts
+@@ -1,3 +1,4 @@
++import { isPersonalPlaybackSong } from '../../halo/haloPlaybackPrivacy';
+ import type { SongResult } from '../../types';
+ import { getPlaybackSongKey } from '../../utils/appPlaybackGuards';
+ import { getCacheEntriesByKey } from '../db';
+@@ -45,7 +46,7 @@
+         return;
+     }
+     if (looksLikeSong(value)) {
+-        sink.push(value);
++        if (!isPersonalPlaybackSong(value)) sink.push(value);
+         return;
+     }
+     Object.values(value).forEach(item => collectSongs(item, sink, depth + 1));
+diff --git a/src/services/lyricExport/runLyricExport.ts b/src/services/lyricExport/runLyricExport.ts
+--- a/src/services/lyricExport/runLyricExport.ts
++++ b/src/services/lyricExport/runLyricExport.ts
+@@ -1,3 +1,4 @@
++import { confirmLyricScope } from '../../halo/haloLyricScope';
+ import type { LocalLyricsPriority } from '../../types';
+ import { applyUserAdjustments } from './applyUserAdjustments';
+ import { buildLyricExportArchive, type LyricExportArchive } from './buildLyricExportArchive';
+@@ -33,8 +34,10 @@
+     const collected: LyricCollectionResult = { entries: [], skipped: [] };
+
+     onProgress?.({ phase: 'collect', done: 0, total: 0 });
+-    if (options.scopes.includes('online')) {
+-        const online = await collectOnlineLyrics();
++    const includesOnline = options.scopes.includes('online');
++    const owner = includesOnline ? await confirmLyricScope() : null;
++    if (includesOnline) {
++        const online = await collectOnlineLyrics(owner);
+         collected.entries.push(...online.entries);
+         collected.skipped.push(...online.skipped);
+     }
+@@ -65,5 +68,6 @@
+     throwIfAborted(signal);
+     onProgress?.({ phase: 'package', done: named.length, total: named.length });
+
++    if (owner) await confirmLyricScope(owner);
+     return { archive, exportedCount: named.length, skippedCount: collected.skipped.length };
+ };
+diff --git a/src/services/obs/visualSettingsConfig.ts b/src/services/obs/visualSettingsConfig.ts
+--- a/src/services/obs/visualSettingsConfig.ts
++++ b/src/services/obs/visualSettingsConfig.ts
+@@ -16,11 +16,17 @@
+ // Everything compressConfig serializes except the theme. Reads the live settings store, so both
+ // the import/export "copy config" and the OBS URL builder stay in sync from a single field list.
+
+-export function buildVisualSettingsConfig(): Record<string, unknown> {
++export function buildVisualSettingsConfig(backgrounds: 'selected' | 'all' = 'selected'): Record<string, unknown> {
+   const storeStageSettings = useStageSettingsStore.getState();
+   const storeThemeSettings = useThemeSettingsStore.getState();
+   const storeTypographySettings = useTypographySettingsStore.getState();
+   const storeVisualizer = useVisualizerSettingsStore.getState();
++  const selected = storeVisualizer.visualizerBackgroundMode === 'url'
++    ? storeVisualizer.urlBackgroundList.find(item => item.id === storeVisualizer.urlBackgroundSelectedId)
++    : undefined;
++  // A share carries the active page only. Personal notes and inactive URLs stay in explicit backups.
++  const backgroundList = backgrounds === 'all' ? storeVisualizer.urlBackgroundList
++    : selected ? [{ id: selected.id, url: selected.url }] : [];
+   // The song-theme automation flags live in theme preferences, not the settings store. The overlay
+   // ignores them, but a copied OBS URL is also a restore payload (the import box accepts one), so
+   // dropping them here would silently lose both toggles on re-import. Auto-generate is ANDed with
+@@ -99,8 +105,8 @@
+     smartBeat: toStoredSmartBeat(storeVisualizer.smartBeat),
+     temperaTuning: storeVisualizer.temperaTuning,
+     lumiereTuning: storeVisualizer.lumiereTuning,
+-    urlBackgroundList: storeVisualizer.urlBackgroundList,
+-    urlBackgroundSelectedId: storeVisualizer.urlBackgroundSelectedId,
++    urlBackgroundList: backgroundList,
++    urlBackgroundSelectedId: backgrounds === 'all' ? storeVisualizer.urlBackgroundSelectedId : selected?.id ?? null,
+     // The now playing card. Not a visualizer setting, but it is chrome the listener sees over the
+     // same picture, and all three legs are needed together: the mode alone restores a card that
+     // hides after someone else's timeout, and on a page the importer never asked for.
+diff --git a/src/services/repositories/cacheRepository.ts b/src/services/repositories/cacheRepository.ts
+--- a/src/services/repositories/cacheRepository.ts
++++ b/src/services/repositories/cacheRepository.ts
+@@ -1,4 +1,5 @@
+ import type { Table } from 'dexie';
++import { confirmLyricScope, mayClearLyricKey } from '../../halo/haloLyricScope';
+ import { isBeatGridKey, isDrumHitsKey, isVocalEnvelopeKey } from '../analysis/beatGridKeys';
+ import {
+   appDatabase,
+@@ -149,6 +150,7 @@
+ };
+
+ export const clearCacheTables = async (preserveKeys: string[] = []): Promise<void> => {
++  const owner = await confirmLyricScope(null);
+   const preserved = new Set([
+     ...preserveKeys,
+     LOCAL_LIBRARY_BOOTSTRAP_MARKER_KEY,
+@@ -158,7 +160,7 @@
+     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
+       const table = getTable(name);
+       const keys = await table.toCollection().primaryKeys();
+-      const deletedKeys = keys.map(String).filter(key => !preserved.has(key));
++      const deletedKeys = keys.map(String).filter(key => !preserved.has(key) && mayClearLyricKey(key, owner));
+       await table.bulkDelete(deletedKeys);
+     }));
+   });
+@@ -206,10 +208,12 @@
+ };
+
+ export const clearBrowserCacheByCategory = async (category: CacheCategory): Promise<void> => {
++  const owner = category === 'lyrics' ? await confirmLyricScope(null) : null;
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
+       const table = getTable(name);
+-      const keys = (await table.toCollection().primaryKeys()).map(String).filter(key => matchesCategory(key, category));
++      const keys = (await table.toCollection().primaryKeys()).map(String)
++        .filter(key => matchesCategory(key, category) && mayClearLyricKey(key, owner));
+       await table.bulkDelete(keys);
+     }));
+   });
+diff --git a/src/utils/onlineLyricsState.ts b/src/utils/onlineLyricsState.ts
+--- a/src/utils/onlineLyricsState.ts
++++ b/src/utils/onlineLyricsState.ts
+@@ -1,4 +1,8 @@
+-import { getFromCacheWithMigration, saveToCache } from '../services/db';
++import { getFromCacheWithMigration } from '../services/db';
++import { putCacheEntry, removeCacheEntry } from '../services/repositories/cacheRepository';
++import { confirmLyricScope, hasScopedLyricState, lyricSongPrefix, requireLyricScope, type HaloLyricScope } from '../halo/haloLyricScope';
++import { lyricsBeforeRules } from './lyrics/lyricLineRules';
++import { untransformedLyrics } from '../services/hostExtensionHooks';
+ import { getPlaybackSongKey } from './appPlaybackGuards';
+ import type { OnlineLyricsState, SongResult } from '../types';
+ import type { MigrationResult } from './lyrics/renderHints';
+@@ -6,8 +10,6 @@
+ import { isPureMusicLyricText } from './lyrics/pureMusic';
+
+ // src/utils/onlineLyricsState.ts
+-
+-const ONLINE_LYRICS_STATE_SUFFIX = '_state';
+
+ const migrateOnlineLyricsState = (value: OnlineLyricsState): MigrationResult<OnlineLyricsState> => {
+     const importedMigration = migrateLyrics(value.importedLyrics);
+@@ -23,8 +25,24 @@
+     };
+ };
+
+-export const getOnlineLyricsStateCacheKey = (song: SongResult) =>
+-    `lyric_${getPlaybackSongKey(song)}${ONLINE_LYRICS_STATE_SUFFIX}`;
++const getOnlineLyricsStateCacheKey = (song: SongResult, owner: HaloLyricScope) =>
++    lyricSongPrefix(getPlaybackSongKey(song)) + owner.key;
++const ownerOfState = new WeakMap<OnlineLyricsState, HaloLyricScope>();
++
++// The lyric setter already tracks the raw source through display transforms. Keep that
++// provenance in memory so a late callback cannot put a previous account's text back on screen.
++const lyricOwners = new WeakMap<object, HaloLyricScope>();
++function markLyrics(state: OnlineLyricsState, owner: HaloLyricScope) {
++    ownerOfState.set(state, owner);
++    for (const data of [state.importedLyrics, state.onlineOverrideLyrics]) {
++        if (data) lyricOwners.set(data, owner);
++    }
++}
++export function displayedLyricOwner(lyrics: OnlineLyricsState['importedLyrics']) {
++    if (!lyrics) return undefined;
++    const raw = lyricsBeforeRules(untransformedLyrics(lyrics));
++    return (raw && lyricOwners.get(raw)) || lyricOwners.get(lyrics);
++}
+
+ export const getSupportedOnlineLyricsState = (state: OnlineLyricsState | null): OnlineLyricsState | null => {
+     if (!state?.matchedLyricsSource || state.matchedLyricsSource === 'netease') return state;
+@@ -37,22 +55,42 @@
+     };
+ };
+
+-export const loadOnlineLyricsState = async (song: SongResult): Promise<OnlineLyricsState | null> => {
+-    const key = getOnlineLyricsStateCacheKey(song);
+-    const stored = await getFromCacheWithMigration<OnlineLyricsState>(key, migrateOnlineLyricsState);
+-    return getSupportedOnlineLyricsState(stored);
++// Unscoped legacy overrides have no verifiable owner. Leave the original data untouched,
++// and only load newly scoped overrides. Native online lyrics keep their public cache.
++export const loadOnlineLyricsState = async (song: SongResult, expected?: HaloLyricScope): Promise<OnlineLyricsState | null> => {
++    // A public song with no manual override only needs an indexed key lookup. No account
++    // request or private record is needed to play it, including when Halo is offline.
++    let owner: HaloLyricScope | null;
++    try {
++        if (!await hasScopedLyricState(getPlaybackSongKey(song))) return null;
++        owner = expected ?? await confirmLyricScope(null);
++    } catch { return null; }
++    if (!owner || owner.signal.aborted) return null;
++    const stored = await getFromCacheWithMigration<OnlineLyricsState>(getOnlineLyricsStateCacheKey(song, owner), migrateOnlineLyricsState);
++    const state = getSupportedOnlineLyricsState(stored);
++    if (!state || owner.signal.aborted) return null;
++    markLyrics(state, owner);
++    return state;
+ };
+
+-export const saveOnlineLyricsState = async (song: SongResult, state: OnlineLyricsState): Promise<void> => {
+-    const key = getOnlineLyricsStateCacheKey(song);
+-    await saveToCache(key, migrateOnlineLyricsState(state).value);
++export const saveOnlineLyricsState = async (song: SongResult, state: OnlineLyricsState, owner: HaloLyricScope): Promise<void> => {
++    await requireLyricScope(owner);
++    await putCacheEntry(getOnlineLyricsStateCacheKey(song, owner), migrateOnlineLyricsState(state).value);
++    owner.signal.throwIfAborted();
++    markLyrics(state, owner);
++};
++
++export const clearOnlineLyricsState = async (song: SongResult, owner: HaloLyricScope) => {
++    await requireLyricScope(owner);
++    await removeCacheEntry(getOnlineLyricsStateCacheKey(song, owner));
++    owner.signal.throwIfAborted();
+ };
+
+ export const resolveOnlineLyrics = (
+     state: OnlineLyricsState | null | undefined,
+     fallbackLyrics: OnlineLyricsState['onlineOverrideLyrics']
+ ) => {
+-    if (!state) {
++    if (!state || ownerOfState.get(state)?.signal.aborted) {
+         return fallbackLyrics ?? null;
+     }
+
+diff --git a/test/unit/cache/persistPlaybackCache.test.ts b/test/unit/cache/persistPlaybackCache.test.ts
+--- a/package.json
++++ b/package.json
+@@ -360,7 +360,7 @@
+     "typescript": "~7.0.2",
+     "vite": "8.3.8",
+     "vite-plugin-pwa": "^1.3.0",
+-    "vitest": "^4.1.11",
++    "vitest": "4.1.12",
+     "wait-on": "^9.1.0",
+     "wanakana": "^5.3.1",
+     "zustand": "^5.0.15",
+@@ -382,7 +382,13 @@
+     "undici@>=4 <6.29.1": "6.29.1",
+     "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
+     "joi@>=18.0.0 <18.3.1": "18.3.1",
+-    "undici@>=7.0.0 <7.30.1": "7.30.1"
++    "undici@>=7.0.0 <7.30.1": "7.30.1",
++    "cross-spawn@>=7.0.0 <7.1.0": "7.1.2",
++    "workbox-build": {
++      "glob": "14.0.7"
++    },
++    "minimatch@>=7 <11.0.1": "11.0.10",
++    "serialize-javascript@<7.1.3": "7.1.4"
+   },
+   "optionalDependencies": {
+     "@lox-audioserver/node-librespot": "0.5.1"

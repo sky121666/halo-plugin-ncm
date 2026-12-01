@@ -1,6 +1,7 @@
 package cn.sky.ncm.account;
 
 import cn.sky.ncm.api.CustomApis;
+import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.client.RequestOptions;
 import cn.sky.ncm.security.RateLimiter;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -13,6 +14,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -78,7 +80,7 @@ public class QrLoginService {
                 return Mono.error(new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "请稍后再刷新二维码"));
             }
             return accounts.begin(accountName, owner).flatMap(change ->
-                customApis.loginQrKey(ANONYMOUS).timeout(UPSTREAM_TIMEOUT).map(r -> {
+                qrRequest(customApis.loginQrKey(ANONYMOUS), "获取网易云二维码").map(r -> {
                     String upstreamKey = r.body().path("data").path("unikey").asText("");
                     if (upstreamKey.isBlank()) {
                         throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "网易云暂时无法生成二维码");
@@ -132,8 +134,7 @@ public class QrLoginService {
             return Mono.just(attempt.lastStatus);
         }
         attempt.nextPoll = now.plus(POLL_INTERVAL);
-        attempt.polling = customApis.loginQrCheck(attempt.upstreamKey, ANONYMOUS)
-            .timeout(UPSTREAM_TIMEOUT)
+        attempt.polling = qrRequest(customApis.loginQrCheck(attempt.upstreamKey, ANONYMOUS), "查询网易云扫码状态")
             .map(response -> checked(scope, attempt, response.body().path("code").asInt(), response.cookies()))
             .doFinally(signal -> pollingDone(attempt))
             .cache();
@@ -180,6 +181,7 @@ public class QrLoginService {
         }
         attempt.confirming = true;
         return Mono.defer(() -> accounts.save(attempt.change, attempt.cookies, customApis::loginStatus))
+            .onErrorMap(TimeoutException.class, error -> gatewayTimeout("确认网易云授权"))
             .map(saved -> {
                 ObjectNode result = status(200, "绑定成功");
                 result.set("account", AccountService.view(saved));
@@ -209,6 +211,24 @@ public class QrLoginService {
             return null;
         }
         return attempt;
+    }
+
+    private static Mono<NcmResponse> qrRequest(Mono<NcmResponse> source, String operation) {
+        return source.timeout(UPSTREAM_TIMEOUT)
+            .onErrorMap(TimeoutException.class, error -> gatewayTimeout(operation))
+            .map(response -> {
+                if (response.status() == HttpStatus.GATEWAY_TIMEOUT.value()) {
+                    throw gatewayTimeout(operation);
+                }
+                if (!response.ok()) {
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, operation + "失败，请重试");
+                }
+                return response;
+            });
+    }
+
+    private static ResponseStatusException gatewayTimeout(String operation) {
+        return new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, operation + "超时，请重试");
     }
 
     private static ObjectNode status(int code, String message) {

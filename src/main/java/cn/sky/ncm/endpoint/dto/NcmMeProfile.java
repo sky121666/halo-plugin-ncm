@@ -35,6 +35,7 @@ public class NcmMeProfile {
     @Schema(description = "累计听歌数")
     private Integer listenSongs;
 
-    @Schema(description = "true 表示没有单独绑定、用的是本人在后台绑定的站长账号", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(description = "旧客户端兼容字段，固定为 false", deprecated = true,
+        requiredMode = Schema.RequiredMode.REQUIRED)
     private Boolean viaSiteAccount;
 }

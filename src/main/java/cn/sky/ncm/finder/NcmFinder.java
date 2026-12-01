@@ -79,16 +79,24 @@ public interface NcmFinder {
     /** 网易云图片的缩略图地址（size 为边长像素，16~1024）；非网易云图片原样返回，空地址返回空串。 */
     String thumbnail(String url, Integer size);
 
-    // ---------- 站长数据（需要绑定站长账号并在设置里打开） ----------
+    // ---------- 旧主题模板兼容 ----------
 
-    /** 站长的网易云资料。设置项：siteProfile（默认打开）。 */
-    Mono<UserVo> siteProfile();
+    /** 旧模板兼容，返回空值。 */
+    @Deprecated
+    default Mono<UserVo> siteProfile() {
+        return Mono.empty();
+    }
 
-    /** 站长的歌单（创建和收藏），前 30 个。设置项：sitePlaylists（默认打开）。 */
-    Flux<PlaylistSummaryVo> sitePlaylists();
+    /** 旧模板兼容，返回空列表。 */
+    @Deprecated
+    default Flux<PlaylistSummaryVo> sitePlaylists() {
+        return Flux.empty();
+    }
 
-    /** 站长的前 limit 个歌单。 */
-    Flux<PlaylistSummaryVo> sitePlaylists(Integer limit);
+    @Deprecated
+    default Flux<PlaylistSummaryVo> sitePlaylists(Integer limit) {
+        return Flux.empty();
+    }
 
     /** 旧模板兼容，统一返回空列表。个人听歌历史通过个人曲库读取。 */
     @Deprecated
@@ -102,17 +110,25 @@ public interface NcmFinder {
         return Flux.empty();
     }
 
-    /** 站长允许游客查看的最近一周听歌排行前 10。设置项：siteRank（默认关闭）。 */
-    Flux<PlayRecordVo> siteWeekRank();
+    @Deprecated
+    default Flux<PlayRecordVo> siteWeekRank() {
+        return Flux.empty();
+    }
 
-    /** 站长最近一周听歌排行前 limit。 */
-    Flux<PlayRecordVo> siteWeekRank(Integer limit);
+    @Deprecated
+    default Flux<PlayRecordVo> siteWeekRank(Integer limit) {
+        return Flux.empty();
+    }
 
-    /** 站长全部时间听歌排行前 10。设置项：siteRank（默认关闭）。 */
-    Flux<PlayRecordVo> siteAllRank();
+    @Deprecated
+    default Flux<PlayRecordVo> siteAllRank() {
+        return Flux.empty();
+    }
 
-    /** 站长全部时间听歌排行前 limit。 */
-    Flux<PlayRecordVo> siteAllRank(Integer limit);
+    @Deprecated
+    default Flux<PlayRecordVo> siteAllRank(Integer limit) {
+        return Flux.empty();
+    }
 
     /** 旧模板兼容，统一返回空列表。个性化推荐通过个人曲库读取。 */
     @Deprecated

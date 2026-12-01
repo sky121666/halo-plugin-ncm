@@ -27,6 +27,12 @@ export interface NcmAccountView {
      */
     'avatarUrl'?: string;
     /**
+     * 打开本人绑定表单时取得的会话上下文
+     * @type {string}
+     * @memberof NcmAccountView
+     */
+    'bindingContext'?: string;
+    /**
      * 是否已绑定
      * @type {boolean}
      * @memberof NcmAccountView
@@ -39,12 +45,6 @@ export interface NcmAccountView {
      */
     'boundAt'?: string;
     /**
-     * 个人中心显示本人在后台绑定的站长账号时为 true
-     * @type {boolean}
-     * @memberof NcmAccountView
-     */
-    'managedInConsole'?: boolean;
-    /**
      * 网易云昵称
      * @type {string}
      * @memberof NcmAccountView
@@ -56,6 +56,12 @@ export interface NcmAccountView {
      * @memberof NcmAccountView
      */
     'readable'?: boolean;
+    /**
+     * 该绑定的登录会话是否已被网易云确认失效
+     * @type {boolean}
+     * @memberof NcmAccountView
+     */
+    'sessionExpired'?: boolean;
     /**
      * 网易云 UID
      * @type {number}

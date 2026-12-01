@@ -25,11 +25,17 @@ import cn.sky.ncm.endpoint.dto.NcmCellphoneLoginRequest;
 import cn.sky.ncm.endpoint.dto.NcmLoginResult;
 import cn.sky.ncm.endpoint.dto.NcmQrConfirmRequest;
 import cn.sky.ncm.endpoint.dto.NcmQrKey;
+import cn.sky.ncm.security.SecretBox;
+import java.util.HexFormat;
+import java.util.UUID;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.server.WebSession;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
@@ -37,19 +43,20 @@ import run.halo.app.extension.GroupVersion;
 /**
  * 个人中心：Halo 注册用户绑定自己的网易云账号。
  * <pre>
- * GET    /apis/uc.api.ncm.halo.run/v1alpha1/binding                 绑定状态（不含 Cookie）
- * POST   /apis/uc.api.ncm.halo.run/v1alpha1/binding/qr-key          获取二维码
- * GET    /apis/uc.api.ncm.halo.run/v1alpha1/binding/qr-check?key=   轮询扫码状态
- * POST   /apis/uc.api.ncm.halo.run/v1alpha1/binding/-/qr-confirm  确认并保存绑定
- * POST   /apis/uc.api.ncm.halo.run/v1alpha1/binding/captcha         发短信验证码
- * POST   /apis/uc.api.ncm.halo.run/v1alpha1/binding/cellphone       手机号登录并绑定
- * DELETE /apis/uc.api.ncm.halo.run/v1alpha1/binding                 解绑
+ * GET    /apis/uc.api.ncm.5ee.net/v1alpha1/binding                 绑定状态（不含 Cookie）
+ * POST   /apis/uc.api.ncm.5ee.net/v1alpha1/binding/qr-key          获取二维码
+ * GET    /apis/uc.api.ncm.5ee.net/v1alpha1/binding/qr-check?key=   轮询扫码状态
+ * POST   /apis/uc.api.ncm.5ee.net/v1alpha1/binding/-/qr-confirm  确认并保存绑定
+ * POST   /apis/uc.api.ncm.5ee.net/v1alpha1/binding/captcha         发短信验证码
+ * POST   /apis/uc.api.ncm.5ee.net/v1alpha1/binding/cellphone       手机号登录并绑定
+ * DELETE /apis/uc.api.ncm.5ee.net/v1alpha1/binding                 解绑
  * </pre>
  */
 @Component
 public class NcmUcEndpoint implements CustomEndpoint {
 
-    static final String TAG = "uc.api.ncm.halo.run/v1alpha1/Binding";
+    static final String TAG = "uc.api.ncm.5ee.net/v1alpha1/Binding";
+    private static final String FORM_ATTRIBUTE = NcmUcEndpoint.class.getName() + ".phoneForm";
 
     private final AccountService accounts;
     private final QrLoginService qrLogin;
@@ -65,7 +72,7 @@ public class NcmUcEndpoint implements CustomEndpoint {
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
             .GET("binding", this::status, b -> returns(
-                op(b, "GetMyNcmBinding", TAG, "获取个人绑定，未单独绑定时返回本人在后台绑定的站长账号"),
+                op(b, "GetMyNcmBinding", TAG, "获取当前 Halo 用户的个人网易云绑定"),
                 NcmAccountView.class))
             .POST("binding/qr-key", r -> privateOk(writeUsername(r)
                     .flatMap(u -> qrLogin.createQr(AccountService.userAccountName(u), u)), NcmQrKey.class), b -> returns(
@@ -75,8 +82,7 @@ public class NcmUcEndpoint implements CustomEndpoint {
             .POST("binding/-/qr-confirm", this::confirm, b -> returns(writeHeader(jsonBody(
                 op(b, "ConfirmMyNcmBindingQr", TAG, "确认并保存当前用户的扫码绑定"), NcmQrConfirmRequest.class)),
                 NcmLoginResult.class))
-            .POST("binding/captcha", r -> privateOk(writeUsername(r).flatMap(u -> captchaBody(r).flatMap(p -> phoneLogin.sendCaptcha(p, u, r))),
-                NcmLoginResult.class), b -> returns(jsonBody(
+            .POST("binding/captcha", this::captcha, b -> returns(jsonBody(
                 writeHeader(op(b, "SendMyNcmBindingCaptcha", TAG, "发送短信验证码")), NcmCaptchaRequest.class),
                 NcmLoginResult.class))
             .POST("binding/cellphone", this::cellphone, b -> returns(writeHeader(jsonBody(
@@ -89,8 +95,37 @@ public class NcmUcEndpoint implements CustomEndpoint {
     }
 
     Mono<ServerResponse> status(ServerRequest r) {
-        return privateOk(username().flatMap(accounts::binding)
-            .map(AccountService::bindingView).defaultIfEmpty(AccountService.view(null)), NcmAccountView.class);
+        return privateOk(username().flatMap(accounts::requireOwner).zipWith(r.session()).flatMap(pair -> {
+            var owner = pair.getT1();
+            String context = openForm(owner, pair.getT2());
+            return accounts.binding(owner.username()).map(AccountService::bindingView)
+                .defaultIfEmpty(AccountService.view(null)).map(view -> view.put("bindingContext", context));
+        }), NcmAccountView.class);
+    }
+
+    // 会话属性只保存归属摘要与随机值，浏览器只拿到随机值。
+    private static String scopePrefix(AccountService.Owner owner, WebSession session) {
+        String identity = session.getId() + "\n" + owner.createdAt() + "\n" + owner.username();
+        return HexFormat.of().formatHex(SecretBox.sha256(identity)) + ":";
+    }
+
+    private static String openForm(AccountService.Owner owner, WebSession session) {
+        String scope = scopePrefix(owner, session);
+        String entry = (String) session.getAttributes().compute(FORM_ATTRIBUTE, (key, previous) ->
+            previous instanceof String saved && saved.startsWith(scope) ? saved : scope + UUID.randomUUID());
+        return entry.substring(scope.length());
+    }
+
+    private Mono<AccountService.Owner> formOwner(String username, ServerRequest request, String context) {
+        return accounts.requireOwner(username).zipWith(request.session(), (owner, session) -> {
+            String scope = scopePrefix(owner, session);
+            Object entry = session.getAttributes().computeIfPresent(FORM_ATTRIBUTE, (key, previous) ->
+                previous instanceof String saved && saved.startsWith(scope) ? saved : null);
+            if (context == null || context.length() != 36 || !(scope + context).equals(entry)) {
+                throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED, "登录状态已变化，请重新打开绑定");
+            }
+            return owner;
+        });
     }
 
     Mono<ServerResponse> check(ServerRequest r) {
@@ -104,13 +139,20 @@ public class NcmUcEndpoint implements CustomEndpoint {
             .flatMap(key -> qrLogin.confirm(key, AccountService.userAccountName(u), u))), NcmLoginResult.class);
     }
 
+    private Mono<ServerResponse> captcha(ServerRequest r) {
+        return privateOk(writeUsername(r).flatMap(u -> captchaBody(r).flatMap(form ->
+            formOwner(u, r, form.bindingContext()).flatMap(owner -> phoneLogin.sendCaptcha(form.params(), owner, r)))),
+            NcmLoginResult.class);
+    }
+
     Mono<ServerResponse> cellphone(ServerRequest r) {
         return privateOk(writeUsername(r).flatMap(u -> cellphoneBody(r)
-            .flatMap(p -> phoneLogin.login(p, AccountService.userAccountName(u), u, r))), NcmLoginResult.class);
+            .flatMap(form -> formOwner(u, r, form.bindingContext())
+                .flatMap(owner -> phoneLogin.login(form.params(), owner, r)))), NcmLoginResult.class);
     }
 
     @Override
     public GroupVersion groupVersion() {
-        return GroupVersion.parseAPIVersion("uc.api.ncm.halo.run/v1alpha1");
+        return GroupVersion.parseAPIVersion("uc.api.ncm.5ee.net/v1alpha1");
     }
 }

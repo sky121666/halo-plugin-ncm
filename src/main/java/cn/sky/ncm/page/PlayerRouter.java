@@ -28,11 +28,12 @@ import reactor.core.publisher.Mono;
 /**
  * Folia 使用的播放取址和歌词接口。
  * <pre>
- * GET /music/play/{id}?level=&amp;format=json&amp;fresh=1
+ * GET /music/play/{id}?level=&amp;format=json&amp;fresh=1&amp;guest=1&amp;binding=required
  *     播放地址。默认 302 跳转到音频（可以直接放进 audio 的 src）；format=json 时返回
  *     { id, status, url, trial: { start, end } | null, level, br, identity, message }。
- *     status：ok（200）/ unavailable 没有可用音源（404）/ service 服务不可用（503）/ rate_limited（429）。
- *     身份每次请求时决定，见 {@link PlayService}。fresh=1 时不读缓存。
+ *     status：ok（200）/ rebind_required（403）/ unavailable（404）/ rate_limited（429）/ service（503）。
+ *     身份每次请求时决定，见 {@link PlayService}。guest=1 固定游客权限，fresh=1 时不读缓存。
+ *     binding=required 要求当前用户的有效绑定，优先于 guest 请求参数。
  * GET /music/lyric/{id}   歌词 JSON：{ id, instrumental, lines: [{ t（毫秒）, text, tr（译文，可能没有） }] }
  *     view=timed 时附带 formats，包含 Folia 可解析的 LRC、YRC、译文和罗马音。
  * GET /music/chorus/{id}  副歌时间区间（毫秒）。
@@ -72,7 +73,10 @@ public class PlayerRouter {
         String level = r.queryParam("level").orElse(null);
         boolean asJson = "json".equals(r.queryParam("format").orElse(""));
         boolean fresh = r.queryParam("fresh").isPresent();
-        return settings.advanced().flatMap(adv -> IdentityResolver.currentUsername()
+        boolean bindingRequired = "required".equals(r.queryParam("binding").orElse(""));
+        boolean guestOnly = !bindingRequired && "1".equals(r.queryParam("guest").orElse(""));
+        Mono<String> username = guestOnly ? Mono.empty() : IdentityResolver.currentUsername();
+        return settings.advanced().flatMap(adv -> username
             .map(u -> new String[] {"user:" + u, String.valueOf(adv.userLimit())})
             .defaultIfEmpty(new String[] {"ip:" + NcmGateway.clientIp(r, adv),
                 String.valueOf(adv.publicLimit())})
@@ -81,13 +85,17 @@ public class PlayerRouter {
                 if (!limiter.tryAcquire("music-play:" + k[0], limit <= 0 ? 0 : limit * 2)) {
                     return playJson(HttpStatus.TOO_MANY_REQUESTS, playBody(id, PlayService.rateLimited(null), false));
                 }
-                return plays.resolve(id, level, fresh).flatMap(p -> {
+                var playback = bindingRequired ? plays.resolveBound(id, level, fresh)
+                    : guestOnly ? plays.resolveGuest(id, level, fresh) : plays.resolve(id, level, fresh);
+                return playback.flatMap(p -> {
                     if (p.ok() && !asJson) {
-                        // 音频地址二十分钟左右就会过期，不能让浏览器缓存这次跳转
-                        return ServerResponse.status(HttpStatus.FOUND).location(URI.create(p.url()))
+                        var redirect = ServerResponse.status(HttpStatus.FOUND).location(URI.create(p.url()))
                             .header("Cache-Control", MusicPageRouter.NO_STORE)
-                            .header("X-Robots-Tag", "noindex")
-                            .build();
+                            .header("X-Robots-Tag", "noindex");
+                        if (p.message() != null) {
+                            redirect.header("X-NCM-Rebind-Required", "1");
+                        }
+                        return redirect.build();
                     }
                     return playJson(statusOf(p), playBody(id, p, asJson));
                 });
@@ -97,6 +105,7 @@ public class PlayerRouter {
     static HttpStatus statusOf(PlayService.PlayResult p) {
         return switch (p.status()) {
             case "ok" -> HttpStatus.OK;
+            case "rebind_required" -> HttpStatus.FORBIDDEN;
             case "unavailable" -> HttpStatus.NOT_FOUND;
             case "rate_limited" -> HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.SERVICE_UNAVAILABLE;

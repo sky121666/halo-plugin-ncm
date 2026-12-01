@@ -33,6 +33,12 @@ export interface NcmToolAiSettings {
      */
     'audience': string;
     /**
+     * 全站每日模型调用上限，0 表示不限。旧客户端保存时可省略。
+     * @type {number}
+     * @memberof NcmToolAiSettings
+     */
+    'dailyCallLimit'?: number;
+    /**
      *
      * @type {boolean}
      * @memberof NcmToolAiSettings

@@ -1,28 +1,19 @@
 package cn.sky.ncm.finder;
 
-import cn.sky.ncm.account.AccountService;
+import cn.sky.ncm.api.PlaylistTracks;
 import cn.sky.ncm.finder.vo.AlbumVo;
 import cn.sky.ncm.finder.vo.ArtistVo;
 import cn.sky.ncm.finder.vo.HotKeywordVo;
 import cn.sky.ncm.finder.vo.LyricVo;
-import cn.sky.ncm.finder.vo.PlayRecordVo;
-import cn.sky.ncm.finder.vo.PlaylistSummaryVo;
 import cn.sky.ncm.finder.vo.PlaylistVo;
 import cn.sky.ncm.finder.vo.SearchResultVo;
 import cn.sky.ncm.finder.vo.SongVo;
 import cn.sky.ncm.finder.vo.SuggestVo;
-import cn.sky.ncm.finder.vo.UserVo;
-import cn.sky.ncm.setting.FinderSetting;
-import cn.sky.ncm.setting.SettingService;
 import com.fasterxml.jackson.databind.JsonNode;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
-import java.util.function.Predicate;
-import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -31,23 +22,18 @@ import run.halo.app.theme.finders.Finder;
 @Finder("ncmFinder")
 public class NcmFinderImpl implements NcmFinder {
 
-    static final Pattern ID = Pattern.compile("^\\d{1,20}$");
     static final int MAX_LIMIT = 200;
 
     private final FinderSource source;
-    private final SettingService settings;
-    private final AccountService accounts;
     private final boolean strict;
 
     @Autowired
-    public NcmFinderImpl(FinderSource source, SettingService settings, AccountService accounts) {
-        this(source, settings, accounts, false);
+    public NcmFinderImpl(FinderSource source) {
+        this(source, false);
     }
 
-    private NcmFinderImpl(FinderSource source, SettingService settings, AccountService accounts, boolean strict) {
+    private NcmFinderImpl(FinderSource source, boolean strict) {
         this.source = source;
-        this.settings = settings;
-        this.accounts = accounts;
         this.strict = strict;
     }
 
@@ -56,7 +42,7 @@ public class NcmFinderImpl implements NcmFinder {
      * 给插件自己的页面用，以便区分“服务暂时不可用”和“没有内容”；主题里的 ncmFinder 仍然是宽松的。
      */
     public NcmFinderImpl strict() {
-        return strict ? this : new NcmFinderImpl(source, settings, accounts, true);
+        return strict ? this : new NcmFinderImpl(source, true);
     }
 
     Mono<JsonNode> call(String api, Map<String, String> query) {
@@ -105,21 +91,15 @@ public class NcmFinderImpl implements NcmFinder {
     public Flux<SongVo> songs(String ids) {
         List<String> list = ids == null ? List.of() : Arrays.stream(ids.split(","))
             .map(String::trim).filter(NcmFinderImpl::validId).distinct().limit(MAX_LIMIT).toList();
+        return readSongs(list);
+    }
+
+    private Flux<SongVo> readSongs(List<String> list) {
         if (list.isEmpty()) {
             return Flux.empty();
         }
         return call("song_detail", Map.of("ids", String.join(",", list)))
-            .flatMapIterable(b -> {
-                Map<String, SongVo> byId = new LinkedHashMap<>();
-                NcmVoMapper.songs(b).forEach(s -> byId.put(s.getId(), s));
-                List<SongVo> ordered = new ArrayList<>();
-                list.forEach(i -> {
-                    if (byId.containsKey(i)) {
-                        ordered.add(byId.get(i));
-                    }
-                });
-                return ordered;
-            });
+            .flatMapIterable(body -> NcmVoMapper.songs(PlaylistTracks.inOrder(body, list)));
     }
 
     @Override
@@ -134,13 +114,9 @@ public class NcmFinderImpl implements NcmFinder {
         }
         String pid = id.trim();
         int n = limit(limit, 50);
-        Mono<JsonNode> detail = call("playlist_detail", Map.of("id", pid))
-            .filter(NcmVoMapper::hasPlaylist);
-        Mono<List<SongVo>> tracks = n == 0 ? Mono.just(List.of())
-            : call("playlist_track_all", Map.of("id", pid, "limit", String.valueOf(n), "offset", "0"))
-                .map(NcmVoMapper::songs)
-                .defaultIfEmpty(List.of());
-        return Mono.zip(detail, tracks).map(t -> NcmVoMapper.playlist(t.getT1(), t.getT2()));
+        return publicPlaylistDetail(pid).flatMap(detail -> n == 0
+            ? Mono.just(NcmVoMapper.playlist(detail, List.of()))
+            : readPlaylistTracks(detail, 0, n).collectList().map(tracks -> NcmVoMapper.playlist(detail, tracks)));
     }
 
     @Override
@@ -153,9 +129,23 @@ public class NcmFinderImpl implements NcmFinder {
         if (n == 0) {
             return Flux.empty();
         }
-        return call("playlist_track_all",
-                Map.of("id", id.trim(), "limit", String.valueOf(n), "offset", String.valueOf(from)))
-            .flatMapIterable(NcmVoMapper::songs);
+        String pid = id.trim();
+        return publicPlaylistDetail(pid).flatMapMany(detail -> readPlaylistTracks(detail, from, n));
+    }
+
+    private Mono<JsonNode> publicPlaylistDetail(String id) {
+        return call("playlist_detail", Map.of("id", id))
+            .filter(body -> body.path("code").asInt(200) == 200 && NcmVoMapper.hasPlaylist(body)
+                && !NcmVoMapper.isPrivatePlaylist(body.path("playlist")));
+    }
+
+    private Flux<SongVo> readPlaylistTracks(JsonNode detail, int offset, int limit) {
+        var trackIds = detail.path("playlist").path("trackIds");
+        if (!trackIds.isArray()) {
+            return strict ? Flux.error(new NcmUnavailableException("playlist_detail", "网易云返回的歌单缺少曲目列表"))
+                : Flux.empty();
+        }
+        return readSongs(PlaylistTracks.slice(trackIds, offset, limit));
     }
 
     @Override
@@ -306,72 +296,8 @@ public class NcmFinderImpl implements NcmFinder {
         return NcmVoMapper.thumbnail(url, size);
     }
 
-    // ---------- 站长数据 ----------
-
-    @Override
-    public Mono<UserVo> siteProfile() {
-        return gate(FinderSetting::profileOpen).flatMap(x -> siteUid())
-            .flatMap(uid -> call("user_detail", Map.of("uid", uid)))
-            .filter(NcmVoMapper::hasUser)
-            .map(NcmVoMapper::user);
-    }
-
-    @Override
-    public Flux<PlaylistSummaryVo> sitePlaylists() {
-        return sitePlaylists(30);
-    }
-
-    @Override
-    public Flux<PlaylistSummaryVo> sitePlaylists(Integer limit) {
-        int n = limit(limit, 30);
-        // 使用游客可读的歌单元数据。
-        return gate(FinderSetting::playlistsOpen).flatMap(x -> siteUid())
-            .flatMap(uid -> call("user_playlist", Map.of("uid", uid, "limit", String.valueOf(n), "offset", "0")).map(b -> NcmVoMapper.playlistSummaries(b, uid)))
-            .flatMapIterable(Function.identity());
-    }
-
-    @Override
-    public Flux<PlayRecordVo> siteWeekRank() {
-        return siteWeekRank(10);
-    }
-
-    @Override
-    public Flux<PlayRecordVo> siteWeekRank(Integer limit) {
-        return rank(true, limit(limit, 10));
-    }
-
-    @Override
-    public Flux<PlayRecordVo> siteAllRank() {
-        return siteAllRank(10);
-    }
-
-    @Override
-    public Flux<PlayRecordVo> siteAllRank(Integer limit) {
-        return rank(false, limit(limit, 10));
-    }
-
-    Flux<PlayRecordVo> rank(boolean week, int n) {
-        return gate(FinderSetting::rankOpen).flatMap(x -> siteUid())
-            .flatMap(uid -> call("user_record", Map.of("uid", uid, "type", week ? "1" : "0")))
-            .flatMapIterable(b -> NcmVoMapper.rank(b, week, n));
-    }
-
-    // ---------- 工具 ----------
-
-    /** 设置里对应开关打开时发出 true，否则为空；调用方用 flatMap 串联，关闭时不会再请求网易云。 */
-    Mono<Boolean> gate(Predicate<FinderSetting> open) {
-        return settings.finder().onErrorReturn(FinderSetting.CLOSED).map(open::test).filter(Boolean::booleanValue);
-    }
-
-    /** 站长账号的网易云 UID；没绑定时为空。 */
-    Mono<String> siteUid() {
-        return accounts.siteAccount()
-            .filter(a -> a.getStatus() != null && a.getStatus().getUserId() != null && a.getStatus().getUserId() > 0)
-            .map(a -> String.valueOf(a.getStatus().getUserId()));
-    }
-
     static boolean validId(String id) {
-        return id != null && ID.matcher(id.trim()).matches();
+        return PlaylistTracks.validId(id);
     }
 
     static int limit(Integer limit, int def) {

@@ -29,7 +29,7 @@ function playbackView(time: number): PlaybackView {
         ? omni.isPreviewAudioSource(state.audioSrc) : feedback?.trial === true;
     const playing = selectDisplayPlayerState(state) === PlayerState.PLAYING;
     const loading = !state.transitionDisplay && state.isLoadingToPlay;
-    const phase = loading ? 'loading' : playing ? 'playing' : note && !feedback?.trial ? 'error'
+    const phase = loading ? 'loading' : playing ? 'playing' : feedback?.failed ? 'error'
         : song ? 'paused' : 'idle';
     return {
         track: {
@@ -39,7 +39,7 @@ function playbackView(time: number): PlaybackView {
         size: state.playQueue.length,
         index: Math.max(0, state.playQueue.findIndex(track => track.id === song?.id)),
         position: playbackTime(time), duration: playbackTime(selectDisplayDuration(state)),
-        phase, trial, note: loading ? '正在取址…' : note,
+        phase, trial, note: loading ? '加载音源…' : note,
     };
 }
 

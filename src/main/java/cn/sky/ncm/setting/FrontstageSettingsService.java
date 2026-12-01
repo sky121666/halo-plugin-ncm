@@ -6,6 +6,7 @@ import cn.sky.ncm.security.SecretStore;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebInputException;
@@ -13,10 +14,12 @@ import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
 import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.plugin.ReactiveSettingFetcher;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** 音乐页设置由工具页保存，技术配置继续由 Halo 原生 Setting 保存。 */
+/** 音乐页和网络设置由 Halo Setting 保存。 */
 @Component
 public class FrontstageSettingsService {
 
@@ -26,32 +29,44 @@ public class FrontstageSettingsService {
     private static final JsonMapper JSON = JsonMapper.shared();
     private final ReactiveExtensionClient client;
     private final VersionedSettingsStore<NcmFrontstageSettings> store;
+    private final AtomicReference<Mono<Void>> initialization = new AtomicReference<>();
 
-    public FrontstageSettingsService(ReactiveExtensionClient client) {
+    public FrontstageSettingsService(ReactiveExtensionClient client, ReactiveSettingFetcher fetcher) {
         this.client = client;
-        this.store = new VersionedSettingsStore<>(client, CONFIG, "frontstage-settings", "音乐页设置",
-            NcmFrontstageSettings.class);
+        this.store = new VersionedSettingsStore<>(client, fetcher, CONFIG, "frontstage-settings", "音乐页设置",
+            "music", NcmFrontstageSettings.class, FrontstageSettingsService::readNative);
     }
 
     public Mono<Void> initialize() {
-        return store.initialize(() -> technicalConfig().map(this::fromLegacy))
-            .then(Mono.defer(this::migrateTechnicalSettings));
+        return Mono.defer(() -> {
+            Mono<Void> current = initialization.get();
+            if (current != null) {
+                return current;
+            }
+            Mono<Void> fresh = store.initialize(() -> technicalConfig().map(this::fromLegacy))
+                .then(Mono.defer(this::migrateTechnicalSettings))
+                .cache();
+            if (initialization.compareAndSet(null, fresh)) {
+                return fresh.doOnError(error -> initialization.compareAndSet(fresh, null));
+            }
+            return initialization.get();
+        });
     }
 
     public Mono<NcmFrontstageSettings> current() {
-        return store.current();
+        return initialize().then(store.current());
     }
 
     public Mono<NcmFrontstageConfig> read() {
-        return store.read().map(this::snapshot);
+        return initialize().then(store.read()).map(this::snapshot);
     }
 
     public Mono<PlayerSetting> legacyPlayer() {
-        return store.read().map(saved -> saved.settings().player());
+        return initialize().then(store.read()).map(saved -> saved.settings().player());
     }
 
     public Mono<NcmFrontstageConfig> save(NcmFrontstageConfig request) {
-        return Mono.defer(() -> {
+        return initialize().then(Mono.defer(() -> {
             if (request.revision() == null || request.settings() == null) {
                 return Mono.error(new ServerWebInputException("缺少配置版本或音乐页设置"));
             }
@@ -61,7 +76,26 @@ public class FrontstageSettingsService {
                 settings.validateForSave(stored.settings().pageSize());
                 return store.save(request.revision(), settings).map(this::snapshot);
             });
-        });
+        }));
+    }
+
+    private static NcmFrontstageSettings readNative(JsonNode group) {
+        var defaults = NcmFrontstageSettings.fromLegacy(PageSetting.DEFAULT, FinderSetting.DEFAULT, PlayerSetting.DEFAULT);
+        if (group.isMissingNode()) return defaults;
+        if (!(group instanceof ObjectNode values)) throw new IllegalStateException("音乐页设置格式无效");
+        // 页面开关和搜索开关的无效值按关闭处理。
+        ObjectNode data = JSON.valueToTree(defaults);
+        var merged = data.setAll(values);
+        for (var key : new String[] {"enabled", "searchEnabled", "suggestEnabled"}) {
+            if (!merged.path(key).isBoolean()) merged.put(key, false);
+        }
+        if (merged.path("title").isNull()) merged.put("title", "");
+        if (merged.path("description").isNull()) merged.put("description", "");
+        if (merged.path("metadata") instanceof ObjectNode metadata && !metadata.hasNonNull("iconSource")) {
+            metadata.put("iconSource", NcmMusicPageMetadata.safeImageUrl(metadata.path("icon").asText()).isEmpty()
+                ? "site" : "custom");
+        }
+        return JSON.treeToValue(merged, NcmFrontstageSettings.class);
     }
 
     private NcmFrontstageSettings fromLegacy(ConfigMap legacy) {

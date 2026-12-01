@@ -99,9 +99,10 @@ public class ProxySettings {
         }
         return client.fetch(Secret.class, selected.secret())
             .switchIfEmpty(Mono.error(invalid("找不到出站代理密钥")))
-            .flatMap(secret -> SecretStore.owned(secret)
-                ? secrets.read(selected.secret(), PURPOSE)
-                : Mono.fromSupplier(() -> data(secret)))
+            .flatMap(secret -> SecretStore.owned(secret) || legacyProxySecret(secret)
+                ? secrets.read(selected.secret(), PURPOSE).switchIfEmpty(
+                    Mono.fromSupplier(() -> data(secret)))
+                : Mono.error(invalid("代理密钥不属于网抑云插件")))
             .defaultIfEmpty(Map.of())
             .map(values -> {
                 String username = values.get("username");
@@ -175,6 +176,11 @@ public class ProxySettings {
             values.putAll(secret.getStringData());
         }
         return values;
+    }
+
+    private static boolean legacyProxySecret(Secret secret) {
+        String name = secret.getMetadata() == null ? null : secret.getMetadata().getName();
+        return name != null && name.startsWith("plugin-ncm-proxy-");
     }
 
     private static String clean(String value) {

@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from 'react';
-import { ArrowLeft, Bookmark, ChevronRight, Disc3, Ellipsis, Heart, ListPlus, LoaderCircle, Play, Plus, Trash2 } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react';
+import { ArrowLeft, Bookmark, ChevronRight, Disc3, Ellipsis, Heart, Link2, Link2Off, ListPlus, LoaderCircle, LogIn, Play, Plus, Trash2 } from 'lucide-react';
 import SearchResultRow from '../components/app/search/SearchResultRow';
 import { EXPLORE_TOKENS } from '../components/app/home/explore/ExploreSections';
 import Menu, { type MenuItem } from '../components/modal/settings/kit/Menu';
+import { Status } from '../components/modal/settings/kit/Status';
 import { settingsTokens, useSettingsKitTheme } from '../components/modal/settings/kit/kitTheme';
 import { kitMotionTokens, useKitReducedMotion } from '../components/modal/settings/kit/motion';
 import { isSongUnavailable } from '../services/onlineMusic/songAvailability';
 import type { SongResult } from '../types';
 import type { MediaId, OmniCollection } from '../types/onlineMusic';
 import { openAddSongsToPlaylist } from '../stores/useAddToPlaylistStore';
+import type { NcmAccountView } from './generated/ncm-account-view';
 import type { NcmMePlaylist } from './generated/ncm-me-playlist';
 import type { NcmMePlaylistTracks } from './generated/ncm-me-playlist-tracks';
 import type { NcmMeRecentRecords } from './generated/ncm-me-recent-records';
@@ -17,6 +19,7 @@ import type { NcmMeSongPage } from './generated/ncm-me-song-page';
 import { HaloMusicHeader } from './HaloMusicHeader';
 import { useHaloAccount } from './HaloAccount';
 import { canSaveHaloTrack, haloSettings, libraryHref, libraryTarget, toCollection, type LibraryNavigate, type LibraryTarget } from './haloApi';
+import { foliaSessionSignal, haloSessionChanges } from './haloFoliaBinding';
 import { libraryApi, LibraryRequestError, playlistTrackChanges, toPrivateSong } from './haloLibraryApi';
 import { HaloPlaylistEditor, type PlaylistEdit } from './HaloPlaylistEditor';
 import { PlaylistFeedback, playlistIssue, type PlaylistIssue } from './PlaylistFeedback';
@@ -41,45 +44,76 @@ const pageSize = Math.max(1, Math.min(100, haloSettings.pageSize || 30));
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const rowStyle = {};
 
+type LibrarySession = { signal: AbortSignal; revision: string };
+const LibrarySessionContext = createContext<{
+    session: LibrarySession;
+    markExpired: (session: LibrarySession) => void;
+} | null>(null);
+
+function subscribeToSession(onChange: () => void) {
+    haloSessionChanges.addEventListener('identitychange', onChange);
+    return () => haloSessionChanges.removeEventListener('identitychange', onChange);
+}
+
+// MeService.EXPIRED is serialized as the problem detail of a 403.
+const expiredBindingDetail = '网易云登录已失效，请在「个人中心 → 网抑云」重新绑定';
+
 type ReadResult<T> = { value: T; error?: never } | { value?: T; error: unknown };
 function useRead<T>(load: ((signal: AbortSignal) => Promise<T>) | null, retain?: 'loading' | 'transient-error') {
+    const { session, markExpired } = useContext(LibrarySessionContext)!;
     const [attempt, setAttempt] = useState(0);
-    const [state, setState] = useState<{ load: typeof load; attempt: number; result: ReadResult<T> }>();
+    const [state, setState] = useState<{ load: typeof load; session: LibrarySession; attempt: number; result: ReadResult<T> }>();
     const retry = useCallback(() => setAttempt(value => value + 1), []);
     useEffect(() => {
         if (!load) return;
         const controller = new AbortController();
-        load(controller.signal).then(
-            value => { if (!controller.signal.aborted) setState({ load, attempt, result: { value } }); },
+        const signal = AbortSignal.any([controller.signal, session.signal]);
+        load(signal).then(
+            value => { if (!signal.aborted) setState({ load, session, attempt, result: { value } }); },
             error => {
-                if (controller.signal.aborted) return;
+                if (signal.aborted) return;
+                if (error instanceof LibraryRequestError && error.status === 403 && error.message.trim() === expiredBindingDetail) {
+                    markExpired(session);
+                    return;
+                }
                 const status = error instanceof LibraryRequestError ? error.status : undefined;
                 const transient = status === undefined || status === 0 || status === 408 || status === 429 || status >= 500;
-                setState(previous => ({ load, attempt, result: {
+                setState(previous => ({ load, session, attempt, result: {
                     error,
-                    value: retain === 'transient-error' && transient && previous?.load === load
+                    value: retain === 'transient-error' && transient && previous?.load === load && previous.session === session
                         ? previous.result.value : undefined,
                 } }));
             },
         );
         return () => controller.abort();
-    }, [load, attempt, retain]);
-    const matching = state?.load === load ? state : undefined;
+    }, [load, session, markExpired, attempt, retain]);
+    const matching = state?.load === load && state.session === session ? state : undefined;
     const loading = load !== null && matching?.attempt !== attempt;
     const result = matching && (!loading || (retain && matching.result.value !== undefined))
         ? matching.result : undefined;
     return { result, retry, loading };
 }
 
-function LibraryLoginNotice() {
+function LibraryAccountNotice({ account }: { account?: NcmAccountView }) {
+    const { openDialog } = useHaloAccount();
+    const Icon = !account ? LogIn : account.bound ? Link2Off : Link2;
+    const message = !account ? '登录后查看曲库' : account.sessionExpired ? '网易云登录已过期'
+        : account.bound ? '登录信息不可用' : '尚未绑定网易云';
     return <div className="halo-library-state">
-        <h2>登录后查看个人曲库</h2>
-        <p>请在音乐首页或播放器的「音质」面板登录 Halo。</p>
+        <p role="status">
+            <Icon size={18} aria-hidden="true" />
+            {message}
+        </p>
+        <button type="button" className="halo-gallery-action" aria-haspopup="dialog"
+            data-halo-account={!account ? 'guest' : account.bound ? 'unreadable' : 'unbound'}
+            onClick={event => openDialog(account ? 'binding' : 'login', event.currentTarget, account)}>
+            {!account ? '登录 Halo' : account.bound ? '重新绑定' : '绑定'}
+        </button>
     </div>;
 }
 
 function ErrorNotice({ error, retry }: { error: unknown; retry: () => void }) {
-    if (error instanceof LibraryRequestError && error.status === 401) return <LibraryLoginNotice />;
+    if (error instanceof LibraryRequestError && error.status === 401) return <LibraryAccountNotice />;
     return <PlaylistFeedback issue={playlistIssue(error)} onRetry={retry} />;
 }
 
@@ -440,7 +474,12 @@ export default function HaloLibrary({ path, isDaylight, onNavigate, onHome, onSe
     const scroll = useRef<HTMLDivElement>(null);
     const { state, retry } = useHaloAccount();
     const account = state.kind === 'account' ? state.account : undefined;
-    const bound = account?.bound === true && account.readable !== false;
+    const signal = useSyncExternalStore(subscribeToSession, foliaSessionSignal);
+    const revision = JSON.stringify([account?.userId, account?.boundAt]);
+    const session = useMemo(() => ({ signal, revision }), [signal, revision]);
+    const [expired, markExpired] = useState<LibrarySession>();
+    const expiredHere = expired?.signal === signal && expired.revision === revision;
+    const bound = account?.bound === true && account.readable !== false && !account.sessionExpired && !expiredHere;
     useEffect(() => { scroll.current?.scrollTo({ top: 0 }); }, [path]);
     return <div ref={scroll} className="halo-gallery st-window" data-halo-entry="library"
         style={{ ...EXPLORE_TOKENS, ...settingsTokens(isDaylight, theme), ...kitMotionTokens(reducedMotion) }}>
@@ -448,16 +487,14 @@ export default function HaloLibrary({ path, isDaylight, onNavigate, onHome, onSe
             <HaloMusicHeader onHome={onHome} onSearch={onSearch} onLibrary={onNavigate} libraryActive />
             <main className="halo-library">
                 <div className="halo-library-heading">
-                    <h1>个人曲库</h1>
+                    <h1 tabIndex={-1}>个人曲库</h1>
                 </div>
-                {state.kind === 'loading' && <LibraryLoading text="正在检查账号绑定…" />}
-                {state.kind === 'guest' && <LibraryLoginNotice />}
+                {state.kind === 'loading' && <LibraryLoading text="正在读取账号…" />}
+                {state.kind === 'guest' && <LibraryAccountNotice />}
                 {state.kind === 'error' && <ErrorNotice error={state.error} retry={retry} />}
-                {account && !bound && <div className="halo-library-state" role="status">
-                    <h2>{account.bound ? '需要重新绑定网易云' : '尚未绑定网易云'}</h2>
-                    <p>请在音乐首页或播放器的「音质」面板{account.bound ? '重新绑定网易云' : '绑定网易云'}。</p>
-                </div>}
+                {account && !bound && <LibraryAccountNotice account={expiredHere ? { ...account, sessionExpired: true } : account} />}
                 {bound && <>
+                    <div className="mt-2"><Status tone="warn">曲库改动会同步到网易云</Status></div>
                     <nav className="halo-library-tabs" aria-label="曲库分区">
                         {tabs.map(tab => <LibraryLink key={tab.target.tab} to={tab.target} navigate={onNavigate}
                             aria-current={target.tab === tab.target.tab ? 'page' : undefined}>{tab.label}</LibraryLink>)}
@@ -468,8 +505,10 @@ export default function HaloLibrary({ path, isDaylight, onNavigate, onHome, onSe
                         <LibraryLink to={{ tab: 'rank', range: 'all' }} navigate={onNavigate}
                             aria-current={target.range === 'all' ? 'page' : undefined}>全部时间</LibraryLink>
                     </nav>}
-                    <LibraryContent key={JSON.stringify([path, account.userId, account.boundAt, account.managedInConsole])}
-                        target={target} isDaylight={isDaylight} onNavigate={onNavigate} {...playback} />
+                    <LibrarySessionContext.Provider value={{ session, markExpired }}>
+                        <LibraryContent key={JSON.stringify([path, revision])}
+                            target={target} isDaylight={isDaylight} onNavigate={onNavigate} {...playback} />
+                    </LibrarySessionContext.Provider>
                 </>}
             </main>
         </div>

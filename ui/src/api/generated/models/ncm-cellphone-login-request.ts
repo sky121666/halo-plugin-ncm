@@ -21,6 +21,12 @@
  */
 export interface NcmCellphoneLoginRequest {
     /**
+     * 打开本人绑定表单时取得的会话上下文
+     * @type {string}
+     * @memberof NcmCellphoneLoginRequest
+     */
+    'bindingContext': string;
+    /**
      * 短信验证码（4~8 位数字）
      * @type {string}
      * @memberof NcmCellphoneLoginRequest

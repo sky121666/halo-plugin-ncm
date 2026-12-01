@@ -4,7 +4,6 @@ import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.finder.vo.PlaylistVo;
 import cn.sky.ncm.finder.vo.SongVo;
 import cn.sky.ncm.finder.vo.UserBriefVo;
-import cn.sky.ncm.gateway.Identity;
 import cn.sky.ncm.security.SecretStore;
 import cn.sky.ncm.setting.SettingService;
 import java.time.Duration;
@@ -53,9 +52,8 @@ public class FeaturedService {
     static final Duration HOME_ERROR_TTL = Duration.ofSeconds(30);
     static final Duration BETWEEN_CHECKS = Duration.ofSeconds(2);
 
-    /** 一次核对的完整结果。guestSongs / siteSongs 为 null 表示没取到（或该身份看不到这个歌单）。 */
-    public record CheckResult(FeaturedCheck.Access access, List<SongVo> guestSongs, List<SongVo> siteSongs,
-                              NcmFeaturedPlaylist.Stats guest, NcmFeaturedPlaylist.Stats site, boolean siteBound) {
+    /** 一次游客核对的结果。guestSongs 为 null 表示游客无权访问或未取得曲目。 */
+    public record CheckResult(FeaturedCheck.Access access, List<SongVo> guestSongs, NcmFeaturedPlaylist.Stats guest) {
     }
 
     /** 抽样实测一首歌（游客身份）：full / trial / unavailable / pending。 */
@@ -207,7 +205,7 @@ public class FeaturedService {
             return "这是私密歌单，或者访客没有权限访问，不能发布。请在网易云里把歌单设为公开后重新核对";
         }
         if (FeaturedCheck.MISSING.equals(state)) {
-            return "歌单不存在或已被删除，不能发布";
+            return "歌单不存在或游客无权访问，不能发布";
         }
         return "这次没能确认歌单是否公开" + (detail == null ? "" : "（" + detail + "）") + "，已保留为草稿，请稍后再发布";
     }
@@ -265,26 +263,17 @@ public class FeaturedService {
             .map(Long::intValue);
     }
 
-    /** 用游客和站长两种身份取歌单信息和曲目版权信息。不会抛错：失败的部分记为“待确认”。 */
+    /** 用游客身份取歌单信息和曲目版权信息。失败的部分记为待确认。 */
     Mono<CheckResult> inspect(String id) {
-        Mono<Optional<NcmResponse>> guestDetail = opt(remote.detail(id, Identity.anonymous()));
-        return remote.site().map(Optional::of).defaultIfEmpty(Optional.empty()).flatMap(site -> {
-            Mono<Optional<NcmResponse>> siteDetail = site.isPresent()
-                ? opt(remote.detail(id, site.get())) : Mono.just(Optional.<NcmResponse>empty());
-            return Mono.zip(guestDetail, siteDetail).flatMap(t -> {
-                FeaturedCheck.Access access = FeaturedCheck.access(t.getT1().orElse(null), t.getT2().orElse(null));
-                int count = access.playlist() == null || access.playlist().getTrackCount() == null
-                    ? 0 : access.playlist().getTrackCount();
-                boolean siteSees = site.isPresent() && access.playlist() != null;
-                Mono<Optional<List<SongVo>>> guestSongs = access.ok()
-                    ? songs(remote.tracks(id, Identity.anonymous()), count) : Mono.just(Optional.<List<SongVo>>empty());
-                Mono<Optional<List<SongVo>>> siteSongs = siteSees
-                    ? songs(remote.tracks(id, site.get()), count) : Mono.just(Optional.<List<SongVo>>empty());
-                return Mono.zip(guestSongs, siteSongs).map(u -> new CheckResult(access,
-                    u.getT1().orElse(null), u.getT2().orElse(null),
-                    access.ok() ? FeaturedCheck.stats(u.getT1().orElse(null), count) : null,
-                    siteSees ? FeaturedCheck.stats(u.getT2().orElse(null), count) : null,
-                    site.isPresent()));
+        return opt(remote.detail(id)).map(r -> FeaturedCheck.access(r.orElse(null))).flatMap(access -> {
+            if (!access.ok()) {
+                return Mono.just(new CheckResult(access, null, null));
+            }
+            Integer trackCount = access.playlist().getTrackCount();
+            int count = trackCount == null ? 0 : trackCount;
+            return songs(remote.tracks(id), count).map(result -> {
+                var tracks = result.orElse(null);
+                return new CheckResult(access, tracks, FeaturedCheck.stats(tracks, count));
             });
         });
     }
@@ -328,7 +317,6 @@ public class FeaturedService {
                 s.setCoverUrl(old.getCoverUrl());
                 s.setTrackCount(old.getTrackCount());
                 s.setGuest(old.getGuest());
-                s.setSite(old.getSite());
                 s.setMissing(old.getMissing());
             }
             if (s.getState() == null || FeaturedCheck.UNCHECKED.equals(s.getState())) {
@@ -350,7 +338,6 @@ public class FeaturedService {
                 s.setTrackCount(old.getTrackCount());
             }
             s.setGuest(r.guest());
-            s.setSite(r.site());
             s.setMissing(!a.ok());
         }
         s.setLastError(a.message());
@@ -458,8 +445,8 @@ public class FeaturedService {
         if (c != null && c.expireAt() > now && !(retry && FeaturedCheck.ERROR.equals(c.access().state()))) {
             return Mono.just(c.access());
         }
-        return opt(remote.detail(id, Identity.anonymous()))
-            .map(r -> FeaturedCheck.access(r.orElse(null), null))
+        return opt(remote.detail(id))
+            .map(r -> FeaturedCheck.access(r.orElse(null)))
             .doOnNext(a -> {
                 if (homeCache.size() > 500) {
                     homeCache.clear();

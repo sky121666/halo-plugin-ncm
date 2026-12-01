@@ -22,7 +22,7 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
-import type { Capabilities } from '../models';
+import type { NcmMusicAiCapabilities } from '../models';
 // @ts-ignore
 import type { Segmentation } from '../models';
 // @ts-ignore
@@ -32,10 +32,10 @@ import type { ThemeInput } from '../models';
 // @ts-ignore
 import type { ThemePair } from '../models';
 /**
- * ApiNcmAiHaloRunV1alpha1MusicAiApi - axios parameter creator
+ * ApiNcm5eeNetV1alpha1MusicAiApi - axios parameter creator
  * @export
  */
-export const ApiNcmAiHaloRunV1alpha1MusicAiApiAxiosParamCreator = function (configuration?: Configuration) {
+export const ApiNcm5eeNetV1alpha1MusicAiApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
          * 逐行划分歌词词语，保留原文
@@ -46,7 +46,7 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiAxiosParamCreator = function (conf
         generateMusicAiSegmentation: async (segmentationInput: SegmentationInput, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'segmentationInput' is not null or undefined
             assertParamExists('generateMusicAiSegmentation', 'segmentationInput', segmentationInput)
-            const localVarPath = `/apis/api.ncm-ai.halo.run/v1alpha1/segmentations`;
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/segmentations`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -89,7 +89,7 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiAxiosParamCreator = function (conf
         generateMusicAiTheme: async (themeInput: ThemeInput, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'themeInput' is not null or undefined
             assertParamExists('generateMusicAiTheme', 'themeInput', themeInput)
-            const localVarPath = `/apis/api.ncm-ai.halo.run/v1alpha1/themes`;
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/themes`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -129,7 +129,7 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiAxiosParamCreator = function (conf
          * @throws {RequiredError}
          */
         getMusicAiCapabilities: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
-            const localVarPath = `/apis/api.ncm-ai.halo.run/v1alpha1/capabilities/-`;
+            const localVarPath = `/apis/api.ncm.5ee.net/v1alpha1/capabilities/-`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -164,11 +164,11 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiAxiosParamCreator = function (conf
 };
 
 /**
- * ApiNcmAiHaloRunV1alpha1MusicAiApi - functional programming interface
+ * ApiNcm5eeNetV1alpha1MusicAiApi - functional programming interface
  * @export
  */
-export const ApiNcmAiHaloRunV1alpha1MusicAiApiFp = function(configuration?: Configuration) {
-    const localVarAxiosParamCreator = ApiNcmAiHaloRunV1alpha1MusicAiApiAxiosParamCreator(configuration)
+export const ApiNcm5eeNetV1alpha1MusicAiApiFp = function(configuration?: Configuration) {
+    const localVarAxiosParamCreator = ApiNcm5eeNetV1alpha1MusicAiApiAxiosParamCreator(configuration)
     return {
         /**
          * 逐行划分歌词词语，保留原文
@@ -179,7 +179,7 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiFp = function(configuration?: Conf
         async generateMusicAiSegmentation(segmentationInput: SegmentationInput, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Segmentation>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.generateMusicAiSegmentation(segmentationInput, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmAiHaloRunV1alpha1MusicAiApi.generateMusicAiSegmentation']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1MusicAiApi.generateMusicAiSegmentation']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -191,7 +191,7 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiFp = function(configuration?: Conf
         async generateMusicAiTheme(themeInput: ThemeInput, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ThemePair>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.generateMusicAiTheme(themeInput, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmAiHaloRunV1alpha1MusicAiApi.generateMusicAiTheme']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1MusicAiApi.generateMusicAiTheme']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -199,38 +199,38 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiFp = function(configuration?: Conf
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getMusicAiCapabilities(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<Capabilities>> {
+        async getMusicAiCapabilities(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmMusicAiCapabilities>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getMusicAiCapabilities(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ApiNcmAiHaloRunV1alpha1MusicAiApi.getMusicAiCapabilities']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ApiNcm5eeNetV1alpha1MusicAiApi.getMusicAiCapabilities']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
 };
 
 /**
- * ApiNcmAiHaloRunV1alpha1MusicAiApi - factory interface
+ * ApiNcm5eeNetV1alpha1MusicAiApi - factory interface
  * @export
  */
-export const ApiNcmAiHaloRunV1alpha1MusicAiApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
-    const localVarFp = ApiNcmAiHaloRunV1alpha1MusicAiApiFp(configuration)
+export const ApiNcm5eeNetV1alpha1MusicAiApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
+    const localVarFp = ApiNcm5eeNetV1alpha1MusicAiApiFp(configuration)
     return {
         /**
          * 逐行划分歌词词语，保留原文
-         * @param {ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        generateMusicAiSegmentation(requestParameters: ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest, options?: RawAxiosRequestConfig): AxiosPromise<Segmentation> {
+        generateMusicAiSegmentation(requestParameters: ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest, options?: RawAxiosRequestConfig): AxiosPromise<Segmentation> {
             return localVarFp.generateMusicAiSegmentation(requestParameters.segmentationInput, options).then((request) => request(axios, basePath));
         },
         /**
          * 按歌名或歌词生成浅色与深色配色
-         * @param {ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiThemeRequest} requestParameters Request parameters.
+         * @param {ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiThemeRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        generateMusicAiTheme(requestParameters: ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiThemeRequest, options?: RawAxiosRequestConfig): AxiosPromise<ThemePair> {
+        generateMusicAiTheme(requestParameters: ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiThemeRequest, options?: RawAxiosRequestConfig): AxiosPromise<ThemePair> {
             return localVarFp.generateMusicAiTheme(requestParameters.themeInput, options).then((request) => request(axios, basePath));
         },
         /**
@@ -238,76 +238,76 @@ export const ApiNcmAiHaloRunV1alpha1MusicAiApiFactory = function (configuration?
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getMusicAiCapabilities(options?: RawAxiosRequestConfig): AxiosPromise<Capabilities> {
+        getMusicAiCapabilities(options?: RawAxiosRequestConfig): AxiosPromise<NcmMusicAiCapabilities> {
             return localVarFp.getMusicAiCapabilities(options).then((request) => request(axios, basePath));
         },
     };
 };
 
 /**
- * Request parameters for generateMusicAiSegmentation operation in ApiNcmAiHaloRunV1alpha1MusicAiApi.
+ * Request parameters for generateMusicAiSegmentation operation in ApiNcm5eeNetV1alpha1MusicAiApi.
  * @export
- * @interface ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest
+ * @interface ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest
  */
-export interface ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest {
+export interface ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest {
     /**
      *
      * @type {SegmentationInput}
-     * @memberof ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentation
+     * @memberof ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentation
      */
     readonly segmentationInput: SegmentationInput
 }
 
 /**
- * Request parameters for generateMusicAiTheme operation in ApiNcmAiHaloRunV1alpha1MusicAiApi.
+ * Request parameters for generateMusicAiTheme operation in ApiNcm5eeNetV1alpha1MusicAiApi.
  * @export
- * @interface ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiThemeRequest
+ * @interface ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiThemeRequest
  */
-export interface ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiThemeRequest {
+export interface ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiThemeRequest {
     /**
      *
      * @type {ThemeInput}
-     * @memberof ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiTheme
+     * @memberof ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiTheme
      */
     readonly themeInput: ThemeInput
 }
 
 /**
- * ApiNcmAiHaloRunV1alpha1MusicAiApi - object-oriented interface
+ * ApiNcm5eeNetV1alpha1MusicAiApi - object-oriented interface
  * @export
- * @class ApiNcmAiHaloRunV1alpha1MusicAiApi
+ * @class ApiNcm5eeNetV1alpha1MusicAiApi
  * @extends {BaseAPI}
  */
-export class ApiNcmAiHaloRunV1alpha1MusicAiApi extends BaseAPI {
+export class ApiNcm5eeNetV1alpha1MusicAiApi extends BaseAPI {
     /**
      * 逐行划分歌词词语，保留原文
-     * @param {ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmAiHaloRunV1alpha1MusicAiApi
+     * @memberof ApiNcm5eeNetV1alpha1MusicAiApi
      */
-    public generateMusicAiSegmentation(requestParameters: ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmAiHaloRunV1alpha1MusicAiApiFp(this.configuration).generateMusicAiSegmentation(requestParameters.segmentationInput, options).then((request) => request(this.axios, this.basePath));
+    public generateMusicAiSegmentation(requestParameters: ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiSegmentationRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1MusicAiApiFp(this.configuration).generateMusicAiSegmentation(requestParameters.segmentationInput, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * 按歌名或歌词生成浅色与深色配色
-     * @param {ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiThemeRequest} requestParameters Request parameters.
+     * @param {ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiThemeRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmAiHaloRunV1alpha1MusicAiApi
+     * @memberof ApiNcm5eeNetV1alpha1MusicAiApi
      */
-    public generateMusicAiTheme(requestParameters: ApiNcmAiHaloRunV1alpha1MusicAiApiGenerateMusicAiThemeRequest, options?: RawAxiosRequestConfig) {
-        return ApiNcmAiHaloRunV1alpha1MusicAiApiFp(this.configuration).generateMusicAiTheme(requestParameters.themeInput, options).then((request) => request(this.axios, this.basePath));
+    public generateMusicAiTheme(requestParameters: ApiNcm5eeNetV1alpha1MusicAiApiGenerateMusicAiThemeRequest, options?: RawAxiosRequestConfig) {
+        return ApiNcm5eeNetV1alpha1MusicAiApiFp(this.configuration).generateMusicAiTheme(requestParameters.themeInput, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
      * 检查音乐 AI 开关和默认语言模型
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ApiNcmAiHaloRunV1alpha1MusicAiApi
+     * @memberof ApiNcm5eeNetV1alpha1MusicAiApi
      */
     public getMusicAiCapabilities(options?: RawAxiosRequestConfig) {
-        return ApiNcmAiHaloRunV1alpha1MusicAiApiFp(this.configuration).getMusicAiCapabilities(options).then((request) => request(this.axios, this.basePath));
+        return ApiNcm5eeNetV1alpha1MusicAiApiFp(this.configuration).getMusicAiCapabilities(options).then((request) => request(this.axios, this.basePath));
     }
 }

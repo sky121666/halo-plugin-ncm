@@ -39,7 +39,7 @@ import run.halo.app.extension.GroupVersion;
 @Component
 @Order(-1) // 升级期间两个包并存时，优先使用主插件的设置。
 public class MusicAiEndpoint implements CustomEndpoint {
-    private static final String API_VERSION = "api.ncm-ai.halo.run/v1alpha1";
+    private static final String API_VERSION = "api.ncm.5ee.net/v1alpha1";
     private static final String TAG = API_VERSION + "/MusicAi";
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -61,10 +61,10 @@ public class MusicAiEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return route()
-            .GET("capabilities/-", request -> ok(authentication().flatMap(musicAi::available).map(Capabilities::new)),
+            .GET("capabilities/-", request -> ok(authentication().flatMap(musicAi::available).map(NcmMusicAiCapabilities::new)),
                 builder -> builder.operationId("GetMusicAiCapabilities").tag(TAG)
                     .description("检查音乐 AI 开关和默认语言模型")
-                    .response(responseBuilder().implementation(Capabilities.class)))
+                    .response(responseBuilder().implementation(NcmMusicAiCapabilities.class)))
             .POST("themes", request -> ok(writer(request).flatMap(user -> readBody(request, ThemeInput.class)
                 .flatMap(input -> musicAi.theme(user, input)))),
                 builder -> builder.operationId("GenerateMusicAiTheme").tag(TAG)
@@ -138,5 +138,5 @@ public class MusicAiEndpoint implements CustomEndpoint {
             });
     }
 
-    public record Capabilities(boolean available) {}
+    public record NcmMusicAiCapabilities(boolean available) {}
 }

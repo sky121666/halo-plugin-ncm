@@ -76,7 +76,7 @@ import run.halo.app.extension.GroupVersion;
 @Component
 public class NcmUcMeEndpoint implements CustomEndpoint {
 
-    static final String TAG = "uc.api.ncm.halo.run/v1alpha1/Me";
+    static final String TAG = "uc.api.ncm.5ee.net/v1alpha1/Me";
     static final String MINE = "me/-/";
     static final String REQUEST_HEADER = "X-NCM-Request";
     private static final CacheControl PRIVATE = CacheControl.noStore().cachePrivate();
@@ -177,8 +177,6 @@ public class NcmUcMeEndpoint implements CustomEndpoint {
             .GET(MINE + "records/rank", this::rank, b -> returns(queryParam(
                 op(b, "ListMyNcmRankRecords", TAG, "听歌排行"), "type", "week（最近一周，默认）或 all（所有时间）", false),
                 NcmMeRankRecords.class))
-            .POST(MINE + "records/playback", this::reportPlayback, b -> returnsNothing(writeHeader(jsonBody(
-                op(b, "ReportMyNcmPlayback", TAG, "同步本人实际听歌记录"), PlaybackReportRequest.class))))
             .GET(MINE + "subscriptions/{playlistId}", this::subscription, b -> returns(pathParam(
                 op(b, "GetMyNcmSubscription", TAG, "查询歌单归属与当前账号收藏状态"),
                 "playlistId", "歌单 ID"), NcmMeSubscriptionResult.class))
@@ -221,23 +219,6 @@ public class NcmUcMeEndpoint implements CustomEndpoint {
         return handle(r, false, Mono.fromCallable(() -> {
             String id = MeParams.id(r.pathVariable("id"), "云盘曲目 ID");
             return (Action) identity -> me.cloudLyric(identity, id);
-        }));
-    }
-
-    public record PlaybackReportRequest(String songId, long playedSeconds, Long totalSeconds, String quality) {
-    }
-
-    Mono<ServerResponse> reportPlayback(ServerRequest r) {
-        return handle(r, true, readJson(r, PlaybackReportRequest.class).map(body -> {
-            String id = MeParams.id(body.songId(), "歌曲 ID");
-            if (body.playedSeconds() < 30 || (body.totalSeconds() != null && body.totalSeconds() < body.playedSeconds())) {
-                throw new ServerWebInputException("播放时长无效");
-            }
-            String quality = switch (body.quality() == null ? "" : body.quality()) {
-                case "standard", "lossless", "hires" -> body.quality();
-                default -> "exhigh";
-            };
-            return (Action) identity -> me.reportPlayback(identity, id, body.playedSeconds(), body.totalSeconds(), quality);
         }));
     }
 
@@ -410,7 +391,8 @@ public class NcmUcMeEndpoint implements CustomEndpoint {
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(json(body)))
             .switchIfEmpty(Mono.defer(() -> ServerResponse.noContent().cacheControl(PRIVATE).build()))
             .onErrorMap(e -> !(e instanceof ResponseStatusException), e -> {
-                log.error("[ncm] 个人音乐空间接口 {} {} 出错", r.method(), r.uri().getPath(), e);
+                log.error("[ncm] 个人音乐空间接口 {} {} 出错（{}）", r.method(), r.path(),
+                    e.getClass().getSimpleName());
                 return new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "插件内部错误（" + e.getClass().getSimpleName() + "），详情见 Halo 日志");
             });
@@ -422,22 +404,7 @@ public class NcmUcMeEndpoint implements CustomEndpoint {
 
     /** 用插件自己的 Jackson 2 解析请求体（Halo 2.23+ 默认的编解码器是 Jackson 3）。 */
     static <T> Mono<T> readJson(ServerRequest r, Class<T> type) {
-        return r.bodyToMono(String.class)
-            .defaultIfEmpty("")
-            .map(text -> {
-                if (text.isBlank()) {
-                    throw new ServerWebInputException("缺少请求体");
-                }
-                try {
-                    T v = MAPPER.readValue(text, type);
-                    if (v == null) {
-                        throw new ServerWebInputException("缺少请求体");
-                    }
-                    return v;
-                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-                    throw new ServerWebInputException("请求体不是有效的 JSON");
-                }
-            });
+        return EndpointSupport.jsonBody(r, type, 64 * 1024);
     }
 
     /** DTO → JSON 字符串，值为 null 的字段不输出。 */
@@ -471,6 +438,6 @@ public class NcmUcMeEndpoint implements CustomEndpoint {
 
     @Override
     public GroupVersion groupVersion() {
-        return GroupVersion.parseAPIVersion("uc.api.ncm.halo.run/v1alpha1");
+        return GroupVersion.parseAPIVersion("uc.api.ncm.5ee.net/v1alpha1");
     }
 }

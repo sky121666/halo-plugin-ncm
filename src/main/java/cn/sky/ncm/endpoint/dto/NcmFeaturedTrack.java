@@ -29,12 +29,12 @@ public class NcmFeaturedTrack {
     @Schema(description = "游客视角的预估：full / trial / unavailable / pending", requiredMode = Schema.RequiredMode.REQUIRED)
     private String guest;
 
-    @Schema(description = "站长账号视角的预估，没绑定时为空")
+    @Schema(description = "旧客户端兼容字段", deprecated = true)
     private String site;
 
     @Schema(description = "游客身份抽样实测结果：full / trial / unavailable / pending，没实测时为空")
     private String measured;
 
-    @Schema(description = "插件的播放地址（按当前登录账号取址）", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(description = "精选歌单试听地址，固定使用游客权限", requiredMode = Schema.RequiredMode.REQUIRED)
     private String playUrl;
 }

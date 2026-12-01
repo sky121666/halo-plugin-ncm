@@ -66,21 +66,24 @@ export interface NcmFrontstageSettings {
      */
     'searchEnabled': boolean;
     /**
-     * 
+     * 旧版配置兼容字段
      * @type {boolean}
      * @memberof NcmFrontstageSettings
+     * @deprecated
      */
     'sitePlaylists': boolean;
     /**
-     * 
+     * 旧版配置兼容字段
      * @type {boolean}
      * @memberof NcmFrontstageSettings
+     * @deprecated
      */
     'siteProfile': boolean;
     /**
-     * 
+     * 旧版配置兼容字段
      * @type {boolean}
      * @memberof NcmFrontstageSettings
+     * @deprecated
      */
     'siteRank': boolean;
     /**
@@ -102,4 +105,3 @@ export interface NcmFrontstageSettings {
      */
     'volume': number;
 }
-

@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
-const base = '/apis/api.ncm-ai.halo.run/v1alpha1/';
+const base = '/apis/api.ncm.5ee.net/v1alpha1/';
 const listeners = new Set<() => void>();
 let available = false;
 let generationSession = new AbortController();

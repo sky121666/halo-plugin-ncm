@@ -8,6 +8,9 @@ import lombok.Data;
 @Schema(description = "绑定的网易云账号（不含 Cookie）")
 public class NcmAccountView {
 
+    @Schema(description = "打开本人绑定表单时取得的会话上下文")
+    private String bindingContext;
+
     @Schema(description = "是否已绑定", requiredMode = Schema.RequiredMode.REQUIRED)
     private Boolean bound;
 
@@ -29,6 +32,11 @@ public class NcmAccountView {
     @Schema(description = "已保存的登录信息能否读取")
     private Boolean readable;
 
-    @Schema(description = "个人中心显示本人在后台绑定的站长账号时为 true")
-    private Boolean managedInConsole;
+    @Schema(description = "该绑定的登录会话是否已被网易云确认失效")
+    private Boolean sessionExpired;
+
+    @Override
+    public String toString() {
+        return "NcmAccountView[redacted]";
+    }
 }

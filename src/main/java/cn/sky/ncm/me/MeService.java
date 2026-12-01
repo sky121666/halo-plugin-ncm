@@ -44,8 +44,7 @@ import reactor.core.publisher.Mono;
 /**
  * 个人音乐空间（个人中心 → 网抑云）的业务逻辑。
  * <ul>
- *   <li>只用当前 Halo 用户自己绑定的网易云账号；管理员本人没有单独绑定时，用他在后台绑定的站长账号
- *       （和 IdentityResolver 的规则一致）；其他情况一律 403，绝不借用站长账号</li>
+ *   <li>当前 Halo 用户从个人绑定取得网易云身份，缺少有效绑定时返回 403</li>
  *   <li>接口名和参数都在这里写死，前端不能拼出任意网易云请求</li>
  *   <li>网易云返回错误时转成 ResponseStatusException：登录失效 403，其他业务错误 400，网络 / 服务端错误 502</li>
  * </ul>
@@ -54,12 +53,11 @@ import reactor.core.publisher.Mono;
 @Component
 public class MeService {
 
-    static final String UNBOUND = "还没有绑定网易云账号，请先在「账号」标签页绑定";
-    static final String UNREADABLE = "保存的网易云登录信息无法读取，请在「账号」标签页重新绑定";
-    static final String EXPIRED = "网易云登录已失效，请在「账号」标签页重新绑定";
+    static final String UNBOUND = "还没有绑定网易云账号，请在「个人中心 → 网抑云」绑定";
+    static final String UNREADABLE = "保存的网易云登录信息无法读取，请在「个人中心 → 网抑云」重新绑定";
+    static final String EXPIRED = AccountService.REBIND_MESSAGE;
     static final String NOT_OWN = "只能修改自己创建的歌单";
     static final String LIKED_PLAYLIST = "「我喜欢的音乐」不能删除";
-    static final String PLAYLIST_NOT_FOUND = "歌单不存在，或者没有权限查看";
     /** 最近播放每类最多条数（网易云接口本身最多 100）。 */
     static final int RECENT_LIMIT = 100;
     static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(12);
@@ -87,9 +85,10 @@ public class MeService {
     public Mono<MeIdentity> identity(String username) {
         return accounts.binding(username)
             .switchIfEmpty(Mono.error(() -> forbidden(UNBOUND)))
-            .flatMap(binding -> Mono.justOrEmpty(binding.credentials())
-                .map(credentials -> new MeIdentity(username, credentials.cookie(), uidOf(binding.account()), binding.site()))
-                .switchIfEmpty(Mono.error(() -> forbidden(UNREADABLE))));
+            .flatMap(binding -> binding.sessionExpired() ? Mono.error(forbidden(EXPIRED))
+                : Mono.justOrEmpty(binding.credentials())
+                    .map(credentials -> new MeIdentity(username, credentials, uidOf(binding.account())))
+                    .switchIfEmpty(Mono.error(() -> forbidden(UNREADABLE))));
     }
 
     static String uidOf(NcmAccount a) {
@@ -138,7 +137,7 @@ public class MeService {
                         .vipType(p.path("vipType").asInt(account.path("account").path("vipType").asInt(0)))
                         .level(d == null ? null : d.path("level").asInt(0))
                         .listenSongs(d == null ? null : d.path("listenSongs").asInt(0))
-                        .viaSiteAccount(id.viaSiteAccount())
+                        .viaSiteAccount(false)
                         .build();
                 });
         });
@@ -340,7 +339,11 @@ public class MeService {
 
     private Mono<Void> requireCloudTrack(MeIdentity identity, String id) {
         return call("user_cloud_detail", Map.of("id", id), identity, "查找云盘曲目").flatMap(body -> {
-            for (JsonNode item : body.path("data")) {
+            JsonNode tracks = body.path("data");
+            if (!tracks.isArray()) {
+                return Mono.error(new ResponseStatusException(HttpStatus.BAD_GATEWAY, "网易云未返回云盘曲目列表"));
+            }
+            for (JsonNode item : tracks) {
                 if (id.equals(cloudId(item))) {
                     return Mono.empty();
                 }
@@ -349,15 +352,35 @@ public class MeService {
         });
     }
 
+    public Mono<String> authorizeOwnUid(MeIdentity identity, String requestedUid) {
+        return withUid(identity).map(owner -> {
+            if (requestedUid != null && !owner.uid().equals(MeParams.id(requestedUid, "网易云用户 ID"))) {
+                throw forbidden("只能使用自己绑定的网易云账号");
+            }
+            return owner.uid();
+        });
+    }
+
+    /** 兼容已使用云盘匹配授权方法的调用方。 */
+    public Mono<String> authorizeCloudMatch(MeIdentity identity, String songId, String requestedUid) {
+        return authorizeCloudTrack(identity, songId, requestedUid);
+    }
+
+    public Mono<String> authorizeCloudTrack(MeIdentity identity, String songId, String requestedUid) {
+        return authorizeOwnUid(identity, requestedUid)
+            .flatMap(uid -> requireCloudTrack(identity, songId).thenReturn(uid));
+    }
+
     public Mono<Map<String, Object>> cloudPlay(MeIdentity identity, String id, String level) {
         return requireCloudTrack(identity, id)
-            .then(Mono.defer(() -> plays.resolveForAccount(id, level, identity.cookie())))
-            .map(result -> PlayerRouter.playBody(id, result, true));
+            .then(Mono.defer(() -> plays.resolveForAccount(id, level, identity.username(), identity.credentials())))
+            .flatMap(result -> result.rebindRequired() ? Mono.error(forbidden(EXPIRED))
+                : Mono.just(PlayerRouter.playBody(id, result, true)));
     }
 
     public Mono<Map<String, String>> cloudLyric(MeIdentity identity, String id) {
-        return requireCloudTrack(identity, id).then(Mono.defer(() -> withUid(identity)
-            .flatMap(owner -> call("cloud_lyric_get", Map.of("uid", owner.uid(), "sid", id), owner, "获取云盘歌词"))))
+        return authorizeCloudTrack(identity, id, null)
+            .flatMap(uid -> call("cloud_lyric_get", Map.of("uid", uid, "sid", id), identity, "获取云盘歌词"))
             .map(body -> {
                 JsonNode data = body.path("data");
                 String lyric = body.path("lrc").asText(data.path("lrc").asText(
@@ -366,26 +389,8 @@ public class MeService {
             });
     }
 
-    public Mono<Void> reportPlayback(MeIdentity identity, String id, long playedSeconds, Long totalSeconds,
-                                     String quality) {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("id", id);
-        params.put("time", String.valueOf(playedSeconds));
-        if (totalSeconds != null) {
-            params.put("total", String.valueOf(totalSeconds));
-        }
-        params.put("level", quality);
-        params.put("bitrate", switch (quality) {
-            case "standard" -> "128";
-            case "lossless" -> "999";
-            case "hires" -> "1999";
-            default -> "320";
-        });
-        return call("scrobble_v1", params, identity, "同步听歌记录").then();
-    }
-
     public Mono<NcmMePlaylistTracks> playlistTracks(MeIdentity identity, String playlistId, int offset, int limit) {
-        return withUid(identity).flatMap(id -> playlistDetail(id, playlistId).flatMap(p -> {
+        return withUid(identity).flatMap(id -> visiblePlaylistDetail(id, playlistId).flatMap(p -> {
             List<String> all = MeMapper.trackIds(p);
             NcmMePlaylist info = MeMapper.playlist(p, id.uid());
             return songs(id, slice(all, offset, limit)).map(items -> NcmMePlaylistTracks.builder()
@@ -519,6 +524,18 @@ public class MeService {
         return playlistDetail(id, playlistId).map(p -> checkOwn(p, playlistId, id.uid(), forDelete));
     }
 
+    public Mono<Void> authorizePlaylistChange(MeIdentity identity, String playlistId, boolean forDelete) {
+        return withUid(identity).flatMap(id -> requireOwn(id, playlistId, forDelete)).then();
+    }
+
+    private Mono<JsonNode> visiblePlaylistDetail(MeIdentity owner, String playlistId) {
+        return playlistDetail(owner, playlistId).map(p -> PlaylistVisibility.requireVisible(p, owner.uid()));
+    }
+
+    public Mono<Void> authorizePlaylistRead(MeIdentity identity, String playlistId) {
+        return withUid(identity).flatMap(id -> visiblePlaylistDetail(id, playlistId)).then();
+    }
+
     /**
      * “只能改自己创建的歌单”的判断：歌单的 creator.userId（没有时用 userId）必须等于本人 UID。
      * 删除时额外禁止删除“我喜欢的音乐”。不满足时抛 403。
@@ -538,13 +555,8 @@ public class MeService {
 
     /** playlist_detail 的 playlist 节点；歌单不存在、或返回的 ID 对不上时 404。 */
     Mono<JsonNode> playlistDetail(MeIdentity id, String playlistId) {
-        return call("playlist_detail", Map.of("id", playlistId, "s", "0"), id, "获取歌单").map(body -> {
-            JsonNode p = body.path("playlist");
-            if (!p.hasNonNull("id") || !playlistId.equals(p.path("id").asText())) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, PLAYLIST_NOT_FOUND);
-            }
-            return p;
-        });
+        return call("playlist_detail", Map.of("id", playlistId, "s", "0"), id, "获取歌单")
+            .map(body -> PlaylistVisibility.playlist(body, playlistId));
     }
 
     /** 用 song_detail 补全歌曲信息，按 ids 的顺序返回。 */
@@ -574,9 +586,14 @@ public class MeService {
         if (def == null || !def.executable()) {
             return Mono.error(new IllegalStateException("接口 " + api + " 不可用"));
         }
-        return settings.advanced().flatMap(s -> executor.execute(def, new LinkedHashMap<>(query),
-                new RequestOptions(def.crypto(), id.cookie(), null, s.realIp(), s.useRandomCnIp())))
+        return settings.advanced().flatMap(s -> accounts.sessionExpired(id.username(), id.credentials().revision())
+                ? Mono.<NcmResponse>error(forbidden(EXPIRED))
+                : executor.execute(def, new LinkedHashMap<>(query),
+                    new RequestOptions(def.crypto(), id.cookie(), null, s.realIp(), s.useRandomCnIp())))
             .timeout(REQUEST_TIMEOUT)
+            .flatMap(response -> AccountService.isExpiredResponse(response)
+                ? accounts.markSessionExpired(id.username(), id.credentials().revision()).thenReturn(response)
+                : Mono.just(response))
             .onErrorMap(TimeoutException.class, e -> new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT,
                 action + "超时，请稍后重试"));
     }
@@ -589,14 +606,15 @@ public class MeService {
             }
             return r.body();
         }
-        if (code == 301) {
+        if (AccountService.isExpiredResponse(r)) {
             throw forbidden(EXPIRED);
         }
         String msg = message(r.body());
         // 网易云常用 502 表示业务错误（例如歌曲已在歌单里），按 400 处理；其他 5xx 视为网易云或网络故障
         HttpStatus status = code == 429 ? HttpStatus.TOO_MANY_REQUESTS
-            : r.status() >= 500 || (code >= 500 && code != 502) ? HttpStatus.BAD_GATEWAY : HttpStatus.BAD_REQUEST;
-        log.debug("[ncm] 个人音乐空间：{}失败，网易云返回 {} {}", action, code, msg);
+            : code == 301 || r.status() >= 500 || r.transportStatus() >= 500 || (code >= 500 && code != 502)
+                ? HttpStatus.BAD_GATEWAY : HttpStatus.BAD_REQUEST;
+        log.debug("[ncm] 个人音乐空间：{}失败，网易云返回 {}", action, code);
         throw new ResponseStatusException(status,
             action + "失败" + (msg == null ? "" : "：" + msg) + "（网易云返回 " + code + "）");
     }
@@ -606,6 +624,9 @@ public class MeService {
      * 都没有时用 HTTP 状态。
      */
     static int ncmCode(NcmResponse r) {
+        if (r.transportStatus() == 429 || r.transportStatus() >= 500) {
+            return r.transportStatus();
+        }
         if (r.status() != 200) {
             return r.status();
         }

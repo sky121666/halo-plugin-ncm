@@ -17,4 +17,9 @@ public class NcmLoginResult {
 
     @Schema(description = "登录成功后保存的账号")
     private NcmAccountView account;
+
+    @Override
+    public String toString() {
+        return "NcmLoginResult[redacted]";
+    }
 }

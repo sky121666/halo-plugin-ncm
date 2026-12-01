@@ -8,7 +8,9 @@ import AccountBinding from '@/components/AccountBinding.vue'
 import { musicPageUrl, pluginDisplayName } from '@/consoleNavigation'
 
 const account = ref<NcmAccountView>()
-const bound = computed(() => account.value?.bound === true && account.value.readable !== false)
+const bound = computed(
+  () => account.value?.bound === true && account.value.readable !== false && !account.value.sessionExpired,
+)
 </script>
 
 <template>
@@ -35,7 +37,7 @@ const bound = computed(() => account.value?.bound === true && account.value.read
         v-model:account="account"
         :api="myBindingApi"
         label="网易云账号"
-        unbound-description="绑定后可在音乐页管理个人曲库。"
+        unbound-description="绑定后可管理个人曲库"
       />
     </VCard>
   </div>

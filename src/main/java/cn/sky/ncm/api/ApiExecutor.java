@@ -25,19 +25,16 @@ public class ApiExecutor {
     }
 
     public Mono<NcmResponse> execute(ApiDef def, Map<String, String> query, RequestOptions options) {
-        return execute(def, query, Map.of(), options);
-    }
-
-    public Mono<NcmResponse> execute(ApiDef def, Map<String, String> query, Map<String, UploadFile> files,
-                                     RequestOptions options) {
-        return doExecute(def, query, files, options)
+        return doExecute(def, query, options)
             .onErrorResume(UnsupportedCryptoException.class, ex -> Mono.just(NcmResponse.error(501, ex.getMessage())));
     }
 
-    private Mono<NcmResponse> doExecute(ApiDef def, Map<String, String> query, Map<String, UploadFile> files,
-                                        RequestOptions options) {
+    private Mono<NcmResponse> doExecute(ApiDef def, Map<String, String> query, RequestOptions options) {
+        if (def.disabled()) {
+            return Mono.just(NcmResponse.error(403, "经 Halo 转发文件的上传接口已停用"));
+        }
         if ("custom".equals(def.status())) {
-            return customApis.handle(def.name(), query, files, options);
+            return customApis.handle(def.name(), query, options);
         }
         if (!"ready".equals(def.status())) {
             return Mono.just(NcmResponse.error(501, "接口 " + def.name() + " 尚未移植（" + def.status() + "）"));
@@ -67,7 +64,7 @@ public class ApiExecutor {
             }
             return result;
         } catch (IllegalArgumentException e) {
-            return Mono.just(NcmResponse.error(500, e.getMessage()));
+            return Mono.just(NcmResponse.error(500, "网易云接口参数处理失败"));
         }
     }
 

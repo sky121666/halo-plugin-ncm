@@ -18,15 +18,13 @@ public final class FeaturedCheck {
     public static final String ERROR = "error";
     public static final String UNCHECKED = "unchecked";
 
-    /** 网易云 playlist.privacy：10 为私密歌单 */
-    static final int PRIVACY_PRIVATE = 10;
     /** 网易云对不存在、已删除、无权访问的歌单返回的状态 */
     static final Set<Integer> DENIED = Set.of(401, 403, 404, 20001, 20002, 20005);
     public static final int MAX_COUNTED = 1000;
 
     /**
      * @param state    ok / private / missing / error
-     * @param playlist 歌单信息（state 为 ok 或 private 时有）
+     * @param playlist 游客可访问的公开歌单信息（state 为 ok 时有）
      * @param message  给站长看的说明
      */
     public record Access(String state, PlaylistVo playlist, String message) {
@@ -38,36 +36,20 @@ public final class FeaturedCheck {
     private FeaturedCheck() {
     }
 
-    /**
-     * 用游客身份取到的 playlist_detail 判断能否公开；siteDetail 为站长账号取到的结果（没绑定或没取到时为 null），
-     * 用来区分“已删除”和“私密 / 访客无权访问”。
-     */
-    public static Access access(NcmResponse guestDetail, NcmResponse siteDetail) {
-        Access guest = single(guestDetail);
-        if (!MISSING.equals(guest.state()) || siteDetail == null) {
-            return guest;
-        }
-        Access site = single(siteDetail);
-        if (site.playlist() != null) {
-            return new Access(PRIVATE, site.playlist(), "歌单是私密的，或者访客没有权限访问，不能公开");
-        }
-        return guest;
-    }
-
-    static Access single(NcmResponse r) {
+    /** 用游客身份取得的 playlist_detail 核验公开权限。 */
+    public static Access access(NcmResponse r) {
         if (r == null) {
             return new Access(ERROR, null, "暂时无法确认（没有拿到网易云的返回），请稍后重新核对");
         }
         JsonNode body = r.body();
-        if (r.status() == 200 && FeaturedBridge.hasPlaylist(body)) {
-            PlaylistVo p = FeaturedBridge.playlist(body);
-            if (body.path("playlist").path("privacy").asInt(0) == PRIVACY_PRIVATE) {
-                return new Access(PRIVATE, p, "这是私密歌单，访客看不到，不能公开");
+        int code = body == null ? r.status() : body.path("code").asInt(r.status());
+        if (r.status() == 200 && code == 200 && FeaturedBridge.hasPlaylist(body)) {
+            if (FeaturedBridge.isPrivatePlaylist(body.path("playlist"))) {
+                return new Access(PRIVATE, null, "这是私密歌单，访客看不到，不能公开");
             }
-            return new Access(OK, p, null);
+            return new Access(OK, FeaturedBridge.playlist(body), null);
         }
         // 插件把网易云的部分业务码（400、502 等）也记成 HTTP 200，所以再看一下 body 里的 code
-        int code = body == null ? r.status() : body.path("code").asInt(r.status());
         if (DENIED.contains(r.status()) || (r.status() == 200 && (code == 200 || code == 400 || DENIED.contains(code)))) {
             return new Access(MISSING, null, "歌单不存在、已被删除，或者访客没有权限访问");
         }

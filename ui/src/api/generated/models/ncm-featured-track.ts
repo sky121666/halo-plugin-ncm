@@ -69,16 +69,16 @@ export interface NcmFeaturedTrack {
      */
     'name': string;
     /**
-     * 插件的播放地址（按当前登录账号取址）
+     * 精选歌单试听地址，固定使用游客权限
      * @type {string}
      * @memberof NcmFeaturedTrack
      */
     'playUrl': string;
     /**
-     * 站长账号视角的预估，没绑定时为空
+     * 旧客户端兼容字段
      * @type {string}
      * @memberof NcmFeaturedTrack
+     * @deprecated
      */
     'site'?: string;
 }
-

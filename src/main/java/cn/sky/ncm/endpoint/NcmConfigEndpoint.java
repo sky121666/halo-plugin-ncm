@@ -50,7 +50,7 @@ public class NcmConfigEndpoint implements CustomEndpoint {
     private static final String MINE = "my-configs/{clientId}";
     private static final String SITE = "config-defaults/{clientId}";
     private static final String RESTORE = SITE + "/restore";
-    private static final String TAG = "api.ncm.halo.run/v1alpha1/ClientConfig";
+    private static final String TAG = "api.ncm.5ee.net/v1alpha1/ClientConfig";
     private static final String CLIENT_ID = "clientId";
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final int WRITES_PER_MINUTE = 60;
@@ -189,7 +189,7 @@ public class NcmConfigEndpoint implements CustomEndpoint {
 
     @Override
     public GroupVersion groupVersion() {
-        return GroupVersion.parseAPIVersion("api.ncm.halo.run/v1alpha1");
+        return GroupVersion.parseAPIVersion("api.ncm.5ee.net/v1alpha1");
     }
 
     @Schema(name = "NcmMyConfig", requiredProperties = {"profileKey", "snapshot", "canPublishSite", "canViewDiagnostics"})

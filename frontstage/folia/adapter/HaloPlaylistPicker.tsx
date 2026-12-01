@@ -66,7 +66,7 @@ export default function HaloPlaylistPicker({ requested, isDaylight, onClose, onR
                 : savingIssue && <PlaylistFeedback issue={savingIssue}
                     onReview={() => onReview(savingIssue.status === 404 ? undefined : savingIssue.playlistId)} />;
     const first = songs[0];
-    return <PlaylistSelectionDialog isOpen isDaylight={isDaylight} title="加入歌单" onClose={onClose}
+    return <PlaylistSelectionDialog isOpen isDaylight={isDaylight} title="加入网易云歌单" onClose={onClose}
         subject={first ? {
             title: songs.length === 1 ? first.name : songs.length + ' 首曲目',
             subtitle: songs.length === 1 ? getSongArtistLabel(first) : undefined,

@@ -11,12 +11,19 @@ interface MusicNavigation {
     navigate(url: string): void;
     hooks: {
         before(name: 'visit:transition', handler: (visit: MusicVisit) => void): void;
+        before(name: 'content:replace', handler: (visit: MusicVisit) => void, options: { priority: number }): void;
         on(name: 'visit:start' | 'page:view', handler: (visit: MusicVisit) => void): void;
         once(name: 'disable', handler: () => void): void;
     };
 }
 
 const musicPath = '/music';
+const headAssets = [
+    'link[rel~="stylesheet"]', 'link[rel~="preload"]', 'link[rel~="modulepreload"]',
+    'link[rel~="preconnect"]', 'link[rel~="dns-prefetch"]', 'style',
+    'script:not([type])', 'script[type="module" i]',
+    'script[type="text/javascript" i]', 'script[type="application/javascript" i]',
+].join(', ');
 const isMusicHome = (url: string) => new URL(url, location.origin).pathname.replace(/\/$/, '') === musicPath;
 const pagePath = () => location.pathname + location.search + location.hash;
 
@@ -59,13 +66,22 @@ export class FoliaPlayer {
         value.hooks.before('visit:transition', visit => {
             const incoming = visit.to.document;
             if (!isMusicHome(visit.to.url) || !incoming?.querySelector('#root[data-ncm-config]')) return;
-            // The Folia frame stays outside every container Swup replaces.
-            const title = incoming.title;
-            incoming.head.replaceWith(document.head.cloneNode(true));
-            incoming.title = title;
+            // The blog containers stay mounted beneath the Folia dialog.
             visit.containers = [];
             visit.meta.ncmMusic = true;
         });
+        value.hooks.before('content:replace', visit => {
+            const head = visit.to.document?.head;
+            if (visit.meta.ncmMusic !== true || !head) return;
+            // Head Plugin matches outerHTML. Supply copies of the live assets so it
+            // keeps their nodes in place while merging the music page metadata.
+            for (const node of Array.from(head.children)) {
+                if (node.matches(headAssets)) node.remove();
+            }
+            for (const node of Array.from(document.head.children)) {
+                if (node.matches(headAssets)) head.append(node.cloneNode(true));
+            }
+        }, {priority: -1});
         value.hooks.on('page:view', visit => {
             if (visit.meta.ncmMusic) this.show(visit.to.url);
             else {

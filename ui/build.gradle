@@ -20,6 +20,7 @@ tasks.register('pnpmBuild', PnpmTask) {
     dependsOn tasks.named('pnpmInstall')
     inputs.dir(layout.projectDirectory.dir('src'))
     inputs.file(rootProject.layout.projectDirectory.file('frontstage/mini-player/placement.ts'))
+    inputs.file(rootProject.layout.projectDirectory.file('frontstage/folia/adapter/haloAccountNotice.ts'))
     inputs.files(fileTree(
         dir: layout.projectDirectory,
         includes: ['*.cjs', '*.ts', '*.js', '*.json', '*.yaml']))
@@ -35,8 +36,8 @@ tasks.register('pnpmBuild', PnpmTask) {
 
 tasks.register('pnpmCheck', PnpmTask) {
     group = 'verification'
-    description = 'Run unit tests for the UI project using pnpm'
-    args = ['test:unit']
+    description = 'Type-check and run the UI unit tests using pnpm'
+    args = ['check']
     dependsOn tasks.named('pnpmInstall')
 }
 

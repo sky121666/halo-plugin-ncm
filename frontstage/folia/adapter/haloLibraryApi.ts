@@ -19,7 +19,7 @@ import type { NcmQrConfirmRequest } from './generated/ncm-qr-confirm-request';
 import type { NcmQrKey } from './generated/ncm-qr-key';
 import { toSong } from './haloApi';
 
-const api = '/apis/uc.api.ncm.halo.run/v1alpha1/';
+const api = '/apis/uc.api.ncm.5ee.net/v1alpha1/';
 const mine = 'me/-/';
 const segment = encodeURIComponent;
 
@@ -57,6 +57,7 @@ async function request<T>(path: string, { signal, method = 'GET', body, timeoutM
     // Halo 的未登录请求可能返回登录页跳转。保持当前 Folia 文档和播放器。
     const status = response.type === 'opaqueredirect' ? 401 : response.status;
     if (status === 204) return undefined as T;
+    if (binding && status === 412) throw new LibraryRequestError(status, '登录状态已变化，请重新打开绑定。');
     const data = await response.json().catch(() => null);
     if (response.ok && data) return data as T;
     const message = status === 401 ? '登录 Halo 后可访问个人曲库。'

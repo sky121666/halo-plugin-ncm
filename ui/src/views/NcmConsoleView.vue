@@ -1,82 +1,34 @@
 <script setup lang="ts">
-import { Dialog, VButton, VPageHeader, VTabbar } from '@halo-dev/components'
+import { VButton, VPageHeader, VTabbar } from '@halo-dev/components'
 import { utils } from '@halo-dev/ui-shared'
-import { computed, defineAsyncComponent, nextTick, provide, ref, watch } from 'vue'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import RiMusic2Line from '~icons/ri/music-2-line'
 import {
   accountsTabId,
-  apiDebugTabId,
   featuredTabId,
-  maintenanceTabId,
-  musicPageTabId,
-  musicPageSettingsLabel,
-  toolSettingsTabId,
+  musicPageSettingsRoute,
   pluginDisplayName,
-  pluginEntryTabId,
-  pluginSettingsRoute,
 } from '@/consoleNavigation'
 import { vKeyboardTabbar } from './console-tabbar'
 import FeaturedPanel from './FeaturedPanel.vue'
-import { settingsDraftsKey } from './settings-drafts'
-import './console-settings.css'
 
-const MusicPageSettings = defineAsyncComponent(() => import('./MusicPageSettings.vue'))
 const NcmAccountsView = defineAsyncComponent(() => import('./NcmAccountsView.vue'))
-const NcmToolSettingsView = defineAsyncComponent(() => import('./NcmToolSettingsView.vue'))
 const route = useRoute()
 const router = useRouter()
 const tabsShell = ref<HTMLElement>()
-const canViewPlugin = computed(() => utils.permission.has(['system:plugins:view']))
 const canManageFeatured = computed(() => utils.permission.has(['plugin:ncm:manage']))
 const canManageAccounts = computed(() => utils.permission.has(['plugin:ncm:account']))
-const canEditSettings = computed(() => utils.permission.has(['system:plugins:manage']))
-const canDebug = computed(() => utils.permission.has(['plugin:ncm:debug']))
+const canEditSettings = computed(() =>
+  utils.permission.has(['system:plugins:view', 'system:plugins:manage'], false),
+)
 const tabs = computed(() => [
-  ...(canEditSettings.value ? [{ id: musicPageTabId, label: musicPageSettingsLabel }] : []),
   ...(canManageFeatured.value ? [{ id: featuredTabId, label: '精选歌单' }] : []),
-  ...(canManageAccounts.value ? [{ id: accountsTabId, label: '账号与游客' }] : []),
-  ...(canEditSettings.value ? [{ id: toolSettingsTabId, label: '工具设置' }] : []),
+  ...(canManageAccounts.value ? [{ id: accountsTabId, label: '游客状态' }] : []),
 ])
-function findTab(queryTab: unknown) {
-  return tabs.value.find((tab) => tab.id === queryTab)?.id ?? tabs.value[0]?.id
-}
-
-const activeTab = computed(() => findTab(route.query.tab))
-const drafts = new Set<() => boolean | Promise<boolean>>()
-provide(settingsDraftsKey, drafts)
-
-let leaveConfirmation: Promise<boolean> | undefined
-
-async function checkDrafts() {
-  const unsaved = await Promise.all([...drafts].map((check) => check()))
-  if (!unsaved.some(Boolean)) return true
-
-  return new Promise<boolean>((resolve) => {
-    Dialog.warning({
-      title: '还有未保存的修改',
-      description: '离开后会丢失这次修改。',
-      confirmType: 'danger',
-      confirmText: '放弃修改',
-      cancelText: '继续编辑',
-      onConfirm: () => resolve(true),
-      onCancel: () => resolve(false),
-    })
-  })
-}
-
-function confirmLeaving() {
-  leaveConfirmation ??= checkDrafts().finally(() => {
-    leaveConfirmation = undefined
-  })
-  return leaveConfirmation
-}
-
-onBeforeRouteLeave(confirmLeaving)
-onBeforeRouteUpdate((to) => {
-  if (findTab(to.query.tab) !== activeTab.value) return confirmLeaving()
-  return true
-})
+const activeTab = computed(
+  () => tabs.value.find((tab) => tab.id === route.query.tab)?.id ?? tabs.value[0]?.id,
+)
 
 watch(
   activeTab,
@@ -88,24 +40,9 @@ watch(
   },
   { immediate: true, flush: 'post' },
 )
-watch(
-  [() => route.query.tab, canViewPlugin, canEditSettings, canDebug],
-  ([tab, canView, canEdit, debug]) => {
-    if (route.name !== 'NcmConsole' || !canView || tab !== 'maintenance') return
-    if (route.query.view === 'api' && debug) {
-      void router.replace(pluginSettingsRoute(apiDebugTabId))
-    } else if (canEdit) {
-      void router.replace(pluginSettingsRoute(maintenanceTabId))
-    }
-  },
-  { immediate: true },
-)
-
 function selectTab(tab: string | number) {
   if (tab === activeTab.value) return
-  void router.push({
-    query: { ...route.query, tab, view: undefined, section: undefined, playlist: undefined },
-  })
+  void router.push({ query: { tab } })
 }
 </script>
 
@@ -115,14 +52,17 @@ function selectTab(tab: string | number) {
       <RiMusic2Line />
     </template>
     <template #actions>
-      <VButton v-if="canViewPlugin" :route="pluginSettingsRoute(pluginEntryTabId)">
-        插件详情
-      </VButton>
+      <VButton v-if="canEditSettings" :route="musicPageSettingsRoute"> 插件设置 </VButton>
     </template>
   </VPageHeader>
 
   <div class="ncm-console-content">
-    <nav ref="tabsShell" aria-label="网抑云管理分区" class="ncm-console-navigation">
+    <nav
+      v-if="tabs.length > 1"
+      ref="tabsShell"
+      aria-label="网抑云管理分区"
+      class="ncm-console-navigation"
+    >
       <VTabbar
         v-keyboard-tabbar
         :active-id="activeTab"
@@ -132,9 +72,7 @@ function selectTab(tab: string | number) {
         @update:active-id="selectTab"
       />
     </nav>
-    <MusicPageSettings v-if="activeTab === musicPageTabId" />
-    <NcmAccountsView v-else-if="activeTab === accountsTabId" />
-    <NcmToolSettingsView v-else-if="activeTab === toolSettingsTabId" />
+    <NcmAccountsView v-if="activeTab === accountsTabId" />
     <FeaturedPanel v-else-if="activeTab === featuredTabId" />
   </div>
 </template>

@@ -11,7 +11,7 @@ public interface ApiGroup {
 
     Set<String> names();
 
-    Mono<NcmResponse> handle(String name, Map<String, String> q, Map<String, UploadFile> files, RequestOptions opt);
+    Mono<NcmResponse> handle(String name, Map<String, String> q, RequestOptions opt);
 
     static String or(String v, String fallback) {
         return v != null && !v.isEmpty() ? v : fallback;

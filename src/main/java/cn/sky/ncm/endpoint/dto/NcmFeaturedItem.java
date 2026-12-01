@@ -56,7 +56,7 @@ public class NcmFeaturedItem {
     @Schema(description = "游客视角的可播放预估")
     private NcmFeaturedStats guest;
 
-    @Schema(description = "站长账号视角的可播放预估")
+    @Schema(description = "旧客户端兼容字段", deprecated = true)
     private NcmFeaturedStats site;
 
     @Schema(description = "添加时间")

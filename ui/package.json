@@ -3,15 +3,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "run-p type-check \"build-only {@}\" --",
+    "build": "run-p type-check:app \"build-only {@}\" --",
     "build-only": "vite build",
+    "check": "run-s type-check:test test:unit",
     "dev": "vite build --watch --mode=development",
     "lint:oxlint": "oxlint . --fix",
     "lint:eslint": "eslint . --fix --cache",
     "lint": "run-s \"lint:*\"",
     "format": "prettier --write --experimental-cli src/",
     "test:unit": "vitest --passWithNoTests",
-    "type-check": "vue-tsc --build"
+    "type-check": "vue-tsc --build",
+    "type-check:app": "vue-tsc --build tsconfig.app.json tsconfig.node.json",
+    "type-check:test": "vue-tsc --build tsconfig.vitest.json"
   },
   "dependencies": {
     "@halo-dev/api-client": "^2.27.0",
@@ -58,7 +61,8 @@
   },
   "pnpm": {
     "overrides": {
-      "glob@13.0.7": "14.0.2",
+      "cross-spawn@7": "7.1.0",
+      "glob@13.0.7": "14.0.6",
       "minimatch@10.2.6": "11.0.9"
     }
   }

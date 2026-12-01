@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Toast, VAlert, VButton, VCard } from '@halo-dev/components'
+import { Dialog, Toast, VAlert, VButton, VCard } from '@halo-dev/components'
 import { isAxiosError } from 'axios'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ncmApiClient, ncmWrite } from '@/api'
@@ -15,7 +15,8 @@ import {
   type Point,
   type Positions,
 } from '../../../frontstage/mini-player/placement'
-import { registerSettingsDraft } from './settings-drafts'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { positionSettingsTabId } from '@/consoleNavigation'
 import './console-settings.css'
 
 const clientId = 'mini-player'
@@ -43,7 +44,25 @@ const changed = computed(() => {
     return current?.x !== previous?.x || current?.y !== previous?.y
   })
 })
-registerSettingsDraft(() => changed.value)
+const route = useRoute()
+function confirmLeaving() {
+  if (!changed.value) return true
+  return new Promise<boolean>((resolve) => {
+    Dialog.warning({
+      title: '默认位置尚未保存',
+      description: '离开后会丢失这次位置调整。',
+      confirmText: '放弃修改',
+      cancelText: '继续编辑',
+      confirmType: 'danger',
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+}
+onBeforeRouteLeave(confirmLeaving)
+onBeforeRouteUpdate((to) =>
+  to.path === route.path && to.query.tab === positionSettingsTabId ? true : confirmLeaving(),
+)
 
 const position = computed(() => dragging.value ?? draft.value[layout.value] ?? defaultPosition)
 const discStyle = computed(() => ({
@@ -161,7 +180,7 @@ async function publish() {
 </script>
 
 <template>
-  <VCard v-if="canPublish" title="默认悬浮位置" role="region" aria-label="默认悬浮位置">
+  <VCard v-if="canPublish" class="m-4" title="默认悬浮位置" role="region" aria-label="默认悬浮位置">
     <VAlert v-if="error" :type="conflict ? 'warning' : 'error'" :title="error" :closable="false">
       <template v-if="conflict || !saved" #actions>
         <VButton size="sm" :loading="loading" @click="load">载入最新设置</VButton>
@@ -180,9 +199,7 @@ async function publish() {
           :options="choices"
           :disabled="saving || !!dragging"
         />
-        <p class="max-w-xs text-sm text-gray-600">
-          拖动黑胶或按方向键调整访客的默认位置。
-        </p>
+        <p class="max-w-xs text-sm text-gray-600">拖动黑胶或按方向键调整访客的默认位置。</p>
       </div>
       <div class="ncm-placement-stage">
         <div ref="preview" class="placement-preview" :data-layout="layout">
@@ -203,9 +220,7 @@ async function publish() {
     </div>
     <template v-if="saved" #footer>
       <div class="ncm-settings-actions">
-        <VButton :disabled="saving || !draft[layout]" @click="change(null)">
-          使用右下角
-        </VButton>
+        <VButton :disabled="saving || !draft[layout]" @click="change(null)"> 使用右下角 </VButton>
         <VButton
           type="secondary"
           :loading="saving"
@@ -287,7 +302,7 @@ async function publish() {
 
 @media (min-width: 920px) {
   .ncm-placement-layout {
-    grid-template-columns: minmax(12rem, 1fr) minmax(0, 2fr);
+    grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
   }
 }
 </style>

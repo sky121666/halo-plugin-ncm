@@ -118,14 +118,33 @@
     margin-block: .5rem;
 }
 .halo-library-state {
-    margin-block: 1.25rem;
-    padding: clamp(1rem, 5vw, 2rem);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem 1rem;
+    width: min(100%, 26rem);
+    margin-block: 1rem;
+    padding: .45rem .65rem .45rem .85rem;
     border: 1px solid var(--ex-line);
-    border-radius: 1rem;
+    border-radius: .8rem;
     background: var(--ex-tint);
 }
-.halo-library-state p { margin-block: .4rem .8rem; color: var(--ex-soft); }
-.halo-library-state .halo-gallery-action { display: inline-flex; margin-inline-end: .5rem; }
+.halo-library-state p {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: .875rem;
+    font-weight: 550;
+}
+.halo-library-state p svg { flex: none; color: var(--ex-soft); }
+.halo-library-state .halo-gallery-action {
+    flex: none;
+    margin-inline-start: auto;
+    font-size: .8125rem;
+}
 .halo-library-playlists {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));

@@ -14,7 +14,6 @@ import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerResponse;
-import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
@@ -23,7 +22,7 @@ import run.halo.app.extension.GroupVersion;
 public class NcmFrontstageSettingsEndpoint implements CustomEndpoint {
 
     private static final String PATH = "frontstage-settings/-";
-    private static final String TAG = "console.api.ncm.halo.run/v1alpha1/FrontstageSettings";
+    private static final String TAG = "console.api.ncm.5ee.net/v1alpha1/FrontstageSettings";
     private final FrontstageSettingsService service;
 
     public NcmFrontstageSettingsEndpoint(FrontstageSettingsService service) {
@@ -36,8 +35,7 @@ public class NcmFrontstageSettingsEndpoint implements CustomEndpoint {
             .GET(PATH, request -> privateOk(service.read(), NcmFrontstageConfig.class),
                 builder -> returns(op(builder, "GetNcmFrontstageSettings", TAG, "读取音乐页设置"), NcmFrontstageConfig.class))
             .PUT(PATH, request -> privateOk(writeUsername(request)
-                    .then(request.bodyToMono(NcmFrontstageConfig.class)
-                        .switchIfEmpty(Mono.error(new ServerWebInputException("缺少请求体"))))
+                    .then(EndpointSupport.jsonBody(request, NcmFrontstageConfig.class, 256 * 1024))
                     .flatMap(service::save), NcmFrontstageConfig.class),
                 builder -> returns(writeHeader(jsonBody(op(builder, "UpdateNcmFrontstageSettings", TAG,
                     "保存音乐页设置，旧播放模式和音量字段在写入时忽略。版本冲突时返回 409"),
@@ -48,6 +46,6 @@ public class NcmFrontstageSettingsEndpoint implements CustomEndpoint {
 
     @Override
     public GroupVersion groupVersion() {
-        return GroupVersion.parseAPIVersion("console.api.ncm.halo.run/v1alpha1");
+        return GroupVersion.parseAPIVersion("console.api.ncm.5ee.net/v1alpha1");
     }
 }

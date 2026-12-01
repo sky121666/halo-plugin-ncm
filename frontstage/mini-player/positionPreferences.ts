@@ -3,7 +3,7 @@ import type { Layout, Point, PositionEdits, Positions } from './placement.js';
 const placementUrl = new URL('./placement.js', import.meta.url);
 placementUrl.search = new URL(import.meta.url).search;
 const {applyEdits, layouts, readEdits, readPositions} = await import(placementUrl.href) as typeof import('./placement.js');
-const api = '/apis/api.ncm.halo.run/v1alpha1/my-configs/mini-player';
+const api = '/apis/api.ncm.5ee.net/v1alpha1/my-configs/mini-player';
 const storageKey = 'ncm-mini-player:position:v1:';
 const token = /^[a-f0-9]{48}$/;
 

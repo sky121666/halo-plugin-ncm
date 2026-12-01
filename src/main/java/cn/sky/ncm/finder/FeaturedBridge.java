@@ -19,6 +19,10 @@ public final class FeaturedBridge {
         return detailBody != null && NcmVoMapper.hasPlaylist(detailBody);
     }
 
+    public static boolean isPrivatePlaylist(JsonNode playlist) {
+        return NcmVoMapper.isPrivatePlaylist(playlist);
+    }
+
     /** playlist_detail 的返回转成 PlaylistVo（不含曲目）。 */
     public static PlaylistVo playlist(JsonNode detailBody) {
         return NcmVoMapper.playlist(detailBody, List.of());

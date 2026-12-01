@@ -5,16 +5,15 @@ import static cn.sky.ncm.api.more.Support.map;
 import static cn.sky.ncm.api.more.Support.or;
 
 import cn.sky.ncm.api.ApiGroup;
-import cn.sky.ncm.api.UploadFile;
 import cn.sky.ncm.client.Js;
 import cn.sky.ncm.client.NcmClient;
 import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.client.RequestOptions;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -25,13 +24,12 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
-/** 登录、签到、动态聚合、广告权益、歌单歌曲操作、听歌打卡。 */
+/** 登录、签到、动态聚合、广告权益、歌单歌曲操作。 */
 @Component
 public class UserApis implements ApiGroup {
 
-    static final String CLIENTLOG_DOMAIN = "https://clientlog.music.163.com";
-    static final int EVENT_PAGE_SIZE = 100;
-    static final int EVENT_MAX_PAGES = 1000;
+    private static final long EVENT_PAGE_BUDGET = 2 * 1024 * 1024;
+    private static final Duration EVENT_TIMEOUT = Duration.ofSeconds(15);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
@@ -45,12 +43,11 @@ public class UserApis implements ApiGroup {
     @Override
     public Set<String> names() {
         return Set.of("login", "login_cellphone", "verify_getQr", "vip_sign", "user_event_all", "ad_get",
-            "ad_listening_rights_gain", "playlist_tracks", "scrobble");
+            "ad_listening_rights_gain", "playlist_tracks");
     }
 
     @Override
-    public Mono<NcmResponse> handle(String name, Map<String, String> q, Map<String, UploadFile> files,
-                                    RequestOptions opt) {
+    public Mono<NcmResponse> handle(String name, Map<String, String> q, RequestOptions opt) {
         return switch (name) {
             case "login" -> login(q, opt);
             case "login_cellphone" -> loginCellphone(q, opt);
@@ -60,7 +57,6 @@ public class UserApis implements ApiGroup {
             case "ad_get" -> adGet(q, opt);
             case "ad_listening_rights_gain" -> adListeningRightsGain(q, opt);
             case "playlist_tracks" -> playlistTracks(q, opt);
-            case "scrobble" -> scrobble(q, opt);
             default -> Mono.just(NcmResponse.error(501, "接口 " + name + " 尚未移植"));
         };
     }
@@ -176,104 +172,75 @@ public class UserApis implements ApiGroup {
         });
     }
 
-    /** module/user_event_all.js：翻完当前登录用户的全部动态。 */
-    Mono<NcmResponse> userEventAll(Map<String, String> q, RequestOptions opt) {
-        return client.request("/api/nuser/account/get", Map.of(), opt.withCrypto("weapi")).flatMap(acc -> {
-            JsonNode b = acc.bodyObject();
-            String uid = b.path("account").path("id").asText(b.path("profile").path("userId").asText(""));
-            if (uid.isEmpty() || "0".equals(uid)) {
-                if (!acc.ok() || (b.has("code") && b.path("code").asInt() != 200)) {
-                    return Mono.just(acc);
-                }
-                return Mono.just(NcmResponse.message(401, "A valid login cookie is required"));
-            }
-            var state = new EventState(uid, new ArrayList<>(acc.cookies()));
-            return nextEventPage(state, opt);
-        });
-    }
-
-    static final class EventState {
-        final String uid;
-        final List<String> cookies;
-        final ArrayNode events = JSON.arrayNode();
-        final Set<String> ids = new HashSet<>();
-        final Set<String> cursors = new HashSet<>();
-        Object lasttime = -1L;
-        int pageCount;
-        Long size;
-
-        EventState(String uid, List<String> cookies) {
-            this.uid = uid;
-            this.cookies = cookies;
+    /** 每次读取本人动态的一页，客户端用返回的 lasttime 继续。 */
+    Mono<NcmResponse> userEventAll(Map<String, String> query, RequestOptions opt) {
+        long cursor;
+        int limit;
+        try {
+            cursor = Long.parseLong(query.getOrDefault("lasttime", "-1"));
+            limit = Integer.parseInt(query.getOrDefault("limit", String.valueOf(NcmClient.MAX_EVENT_PAGE_SIZE)));
+        } catch (NumberFormatException ignored) {
+            return Mono.just(NcmResponse.error(400, "动态分页参数无效"));
         }
+        if (cursor < -1 || limit < 1 || limit > NcmClient.MAX_EVENT_PAGE_SIZE) {
+            return Mono.just(NcmResponse.error(400, "动态分页参数无效"));
+        }
+        return client.request("/api/nuser/account/get", Map.of(), opt.withCrypto("weapi")).flatMap(account -> {
+            if (!account.successful()) {
+                return Mono.just(account);
+            }
+            JsonNode body = account.bodyObject();
+            String uid = body.path("account").path("id").asText(body.path("profile").path("userId").asText(""));
+            if (!uid.matches("[1-9][0-9]{0,19}")) {
+                return Mono.just(NcmResponse.message(401, "请重新绑定网易云账号"));
+            }
+            var params = map("getcounts", true, "time", cursor, "limit", (long) limit, "total", false, "fromRN", "true");
+            return client.request("/api/event/get/" + uid, params, opt.withCrypto(""))
+                .map(page -> eventPage(page, account.cookies(), cursor, limit));
+        }).timeout(EVENT_TIMEOUT, Mono.just(NcmResponse.error(504, "读取动态超时")));
     }
 
-    Mono<NcmResponse> nextEventPage(EventState s, RequestOptions opt) {
-        s.pageCount++;
-        Map<String, Object> data = map("getcounts", true, "time", s.lasttime, "limit", (long) EVENT_PAGE_SIZE,
-            "total", false, "fromRN", "true");
-        return client.request("/api/event/get/" + s.uid, data, opt.withCrypto("")).flatMap(page -> {
-            s.cookies.addAll(page.cookies());
-            JsonNode b = page.bodyObject();
-            if (!page.ok() || b.path("code").asInt() != 200) {
-                return Mono.just(new NcmResponse(page.status(), page.body(), s.cookies));
+    private static NcmResponse eventPage(NcmResponse page, List<String> accountCookies, long cursor, int limit) {
+        var cookies = new ArrayList<>(accountCookies);
+        cookies.addAll(page.cookies());
+        if (!page.successful()) {
+            return new NcmResponse(page.status(), page.body(), cookies, page.redirect(), page.transportStatus());
+        }
+        JsonNode data = page.bodyObject();
+        JsonNode events = data.path("events");
+        if (!events.isArray() || events.size() > limit) {
+            return NcmResponse.error(502, "网易云返回的动态分页无效");
+        }
+        if (page.estimatedBytes(EVENT_PAGE_BUDGET) > EVENT_PAGE_BUDGET) {
+            return NcmResponse.error(413, "动态数据过大，请减小每页数量");
+        }
+        boolean more = data.path("more").asBoolean(false);
+        JsonNode next = data.path("lasttime");
+        long nextCursor = next.asLong(-1);
+        if (more && (nextCursor < 0 || nextCursor == cursor)) {
+            return NcmResponse.error(502, "网易云未返回有效的下一页");
+        }
+        var result = JSON.objectNode().put("code", 200).put("pageCount", 1).put("more", more);
+        var items = result.putArray("events");
+        var ids = new HashSet<String>();
+        for (var event : events) {
+            var id = event.get("id");
+            if (id == null || id.isNull() || ids.add(id.asText())) {
+                items.add(event);
             }
-            if (s.pageCount == 1 && b.hasNonNull("size")) {
-                double n = Js.number(b.get("size").isNumber() ? b.get("size").numberValue() : b.get("size").asText());
-                s.size = Double.isNaN(n) || Double.isInfinite(n) ? null : (long) n;
-            }
-            for (JsonNode ev : b.path("events")) {
-                JsonNode id = ev.get("id");
-                if (id == null || id.isNull()) {
-                    s.events.add(ev);
-                } else if (s.ids.add(id.asText())) {
-                    s.events.add(ev);
-                }
-            }
-            boolean more = Js.truthy(b.path("more").asBoolean(false));
-            JsonNode lt = b.get("lasttime");
-            s.lasttime = lt == null || lt.isNull() ? null : (lt.isNumber() ? (Object) lt.asLong() : lt.asText());
-            if (more) {
-                String cursor = s.lasttime == null ? "" : Js.string(s.lasttime);
-                if (cursor.isEmpty() || !s.cursors.add(cursor)) {
-                    return Mono.just(eventError("Upstream event pagination cursor stalled", s.cookies));
-                }
-                if (s.pageCount >= EVENT_MAX_PAGES) {
-                    return Mono.just(eventError("Upstream event pagination exceeded " + EVENT_MAX_PAGES + " pages",
-                        s.cookies));
-                }
-                return nextEventPage(s, opt);
-            }
-            int got = s.events.size();
-            ObjectNode out = JSON.objectNode();
-            out.put("code", 200);
-            out.set("events", s.events);
-            if (s.size == null) {
-                out.putNull("size");
-                out.putNull("unavailableCount");
-                out.putNull("sizeMismatch");
-            } else {
-                out.put("size", s.size);
-                out.put("unavailableCount", Math.max(s.size - got, 0));
-                out.put("sizeMismatch", s.size != got);
-            }
-            out.put("retrievedCount", got);
-            out.put("pageCount", s.pageCount);
-            out.put("more", false);
-            if (s.lasttime == null) {
-                out.putNull("lasttime");
-            } else {
-                out.set("lasttime", MAPPER.valueToTree(s.lasttime));
-            }
-            return Mono.just(new NcmResponse(200, out, s.cookies));
-        });
-    }
-
-    static NcmResponse eventError(String message, List<String> cookies) {
-        ObjectNode b = JSON.objectNode();
-        b.put("code", 502);
-        b.put("message", message);
-        return new NcmResponse(502, b, cookies);
+        }
+        result.put("retrievedCount", items.size());
+        result.set("lasttime", next.isMissingNode() ? JSON.nullNode() : next);
+        long total = data.path("size").asLong(-1);
+        result.set("size", total < 0 ? JSON.nullNode() : JSON.numberNode(total));
+        if (total >= 0 && cursor == -1 && !more) {
+            result.put("unavailableCount", Math.max(0L, total - items.size()));
+            result.put("sizeMismatch", total != items.size());
+        } else {
+            result.putNull("unavailableCount");
+            result.putNull("sizeMismatch");
+        }
+        return NcmResponse.ok(result, cookies);
     }
 
     /** module/ad_get.js */
@@ -468,8 +435,6 @@ public class UserApis implements ApiGroup {
                 ObjectNode b = JSON.objectNode();
                 b.put("status", res.status());
                 b.set("body", res.body());
-                ArrayNode c = b.putArray("cookie");
-                res.cookies().forEach(c::add);
                 return Mono.just(NcmResponse.ok(b, res.cookies()));
             }
             if (res.bodyObject().path("code").asInt() == 512) {
@@ -485,33 +450,4 @@ public class UserApis implements ApiGroup {
         return map("op", q.get("op"), "pid", q.get("pid"), "trackIds", Js.json(tracks), "imme", "true");
     }
 
-    /** module/scrobble.js：听歌打卡（旧版，走 clientlog 域名的 weblog）。 */
-    Mono<NcmResponse> scrobble(Map<String, String> q, RequestOptions opt) {
-        Map<String, String> cookie = new LinkedHashMap<>(opt.cookieOrEmpty());
-        cookie.put("os", "osx");
-        RequestOptions o = opt.withCookie(cookie).withCrypto("eapi").withDomain(CLIENTLOG_DOMAIN);
-        String content = "id=" + Js.string(q.get("sourceid"));
-        String start = Js.json(List.of(map("action", "startplay", "json", map(
-            "id", q.get("id"), "type", "song", "mainsite", "1", "mainsiteWeb", "1", "content", content))));
-        String play = Js.json(List.of(map("action", "play", "json", map(
-            "download", 0L, "end", "playend", "id", q.get("id"), "sourceId", q.get("sourceid"), "time", q.get("time"),
-            "type", "song", "wifi", 0L, "source", "list", "mainsite", "1", "mainsiteWeb", "1", "content", content))));
-        return client.request("/api/feedback/weblog", map("logs", start), o).flatMap(r1 -> {
-            if (!r1.ok()) {
-                return Mono.just(r1);
-            }
-            return client.request("/api/feedback/weblog", map("logs", play), o).map(r2 -> {
-                if (!r2.ok()) {
-                    return r2;
-                }
-                ObjectNode b = JSON.objectNode();
-                b.put("code", 200);
-                b.put("data", "success");
-                ObjectNode d = b.putObject("details");
-                d.set("startplay", r1.body());
-                d.set("play", r2.body());
-                return NcmResponse.ok(b, List.of());
-            });
-        });
-    }
 }

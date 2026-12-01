@@ -68,7 +68,7 @@ if (!generatingApi) {
     def buildFolia = tasks.register('buildFolia', Exec) {
         description = 'Build the pinned Folia Web client for the public music pages'
         group = 'build'
-        inputs.dir(foliaSources)
+        inputs.files(foliaSources.asFileTree.matching { exclude 'tests/**' })
         inputs.file('frontstage/mini-player/playbackSession.ts')
         inputs.file('frontstage/mini-player/appearance.ts')
         inputs.file('src/main/resources/static/brand-mark.png')
@@ -78,6 +78,15 @@ if (!generatingApi) {
         })
         outputs.dir(foliaResources)
         commandLine 'node', foliaSources.file('build.mjs').asFile.absolutePath
+    }
+    def checkFolia = tasks.register('checkFolia', Exec) {
+        description = 'Type-check the complete Folia project and run its integration unit tests'
+        group = 'verification'
+        mustRunAfter buildFolia
+        commandLine 'node', foliaSources.file('build.mjs').asFile.absolutePath, '--check'
+    }
+    tasks.named('check') {
+        dependsOn checkFolia
     }
     tasks.named('processResources') {
         dependsOn buildFolia
@@ -121,10 +130,9 @@ haloPlugin {
             ncmApis {
                 displayName = 'Extension API for plugin-ncm'
                 pathsToMatch = [
-                    '/apis/api.ncm.halo.run/v1alpha1/**',
-                    '/apis/api.ncm-ai.halo.run/v1alpha1/**',
-                    '/apis/console.api.ncm.halo.run/v1alpha1/**',
-                    '/apis/uc.api.ncm.halo.run/v1alpha1/**',
+                    '/apis/api.ncm.5ee.net/v1alpha1/**',
+                    '/apis/console.api.ncm.5ee.net/v1alpha1/**',
+                    '/apis/uc.api.ncm.5ee.net/v1alpha1/**',
                 ]
             }
         }

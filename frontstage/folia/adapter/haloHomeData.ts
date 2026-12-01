@@ -69,13 +69,21 @@ const recommended = () => readOwnMusic<{ recommend: SourceCollection[] }>(
 const historyDates = async () => (await readOwnMusic<{ dates: string[] }>(
     'recommendations/daily/history', {}, requireFoliaBinding())).dates;
 
+function personalQueueSong(raw: HaloSong) {
+    const song = toSong(raw);
+    if (song.sourceRef.kind === 'online') {
+        song.sourceRef = { ...song.sourceRef, providerData: { ...song.sourceRef.providerData, haloPersonalQueue: true } };
+    }
+    return song;
+}
+
 export const haloRecommendations: OnlineRecommendationProvider = {
-    getDailySongs: async (refresh?: boolean) => (await daily(refresh)).songs.map(toSong),
+    getDailySongs: async (refresh?: boolean) => (await daily(refresh)).songs.map(personalQueueSong),
     async getPersonalFm(options) {
         const { mode, submode } = options ?? getPersonalFmRequestOptions('netease');
         const query = { ...(mode ? { mode } : {}), ...(submode ? { submode } : {}) };
         const data = await readOwnMusic<{ songs: HaloSong[] }>('recommendations/fm', query, requireFoliaBinding());
-        return data.songs.map(toSong);
+        return data.songs.map(personalQueueSong);
     },
     getRecommendedCollections: async (limit: number) =>
         (await recommended()).recommend.slice(0, limit).map(row => toFoliaCollection(row)),
@@ -85,7 +93,7 @@ export const haloRecommendations: OnlineRecommendationProvider = {
         const date = encodeURIComponent(typeof entry === 'string' ? entry : entry.id);
         const data = await readOwnMusic<{ songs: HaloSong[] }>(
             'recommendations/daily/history/' + date, {}, requireFoliaBinding());
-        return data.songs.map(toSong);
+        return data.songs.map(personalQueueSong);
     },
     async getDailyStyleGroups() {
         return (await readOwnMusic<{ groups: DailyStyleGroup[] }>(
@@ -94,7 +102,7 @@ export const haloRecommendations: OnlineRecommendationProvider = {
     async getDailyStyleSongs() {
         const data = await readOwnMusic<{ songs: HaloSong[]; selection?: DailyStyleSelection }>(
             'recommendations/style', {}, requireFoliaBinding());
-        return { songs: data.songs.map(toSong), selection: data.selection ?? null };
+        return { songs: data.songs.map(personalQueueSong), selection: data.selection ?? null };
     },
     async setDailyStyle(selection) {
         const signal = requireFoliaBinding();
@@ -106,33 +114,26 @@ export const haloRecommendations: OnlineRecommendationProvider = {
         const data = await writeOwnMusic<{ limitReached: boolean; replacement?: HaloSong }>(
             'recommendations/dislike/' + encodeURIComponent(String(id)), 'POST', signal);
         signal.throwIfAborted();
-        return { limitReached: data.limitReached, replacement: data.replacement && toSong(data.replacement) };
+        return { limitReached: data.limitReached, replacement: data.replacement && personalQueueSong(data.replacement) };
     },
 };
 
 type HomeBlocks = { blocks: unknown[]; cursor?: string; hasMore?: boolean };
 type ExploreReader = import('../services/onlineMusic/netease/neteaseExplore').NeteaseExploreReads;
 type Showcase = {
-    leadPlaylist?: HaloCollection;
     featuredPlaylists?: HaloCollection[];
-    publicPlaylistShelf?: HaloCollection[];
-    weekRank?: HaloSong[];
 };
 
 function showcaseBlock<T>(blockCode: string, title: string, items: readonly T[], resource: (item: T) => object) {
     return { blockCode, uiElement: { mainTitle: { title } }, creatives: [{ resources: items.map(resource) }] };
 }
 
-function sitePlaylist(row: HaloCollection) {
+function featuredPlaylist(row: HaloCollection) {
     return {
         resourceType: 'list', resourceId: row.id,
         uiElement: { mainTitle: { title: row.name }, image: { imageUrl: row.coverUrl } },
         resourceExtInfo: { playCount: row.playCount, subtitle: '' },
     };
-}
-
-function siteSong(row: HaloSong) {
-    return { resourceType: 'song', resourceId: row.id, resourceExtInfo: { songData: row } };
 }
 
 async function getHomeBlocks(cursor: string | undefined, signal: AbortSignal) {
@@ -146,14 +147,9 @@ async function getHomeBlocks(cursor: string | undefined, signal: AbortSignal) {
     if (feed.status === 'rejected' && site.status === 'rejected') throw feed.reason;
     const result = feed.status === 'fulfilled' ? feed.value : { data: { blocks: [] } };
     if (site.status === 'rejected') return result;
-    const data = site.value;
-    const featured = data.featuredPlaylists ?? [];
-    const publicLists = data.publicPlaylistShelf ?? [];
-    if (!featured.length && data.leadPlaylist) publicLists.unshift(data.leadPlaylist);
+    const featured = site.value.featuredPlaylists ?? [];
     return { data: { ...result.data, blocks: [
-        showcaseBlock('halo-featured', '站长精选歌单', featured, sitePlaylist),
-        showcaseBlock('halo-public', '站长公开歌单', publicLists, sitePlaylist),
-        showcaseBlock('halo-rank', '站长公开听歌排行', data.weekRank ?? [], siteSong),
+        showcaseBlock('halo-featured', '站点精选歌单', featured, featuredPlaylist),
         ...result.data.blocks,
     ] } };
 }

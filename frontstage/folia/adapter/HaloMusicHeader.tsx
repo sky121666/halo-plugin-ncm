@@ -13,7 +13,7 @@ export function HaloMusicPageIcon({ className }: { className: string }) {
 export function HaloHomeSettingsLink() {
     const { state } = useHaloConfig();
     if (state.auth !== 'account' || state.viewer?.canPublishSite !== true) return null;
-    return <a href="/console/ncm?tab=music-page"
+    return <a href="/console/plugins/plugin-ncm?tab=ncm-general"
         target="_blank" rel="noopener" aria-label="管理音乐首页" title="管理音乐首页"
         className={iconLinkClass}>
         <SlidersHorizontal size={18} aria-hidden="true" />

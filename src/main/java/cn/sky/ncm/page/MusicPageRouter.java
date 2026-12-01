@@ -10,8 +10,6 @@ import cn.sky.ncm.finder.NcmFinderImpl;
 import cn.sky.ncm.finder.NcmUnavailableException;
 import cn.sky.ncm.finder.SearchType;
 import cn.sky.ncm.finder.vo.PlaylistVo;
-import cn.sky.ncm.finder.vo.PlaylistSummaryVo;
-import cn.sky.ncm.finder.vo.PlayRecordVo;
 import cn.sky.ncm.finder.vo.SongVo;
 import cn.sky.ncm.finder.vo.SuggestGroupVo;
 import cn.sky.ncm.finder.vo.SuggestItemVo;
@@ -22,14 +20,11 @@ import cn.sky.ncm.security.RateLimiter;
 import cn.sky.ncm.setting.PageSetting;
 import cn.sky.ncm.setting.SettingService;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpStatus;
@@ -39,7 +34,6 @@ import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import org.springframework.web.server.ResponseStatusException;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.plugin.PluginContext;
 
@@ -117,57 +111,21 @@ public class MusicPageRouter {
             if (!asJson(r)) {
                 return settings.player().flatMap(player -> folia.render(s, player, false, assetsVersion));
             }
-            Set<String> failed = ConcurrentHashMap.newKeySet();
             Mono<HomePlaylists> published = part.isEmpty() || "playlists".equals(part)
                 ? featured.homePlaylists(!part.isEmpty()) : Mono.just(new HomePlaylists(List.of(), false));
-            return Mono.zip(homeSection(part, "profile", () -> finder.siteProfile().flux(), failed), published,
-                    homeSection(part, "playlists", () -> finder.sitePlaylists(24), failed),
-                    homeSection(part, "rank", () -> finder.siteWeekRank(10), failed))
-                .flatMap(t -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    if (t.getT2().unavailable()) {
-                        failed.add("playlists");
-                    }
-                    List<PlaylistVo> featuredPlaylists = t.getT2().playlists();
-                    PlaylistVo lead = leadPlaylist(featuredPlaylists, t.getT3());
-                    Set<String> featuredIds = new HashSet<>();
-                    featuredPlaylists.forEach(p -> featuredIds.add(p.getId()));
-                    if (lead != null) {
-                        featuredIds.add(lead.getId());
-                    }
-                    m.put("leadPlaylist", lead);
-                    m.put("profile", t.getT1().isEmpty() ? null : t.getT1().getFirst());
-                    m.put("featuredPlaylists", featuredPlaylists);
-                    m.put("publicPlaylistShelf", t.getT3().stream()
-                        .filter(p -> !featuredIds.contains(p.getId())).toList());
-                    m.put("weekRank", t.getT4().stream().map(PlayRecordVo::getSong).toList());
-                    m.put("homeErrors", List.copyOf(failed));
-                    return json(HttpStatus.OK, m, NO_STORE);
-                });
+            return published.flatMap(result -> {
+                var playlists = result.playlists();
+                var body = new LinkedHashMap<String, Object>();
+                body.put("leadPlaylist", playlists.isEmpty() ? null : playlists.getFirst());
+                body.put("featuredPlaylists", playlists);
+                // 旧前端仍可识别这些字段。
+                body.put("profile", null);
+                body.put("publicPlaylistShelf", List.of());
+                body.put("weekRank", List.of());
+                body.put("homeErrors", result.unavailable() ? List.of("playlists") : List.of());
+                return json(HttpStatus.OK, body, NO_STORE);
+            });
         });
-    }
-
-    private static <T> Mono<List<T>> homeSection(String part, String name, Supplier<Flux<T>> source,
-                                                Set<String> failed) {
-        if (!part.isEmpty() && !name.equals(part)) {
-            return Mono.just(List.of());
-        }
-        return Flux.defer(source).collectList().onErrorResume(NcmUnavailableException.class, e -> {
-            failed.add(name);
-            return Mono.just(List.of());
-        });
-    }
-
-    private static PlaylistVo leadPlaylist(List<PlaylistVo> featured, List<PlaylistSummaryVo> playlists) {
-        if (!featured.isEmpty()) {
-            return featured.getFirst();
-        }
-        if (playlists.isEmpty()) {
-            return null;
-        }
-        PlaylistSummaryVo first = playlists.getFirst();
-        return PlaylistVo.builder().id(first.getId()).name(first.getName()).coverUrl(first.getCoverUrl())
-            .trackCount(first.getTrackCount()).build();
     }
 
     Mono<ServerResponse> playlist(ServerRequest r) {

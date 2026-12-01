@@ -4,15 +4,14 @@ import cn.sky.ncm.api.ApiDef;
 import cn.sky.ncm.api.ApiExecutor;
 import cn.sky.ncm.api.ApiRegistry;
 import cn.sky.ncm.bootstrap.NcmBootstrap;
-import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.client.RequestOptions;
 import cn.sky.ncm.gateway.ResponseCache;
 import cn.sky.ncm.setting.AdvancedSetting;
 import cn.sky.ncm.setting.SettingService;
+import cn.sky.ncm.security.RateLimiter;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
@@ -38,16 +37,17 @@ public class FinderSource {
     private final SettingService settings;
     private final NcmBootstrap bootstrap;
     private final ResponseCache cache;
-    private final Map<String, Mono<NcmResponse>> inflight = new ConcurrentHashMap<>();
+    private final RateLimiter limiter;
     private final Map<String, Long> lastWarn = new ConcurrentHashMap<>();
 
     public FinderSource(ApiRegistry registry, ApiExecutor executor,
-                        SettingService settings, NcmBootstrap bootstrap, ResponseCache cache) {
+                        SettingService settings, NcmBootstrap bootstrap, ResponseCache cache, RateLimiter limiter) {
         this.registry = registry;
         this.executor = executor;
         this.settings = settings;
         this.bootstrap = bootstrap;
         this.cache = cache;
+        this.limiter = limiter;
     }
 
     /**
@@ -69,35 +69,35 @@ public class FinderSource {
         if (def == null) {
             return Mono.error(new NcmUnavailableException(api, "接口 " + api + " 不可用"));
         }
-        return Mono.zip(settings.advanced(), settings.finder())
-            .flatMap(t -> {
-                int ttl = t.getT2().cacheTtl();
-                String key = "finder|" + api + "|anonymous|" + new TreeMap<>(query);
-                NcmResponse hit = cache.get(key);
+        return settings.advanced()
+            .flatMap(advanced -> {
+                int ttl = advanced.siteContentCacheTtl();
+                var key = new ResponseCache.Key("finder", def.name(), query);
+                var hit = ttl > 0 ? cache.get(key) : null;
                 if (hit != null) {
                     return Mono.just(hit);
                 }
-                return inflight.computeIfAbsent(key, k -> bootstrap.ready()
-                    .then(Mono.defer(() -> executor.execute(def, query, options(def, t.getT1()))))
-                    .doOnNext(r -> {
-                        if (r.status() == 200) {
-                            cache.put(k, r, ttl);
-                        }
-                    })
-                    .doFinally(s -> inflight.remove(k))
-                    .cache());
+                int limit = advanced.publicLimit() <= 0
+                    ? 600 : Math.min(1_200, Math.max(60, advanced.publicLimit() * 2));
+                if (!limiter.tryAcquire("ncm:finder-total", limit)) {
+                    return Mono.error(new NcmUnavailableException(api, "主题查询过于频繁"));
+                }
+                return cache.getOrLoad(key, ttl, () -> bootstrap.ready()
+                    .then(Mono.defer(() -> executor.execute(def, query, options(def, advanced))))
+                    .timeout(TIMEOUT));
             })
             .timeout(TIMEOUT)
             .onErrorMap(e -> !(e instanceof NcmUnavailableException),
                 e -> new NcmUnavailableException(api, describe(e), e))
             .flatMap(r -> {
-                if (r.status() == 200) {
+                if (r.successful()) {
                     return Mono.just(r.body());
                 }
-                if (r.status() == 404) {
+                if (r.status() == 404 && r.transportStatus() < 500) {
                     return Mono.empty();
                 }
-                return Mono.error(new NcmUnavailableException(api, "网易云返回 " + r.status() + message(r)));
+                int code = r.transportStatus() >= 400 ? r.transportStatus() : r.businessCode();
+                return Mono.error(new NcmUnavailableException(api, "网易云返回 " + code));
             });
     }
 
@@ -105,13 +105,7 @@ public class FinderSource {
         if (e instanceof TimeoutException) {
             return "请求超时";
         }
-        return e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
-    }
-
-    static String message(NcmResponse r) {
-        var b = r.bodyObject();
-        String m = b.path("msg").asText(b.path("message").asText(""));
-        return m.isBlank() ? "" : "（" + m + "）";
+        return e.getClass().getSimpleName();
     }
 
     void warn(String api, Throwable e) {
@@ -119,12 +113,7 @@ public class FinderSource {
         Long last = lastWarn.get(api);
         if (last == null || now - last > 60_000) {
             lastWarn.put(api, now);
-            if (e.getCause() != null) {
-                // 带上原始异常的堆栈，方便定位插件内部错误（例如空指针）
-                log.warn("[ncm] ncmFinder 调用 {} 失败: {}", api, e.getMessage(), e.getCause());
-            } else {
-                log.warn("[ncm] ncmFinder 调用 {} 失败: {}", api, e.getMessage());
-            }
+            log.warn("[ncm] ncmFinder 调用 {} 失败: {}", api, e.getMessage());
         } else {
             log.debug("[ncm] ncmFinder 调用 {} 失败: {}", api, e.getMessage());
         }

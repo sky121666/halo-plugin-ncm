@@ -73,6 +73,7 @@ export class HaloConfigSync {
     private site?: ConfigSnapshot;
     private siteEditBaseline?: ConfigDocument;
     private profile?: Profile;
+    private confirmation?: { before: ConfigDocument; changes: ConfigDocument };
     private viewerRequest?: AbortController;
     private siteRequest?: AbortController;
     private writeRequest?: AbortController;
@@ -130,6 +131,10 @@ export class HaloConfigSync {
         const previous = this.applied;
         const change = changedConfig(previous, current);
         this.applied = current;
+        if (this.confirmation) {
+            this.confirmation.changes = overlayConfig(this.confirmation.changes, change);
+            return;
+        }
         if (this.state.viewer?.canPublishSite) {
             this.updateSiteDirty(this.siteEditBaseline ?? selectConfig(previous, true), selectConfig(current, true));
         }
@@ -164,7 +169,7 @@ export class HaloConfigSync {
             try {
                 if (!driver || !this.base) return;
                 const desired = overlayConfig(this.base, this.floor,
-                    this.profile ? this.profile.draft.config : this.guest);
+                    this.profile ? this.profile.draft.config : this.guest, this.confirmation?.changes);
                 const delta = changedConfig(driver.capture(), desired);
                 if (!isEmpty(delta)) {
                     await driver.restore(delta);
@@ -209,11 +214,7 @@ export class HaloConfigSync {
             this.switchToLocal(auth);
             return;
         }
-        if (auth === 'error') this.set({ auth, viewer: undefined, status: 'error' });
-        else if (this.state.auth === 'guest') {
-            this.flushChanges();
-            this.set({ auth: 'loading', status: 'loading' });
-        }
+        this.beginAccountConfirmation(auth === 'error' ? 'error' : 'loading');
         const request = new AbortController();
         this.viewerRequest = request;
         try {
@@ -229,10 +230,25 @@ export class HaloConfigSync {
         }
     }
 
+    suspendAccount = () => {
+        this.viewerRequest?.abort();
+        this.beginAccountConfirmation('loading');
+    };
+
+    private beginAccountConfirmation(auth: 'loading' | 'error') {
+        this.flushChanges();
+        // The old profile owns changes captured before this check. Later edits only
+        // belong to it if the server confirms the same profile key.
+        this.confirmation ??= { before: this.applied, changes: {} };
+        this.abortWrites();
+        this.set({ auth, viewer: undefined, enabled: false, status: auth });
+    }
+
     private switchToLocal(auth: AuthState) {
         this.flushChanges();
-        const restore = Boolean(this.profile) || this.state.auth !== auth;
+        const restore = Boolean(this.profile || this.confirmation) || this.state.auth !== auth;
         this.abortWrites();
+        this.confirmation = undefined;
         this.profile = undefined;
         this.siteEditBaseline = undefined;
         this.set({ auth, enabled: false, viewer: undefined, status: auth === 'loading' ? 'loading' : 'local', siteDirty: false });
@@ -241,16 +257,19 @@ export class HaloConfigSync {
 
     private acceptViewer(viewer: MyConfig) {
         this.flushChanges();
-        const same = this.profile?.key === viewer.profileKey;
-        if (!same) this.abortWrites();
-        const siteDirty = same && viewer.canPublishSite && this.state.siteDirty;
-        if (!siteDirty) this.siteEditBaseline = undefined;
-        const snapshot = viewer.snapshot;
-        const previousDraft = this.profile?.draft;
-        if (same && this.writeRequest && previousDraft) {
-            this.set({ auth: 'account', viewer, siteDirty });
-            return;
+        const previous = this.profile;
+        const confirmed = this.confirmation;
+        this.confirmation = undefined;
+        const same = previous?.key === viewer.profileKey;
+        if (same && confirmed && !isEmpty(confirmed.changes)) {
+            this.recordChanges(previous, confirmed.changes);
         }
+        const siteBaseline = same && viewer.canPublishSite
+            ? this.siteEditBaseline ?? (confirmed && selectConfig(confirmed.before, true)) : undefined;
+        const siteDirty = Boolean(siteBaseline && !equal(siteBaseline, selectConfig(this.applied, true)));
+        this.siteEditBaseline = siteDirty ? siteBaseline : undefined;
+        const snapshot = viewer.snapshot;
+        const previousDraft = previous?.draft;
         const stored = readLocal<Draft>(viewer.profileKey);
         if (stored?.dirty && stored.config) {
             // Move a draft from the earlier single-key format the first time this account is read.
@@ -379,7 +398,7 @@ export class HaloConfigSync {
             if (request.signal.aborted || this.profile !== profile) return;
             const status = error instanceof ConfigRequestError ? error.status : 0;
             if (status === 401 || status === 403) {
-                this.set({ auth: 'error', viewer: undefined, status: 'error' });
+                this.beginAccountConfirmation('error');
             } else {
                 this.set({ status: !clear && status === 409 ? 'conflict' : !navigator.onLine ? 'offline' : 'error' });
             }
@@ -437,7 +456,7 @@ export class HaloConfigSync {
         } catch (error) {
             if (request.signal.aborted) return false;
             if (error instanceof ConfigRequestError && (error.status === 401 || error.status === 403)) {
-                this.set({ auth: 'error', viewer: undefined, status: 'error' });
+                this.beginAccountConfirmation('error');
             }
             this.set({ siteStatus: error instanceof ConfigRequestError && error.status === 409 ? 'conflict' : 'error' });
             return false;

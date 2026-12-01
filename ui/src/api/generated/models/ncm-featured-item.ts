@@ -102,9 +102,10 @@ export interface NcmFeaturedItem {
      */
     'published': boolean;
     /**
-     * 
+     * 旧客户端兼容字段
      * @type {NcmFeaturedStats}
      * @memberof NcmFeaturedItem
+     * @deprecated
      */
     'site'?: NcmFeaturedStats;
     /**
@@ -132,4 +133,3 @@ export interface NcmFeaturedItem {
      */
     'visible': boolean;
 }
-

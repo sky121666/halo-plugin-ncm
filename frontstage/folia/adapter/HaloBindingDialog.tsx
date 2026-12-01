@@ -32,24 +32,24 @@ type Qr =
     | { phase: 'failed'; problem: Problem };
 
 const bindingSteps = ['扫码', '授权', '绑定'];
-const bindingCopy: Record<BindingPhase, { title: string; detail?: string; step: number }> = {
-    loading: { title: '正在生成二维码…', step: 0 },
-    waiting: { title: '用网易云音乐 App 扫码', detail: '扫码后，在手机上确认授权。', step: 0 },
-    scanned: { title: '已扫码', detail: '请在网易云音乐 App 中确认授权。', step: 1 },
-    authorized: { title: '手机已授权', detail: '确认后绑定到当前 Halo 账号。', step: 2 },
-    saving: { title: '正在绑定…', detail: '正在等待 Halo 保存结果。', step: 2 },
-    reviewing: { title: '正在核对绑定…', step: 2 },
-    expired: { title: '二维码已过期', detail: '重新获取后继续扫码。', step: 0 },
-    failed: { title: '暂时无法继续扫码', step: 0 },
+const bindingCopy: Record<BindingPhase, { title: string; step: number }> = {
+    loading: { title: '二维码生成中…', step: 0 },
+    waiting: { title: '用网易云音乐 App 扫码', step: 0 },
+    scanned: { title: '请在手机上确认授权', step: 1 },
+    authorized: { title: '已授权', step: 2 },
+    saving: { title: '正在绑定…', step: 2 },
+    reviewing: { title: '正在核对…', step: 2 },
+    expired: { title: '二维码已过期', step: 0 },
+    failed: { title: '扫码失败', step: 0 },
     success: { title: '已绑定网易云', step: 2 },
 };
-const restingHeight = 360;
+const restingHeight = 436;
 const successHoldMs = 510;
 const fieldClass = FIELD_CLASS + ' w-full min-w-0 px-2.5 max-sm:min-h-11';
 const failures: Record<Work, string> = {
-    sending: '暂时无法发送短信验证码，请重试。',
-    saving: '暂时无法保存绑定，请重试。',
-    reviewing: '暂时无法读取绑定结果，请重试。',
+    sending: '验证码发送失败',
+    saving: '绑定失败，请重试',
+    reviewing: '无法核对绑定',
 };
 
 function describe(error: unknown, fallback: string): Problem {
@@ -58,6 +58,7 @@ function describe(error: unknown, fallback: string): Problem {
     if (status === 403) return { text: '当前 Halo 账号无法提交绑定，请检查登录状态和权限。' };
     if (status === 429) return { text: '请求太频繁，请稍后重试。' };
     if (status === 409) return { text: '绑定状态已变化，请核对账号后重试。' };
+    if (status === 504) return { text: '网易云响应超时，请重试。' };
     return { text: fallback };
 }
 
@@ -120,7 +121,7 @@ export function HaloBindingDialog({ isOpen, trigger, onClose, onBound, resolveLa
             nickname: account.nickname?.trim() || '网易云账号',
             avatarUrl: account.avatarUrl,
         });
-        onBound(account);
+        onBound({ ...account, bindingContext: account.bindingContext ?? accountAtOpen.current?.bindingContext });
     }
 
     const closeDisabled = work === 'saving' || work === 'reviewing';
@@ -150,7 +151,7 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
 }) {
     const present = useIsPresent();
     const reduced = useKitReducedMotion();
-    const [editing, setEditing] = useState(!account?.bound || account.readable === false);
+    const [editing, setEditing] = useState(!account?.bound || account.readable === false || account.sessionExpired === true);
     const [method, setMethod] = useState<Method>('qr');
     const [qr, setQr] = useState<Qr>({ phase: 'loading' });
     const [qrAttempt, setQrAttempt] = useState(0);
@@ -161,6 +162,8 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
     const [problem, setProblem] = useState<Problem>();
     const [notice, setNotice] = useState('');
     const [review, setReview] = useState(false);
+    const [expiredForm, setExpiredForm] = useState(false);
+    const bindingContext = account?.bindingContext;
     const beforeSave = useRef<NcmAccountView | undefined>(undefined);
     const operation = useRef(false);
     const lifetime = useRef<AbortController | null>(null);
@@ -178,6 +181,7 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
         const controller = new AbortController();
         const { signal } = controller;
         let timer: number | undefined;
+        let retriedPoll = false;
 
         function schedule(key: string, image: string) {
             timer = window.setTimeout(() => { void poll(key, image); }, 2000);
@@ -187,6 +191,7 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
             try {
                 const result = await bindingApi.qrCheck(key, signal);
                 if (signal.aborted) return;
+                retriedPoll = false;
                 if (result.code === 801 || result.code === 802) {
                     const phase = result.code === 801 ? 'waiting' : 'scanned';
                     setQr(current => current.phase === phase || current.phase === 'scanned' ? current : { phase, key, image });
@@ -196,12 +201,16 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
                 } else if (result.code === 800) {
                     setQr({ phase: 'expired', image });
                 } else {
-                    setQr({ phase: 'failed', problem: { text: '暂时无法确认扫码状态，请重新获取二维码。' } });
+                    setQr({ phase: 'failed', problem: { text: '无法确认扫码状态' } });
                 }
             } catch (error) {
-                if (!signal.aborted) {
-                    setQr({ phase: 'failed', problem: describe(error, '扫码状态读取失败，请重新获取二维码。') });
+                if (signal.aborted) return;
+                if (error instanceof LibraryRequestError && error.status === 504 && !retriedPoll) {
+                    retriedPoll = true;
+                    schedule(key, image);
+                    return;
                 }
+                setQr({ phase: 'failed', problem: describe(error, '无法读取扫码状态') });
             }
         }
 
@@ -216,7 +225,7 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
                 schedule(key, image);
             } catch (error) {
                 if (!signal.aborted) {
-                    setQr({ phase: 'failed', problem: describe(error, '二维码加载失败，请重试。') });
+                    setQr({ phase: 'failed', problem: describe(error, '二维码加载失败') });
                 }
             }
         }
@@ -267,6 +276,13 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
         setQrAttempt(value => value + 1);
     }
 
+    function expireForm() {
+        setExpiredForm(true);
+        setPhone('');
+        setReview(false);
+        setResendAt(0);
+    }
+
     async function run(kind: Work, action: (signal: AbortSignal) => Promise<void>) {
         const signal = lifetime.current?.signal;
         if (!signal || signal.aborted || operation.current) return;
@@ -279,11 +295,13 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
         } catch (error) {
             if (signal.aborted) return;
             const status = error instanceof LibraryRequestError ? error.status : undefined;
-            if (kind === 'saving' && status === 410) {
+            if (status === 412 || (method !== 'qr' && (status === 401 || status === 403))) {
+                expireForm();
+            } else if (kind === 'saving' && status === 410) {
                 setQr({ phase: 'expired' });
             } else if (kind === 'saving' && (status === undefined || status === 0 || status === 409 || status >= 500)) {
                 setReview(true);
-                setProblem({ text: '暂时无法确认保存结果，请先核对绑定。' });
+                setProblem({ text: '绑定结果待核对' });
             } else {
                 setProblem(describe(error, failures[kind]));
             }
@@ -301,11 +319,18 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
             if (signal.aborted) return;
             if (result.code !== 200) {
                 setProblem({ text: result.message || '绑定失败，请检查登录信息。' });
-            } else if (result.account?.bound && result.account.readable !== false) {
-                onBound(result.account);
+                return;
+            }
+            const current = method === 'qr' ? result.account : await libraryApi.binding(signal);
+            if (signal.aborted) return;
+            if (method !== 'qr' && current?.bindingContext !== bindingContext) {
+                expireForm();
+            } else if (current?.bound && current.readable !== false && !current.sessionExpired
+                && (!result.account?.userId || current.userId === result.account.userId)) {
+                onBound(current);
             } else {
                 setReview(true);
-                setProblem({ text: '暂时无法确认保存结果，请先核对绑定。' });
+                setProblem({ text: '绑定结果待核对' });
             }
         });
     }
@@ -315,7 +340,12 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
             const current = await libraryApi.binding(signal);
             if (signal.aborted) return;
             const before = beforeSave.current;
-            if (current.bound && current.readable !== false && (!before?.bound || before.readable === false ||
+            if (!before?.bindingContext || current.bindingContext !== before.bindingContext) {
+                expireForm();
+                return;
+            }
+            if (current.bound && current.readable !== false && !current.sessionExpired &&
+                (!before?.bound || before.readable === false || before.sessionExpired ||
                 current.userId !== before.userId || current.boundAt !== before.boundAt)) {
                 onBound(current);
                 return;
@@ -326,12 +356,13 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
     }
 
     function sendCode() {
+        if (!bindingContext || expiredForm) return;
         if (!/^\d{1,4}$/.test(country.trim()) || !/^\d{5,15}$/.test(phone.trim())) {
             setProblem({ text: '请输入有效的区号和手机号。' });
             return;
         }
         void run('sending', async signal => {
-            const result = await bindingApi.captcha({ phone: phone.trim(), ctcode: country.trim() }, signal);
+            const result = await bindingApi.captcha({ bindingContext, phone: phone.trim(), ctcode: country.trim() }, signal);
             if (signal.aborted) return;
             if (result.code !== 200) {
                 setProblem({ text: result.message || '验证码发送失败，请重试。' });
@@ -345,8 +376,10 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
 
     function saveByPhone(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        if (!bindingContext || expiredForm) return;
         const proof = String(new FormData(event.currentTarget).get('proof') ?? '');
         save(signal => bindingApi.cellphone({
+            bindingContext,
             phone: phone.trim(),
             countrycode: country.trim(),
             ...(method === 'sms' ? { captcha: proof.trim() } : { password: proof }),
@@ -369,19 +402,19 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
             {work === 'saving' ? '正在保存…' : '确认绑定'}
         </SheetButton>
         : (qr.phase === 'expired' && !expiredImage) || qr.phase === 'failed'
-            ? <SheetButton onClick={refreshQr}>重新获取二维码</SheetButton>
+            ? <SheetButton onClick={refreshQr}>刷新二维码</SheetButton>
             : null);
     const fieldLabel = 'grid min-w-0 gap-1.5 text-[13px] text-[color:var(--st-t2)]';
+    if (expiredForm) return <p role="alert">登录状态已变化，请重新打开绑定。</p>;
     return <div data-halo-binding data-login-still={reduced || undefined}
         style={{ '--login-pc': color } as CSSProperties}
         className="grid gap-4 text-[13px] max-sm:[&_button]:min-h-11">
         {!editing ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--st-card)] p-4">
             <p>已绑定 {account?.nickname?.trim() || '网易云账号'}</p>
-            <SheetButton onClick={() => setEditing(true)}>重新绑定网易云</SheetButton>
+            <SheetButton onClick={() => setEditing(true)}>重新绑定</SheetButton>
         </div> : <>
-            {account?.bound && <p className="text-[color:var(--st-t2)]">
-                {account.managedInConsole ? '保存后，个人曲库会使用新绑定的账号。' : '保存后会替换当前的网易云绑定。'}
-            </p>}
+            {account?.bound && !account.sessionExpired && !successfulUser &&
+                <p className="text-[color:var(--st-t2)]">绑定后替换当前账号</p>}
             <div role="group" aria-label="绑定方式" onKeyDown={moveMethod}>
                 <Segmented value={method} options={methods} fill disabled={busy || review || Boolean(successfulUser)} onChange={changeMethod} />
             </div>
@@ -392,20 +425,19 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
                         user={successfulUser} avatarRef={avatarRef} onRefresh={expiredImage ? refreshQr : undefined} />
                     <div className="grid w-full min-w-0 grid-cols-1 gap-1 text-center min-[540px]:text-start">
                         <div ref={qrStatus} role="status" aria-live="polite" aria-atomic="true"
-                            className="min-h-12 min-[540px]:min-h-[4.5rem]">
+                            hidden={phase === 'failed' && Boolean(error)}>
                             <div key={phase} className="login-in space-y-1.5">
                                 <p className="inline-flex items-center gap-1.5 text-base font-semibold">
                                     {successfulUser && <Check size={17} aria-hidden className="text-[color:var(--st-ok)]" />}
                                     {copy.title}
                                 </p>
-                                {successfulUser ? <p className="truncate text-[color:var(--st-t2)]"
-                                    title={successfulUser.nickname}>{successfulUser.nickname}</p> :
-                                    copy.detail && <p className="text-[color:var(--st-t2)]">{copy.detail}</p>}
+                                {successfulUser && <p className="truncate text-[color:var(--st-t2)]"
+                                    title={successfulUser.nickname}>{successfulUser.nickname}</p>}
                             </div>
                             {notice && <p className="mt-1.5 text-[color:var(--st-ok)]">{notice}</p>}
                         </div>
                         {error && <p className="text-[color:var(--st-err)] [overflow-wrap:anywhere]" role="alert">{error.text}</p>}
-                        {method === 'qr' && <div className="flex min-h-11 items-center justify-center min-[540px]:justify-start">
+                        {method === 'qr' && qrAction && <div className="flex items-center justify-center min-[540px]:justify-start">
                             {qrAction}
                         </div>}
                         {method === 'qr' && <ol className="halo-binding-steps" aria-label="绑定进度">
@@ -413,7 +445,8 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
                                 aria-current={index === copy.step ? 'step' : undefined}>{step}</li>)}
                         </ol>}
                     </div>
-                </div> : <form className="grid gap-3 rounded-xl bg-[var(--st-card)] p-3 sm:p-4" onSubmit={saveByPhone}>
+                </div> : !bindingContext ? <p role="alert">请重新打开绑定。</p> :
+                <form className="grid gap-3 rounded-xl bg-[var(--st-card)] p-3 sm:p-4" onSubmit={saveByPhone}>
                     <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2 sm:grid-cols-[6rem_minmax(0,1fr)]">
                         <label className={fieldLabel}>区号<input className={fieldClass} type="text" autoComplete="tel-country-code"
                             inputMode="numeric" pattern="[0-9]{1,4}" maxLength={4} required value={country}
@@ -443,6 +476,14 @@ function HaloBindingContent({ account, onBound, onLogin, work, setWork, color, s
                 {notice && <div className="login-in"><Status tone="ok">{notice}</Status></div>}
                 {recovery && <div className="flex justify-end">{recovery}</div>}
             </>}
+            {!successfulUser && <p className="border-t border-[var(--st-line2)] pt-2.5 text-xs leading-relaxed text-[color:var(--st-t2)]">
+                非官方接入，账号可能受限或封禁。{' '}
+                <span className="inline-block">请在信任的站点绑定。{' '}
+                    <a className="whitespace-nowrap underline underline-offset-2"
+                        href="https://y.music.163.com/g/yida/36a81250504747a19283b29e4e9ff38c"
+                        target="_blank" rel="noopener noreferrer">服务条款</a>
+                </span>
+            </p>}
         </>}
     </div>;
 }

@@ -8,8 +8,6 @@ import cn.sky.ncm.bootstrap.NcmBootstrap;
 import cn.sky.ncm.client.NcmHttp;
 import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.client.RequestOptions;
-import cn.sky.ncm.gateway.Identity;
-import cn.sky.ncm.gateway.IdentityResolver;
 import cn.sky.ncm.setting.SettingService;
 import java.net.URI;
 import java.time.Duration;
@@ -22,8 +20,7 @@ import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
 /**
- * 歌单发布用到的网易云请求。身份由调用方明确指定：游客（{@link Identity#anonymous()}，不受“访客使用站长账号”设置影响）
- * 或站长账号。不经过 FinderSource 的缓存，核对结果总是最新的。
+ * 精选歌单预览与发布只使用网易云游客会话。核对直接读取网易云。
  */
 @Slf4j
 @Component
@@ -38,17 +35,15 @@ public class FeaturedRemote {
 
     private final ApiRegistry registry;
     private final ApiExecutor executor;
-    private final IdentityResolver resolver;
     private final SettingService settings;
     private final NcmBootstrap bootstrap;
     private final ToolApis tools;
     private final NcmHttp http;
 
-    public FeaturedRemote(ApiRegistry registry, ApiExecutor executor, IdentityResolver resolver,
-                          SettingService settings, NcmBootstrap bootstrap, ToolApis tools, NcmHttp http) {
+    public FeaturedRemote(ApiRegistry registry, ApiExecutor executor, SettingService settings,
+                          NcmBootstrap bootstrap, ToolApis tools, NcmHttp http) {
         this.registry = registry;
         this.executor = executor;
-        this.resolver = resolver;
         this.settings = settings;
         this.bootstrap = bootstrap;
         this.tools = tools;
@@ -56,36 +51,31 @@ public class FeaturedRemote {
     }
 
     /** playlist_detail。 */
-    public Mono<NcmResponse> detail(String playlistId, Identity who) {
-        return call("playlist_detail", Map.of("id", playlistId), who);
+    public Mono<NcmResponse> detail(String playlistId) {
+        return call("playlist_detail", Map.of("id", playlistId));
     }
 
     /** playlist_track_all 前 1000 首（带版权信息 privileges）。 */
-    public Mono<NcmResponse> tracks(String playlistId, Identity who) {
+    public Mono<NcmResponse> tracks(String playlistId) {
         return call("playlist_track_all", Map.of("id", playlistId, "limit",
-            String.valueOf(FeaturedCheck.MAX_COUNTED), "offset", "0"), who);
-    }
-
-    /** 站长账号；没绑定或读取失败时为空。 */
-    public Mono<Identity> site() {
-        return resolver.site().onErrorResume(e -> Mono.empty());
+            String.valueOf(FeaturedCheck.MAX_COUNTED), "offset", "0"));
     }
 
     /** 用游客身份真实取一次音频地址（和 /music/play 用同一个取址过程）。 */
     public Mono<ToolApis.SongUrl> probe(String songId) {
         return settings.advanced().flatMap(s -> bootstrap.ready().then(Mono.defer(() -> tools.resolveSongUrl(
                 Map.of("id", songId, "level", "standard"),
-                new RequestOptions("", Identity.anonymous().cookie(), null, s.realIp(), s.useRandomCnIp())))))
+                new RequestOptions("", Map.of(), null, s.realIp(), s.useRandomCnIp())))))
             .timeout(TIMEOUT);
     }
 
-    Mono<NcmResponse> call(String api, Map<String, String> query, Identity who) {
+    Mono<NcmResponse> call(String api, Map<String, String> query) {
         ApiDef def = registry.find(api).filter(ApiDef::executable).orElse(null);
         if (def == null) {
             return Mono.error(new IllegalStateException("接口 " + api + " 不可用"));
         }
         return settings.advanced().flatMap(s -> bootstrap.ready().then(Mono.defer(() -> executor.execute(def, query,
-                new RequestOptions(def.crypto(), who.cookie(), null, s.realIp(), s.useRandomCnIp())))))
+                new RequestOptions(def.crypto(), Map.of(), null, s.realIp(), s.useRandomCnIp())))))
             .timeout(TIMEOUT);
     }
 

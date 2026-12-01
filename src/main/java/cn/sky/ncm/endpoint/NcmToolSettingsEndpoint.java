@@ -10,11 +10,11 @@ import static cn.sky.ncm.endpoint.EndpointSupport.writeUsername;
 
 import cn.sky.ncm.setting.NcmToolConfig;
 import cn.sky.ncm.setting.ToolSettingsService;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerResponse;
-import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
@@ -22,7 +22,7 @@ import run.halo.app.extension.GroupVersion;
 @Component
 public class NcmToolSettingsEndpoint implements CustomEndpoint {
     private static final String PATH = "tool-settings/-";
-    private static final String TAG = "console.api.ncm.halo.run/v1alpha1/ToolSettings";
+    private static final String TAG = "console.api.ncm.5ee.net/v1alpha1/ToolSettings";
     private final ToolSettingsService service;
 
     public NcmToolSettingsEndpoint(ToolSettingsService service) {
@@ -35,8 +35,8 @@ public class NcmToolSettingsEndpoint implements CustomEndpoint {
             .GET(PATH, request -> privateOk(service.read(), NcmToolConfig.class),
                 b -> returns(op(b, "GetNcmToolSettings", TAG, "读取网抑云工具设置"), NcmToolConfig.class))
             .PUT(PATH, request -> privateOk(writeUsername(request)
-                    .then(request.bodyToMono(NcmToolConfig.class)
-                        .switchIfEmpty(Mono.error(new ServerWebInputException("缺少请求体"))))
+                    .then(EndpointSupport.jsonBody(request, NcmToolConfig.class, 128 * 1024,
+                        DeserializationFeature.ACCEPT_FLOAT_AS_INT))
                     .flatMap(service::save), NcmToolConfig.class),
                 b -> returns(writeHeader(jsonBody(op(b, "UpdateNcmToolSettings", TAG,
                     "保存网抑云工具设置，版本冲突时返回 409"), NcmToolConfig.class)), NcmToolConfig.class))
@@ -46,6 +46,6 @@ public class NcmToolSettingsEndpoint implements CustomEndpoint {
 
     @Override
     public GroupVersion groupVersion() {
-        return GroupVersion.parseAPIVersion("console.api.ncm.halo.run/v1alpha1");
+        return GroupVersion.parseAPIVersion("console.api.ncm.5ee.net/v1alpha1");
     }
 }

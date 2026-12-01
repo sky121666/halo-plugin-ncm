@@ -24,18 +24,18 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 // @ts-ignore
 import type { NcmToolConfig } from '../models';
 /**
- * ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi - axios parameter creator
+ * ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi - axios parameter creator
  * @export
  */
-export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiAxiosParamCreator = function (configuration?: Configuration) {
+export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * 读取网易云工具设置
+         * 读取网抑云工具设置
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         getNcmToolSettings: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
-            const localVarPath = `/apis/console.api.ncm.halo.run/v1alpha1/tool-settings/-`;
+            const localVarPath = `/apis/console.api.ncm.5ee.net/v1alpha1/tool-settings/-`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -67,7 +67,7 @@ export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiAxiosParamCreator = func
             };
         },
         /**
-         * 保存网易云工具设置，版本冲突时返回 409
+         * 保存网抑云工具设置，版本冲突时返回 409
          * @param {string} xNCMRequest 同源写入请求填写 1
          * @param {NcmToolConfig} ncmToolConfig
          * @param {*} [options] Override http request option.
@@ -78,7 +78,7 @@ export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiAxiosParamCreator = func
             assertParamExists('updateNcmToolSettings', 'xNCMRequest', xNCMRequest)
             // verify required parameter 'ncmToolConfig' is not null or undefined
             assertParamExists('updateNcmToolSettings', 'ncmToolConfig', ncmToolConfig)
-            const localVarPath = `/apis/console.api.ncm.halo.run/v1alpha1/tool-settings/-`;
+            const localVarPath = `/apis/console.api.ncm.5ee.net/v1alpha1/tool-settings/-`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
             let baseOptions;
@@ -120,25 +120,25 @@ export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiAxiosParamCreator = func
 };
 
 /**
- * ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi - functional programming interface
+ * ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi - functional programming interface
  * @export
  */
-export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFp = function(configuration?: Configuration) {
-    const localVarAxiosParamCreator = ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiAxiosParamCreator(configuration)
+export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp = function(configuration?: Configuration) {
+    const localVarAxiosParamCreator = ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiAxiosParamCreator(configuration)
     return {
         /**
-         * 读取网易云工具设置
+         * 读取网抑云工具设置
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         async getNcmToolSettings(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmToolConfig>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.getNcmToolSettings(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi.getNcmToolSettings']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.getNcmToolSettings']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 保存网易云工具设置，版本冲突时返回 409
+         * 保存网抑云工具设置，版本冲突时返回 409
          * @param {string} xNCMRequest 同源写入请求填写 1
          * @param {NcmToolConfig} ncmToolConfig
          * @param {*} [options] Override http request option.
@@ -147,21 +147,21 @@ export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFp = function(configurat
         async updateNcmToolSettings(xNCMRequest: string, ncmToolConfig: NcmToolConfig, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmToolConfig>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.updateNcmToolSettings(xNCMRequest, ncmToolConfig, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
-            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi.updateNcmToolSettings']?.[localVarOperationServerIndex]?.url;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.updateNcmToolSettings']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
 };
 
 /**
- * ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi - factory interface
+ * ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi - factory interface
  * @export
  */
-export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
-    const localVarFp = ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFp(configuration)
+export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFactory = function (configuration?: Configuration, basePath?: string, axios?: AxiosInstance) {
+    const localVarFp = ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(configuration)
     return {
         /**
-         * 读取网易云工具设置
+         * 读取网抑云工具设置
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -169,63 +169,63 @@ export const ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFactory = function (conf
             return localVarFp.getNcmToolSettings(options).then((request) => request(axios, basePath));
         },
         /**
-         * 保存网易云工具设置，版本冲突时返回 409
-         * @param {ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest} requestParameters Request parameters.
+         * 保存网抑云工具设置，版本冲突时返回 409
+         * @param {ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        updateNcmToolSettings(requestParameters: ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmToolConfig> {
+        updateNcmToolSettings(requestParameters: ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmToolConfig> {
             return localVarFp.updateNcmToolSettings(requestParameters.xNCMRequest, requestParameters.ncmToolConfig, options).then((request) => request(axios, basePath));
         },
     };
 };
 
 /**
- * Request parameters for updateNcmToolSettings operation in ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi.
+ * Request parameters for updateNcmToolSettings operation in ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.
  * @export
- * @interface ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest
+ * @interface ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest
  */
-export interface ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest {
+export interface ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest {
     /**
      * 同源写入请求填写 1
      * @type {string}
-     * @memberof ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettings
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettings
      */
     readonly xNCMRequest: string
 
     /**
      *
      * @type {NcmToolConfig}
-     * @memberof ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettings
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettings
      */
     readonly ncmToolConfig: NcmToolConfig
 }
 
 /**
- * ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi - object-oriented interface
+ * ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi - object-oriented interface
  * @export
- * @class ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi
+ * @class ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi
  * @extends {BaseAPI}
  */
-export class ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi extends BaseAPI {
+export class ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi extends BaseAPI {
     /**
-     * 读取网易云工具设置
+     * 读取网抑云工具设置
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi
      */
     public getNcmToolSettings(options?: RawAxiosRequestConfig) {
-        return ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFp(this.configuration).getNcmToolSettings(options).then((request) => request(this.axios, this.basePath));
+        return ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(this.configuration).getNcmToolSettings(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
-     * 保存网易云工具设置，版本冲突时返回 409
-     * @param {ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest} requestParameters Request parameters.
+     * 保存网抑云工具设置，版本冲突时返回 409
+     * @param {ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
-     * @memberof ConsoleApiNcmHaloRunV1alpha1ToolSettingsApi
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi
      */
-    public updateNcmToolSettings(requestParameters: ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest, options?: RawAxiosRequestConfig) {
-        return ConsoleApiNcmHaloRunV1alpha1ToolSettingsApiFp(this.configuration).updateNcmToolSettings(requestParameters.xNCMRequest, requestParameters.ncmToolConfig, options).then((request) => request(this.axios, this.basePath));
+    public updateNcmToolSettings(requestParameters: ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettingsRequest, options?: RawAxiosRequestConfig) {
+        return ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(this.configuration).updateNcmToolSettings(requestParameters.xNCMRequest, requestParameters.ncmToolConfig, options).then((request) => request(this.axios, this.basePath));
     }
 }

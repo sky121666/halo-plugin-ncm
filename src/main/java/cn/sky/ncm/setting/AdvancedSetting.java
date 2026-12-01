@@ -10,7 +10,7 @@ import java.util.List;
  * @param trustProxyHeaders 是否用 X-Forwarded-For / X-Real-IP 识别访客 IP；只有请求来自可信代理时才生效，见 ClientIp
  * @param rateLimitPublic   公开接口每个 IP 每分钟最多请求数，0 为不限制
  * @param rateLimitUser     个人 / 写操作接口每个用户每分钟最多请求数，0 为不限制
- * @param maxUploadMb       上传文件大小上限（MB）
+ * @param maxUploadMb       旧版上传设置字段，用于读取已有配置
  * @param trustedProxies    可信代理地址：IP 或网段，英文逗号或换行分隔；为空时为本机和内网地址
  * @param proxyHops         代理层数（1~5）：X-Forwarded-For 从右往左数第几个是访客 IP。例如 CDN + Nginx 为 2
  */
@@ -53,12 +53,11 @@ public record AdvancedSetting(String proxy, Boolean trustProxyHeaders, Integer r
         return apiCacheSeconds == null ? DEFAULT.apiCacheSeconds : Math.max(0, apiCacheSeconds);
     }
 
-    public boolean useRandomCnIp() {
-        return Boolean.TRUE.equals(randomCnIp);
+    public int siteContentCacheTtl() {
+        return siteContentCacheSeconds == null ? 600 : Math.max(60, siteContentCacheSeconds);
     }
 
-    public int maxUploadBytes() {
-        int mb = maxUploadMb == null || maxUploadMb <= 0 ? 100 : Math.min(maxUploadMb, 1024);
-        return mb * 1024 * 1024;
+    public boolean useRandomCnIp() {
+        return Boolean.TRUE.equals(randomCnIp);
     }
 }

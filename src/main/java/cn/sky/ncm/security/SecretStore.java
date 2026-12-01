@@ -6,6 +6,8 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import reactor.util.retry.Retry;
@@ -13,6 +15,7 @@ import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
+import run.halo.app.infra.utils.JsonUtils;
 
 /**
  * 把凭据存进 Halo Secret（按 Halo 插件安全规范，凭据不放在自定义模型的 spec 里）。
@@ -30,6 +33,7 @@ public class SecretStore {
     public static final String LABEL_PURPOSE = "ncm.halo.run/purpose";
     /** Halo Console 密钥列表里显示的备注。 */
     public static final String ANNOTATION_DESCRIPTION = "secret.halo.run/description";
+    private static final String EXPIRED_REVISION = "ncm.halo.run/expired-credential-revision";
 
     private final ReactiveExtensionClient client;
     private final SecretBox box;
@@ -69,13 +73,39 @@ public class SecretStore {
 
     /** 解密值与版本来自同一次读取。随机 IV 使同一凭据重新保存时也得到新版本。 */
     public Mono<VersionedValue> readVersionedValue(String name, String purpose, String key) {
-        return encryptedValues(name, purpose)
-            .mapNotNull(values -> values.get(key))
-            .filter(value -> !value.isEmpty())
-            .map(value -> new VersionedValue(decrypt(value), HexFormat.of().formatHex(SecretBox.sha256(value))));
+        return ownedSecret(name, purpose).mapNotNull(secret -> {
+            String value = rawValues(secret).get(key);
+            if (value == null || value.isEmpty()) return null;
+            String revision = revision(value);
+            var annotations = secret.getMetadata().getAnnotations();
+            return new VersionedValue(decrypt(value), revision,
+                annotations != null && revision.equals(annotations.get(EXPIRED_REVISION)));
+        });
     }
 
-    public record VersionedValue(String value, String revision) {
+    /** 只标记请求实际使用的凭据版本，不改绑定记录或覆盖换绑后的凭据。 */
+    public Mono<Void> expireVersion(String name, String purpose, String key, String expectedRevision) {
+        return Mono.defer(() -> ownedSecret(name, purpose).flatMap(secret -> {
+            String value = rawValues(secret).get(key);
+            if (value == null || !expectedRevision.equals(revision(value))) return Mono.empty();
+            var annotations = new HashMap<>(Objects.requireNonNullElse(secret.getMetadata().getAnnotations(), Map.of()));
+            if (expectedRevision.equals(annotations.put(EXPIRED_REVISION, expectedRevision))) return Mono.empty();
+            box.requirePersistent();
+            var updated = JsonUtils.deepCopy(secret);
+            updated.getMetadata().setAnnotations(annotations);
+            return client.update(updated);
+        })).retryWhen(Retry.max(2).filter(OptimisticLockingFailureException.class::isInstance)).then();
+    }
+
+    private static String revision(String encryptedValue) {
+        return HexFormat.of().formatHex(SecretBox.sha256(encryptedValue));
+    }
+
+    public record VersionedValue(String value, String revision, boolean expired) {
+        public VersionedValue(String value, String revision) {
+            this(value, revision, false);
+        }
+
         @Override
         public String toString() {
             return "VersionedValue[redacted]";
@@ -94,22 +124,33 @@ public class SecretStore {
     }
 
     private Mono<Map<String, String>> encryptedValues(String name, String purpose) {
-        return client.fetch(Secret.class, name)
-            .filter(secret -> ownedFor(secret, purpose))
-            .map(s -> {
-                Map<String, String> raw = new LinkedHashMap<>();
-                if (s.getData() != null) {
-                    s.getData().forEach((k, v) -> raw.put(k, v == null ? null : new String(v, UTF_8)));
-                }
-                if (s.getStringData() != null) {
-                    raw.putAll(s.getStringData());
-                }
-                return raw;
-            });
+        return ownedSecret(name, purpose).map(SecretStore::rawValues);
+    }
+
+    private Mono<Secret> ownedSecret(String name, String purpose) {
+        return client.fetch(Secret.class, name).filter(secret -> ownedFor(secret, purpose));
+    }
+
+    private static Map<String, String> rawValues(Secret secret) {
+        Map<String, String> raw = new LinkedHashMap<>();
+        if (secret.getData() != null) {
+            secret.getData().forEach((k, v) -> raw.put(k, v == null ? null : new String(v, UTF_8)));
+        }
+        if (secret.getStringData() != null) {
+            raw.putAll(secret.getStringData());
+        }
+        return raw;
     }
 
     /** 整体覆盖写入（空值会被丢弃）。不存在时创建。 */
     public Mono<Void> write(String name, String purpose, String description, Map<String, String> values) {
+        return Mono.defer(() -> {
+            box.requirePersistent();
+            return writeEncrypted(name, purpose, description, values);
+        });
+    }
+
+    private Mono<Void> writeEncrypted(String name, String purpose, String description, Map<String, String> values) {
         Map<String, String> enc = new LinkedHashMap<>();
         values.forEach((k, v) -> {
             if (v != null && !v.isEmpty()) {
@@ -122,12 +163,13 @@ public class SecretStore {
                         return Mono.error(new IllegalStateException(
                             "Secret " + name + " 已由其他资源使用，网抑云无法覆盖"));
                     }
-                    existing.setType(Secret.SECRET_TYPE_OPAQUE);
-                    existing.setData(null);
-                    existing.setStringData(enc);
-                    existing.getMetadata().setAnnotations(withDescription(existing.getMetadata().getAnnotations(),
+                    var updated = JsonUtils.deepCopy(existing);
+                    updated.setType(Secret.SECRET_TYPE_OPAQUE);
+                    updated.setData(null);
+                    updated.setStringData(enc);
+                    updated.getMetadata().setAnnotations(withDescription(existing.getMetadata().getAnnotations(),
                         description));
-                    return client.update(existing);
+                    return client.update(updated);
                 })
                 .switchIfEmpty(Mono.defer(() -> {
                     var s = new Secret();
@@ -148,7 +190,10 @@ public class SecretStore {
     public Mono<Void> delete(String name, String purpose) {
         return client.fetch(Secret.class, name)
             .filter(secret -> ownedFor(secret, purpose))
-            .flatMap(client::delete)
+            .flatMap(secret -> {
+                box.requirePersistent();
+                return client.delete(secret);
+            })
             .then();
     }
 

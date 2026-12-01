@@ -18,13 +18,14 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
@@ -34,14 +35,15 @@ import reactor.core.publisher.Mono;
  * <p>
  * 上游是先注册游客、再取公钥，但游客注册本身走 xeapi，首次启动时会因为没有公钥而失败；这里改为先取公钥。
  * 第一次调用任意接口时自动执行：先从数据库恢复设备状态，缺什么再补什么；xeapi 公钥超过 24 小时会重新获取。
- * 失败不影响 weapi / eapi 接口，5 分钟后再次调用时会重试。
+ * 初始化失败后，后续请求按退避间隔共享一次重试。
  */
 @Slf4j
 @Component
 public class NcmBootstrap {
 
     static final String ID_XOR_KEY = "3go8&$8*3*3h0k(2)2";
-    static final Duration RETRY_AFTER = Duration.ofMinutes(5);
+    static final Duration INITIAL_RETRY_DELAY = Duration.ofSeconds(5);
+    static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(1);
     static final Duration XEAPI_KEY_TTL = Duration.ofHours(24);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -52,36 +54,37 @@ public class NcmBootstrap {
     private final DeviceStore store;
     private final SecretBox box;
     private final NcmHttp http;
-    private final AtomicReference<Mono<Void>> ready = new AtomicReference<>();
+    private final Clock clock;
+    private Mono<Void> attempt;
+    private boolean initializing;
+    private Instant nextAutomaticAttempt = Instant.EPOCH;
+    private Duration retryDelay = INITIAL_RETRY_DELAY;
     private volatile Instant lastAttempt = Instant.EPOCH;
     private volatile String lastError = "";
 
+    @Autowired
     public NcmBootstrap(NcmClient client, DeviceStore store, SecretBox box, NcmHttp http) {
+        this(client, store, box, http, Clock.systemUTC());
+    }
+
+    NcmBootstrap(NcmClient client, DeviceStore store, SecretBox box, NcmHttp http, Clock clock) {
         this.client = client;
         this.device = client.device();
         this.store = store;
         this.box = box;
         this.http = http;
+        this.clock = clock;
     }
 
     boolean keyFresh() {
-        return device.xeapiPublicKey() != null
-            && System.currentTimeMillis() - device.xeapiFetchedAt() < XEAPI_KEY_TTL.toMillis();
+        var key = device.xeapiPublicKey();
+        return key != null && key.sk() != null && !key.sk().isEmpty()
+            && clock.millis() - device.xeapiFetchedAt() < XEAPI_KEY_TTL.toMillis();
     }
 
-    /** 确保已初始化；永远不会抛错。 */
+    /** 确保已初始化。存储暂时不可用时，接口仍可按原路径降级，下次请求再读取。 */
     public Mono<Void> ready() {
-        boolean complete = keyFresh() && device.anonymousToken() != null;
-        Mono<Void> current = ready.get();
-        if (current != null && !complete && Instant.now().isAfter(lastAttempt.plus(RETRY_AFTER))) {
-            ready.compareAndSet(current, null);
-            current = null;
-        }
-        if (current == null) {
-            Mono<Void> fresh = Mono.defer(this::init).cache();
-            current = ready.compareAndSet(null, fresh) ? fresh : ready.get();
-        }
-        return current;
+        return store.load().then(Mono.defer(() -> initialize(false, false))).onErrorComplete();
     }
 
     /** 恢复已保存的设备状态，无需请求网易云。 */
@@ -91,37 +94,63 @@ public class NcmBootstrap {
 
     /** 强制重新获取 xeapi 公钥并重新注册游客（后台“刷新设备状态”）。 */
     public Mono<ObjectNode> refresh() {
-        return store.load().then(Mono.defer(() -> {
-            ready.set(null);
-            force = true;
-            return ready();
-        })).then(Mono.fromSupplier(this::status));
+        return maintainDevice(false);
     }
 
     /** 换一个全新的设备身份（deviceId 也重新生成），用于设备被风控时。 */
     public Mono<ObjectNode> reset() {
-        return store.load().then(Mono.fromRunnable(device::reset)).then(refresh());
+        return maintainDevice(true);
     }
 
-    private volatile boolean force;
+    private Mono<ObjectNode> maintainDevice(boolean reset) {
+        return store.load().then(Mono.defer(() -> initialize(true, reset)))
+            .then(Mono.fromSupplier(this::status));
+    }
 
-    Mono<Void> init() {
-        lastAttempt = Instant.now();
-        lastError = "";
-        boolean forced = force;
-        force = false;
-        return store.load().then(Mono.defer(() -> forced || !keyFresh() ? fetchKeyStep() : Mono.empty()))
+    private synchronized Mono<Void> initialize(boolean force, boolean reset) {
+        if (initializing) {
+            return force ? attempt.onErrorComplete().then(Mono.defer(() -> initialize(true, reset))) : attempt;
+        }
+        if (!force && ((keyFresh() && device.anonymousToken() != null)
+            || clock.instant().isBefore(nextAutomaticAttempt))) {
+            return Mono.empty();
+        }
+        initializing = true;
+        attempt = Mono.defer(() -> {
+            lastAttempt = clock.instant();
+            lastError = "";
+            if (reset) {
+                device.reset();
+            }
+            return init(force);
+        }).doOnSuccess(ignored -> initializationFinished(lastError.isBlank() && device.anonymousToken() != null))
+            .doOnError(error -> initializationFinished(false)).cache();
+        return attempt;
+    }
+
+    private synchronized void initializationFinished(boolean successful) {
+        if (successful) retryDelay = INITIAL_RETRY_DELAY;
+        nextAutomaticAttempt = clock.instant().plus(retryDelay);
+        if (!successful) {
+            retryDelay = Duration.ofSeconds(Math.min(retryDelay.toSeconds() * 2, MAX_RETRY_DELAY.toSeconds()));
+        }
+        initializing = false;
+    }
+
+    private Mono<Void> init(boolean force) {
+        return Mono.defer(() -> force || !keyFresh() ? fetchKeyStep() : Mono.empty())
             .then(Mono.defer(() -> device.xeapiPublicKey() == null
-                || (!forced && device.anonymousToken() != null) ? Mono.empty() : registerStep()))
+                || (!force && device.anonymousToken() != null) ? Mono.empty() : registerStep()))
             .then(Mono.defer(store::saveNow));
     }
 
     Mono<Void> fetchKeyStep() {
         return fetchXeapiPublicKey()
+            .switchIfEmpty(Mono.error(new IllegalStateException("未收到 xeapi 公钥")))
             .doOnNext(device::xeapiPublicKey)
             .onErrorResume(e -> {
-                lastError = "xeapi 公钥: " + e.getMessage();
-                log.warn("[ncm] 获取 xeapi 公钥失败", e);
+                lastError = "无法获取或校验网易云公钥";
+                log.warn("[ncm] 获取 xeapi 公钥失败（{}）", e.getClass().getSimpleName());
                 return Mono.empty();
             })
             .then();
@@ -129,15 +158,18 @@ public class NcmBootstrap {
 
     Mono<Void> registerStep() {
         return registerAnonymous()
-            .doOnNext(r -> {
+            .switchIfEmpty(Mono.error(new IllegalStateException("未收到游客注册结果")))
+            .flatMap(r -> {
                 String token = r.path("musicA").asText("");
-                if (!token.isEmpty()) {
-                    device.anonymousToken(token);
+                if (r.path("code").asInt() != 200 || token.isBlank()) {
+                    return Mono.error(new IllegalStateException("游客注册未返回有效凭据"));
                 }
+                device.anonymousToken(token);
+                return Mono.empty();
             })
             .onErrorResume(e -> {
-                lastError = lastError + " 游客注册: " + e.getMessage();
-                log.warn("[ncm] 游客注册失败", e);
+                lastError = "网易云游客注册失败";
+                log.warn("[ncm] 游客注册失败（{}）", e.getClass().getSimpleName());
                 return Mono.empty();
             })
             .then();
@@ -171,7 +203,7 @@ public class NcmBootstrap {
                 JsonNode res = readJson(text);
                 JsonNode d = res.path("data");
                 if (res.path("code").asInt() != 200 || d.path("encryptedData").asText("").isEmpty()) {
-                    throw new IllegalStateException("xeapi public key request failed: " + text);
+                    throw new IllegalStateException("xeapi public key request failed");
                 }
                 String sig = d.path("signature").asText("");
                 if (sig.isEmpty() || !XeapiCrypto.sign(d.path("timestamp").asText(), nonce).equals(sig)) {

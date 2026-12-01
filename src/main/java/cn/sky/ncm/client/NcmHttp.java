@@ -2,8 +2,10 @@ package cn.sky.ncm.client;
 
 import cn.sky.ncm.setting.ProxySettings;
 import io.netty.channel.ChannelOption;
+import io.netty.resolver.DefaultAddressResolverGroup;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
@@ -33,15 +35,19 @@ public class NcmHttp {
         }
     }
 
+    record Route(long revision, ExchangeFunction exchange, WebClient client) {
+    }
+
     private static final ExchangeStrategies STRATEGIES = ExchangeStrategies.builder()
         .codecs(c -> c.defaultCodecs().maxInMemorySize(16 * 1024 * 1024))
         .build();
 
+    private final NcmOutboundLimiter outbound = new NcmOutboundLimiter(24, Clock.systemUTC());
     private final ProxySettings proxy;
     private final String trustedProxyAuthorities;
     private final WebClient client;
     private ProxySpec currentProxy;
-    private Mono<ExchangeFunction> connector;
+    private Route selectedRoute;
 
     @Autowired
     public NcmHttp(ProxySettings proxy) {
@@ -52,7 +58,7 @@ public class NcmHttp {
         this.proxy = proxy;
         this.trustedProxyAuthorities = trustedProxyAuthorities;
         this.client = WebClient.builder().exchangeStrategies(STRATEGIES)
-            .exchangeFunction(request -> proxy.current().flatMap(this::select).flatMap(selected -> selected.exchange(request)))
+            .exchangeFunction(request -> route().flatMap(selected -> selected.exchange().exchange(request)))
             .build();
     }
 
@@ -64,21 +70,38 @@ public class NcmHttp {
         return proxy.status();
     }
 
-    private synchronized Mono<ExchangeFunction> select(Optional<ProxySpec> selected) {
+    Mono<Route> route() {
+        return proxy.current().map(this::select);
+    }
+
+    void backoff(URI url, String retryAfter) {
+        outbound.backoff(url, retryAfter);
+    }
+
+    private synchronized Route select(Optional<ProxySpec> selected) {
         ProxySpec spec = selected.orElse(null);
-        if (connector == null || !Objects.equals(spec, currentProxy)) {
-            connector = spec == null ? Mono.just(connector(null, null))
+        if (selectedRoute == null || !Objects.equals(spec, currentProxy)) {
+            Mono<ExchangeFunction> connector = spec == null ? Mono.just(connector(null, null))
                 : Mono.defer(() -> NcmEgress.proxyAddress(spec, trustedProxyAuthorities)).map(address -> connector(spec, address))
                     .cache(Duration.ofMinutes(1));
+            long revision = selectedRoute == null ? 0 : selectedRoute.revision() + 1;
+            ExchangeFunction exchange = request -> outbound.exchange(request,
+                pending -> connector.flatMap(selectedConnector -> selectedConnector.exchange(pending)));
+            selectedRoute = new Route(revision, exchange, WebClient.builder().exchangeStrategies(STRATEGIES)
+                .exchangeFunction(exchange)
+                .build());
             currentProxy = spec;
         }
-        return connector;
+        return selectedRoute;
     }
 
     private static ExchangeFunction connector(ProxySpec spec, InetSocketAddress address) {
         HttpClient http = HttpClient.create().followRedirect(false)
             .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 8000).responseTimeout(Duration.ofMinutes(5));
-        if (spec != null) {
+        if (spec == null) {
+            // 直连与宿主机使用相同的 DNS 路由，保留站点已有的容器和分流设置。
+            http = http.resolver(DefaultAddressResolverGroup.INSTANCE);
+        } else {
             http = http.proxy(builder -> {
                 var proxy = builder.type(spec.type()).address(address).connectTimeoutMillis(8000);
                 if (spec.username() != null) {

@@ -17,6 +17,13 @@ public class DeviceState {
     public record XeapiPublicKey(String publicKey, String version, String sk) {
     }
 
+    record AnonymousSession(String token) {
+        @Override
+        public String toString() {
+            return "AnonymousSession[redacted]";
+        }
+    }
+
     /** 持久化用的快照。 */
     public record Snapshot(String deviceId, String wnmcid, String nmtid, String anonymousToken,
                            XeapiPublicKey xeapiPublicKey, long xeapiFetchedAt, String xeapiSessionId,
@@ -27,7 +34,7 @@ public class DeviceState {
     private volatile String wnmcid;
     private final AtomicInteger nmtidRetries = new AtomicInteger(3);
     private volatile String nmtid;
-    private volatile String anonymousToken;
+    private volatile AnonymousSession anonymousSession;
     private volatile XeapiPublicKey xeapiPublicKey;
     private volatile long xeapiFetchedAt;
     private volatile String xeapiSessionId = "";
@@ -58,7 +65,7 @@ public class DeviceState {
     }
 
     public synchronized Snapshot snapshot() {
-        return new Snapshot(deviceId, wnmcid, nmtid, anonymousToken, xeapiPublicKey, xeapiFetchedAt,
+        return new Snapshot(deviceId, wnmcid, nmtid, anonymousToken(), xeapiPublicKey, xeapiFetchedAt,
             xeapiSessionId, xeapiSessionKey);
     }
 
@@ -74,7 +81,7 @@ public class DeviceState {
             nmtid = s.nmtid();
         }
         if (notEmpty(s.anonymousToken())) {
-            anonymousToken = s.anonymousToken();
+            anonymousSession = new AnonymousSession(s.anonymousToken());
         }
         if (s.xeapiPublicKey() != null && notEmpty(s.xeapiPublicKey().publicKey())) {
             xeapiPublicKey = s.xeapiPublicKey();
@@ -112,11 +119,27 @@ public class DeviceState {
     }
 
     public String anonymousToken() {
-        return anonymousToken;
+        var session = anonymousSession;
+        return session == null ? null : session.token();
     }
 
     public void anonymousToken(String value) {
-        this.anonymousToken = value;
+        synchronized (this) {
+            anonymousSession = notEmpty(value) ? new AnonymousSession(value) : null;
+        }
+        changed();
+    }
+
+    AnonymousSession anonymousSession() {
+        return anonymousSession;
+    }
+
+    /** 晚到的旧请求不能清除已经换发的游客凭据。 */
+    void expireAnonymousSession(AnonymousSession used) {
+        synchronized (this) {
+            if (anonymousSession != used) return;
+            anonymousSession = null;
+        }
         changed();
     }
 
@@ -161,7 +184,7 @@ public class DeviceState {
             wnmcid = randomChars("abcdefghijklmnopqrstuvwxyz", 6) + "." + System.currentTimeMillis() + ".01.0";
             nmtid = null;
             nmtidRetries.set(3);
-            anonymousToken = null;
+            anonymousSession = null;
             xeapiPublicKey = null;
             xeapiFetchedAt = 0;
             xeapiSessionId = "";

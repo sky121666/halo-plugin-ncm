@@ -1,50 +1,53 @@
-import { definePlugin, utils, type PluginTab } from '@halo-dev/ui-shared'
+import { definePlugin, type PluginTab } from '@halo-dev/ui-shared'
 import { defineAsyncComponent, markRaw } from 'vue'
 import RiMusic2Line from '~icons/ri/music-2-line'
 import {
-  apiDebugTabId,
-  legacySiteAccountTabId,
+  legacyConsoleDestination,
+  legacyDebugTabId,
+  legacySettingsTabId,
   maintenanceTabId,
   musicAiSettingsTabId,
   pluginDisplayName,
-  pluginEntryTabId,
+  positionSettingsTabId,
 } from '@/consoleNavigation'
 import { enablePluginDetailTabbar } from './views/console-tabbar'
 import './views/console-settings.css'
 
-const legacySiteAccountTab = markRaw(
-  defineAsyncComponent(() => import('./views/NcmSiteAccountTab.vue')),
-)
 const maintenanceTab = markRaw(defineAsyncComponent(() => import('./views/NcmMaintenanceTab.vue')))
-const pluginEntryTab = markRaw(defineAsyncComponent(() => import('./views/NcmPluginEntryTab.vue')))
-const legacyAiSettingsTab = markRaw(
-  defineAsyncComponent(() => import('./views/NcmLegacyAiSettingsTab.vue')),
+const positionSettingsTab = markRaw(
+  defineAsyncComponent(() => import('./views/MiniPlayerPositionSettings.vue')),
 )
-const apiDebugTab = markRaw(
-  defineAsyncComponent(() => import('./views/NcmApiDebugTab.vue')),
+const legacySettingsTab = markRaw(
+  defineAsyncComponent(() => import('./views/NcmLegacySettingsTab.vue')),
 )
 
 export default definePlugin({
   components: {},
-  // 工具页集中管理音乐页、精选歌单与账号。
+  // Halo 系统工具下的音乐数据入口。
   routes: [
     {
-      parentName: 'Root',
+      parentName: 'ToolsRoot',
       route: {
-        path: '/ncm',
+        path: 'ncm',
         name: 'NcmConsole',
         component: () => import('./views/NcmConsoleView.vue'),
         meta: {
           title: pluginDisplayName,
           searchable: true,
-          permissions: ['plugin:ncm:manage', 'plugin:ncm:account', 'system:plugins:manage'],
+          permissions: ['plugin:ncm:manage', 'plugin:ncm:account'],
           menu: {
             name: pluginDisplayName,
-            group: 'tool',
             icon: markRaw(RiMusic2Line),
             priority: 0,
           },
         },
+      },
+    },
+    {
+      parentName: 'Root',
+      route: {
+        path: '/ncm',
+        redirect: ({ query }) => legacyConsoleDestination(query),
       },
     },
   ],
@@ -72,43 +75,26 @@ export default definePlugin({
     'plugin:self:tabs:create': (): PluginTab[] => {
       enablePluginDetailTabbar()
       const query = new URLSearchParams(window.location.search)
-      const legacyDebugRedirect =
-        query.get('tab') === maintenanceTabId &&
-        query.get('view') === 'api' &&
-        !utils.permission.has(['system:plugins:manage'])
       const tabs: PluginTab[] = [
         {
-          id: pluginEntryTabId,
-          label: '管理入口',
-          component: pluginEntryTab,
-          permissions: ['plugin:ncm:manage', 'plugin:ncm:account', 'system:plugins:manage', 'plugin:ncm:debug'],
+          id: positionSettingsTabId,
+          label: '播放器位置',
+          component: positionSettingsTab,
+          permissions: ['system:plugins:manage'],
         },
         {
           id: maintenanceTabId,
-          label: legacyDebugRedirect ? '接口调试' : '维护',
+          label: '维护',
           component: maintenanceTab,
-          permissions: [legacyDebugRedirect ? 'plugin:ncm:debug' : 'system:plugins:manage'],
-        },
-        {
-          id: apiDebugTabId,
-          label: '接口调试',
-          component: apiDebugTab,
-          permissions: ['plugin:ncm:debug'],
+          permissions: ['system:plugins:manage'],
         },
       ]
-      if (query.get('tab') === legacySiteAccountTabId) {
+      const tab = query.get('tab')
+      if (tab === musicAiSettingsTabId || tab === legacySettingsTabId || tab === legacyDebugTabId) {
         tabs.push({
-          id: legacySiteAccountTabId,
-          label: '站长账号',
-          component: legacySiteAccountTab,
-          permissions: ['plugin:ncm:account'],
-        })
-      }
-      if (query.get('tab') === musicAiSettingsTabId) {
-        tabs.push({
-          id: musicAiSettingsTabId,
-          label: '音乐 AI',
-          component: legacyAiSettingsTab,
+          id: tab,
+          label: '设置',
+          component: legacySettingsTab,
           permissions: ['system:plugins:manage'],
         })
       }

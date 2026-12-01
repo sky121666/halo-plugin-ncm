@@ -11,7 +11,7 @@ import run.halo.app.extension.GVK;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@GVK(group = "ncm.halo.run", version = "v1alpha1", kind = "NcmDevice",
+@GVK(group = "ncm.5ee.net", version = "v1alpha1", kind = "NcmDevice",
     plural = "ncmdevices", singular = "ncmdevice")
 public class NcmDevice extends AbstractExtension {
 

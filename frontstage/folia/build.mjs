@@ -55,11 +55,31 @@ try {
         }
     }
     cpSync(models, join(project, 'src/halo/generated'), { recursive: true });
-    cpSync(join(directory, 'tests'), join(project, 'test/unit/halo'), { recursive: true });
     run('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'], project);
+    if (process.argv.includes('--check')) {
+        checkClient(project);
+    } else {
+        packageClient(project);
+    }
+} finally {
+    rmSync(work, { recursive: true, force: true });
+}
+
+function checkClient(project) {
+    cpSync(join(directory, 'tests'), join(project, 'test/unit/halo'), { recursive: true });
     run('npm', ['run', 'typecheck'], project);
     run('npm', ['test', '--', 'test/unit/halo', 'test/unit/cache/themeCache.test.ts',
-        'test/unit/theme/themeGenerationRace.test.ts'], project);
+        'test/unit/theme/themeGenerationRace.test.ts', 'test/unit/navigation/homeStageEntry.test.ts',
+        'test/unit/onlinePlayback.test.ts', 'test/unit/playback/onlineRecoveryController.test.ts',
+        'test/unit/playback/currentSongStageRoutes.test.ts', 'test/unit/obs/webObsTarget.test.ts'], project);
+}
+
+function packageClient(project) {
+    const config = JSON.parse(readFileSync(join(project, 'tsconfig.json'), 'utf8'));
+    writeFileSync(join(project, 'tsconfig.halo-build.json'), JSON.stringify({
+        extends: './tsconfig.json', exclude: [...config.exclude, 'test'],
+    }));
+    run('npm', ['run', 'typecheck', '--', '--project', 'tsconfig.halo-build.json'], project);
     run('npm', ['run', 'build:web', '--', '--logLevel', 'warn'], project, {
         ...cleanEnv, FOLIA_BASE_PATH: base, VITE_LIBRARY_INITIAL_SUITE: 'grid',
         VERCEL_GIT_COMMIT_SHA: revision, VERCEL_GIT_COMMIT_REF: 'main',
@@ -90,24 +110,21 @@ try {
         'Extract the upstream archive, apply upstream.patch with patch -p1, and copy adapter into src/halo.',
         'Copy brand-mark.png to src/assets/providers/netease.png for the Halo build.',
         'Copy playbackSession.ts and appearance.ts into src/halo for playback and appearance integration.',
-        'Copy tests into test/unit/halo for the Halo configuration sync checks.',
         'Copy api-models into src/halo/generated to compile against the plugin OpenAPI types.',
         'Build with Node.js 24 and npm ci, then npm run build:web with FOLIA_BASE_PATH=' + base,
         'The bundled build.mjs automates these steps in the Halo plugin source tree.',
         '',
     ].join('\n'));
     run('tar', ['-czf', join(source, 'halo-adaptation.tar.gz'),
-        '-C', directory, 'upstream.json', 'upstream.patch', 'adapter', 'tests', 'build.mjs',
+        '-C', directory, 'upstream.json', 'upstream.patch', 'adapter', 'build.mjs',
         '-C', resolve(directory, '../mini-player'), 'playbackSession.ts', 'appearance.ts',
         '-C', dirname(brandMark), basename(brandMark),
         '-C', work, 'api-models',
-        '-C', notices, 'LICENSE', 'SOURCE.txt'], work);
+        '-C', notices, 'LICENSE', 'SOURCE.txt'], work, { ...cleanEnv, COPYFILE_DISABLE: '1' });
     cpSync(join(notices, 'LICENSE'), join(source, 'LICENSE.txt'));
     cpSync(join(notices, 'SOURCE.txt'), join(source, 'SOURCE.txt'));
 
     rmSync(output, { recursive: true, force: true });
     renameSync(staging, output);
     console.log('Folia Web packaged at ' + revision.slice(0, 12));
-} finally {
-    rmSync(work, { recursive: true, force: true });
 }

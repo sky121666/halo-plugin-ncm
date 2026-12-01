@@ -14,7 +14,7 @@ export interface MyConfig {
     canViewDiagnostics: boolean;
 }
 
-const base = '/apis/api.ncm.halo.run/v1alpha1/';
+const base = '/apis/api.ncm.5ee.net/v1alpha1/';
 const mine = 'my-configs/folia';
 const site = 'config-defaults/folia';
 const token = /^[a-f0-9]{48}$/;

@@ -4,8 +4,8 @@ import static cn.sky.ncm.api.more.Support.blank;
 import static cn.sky.ncm.api.more.Support.map;
 import static cn.sky.ncm.api.more.Support.or;
 
+import cn.sky.ncm.account.AccountService;
 import cn.sky.ncm.api.ApiGroup;
-import cn.sky.ncm.api.UploadFile;
 import cn.sky.ncm.client.Js;
 import cn.sky.ncm.client.NcmClient;
 import cn.sky.ncm.client.NcmHttp;
@@ -59,13 +59,12 @@ public class ToolApis implements ApiGroup {
 
     @Override
     public Set<String> names() {
-        return Set.of("api", "batch", "weblog", "decrypt", "eapi_decrypt", "inner_version", "audio_match",
+        return Set.of("api", "batch", "decrypt", "eapi_decrypt", "inner_version", "audio_match",
             "related_playlist", "song_url_v1_302");
     }
 
     @Override
-    public Mono<NcmResponse> handle(String name, Map<String, String> q, Map<String, UploadFile> files,
-                                    RequestOptions opt) {
+    public Mono<NcmResponse> handle(String name, Map<String, String> q, RequestOptions opt) {
         try {
             return switch (name) {
                 case "api" -> api(q, opt);
@@ -78,7 +77,6 @@ public class ToolApis implements ApiGroup {
                     });
                     yield client.request("/api/batch", data, opt.withCrypto(""));
                 }
-                case "weblog" -> client.request("/api/feedback/weblog", jsonMap(q.get("data")), opt.withCrypto("weapi"));
                 case "decrypt" -> Mono.just(decrypt(q));
                 case "eapi_decrypt" -> Mono.just(eapiDecrypt(q));
                 case "inner_version" -> {
@@ -93,7 +91,7 @@ public class ToolApis implements ApiGroup {
                 default -> Mono.just(NcmResponse.error(501, "接口 " + name + " 尚未移植"));
             };
         } catch (Exception e) {
-            return Mono.just(NcmResponse.error(500, String.valueOf(e.getMessage())));
+            return Mono.just(NcmResponse.error(500, "网易云接口处理失败"));
         }
     }
 
@@ -229,7 +227,7 @@ public class ToolApis implements ApiGroup {
                 }
                 return NcmResponse.ok(b, List.of());
             })
-            .onErrorResume(e -> Mono.just(NcmResponse.error(502, String.valueOf(e.getMessage()))));
+            .onErrorReturn(NcmResponse.error(502, "网易云识曲请求失败"));
     }
 
     /** module/related_playlist.js：抓网页版歌单页的“相关推荐”。 */
@@ -255,7 +253,7 @@ public class ToolApis implements ApiGroup {
                 b.set("playlists", list);
                 return NcmResponse.ok(b, List.of());
             })
-            .onErrorResume(e -> Mono.just(NcmResponse.error(500, String.valueOf(e.getMessage()))));
+            .onErrorReturn(NcmResponse.error(502, "网易云相关歌单请求失败"));
     }
 
     static String cut(String s, int head, int tail) {
@@ -275,14 +273,22 @@ public class ToolApis implements ApiGroup {
             return response == null ? 0 : response.bodyObject().path("code").asInt(response.status());
         }
 
+        public boolean sessionExpired() {
+            return AccountService.isExpiredResponse(response);
+        }
+
         /** 取址和歌单抽查共用判定。部分上游业务错误已被客户端归一为 HTTP 200。 */
         public SongAvailability availability() {
             if (response == null) {
                 return SongAvailability.SERVICE;
             }
             int status = response.status();
+            int transportStatus = response.transportStatus();
             int code = responseCode();
-            if (status == 429 || code == 429) {
+            if (transportStatus >= 500) {
+                return SongAvailability.SERVICE;
+            }
+            if (transportStatus == 429 || status == 429 || code == 429) {
                 return SongAvailability.RATE_LIMITED;
             }
             if (code == 404 && (status == 200 || status == 404)) {
@@ -342,8 +348,11 @@ public class ToolApis implements ApiGroup {
         final RequestOptions request = vivid
             ? playbackOptions.withCookie(Support.asAndroid(options.cookie())) : playbackOptions;
         String uri = "/api/song/enhance/player/url/v1";
+        boolean bound = options.cookie() != null && !blank(options.cookie().get("MUSIC_U"));
         return client.request(uri, data, request)
-            .flatMap(response -> response.ok() ? Mono.just(response)
+            .flatMap(response -> (response.ok() && response.transportStatus() < 500)
+                || response.status() == 429 || response.transportStatus() == 429
+                || (bound && AccountService.isExpiredResponse(response)) ? Mono.just(response)
                 : client.request(uri, data, request.withCrypto("")).map(ToolApis::markPlaybackFallback));
     }
 

@@ -33,13 +33,14 @@ public class NcmFeaturedPreview {
     @Schema(description = "曲目数")
     private Integer trackCount;
 
-    @Schema(description = "是否绑定了站长账号", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(description = "旧客户端兼容字段，固定为 false", deprecated = true,
+        requiredMode = Schema.RequiredMode.REQUIRED)
     private Boolean siteBound;
 
     @Schema(description = "游客视角的可播放预估")
     private NcmFeaturedStats guest;
 
-    @Schema(description = "站长账号视角的可播放预估")
+    @Schema(description = "旧客户端兼容字段", deprecated = true)
     private NcmFeaturedStats site;
 
     @Schema(description = "前 50 首", requiredMode = Schema.RequiredMode.REQUIRED)

@@ -2,19 +2,22 @@ package cn.sky.ncm.setting;
 
 import static cn.sky.ncm.setting.VersionedSettingsStore.readGroup;
 
+import cn.sky.ncm.featured.FeaturedInput;
 import cn.sky.ncm.featured.FeaturedService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebInputException;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.plugin.ReactiveSettingFetcher;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 工具设置独立保存，Halo 原生网络表单保存或重置时不会覆盖它。 */
+/** 小播放器和音乐 AI 共用 Halo 原生设置。 */
 @Component
 public class ToolSettingsService {
     static final String CONFIG = "plugin-ncm-tool-configmap";
@@ -25,39 +28,56 @@ public class ToolSettingsService {
     private final FeaturedService featured;
     private final FrontstageSettingsService frontstage;
     private final VersionedSettingsStore<NcmToolSettings> store;
+    private final AtomicReference<Mono<Void>> initialization = new AtomicReference<>();
 
-    public ToolSettingsService(ReactiveExtensionClient client, FeaturedService featured,
-                               FrontstageSettingsService frontstage) {
+    public ToolSettingsService(ReactiveExtensionClient client, ReactiveSettingFetcher fetcher,
+                               FeaturedService featured, FrontstageSettingsService frontstage) {
         this.client = client;
         this.featured = featured;
         this.frontstage = frontstage;
-        this.store = new VersionedSettingsStore<>(client, CONFIG, "tool-settings", "网抑云工具设置",
-            NcmToolSettings.class);
+        this.store = new VersionedSettingsStore<>(client, fetcher, CONFIG, "tool-settings", "网抑云工具设置",
+            "tools", NcmToolSettings.class, ToolSettingsService::readNative);
     }
 
     public Mono<Void> initialize() {
-        return store.initialize(() -> legacyAi()
-            .map(ai -> new NcmToolSettings(ai, NcmToolSettings.MiniPlayer.DEFAULT)));
+        return Mono.defer(() -> {
+            Mono<Void> current = initialization.get();
+            if (current != null) {
+                return current;
+            }
+            Mono<Void> fresh = store.initialize(() -> legacyAi()
+                .map(ai -> new NcmToolSettings(ai, NcmToolSettings.MiniPlayer.DEFAULT)))
+                .cache();
+            if (initialization.compareAndSet(null, fresh)) {
+                return fresh.doOnError(error -> initialization.compareAndSet(fresh, null));
+            }
+            return initialization.get();
+        });
     }
 
     public Mono<NcmToolSettings> current() {
-        return store.current();
+        return initialize().then(store.current());
     }
 
     public Mono<NcmToolConfig> read() {
-        return store.read().flatMap(this::snapshot);
+        return initialize().then(store.read()).flatMap(this::snapshot);
     }
 
     public Mono<NcmToolConfig> save(NcmToolConfig request) {
-        return Mono.defer(() -> {
+        return initialize().then(Mono.defer(() -> {
             if (request.revision() == null || request.settings() == null) {
                 return Mono.error(new ServerWebInputException("缺少配置版本或工具设置"));
             }
             var settings = request.settings();
             settings.validateForSave();
-            return store.save(request.revision(), settings,
-                current -> validateMiniPlayer(current.miniPlayer(), settings.miniPlayer())).flatMap(this::snapshot);
-        });
+            var ai = settings.ai();
+            // 旧客户端保存其他设置时，保留站长已设的上限，包括 0。
+            var updated = ai.dailyCallLimit() != null ? Mono.just(settings) : store.read().map(current ->
+                new NcmToolSettings(new NcmToolSettings.Ai(ai.enabled(), ai.audience(), ai.allowedRoles(),
+                    current.settings().ai().dailyCallLimit()), settings.miniPlayer()));
+            return updated.flatMap(value -> store.save(request.revision(), value,
+                current -> validateMiniPlayer(current.miniPlayer(), value.miniPlayer()))).flatMap(this::snapshot);
+        }));
     }
 
     private Mono<Void> validateMiniPlayer(NcmToolSettings.MiniPlayer current, NcmToolSettings.MiniPlayer requested) {
@@ -86,14 +106,19 @@ public class ToolSettingsService {
                 var group = aiGroup(config);
                 var options = readAi(group);
                 var annotations = config.getMetadata().getAnnotations();
-                if (!group.isObject() || group.has("enabled")
+                boolean hasScope = group.has("audience") || group.has("allowedRoles");
+                if (!group.isObject() || (group.has("enabled") && hasScope)
                     || (annotations != null && "true".equals(annotations.get(LEGACY_MIGRATED)))) {
                     return Mono.just(options);
                 }
                 return client.fetch(ConfigMap.class, LEGACY_AI)
-                    .map(old -> aiGroup(old).path("enabled"))
-                    .filter(JsonNode::isBoolean)
-                    .map(enabled -> new NcmToolSettings.Ai(enabled.asBoolean(), options.audience(), options.allowedRoles()))
+                    .map(old -> {
+                        var legacy = readAi(aiGroup(old));
+                        var scope = hasScope ? options : legacy;
+                        return new NcmToolSettings.Ai(group.has("enabled") ? options.enabled() : legacy.enabled(),
+                            scope.audience(), scope.allowedRoles(),
+                            group.hasNonNull("dailyCallLimit") ? options.dailyCallLimit() : legacy.dailyCallLimit());
+                    })
                     .defaultIfEmpty(options);
             }).defaultIfEmpty(NcmToolSettings.Ai.DEFAULT);
     }
@@ -106,18 +131,42 @@ public class ToolSettingsService {
         }
     }
 
+    static NcmToolSettings readNative(JsonNode group) {
+        var ai = group.path("ai");
+        var player = group.path("miniPlayer");
+        String playlist = player.path("playlistId").asText("");
+        boolean validPlaylist = FeaturedInput.validId(playlist);
+        var mini = new NcmToolSettings.MiniPlayer(
+            validPlaylist && player.path("enabled").isBoolean() && player.path("enabled").asBoolean(),
+            validPlaylist ? playlist : "");
+        return new NcmToolSettings(readAi(ai), mini);
+    }
+
     static NcmToolSettings.Ai readAi(JsonNode group) {
-        if (!group.isObject()) return NcmToolSettings.Ai.CLOSED;
+        if (!group.isObject()) return NcmToolSettings.Ai.DEFAULT;
         var enabled = group.path("enabled");
         var audience = group.path("audience");
-        boolean signedIn = audience.isMissingNode() || "signed-in".equals(audience.asText());
+        boolean signedIn = "signed-in".equals(audience.asText());
         var allowed = new ArrayList<String>();
         if ((signedIn || "roles".equals(audience.asText())) && group.path("allowedRoles").isArray()) {
             for (var role : group.path("allowedRoles")) {
                 if (role.isTextual()) allowed.add(role.asText());
             }
         }
-        return new NcmToolSettings.Ai(enabled.isMissingNode() || (enabled.isBoolean() && enabled.asBoolean()),
-            signedIn ? "signed-in" : "roles", List.copyOf(allowed));
+        Integer limit = readDailyCallLimit(group.path("dailyCallLimit"));
+        return new NcmToolSettings.Ai(limit != null && enabled.isBoolean() && enabled.asBoolean(),
+            signedIn ? "signed-in" : "roles", List.copyOf(allowed),
+            Objects.requireNonNullElse(limit, NcmToolSettings.Ai.DEFAULT_DAILY_CALL_LIMIT));
+    }
+
+    private static Integer readDailyCallLimit(JsonNode value) {
+        if (value.isMissingNode() || value.isNull()) return NcmToolSettings.Ai.DEFAULT_DAILY_CALL_LIMIT;
+        // Halo 的数字表单也可能保存数字字符串；无效值不能被截断成 0 并放开付费调用。
+        try {
+            int limit = Integer.parseInt(value.asText());
+            return limit >= 0 ? limit : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 }

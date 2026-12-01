@@ -5,6 +5,7 @@ import static cn.sky.ncm.endpoint.EndpointSupport.jsonBody;
 import static cn.sky.ncm.endpoint.EndpointSupport.op;
 import static cn.sky.ncm.endpoint.EndpointSupport.returns;
 import static cn.sky.ncm.endpoint.EndpointSupport.returnsNothing;
+import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
 import static org.springdoc.core.fn.builders.parameter.Builder.parameterBuilder;
 
 import cn.sky.ncm.client.Js;
@@ -21,6 +22,7 @@ import cn.sky.ncm.featured.NcmFeaturedPlaylist;
 import cn.sky.ncm.finder.FeaturedBridge;
 import cn.sky.ncm.finder.vo.SongVo;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -30,6 +32,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springdoc.core.fn.builders.operation.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -43,10 +46,10 @@ import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
 
 /**
- * 后台「精选歌单」使用「网抑云管理」权限，前缀 /apis/console.api.ncm.halo.run/v1alpha1。
+ * 后台「精选歌单」使用「网抑云管理」权限，前缀 /apis/console.api.ncm.5ee.net/v1alpha1。
  * <pre>
  * GET    featured-playlists                        列表，按 /music 的顺序 → { items }
- * POST   featured-playlists                        添加 { playlistId, title?, description?, publish? } → Item
+ * POST   featured-playlists                        创建草稿，publish=true 时保存后以 307 转到具名发布路由
  * GET    featured-playlists/-/preview?id=&amp;probe=  预览（probe=true 时游客身份抽样实测前 10 首）→ Preview
  * POST   featured-playlists/-/resolve              识别 { input } → { ok, playlistId?, error?, message?, existing? }
  * POST   featured-playlists/-/reorder              排序 { names }（全部记录名，按新顺序）→ { items }
@@ -64,7 +67,7 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
 
     /** 防跨站请求伪造用的请求头。 */
     static final String REQUEST_HEADER = "X-NCM-Request";
-    static final String TAG = "console.api.ncm.halo.run/v1alpha1/FeaturedPlaylist";
+    static final String TAG = "console.api.ncm.5ee.net/v1alpha1/FeaturedPlaylist";
     static final String BASE = "featured-playlists";
     static final Pattern NAME = Pattern.compile("^" + NcmFeaturedPlaylist.NAME_PREFIX + "\\d{1,20}$");
     static final int PREVIEW_TRACKS = 50;
@@ -83,11 +86,14 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
                 op(b, "ListNcmFeaturedPlaylists", TAG, "发布到 /music 的歌单，按显示顺序"), NcmFeaturedList.class))
             .POST(BASE, r -> guarded(r, () -> create(r)), b -> returns(jsonBody(
                 op(b, "CreateNcmFeaturedPlaylist", TAG,
-                    "添加歌单并核对一次；默认草稿。publish=true 但本次核对不能确认可公开时仍保存为草稿，并返回 409 说明原因"),
-                NcmFeaturedSaveRequest.class), NcmFeaturedItem.class))
+                    "默认保存草稿。publish=true 时先创建草稿，再返回 307。客户端保留 POST 和写入请求头跟随 Location，"
+                        + "由该记录的发布权限决定结果。发布返回 403、409 或连接中断时，草稿可能已保存。"),
+                NcmFeaturedSaveRequest.class), NcmFeaturedItem.class)
+                .response(responseBuilder().responseCode("307").description("草稿已创建，Location 指向同一 API 组的具名发布子资源"))
+                .response(responseBuilder().responseCode("409").description("记录已存在，请核对当前状态，仍需发布时调用其 publish 子资源")))
             .GET(BASE + "/-/preview", this::preview, b -> returns(probeParam(idParam(
                 op(b, "PreviewNcmFeaturedPlaylist", TAG,
-                    "预览歌单：能否公开、前 50 首，以及游客和站长账号两种视角的可播放预估"))), NcmFeaturedPreview.class))
+                    "游客视角预览歌单：能否公开、前 50 首和可播放预估"))), NcmFeaturedPreview.class))
             .POST(BASE + "/-/resolve", r -> guarded(r, () -> resolve(r)), b -> returns(jsonBody(
                 op(b, "ResolveNcmFeaturedPlaylist", TAG,
                     "识别网易云歌单链接、分享文案、163cn.tv 短链或歌单 ID；专辑、单曲等链接会提示目前只支持歌单"),
@@ -109,14 +115,14 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
                 b -> returns(nameParam(op(b, "UnpublishNcmFeaturedPlaylist", TAG, "下架")), NcmFeaturedItem.class))
             .POST(BASE + "/{name}/check", r -> guarded(r, () -> item(service.check(name(r)))),
                 b -> returns(nameParam(op(b, "CheckNcmFeaturedPlaylist", TAG,
-                    "立即重新核对：能否公开、两种视角的可播放预估")), NcmFeaturedItem.class))
+                    "立即按游客权限核对能否公开和可播放预估")), NcmFeaturedItem.class))
             .build()
             .filter(NcmRequestSecurity::privateEndpoint);
     }
 
     @Override
     public GroupVersion groupVersion() {
-        return GroupVersion.parseAPIVersion("console.api.ncm.halo.run/v1alpha1");
+        return GroupVersion.parseAPIVersion("console.api.ncm.5ee.net/v1alpha1");
     }
 
     // ---------- 处理 ----------
@@ -128,8 +134,15 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
     Mono<ServerResponse> create(ServerRequest r) {
         return r.bodyToMono(NcmFeaturedSaveRequest.class)
             .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少请求体")))
-            .flatMap(b -> item(service.create(b.getPlaylistId(), b.getTitle(), b.getDescription(),
-                Boolean.TRUE.equals(b.getPublish()))));
+            .flatMap(b -> service.create(b.getPlaylistId(), b.getTitle(), b.getDescription(), false)
+                .flatMap(draft -> {
+                    if (!Boolean.TRUE.equals(b.getPublish())) {
+                        return json(itemBody(draft));
+                    }
+                    // 浏览器保留 POST 和写入请求头。新旧 API 前缀都由相对地址保留，Halo 对目标记录重新授权。
+                    var publish = URI.create("./" + BASE + "/" + draft.getMetadata().getName() + "/publish");
+                    return ServerResponse.temporaryRedirect(publish).cacheControl(CacheControl.noStore()).build();
+                }));
     }
 
     Mono<ServerResponse> update(ServerRequest r) {
@@ -261,7 +274,6 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
         m.put("coverUrl", !blank(s.getCoverUrl()) ? s.getCoverUrl() : st.getCoverUrl());
         m.put("trackCount", st.getTrackCount());
         m.put("guest", statsBody(st.getGuest()));
-        m.put("site", statsBody(st.getSite()));
         var created = p.getMetadata().getCreationTimestamp();
         m.put("createdAt", created == null ? null : created.toString());
         return m;
@@ -297,14 +309,9 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
             m.put("description", a.playlist().getDescription());
             m.put("trackCount", a.playlist().getTrackCount());
         }
-        m.put("siteBound", r.siteBound());
+        m.put("siteBound", false); // 兼容已有客户端的必填字段。
         m.put("guest", statsBody(r.guest()));
-        m.put("site", statsBody(r.site()));
-        List<SongVo> songs = r.guestSongs() != null ? r.guestSongs() : r.siteSongs();
-        Map<String, SongVo> siteById = new HashMap<>();
-        if (r.siteSongs() != null) {
-            r.siteSongs().forEach(s -> siteById.put(s.getId(), s));
-        }
+        List<SongVo> songs = r.guestSongs();
         // 游客身份抽样实测结果：歌曲 ID → full / trial / unavailable / pending
         List<FeaturedService.Probe> probes = pv.probes() == null ? List.of() : pv.probes();
         Map<String, String> measured = new HashMap<>();
@@ -322,12 +329,9 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
                 t.put("album", s.getAlbum() == null ? null : s.getAlbum().getName());
                 t.put("duration", s.getDurationText());
                 t.put("coverUrl", s.getCoverUrl() == null ? null : FeaturedBridge.thumbnail(s.getCoverUrl(), 80));
-                // 游客看不到这个歌单时（私密），逐首的游客预估没有意义，记为待确认
-                t.put("guest", r.guestSongs() == null ? "pending" : FeaturedCheck.estimate(s));
-                t.put("site", r.siteBound() && r.siteSongs() != null ? FeaturedCheck.estimate(siteById.get(s.getId()))
-                    : null);
+                t.put("guest", FeaturedCheck.estimate(s));
                 t.put("measured", measured.get(s.getId()));
-                t.put("playUrl", s.getPlayUrl());
+                t.put("playUrl", s.getPlayUrl() + "&guest=1");
                 tracks.add(t);
             }
         }

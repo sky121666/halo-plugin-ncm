@@ -12,8 +12,8 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.Set;
 import java.util.Base64;
+import java.util.Set;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
@@ -33,7 +33,7 @@ import run.halo.app.plugin.PluginsRootGetter;
  *   <li>环境变量 NCM_SECRET_KEY（任意字符串，取 SHA-256 作为密钥）</li>
  *   <li>密钥文件：环境变量 NCM_SECRET_FILE 指定的路径，否则 {Halo 工作目录}/plugin-ncm/secret.key；
  *       不存在时自动生成</li>
- *   <li>以上都不可用时只放在内存里：插件重启后已绑定的账号需要重新绑定（后台设备状态会提示）</li>
+ *   <li>以上都不可用时只提供内存密钥，暂停写入持久凭据。</li>
  * </ol>
  * 密钥和数据库分开存放，单独泄露数据库备份不会暴露 Cookie。
  */
@@ -69,7 +69,7 @@ public class SecretBox {
         try {
             k = loadOrCreate(file);
         } catch (IOException | RuntimeException e) {
-            log.error("[ncm] 无法读写密钥文件 {}，密钥只保存在内存中，插件重启后需要重新绑定账号。"
+            log.error("[ncm] 无法读写密钥文件 {}，已暂停写入持久凭据。"
                 + "请设置环境变量 NCM_SECRET_KEY 或 NCM_SECRET_FILE", file, e);
             k = new byte[32];
             RANDOM.nextBytes(k);
@@ -92,6 +92,12 @@ public class SecretBox {
 
     public boolean persistent() {
         return !"memory".equals(source);
+    }
+
+    public void requirePersistent() {
+        if (!persistent()) {
+            throw new IllegalStateException("缺少持久加密密钥，请恢复密钥后重试");
+        }
     }
 
     public static boolean isEncrypted(String value) {

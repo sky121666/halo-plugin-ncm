@@ -8,7 +8,7 @@ import java.util.Map;
  * @param crypto     weapi / eapi / linuxapi / api / xeapi；空或 default 时走 eapi（上游 APP_CONF.encrypt=true）
  * @param cookie     本次请求使用的网易云 Cookie（站长、访客或游客）
  * @param checkToken 易盾反作弊 token：""、"v2"、"v3"（v2 暂用 v3 代替）
- * @param domain     覆盖默认域名（上游 options.domain，例如听歌打卡用 clientlog.music.163.com）
+ * @param domain     覆盖默认域名（上游 options.domain）
  * @param headers    额外请求头（上游 options.headers）
  */
 public record RequestOptions(String crypto, Map<String, String> cookie, String ua, String realIp,

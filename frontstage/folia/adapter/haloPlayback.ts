@@ -6,8 +6,11 @@ import { PlayerState, type SongResult } from '../types';
 import type { PlaybackNavigationOptions } from '../types/appPlayback';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
-import { haloSettings, haloTrackId, isPrivateHaloSong, toSong } from './haloApi';
+import { haloSettings, haloTrackId, toSong } from './haloApi';
 import { isRevokedHaloAudioSource } from './haloAudioSource';
+import { displayedLyricOwner } from '../utils/onlineLyricsState';
+import { lyricOwnerChanges } from './haloLyricScope';
+import { isPersonalPlaybackSong, withoutPersonalLyrics } from './haloPlaybackPrivacy';
 import { haloSessionChanges } from './haloFoliaBinding';
 import {
     canResumePlayback, forgetPlayback, isNewerPlaybackSession, playbackOwnership,
@@ -67,7 +70,7 @@ export function readHaloPlaybackSession() {
 
 function snapshotTrack(song: SongResult): PlaybackTrack | null {
     const id = haloTrackId(song);
-    if (!id || isPrivateHaloSong(song)) return null;
+    if (!id || isPersonalPlaybackSong(song)) return null;
     return {
         id,
         title: song.name,
@@ -91,12 +94,12 @@ export function invalidateHaloPlaybackIdentity(
     clearPrefetchRuntime();
     const state = usePlaybackStore.getState();
     const { currentSong, transitionDisplay, audioSrc, playQueue } = state;
-    const queue = playQueue.filter(song => !isPrivateHaloSong(song));
+    const queue = playQueue.filter(song => !isPersonalPlaybackSong(song));
     const tail = controls.getDisplayElement();
     const revoked = new Set(findPlaybackDecks(active).filter(deck =>
         isRevokedHaloAudioSource(deck.currentSrc) || isRevokedHaloAudioSource(deck.getAttribute('src'))));
-    const privateCurrent = Boolean(currentSong && isPrivateHaloSong(currentSong));
-    const privateTail = Boolean(transitionDisplay?.song && isPrivateHaloSong(transitionDisplay.song));
+    const privateCurrent = Boolean(currentSong && isPersonalPlaybackSong(currentSong));
+    const privateTail = Boolean(transitionDisplay?.song && isPersonalPlaybackSong(transitionDisplay.song));
     const currentDeck = tail && audioSrc && (tail.currentSrc === audioSrc || tail.getAttribute('src') === audioSrc)
         ? tail : active;
     if (privateCurrent && currentDeck) revoked.add(currentDeck);
@@ -156,7 +159,7 @@ export function useHaloPlaybackSession(
             const now = Date.now();
             if (!force && now - lastWrittenAt < 2000) return;
             const { currentSong, playQueue } = usePlaybackStore.getState();
-            if (currentSong && isPrivateHaloSong(currentSong)) {
+            if (currentSong && isPersonalPlaybackSong(currentSong)) {
                 // 私人队列随当前文档播放，跨文档只保存无曲目内容的会话标记。
                 if (!privateMarkerWritten) {
                     forgetPlayback();
@@ -217,12 +220,29 @@ export function useHaloPlaybackSession(
         document.addEventListener('visibilitychange', onVisibility);
         window.addEventListener('pagehide', onHide);
         window.addEventListener('pageshow', onShow);
+        const clearPersonalLyrics = () => {
+            const { currentSong, playQueue, transitionDisplay, lyrics } = usePlaybackStore.getState();
+            const personal = currentSong?.onlineLyricsState;
+            const tail = transitionDisplay?.song?.onlineLyricsState || displayedLyricOwner(transitionDisplay?.lyrics);
+            usePlaybackStore.setState({
+                ...(personal && currentSong ? { currentSong: withoutPersonalLyrics(currentSong) } : {}),
+                ...(displayedLyricOwner(lyrics) || personal?.lyricsSource === 'imported' || personal?.hasOnlineOverride
+                    ? { lyrics: null, currentLineIndex: -1, handoffLineIndex: -1 } : {}),
+                ...(tail && transitionDisplay?.song ? { transitionDisplay: {
+                    ...transitionDisplay, song: withoutPersonalLyrics(transitionDisplay.song), lyrics: null,
+                } } : {}),
+                ...(playQueue.some(song => song.onlineLyricsState)
+                    ? { playQueue: playQueue.map(withoutPersonalLyrics) } : {}),
+            });
+        };
+        lyricOwnerChanges.addEventListener('change', clearPersonalLyrics);
         haloSessionChanges.addEventListener('identitychange', onIdentityChange);
         return () => {
             events.forEach(type => document.removeEventListener(type, onMedia, true));
             document.removeEventListener('visibilitychange', onVisibility);
             window.removeEventListener('pagehide', onHide);
             window.removeEventListener('pageshow', onShow);
+            lyricOwnerChanges.removeEventListener('change', clearPersonalLyrics);
             haloSessionChanges.removeEventListener('identitychange', onIdentityChange);
             ownership.close();
         };
