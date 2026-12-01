@@ -19412,3 +19412,132 @@ diff --git a/test/unit/cache/persistPlaybackCache.test.ts b/test/unit/cache/pers
              lyricsSource: 'online',
              hasOnlineOverride: true,
              matchedLyricsSource: 'netease',
+--- a/src/components/app/search/SearchWorkspace.tsx
++++ b/src/components/app/search/SearchWorkspace.tsx
+@@ -20,6 +20,8 @@
+ import SearchTabs, { useSearchSourceLabel } from './SearchTabs';
+ import { useCollectionNavigationStore } from '../../../stores/useCollectionNavigationStore';
+ import { useSearchSources } from './searchSources';
++import { tabStops } from '../../shared/Sheet';
++import { tabTarget } from '../../shared/sheetKeys';
+ import './search.css';
+
+ // src/components/app/search/SearchWorkspace.tsx
+@@ -118,6 +120,7 @@
+     const { sources, activeProviderId } = useSearchSources(hasLocalSongs);
+     const kinds = useMemo(() => getSearchKinds(searchSourceTab), [searchSourceTab]);
+     const hasCollection = useCollectionNavigationStore(state => Boolean(state.snapshot?.stack.length));
++    const workspaceRef = useRef<HTMLElement>(null);
+     const getSourceLabel = useSearchSourceLabel();
+     const deepLinkRead = useRef('');
+     useEffect(() => {
+@@ -142,11 +145,24 @@
+     }, [activeProviderId, isSearchOpen, onSubmitSearch, sources, submittedQuery]);
+
+     useEffect(() => {
+-        if (!isSearchOpen || hasCollection) return;
++        const panel = workspaceRef.current;
++        if (!isSearchOpen || hasCollection || !panel) return;
+         const handleKeyDown = (event: KeyboardEvent) => {
+-            if (event.key === 'Escape') {
++            if (event.defaultPrevented || event.isComposing) return;
++            const owner = event.target instanceof Element
++                ? event.target.closest('[data-folia-keyboard-window="true"], [aria-modal="true"]')
++                : null;
++            if (owner && owner !== panel) return;
++            if (event.key === 'Escape' && !event.repeat) {
+                 event.preventDefault();
+                 onClose();
++            } else if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
++                const stops = tabStops(panel);
++                const target = tabTarget(stops.length, stops.indexOf(document.activeElement as HTMLElement), event.shiftKey);
++                if (stops.length === 0 || target !== null) {
++                    event.preventDefault();
++                    (target === null ? panel : stops[target]).focus();
++                }
+             }
+         };
+         window.addEventListener('keydown', handleKeyDown);
+@@ -157,6 +173,13 @@
+         <AnimatePresence>
+             {isSearchOpen && (
+                 <motion.section
++                    ref={workspaceRef}
++                    role="dialog"
++                    aria-labelledby="halo-search-title"
++                    aria-modal={hasCollection ? undefined : true}
++                    data-folia-keyboard-window={hasCollection ? undefined : 'true'}
++                    inert={hasCollection}
++                    tabIndex={-1}
+                     initial={{ opacity: 0, y: 28 }}
+                     animate={{ opacity: 1, y: 0 }}
+                     exit={{ opacity: 0, y: 28 }}
+@@ -181,7 +204,7 @@
+
+                     <header className="mx-auto flex w-full max-w-5xl shrink-0 flex-col gap-5">
+                         <div className="halo-search-navline">
+-                            <h1 className="halo-search-heading">点唱台</h1>
++                            <h1 id="halo-search-title" className="halo-search-heading">点唱台</h1>
+                             <HaloLibraryLink onLibrary={onMusicLibrary} />
+                         </div>
+                         <div className="flex items-center gap-4">
+--- a/src/hooks/useAppNavigation.ts
++++ b/src/hooks/useAppNavigation.ts
+@@ -4,6 +4,8 @@
+ import { createOnlineGridViewCollection } from '../components/app/home/gridViewCollectionAdapters';
+ import type { LocalLibraryGroup } from '../types';
+ import {
++    resolveSearchKind,
++    type SearchKind,
+     type SearchReturnView,
+     type SearchSource,
+     useSearchNavigationStore,
+@@ -440,18 +442,19 @@
+     const navigateToSearch = useCallback(({
+         query,
+         sourceTab,
++        kind = useSearchNavigationStore.getState().searchKind,
+         replace = false,
+         returnView = 'home',
+     }: {
+         query: string;
+         sourceTab: SearchSource;
++        kind?: SearchKind;
+         replace?: boolean;
+         returnView?: SearchReturnView;
+     }) => {
+         if (!haloSettings.search) return;
+         useCollectionNavigationStore.getState().clear();
+-        // 搜索先提交、再压历史：种类按提交时定下的记（来源搜不到的种类已退回单曲）。
+-        const search = { query, sourceTab, kind: useSearchNavigationStore.getState().searchKind, returnView };
++        const search = { query, sourceTab, kind: resolveSearchKind(sourceTab, kind), returnView };
+         pushNavigationState({
+             view: 'home',
+             replace,
+--- a/src/components/app/playback/start/usePlaybackQueueController.ts
++++ b/src/components/app/playback/start/usePlaybackQueueController.ts
+@@ -115,6 +115,7 @@
+     navigateToSearch: (args: {
+         query: string;
+         sourceTab: SearchSource;
++        kind?: SearchKind;
+         replace?: boolean;
+         returnView?: SearchReturnView;
+     }) => void;
+@@ -1222,10 +1223,13 @@
+
+     const handleSearchOverlaySubmit = useCallback(async (requestedSource?: SearchSource, requestedKind?: SearchKind) => {
+         const trimmedQuery = useSearchNavigationStore.getState().searchQuery.trim();
++        const sourceTab = requestedSource ?? searchSourceTab;
+         if (!trimmedQuery) {
+-            return;
+-        }
+-        const sourceTab = requestedSource ?? searchSourceTab;
++            if (requestedKind || sourceTab !== searchSourceTab) {
++                navigateToSearch({ query: '', sourceTab, kind: requestedKind, replace: true, returnView: searchReturnView });
++            }
++            return;
++        }
+
+         const didSearch = await searchDeps.submitSearch({
+             query: trimmedQuery,

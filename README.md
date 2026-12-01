@@ -2,13 +2,13 @@
 
 网抑云给 Halo 站点增加一个基于 Folia Web 的独立音乐页。在 `/music` 可以搜索和播放网易云音乐、浏览公开歌单、查看动态歌词。站长还可以在博客里启用小播放器，在文章中插入歌曲、专辑和歌单卡片。
 
-**适用 Halo 2.27.0 及以上** · [下载测试版](https://github.com/sky121666/halo-plugin-ncm/releases) · [站点管理](docs/站点管理.md) · [问题反馈](https://github.com/sky121666/halo-plugin-ncm/issues)
+**适用 Halo 2.27.0 及以上** · [下载正式版](https://github.com/sky121666/halo-plugin-ncm/releases) · [站点管理](docs/站点管理.md) · [问题反馈](https://github.com/sky121666/halo-plugin-ncm/issues)
 
 ![独立音乐页的 Folia 动态歌词和播放控制](docs/screenshots/music-lyrics.webp)
 
 ## 安装与快速开始
 
-1. 从发布页下载所选版本的 `plugin-ncm-*.jar`。本文介绍 `0.1.0-rc.4` 测试版。如果发布页暂无对应安装包，可从当前源码构建。[本地构建](#本地构建)
+1. 从发布页下载 `0.1.0` 正式版安装包 `plugin-ncm-0.1.0.jar`。如果发布页暂无该版本，可从对应源码构建。[本地构建](#本地构建)
 2. 打开 Halo 控制台「插件 → 安装」，本地上传 JAR，启用「网抑云」。[Halo 插件安装说明](https://docs.halo.run/guide/use/plugins#本地上传安装)
 3. 访问站点的 `/music`，搜索一首歌并试听。音乐页默认开启，插件会自动建立网易云游客会话。
 
@@ -73,10 +73,10 @@
 准备 JDK 21、Node.js 24 和 pnpm 10.33.0，在仓库根目录运行以下命令。
 
 ```sh
-./gradlew assemble
+./gradlew assemble -Pversion=0.1.0
 ```
 
-Windows 使用 `gradlew.bat assemble`。默认生成 `build/libs/plugin-ncm-0.1.0-SNAPSHOT.jar`。构建本文对应的 rc.4 源码时，可追加 `-Pversion=0.1.0-rc.4` 生成带版本号的安装包。
+Windows 使用 `gradlew.bat assemble -Pversion=0.1.0`。安装包生成在 `build/libs/plugin-ncm-0.1.0.jar`。
 
 运行 `./gradlew check` 检查后端、管理界面和播放器。需要同时打包和检查时，运行 `./gradlew build`。[开发调试与发布](docs/构建与发布.md)
 
