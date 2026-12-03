@@ -104,6 +104,9 @@ rules:
     resourceNames: [ "-" ]
     verbs: [ "get" ]
   - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
+    resources: [ "featured-playlists/player-usage" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "featured-playlists/publish", "featured-playlists/unpublish", "featured-playlists/check" ]
     verbs: [ "create" ]
 ---
@@ -158,9 +161,13 @@ metadata:
     rbac.authorization.halo.run/aggregate-to-role-template-manage-plugins: "true"
 rules:
   - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "tool-settings" ]
+    resources: [ "tool-settings", "tool-settings/playback", "network-settings" ]
     resourceNames: [ "-" ]
     verbs: [ "get", "update" ]
+  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
+    resources: [ "music-ai-status" ]
+    resourceNames: [ "-" ]
+    verbs: [ "get" ]
   - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
     resources: [ "device" ]
     verbs: [ "list" ]

@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 
 import cn.sky.ncm.featured.FeaturedService;
 import cn.sky.ncm.featured.NcmFeaturedPlaylist;
+import cn.sky.ncm.setting.ToolSettingsService;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
@@ -22,7 +23,7 @@ class NcmFeaturedEndpointTest {
 
     @Test
     void routerBuilds() {
-        assertNotNull(new NcmFeaturedEndpoint(mock(FeaturedService.class)).endpoint());
+        assertNotNull(new NcmFeaturedEndpoint(mock(FeaturedService.class), mock(ToolSettingsService.class)).endpoint());
     }
 
     @Test

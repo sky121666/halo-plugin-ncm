@@ -17,6 +17,8 @@ import {
 } from '../../../frontstage/mini-player/placement'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { positionSettingsTabId } from '@/consoleNavigation'
+import { useUnsavedChangesWarning } from '@/composables/useUnsavedChangesWarning'
+import ThemePlayerPlaybackSettings from './ThemePlayerPlaybackSettings.vue'
 import './console-settings.css'
 
 const clientId = 'mini-player'
@@ -26,6 +28,8 @@ const choices: { value: Layout; label: string }[] = [
   { value: 'compact', label: '窄屏' },
 ]
 const canPublish = ref(false)
+const permissionError = ref('')
+const checkingPermission = ref(false)
 const saved = ref<NcmConfigSnapshot>()
 const draft = ref<Positions>({})
 const layout = ref<Layout>('wide')
@@ -36,6 +40,7 @@ const saving = ref(false)
 const loading = ref(false)
 const conflict = ref(false)
 const error = ref('')
+const playbackChanged = ref(false)
 const changed = computed(() => {
   const savedPositions = readPositions(saved.value?.config)
   return choices.some(({ value }) => {
@@ -45,12 +50,14 @@ const changed = computed(() => {
   })
 })
 const route = useRoute()
+const dirty = computed(() => changed.value || playbackChanged.value)
+useUnsavedChangesWarning(dirty)
 function confirmLeaving() {
-  if (!changed.value) return true
+  if (!dirty.value) return true
   return new Promise<boolean>((resolve) => {
     Dialog.warning({
-      title: '默认位置尚未保存',
-      description: '离开后会丢失这次位置调整。',
+      title: '主题播放器设置尚未保存',
+      description: '离开后会丢失这次修改。',
       confirmText: '放弃修改',
       cancelText: '继续编辑',
       confirmType: 'danger',
@@ -88,14 +95,26 @@ async function load() {
   }
 }
 
-onMounted(async () => {
+async function checkPermission() {
+  if (checkingPermission.value) return
+  checkingPermission.value = true
   try {
-    canPublish.value = (await api.getNcmMyConfig({ clientId })).data.canPublishSite === true
+    const { data } = await api.getNcmMyConfig({ clientId })
+    if (typeof data.canPublishSite !== 'boolean') throw new Error('缺少默认位置发布权限')
+    canPublish.value = data.canPublishSite
+    permissionError.value = ''
     if (canPublish.value) await load()
-  } catch {
+  } catch (reason) {
     canPublish.value = false
+    permissionError.value =
+      isAxiosError(reason) && reason.response?.status === 403
+        ? '无权查看默认位置的发布权限。'
+        : '读取默认位置权限失败，请重试。'
+  } finally {
+    checkingPermission.value = false
   }
-})
+}
+onMounted(checkPermission)
 
 function change(point: Point | null) {
   draft.value = applyEdits(draft.value, { [layout.value]: point })
@@ -180,6 +199,12 @@ async function publish() {
 </script>
 
 <template>
+  <ThemePlayerPlaybackSettings @update:dirty="playbackChanged = $event" />
+  <VAlert v-if="permissionError" class="m-4" type="warning" :title="permissionError" :closable="false">
+    <template #actions>
+      <VButton size="sm" :loading="checkingPermission" @click="checkPermission">重试</VButton>
+    </template>
+  </VAlert>
   <VCard v-if="canPublish" class="m-4" title="默认悬浮位置" role="region" aria-label="默认悬浮位置">
     <VAlert v-if="error" :type="conflict ? 'warning' : 'error'" :title="error" :closable="false">
       <template v-if="conflict || !saved" #actions>

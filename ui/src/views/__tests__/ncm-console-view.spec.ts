@@ -4,8 +4,11 @@ import { VButton, VTabbar } from '@halo-dev/components'
 import { h, type Component } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type LocationQuery } from 'vue-router'
 import {
+  legacySettingsTabId,
   maintenanceTabId,
   miniPlayerSettingsRoute,
+  musicAiSettingsTabId,
+  networkSettingsTabId,
   positionSettingsTabId,
   settingsTabId,
 } from '@/consoleNavigation'
@@ -25,6 +28,7 @@ const {
   warning,
   success,
   configApi,
+  toolSettingsApi,
 } = vi.hoisted(() => ({
   permissions: new Set<string>(),
   currentRoute: { path: '/console/tools/ncm', query: {} } as TestRoute,
@@ -39,12 +43,20 @@ const {
     getNcmConfigDefaults: vi.fn(),
     publishNcmConfigDefaults: vi.fn(),
   },
+  toolSettingsApi: {
+    getNcmPlaybackSettings: vi.fn(),
+    updateNcmPlaybackSettings: vi.fn(),
+  },
 }))
 
-vi.mock('@/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/api')>()),
-  ncmApiClient: { clientConfig: configApi },
-}))
+vi.mock('@/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api')>()
+  return {
+    ...actual,
+    ncmApiClient: { clientConfig: configApi },
+    ncmConsoleApiClient: { ...actual.ncmConsoleApiClient, toolSettings: toolSettingsApi },
+  }
+})
 
 vi.mock('@halo-dev/ui-shared', () => ({
   definePlugin: (definition: unknown) => definition,
@@ -70,6 +82,12 @@ vi.mock('@halo-dev/components', () => ({
   VButton: {
     props: ['route', 'disabled'],
     template: '<button :disabled="disabled"><slot /></button>',
+  },
+  VSwitch: {
+    props: ['modelValue', 'disabled', 'loading'],
+    emits: ['update:modelValue'],
+    template: `<button role="switch" :aria-checked="modelValue" :disabled="disabled || loading"
+      @click="$emit('update:modelValue', !modelValue)" />`,
   },
   VTabbar: {
     props: ['activeId', 'items'],
@@ -153,8 +171,8 @@ describe('网抑云工具与插件设置', () => {
     }
     for (const [search, destination] of [
       ['tab=music-page', '/plugins/plugin-ncm?tab=ncm-general'],
-      ['tab=tool-settings&playlist=123', '/plugins/plugin-ncm?tab=ncm-general#ncm-mini-settings'],
-      ['tab=tool-settings&section=music-ai', '/plugins/plugin-ncm?tab=ncm-general#ncm-ai-settings'],
+      ['tab=tool-settings&playlist=123', '/plugins/plugin-ncm?tab=ncm-position'],
+      ['tab=tool-settings&section=music-ai', '/plugins/plugin-ncm?tab=ai'],
       ['tab=maintenance&view=api', '/plugins/plugin-ncm?tab=ncm-maintenance'],
       ['tab=account', '/tools/ncm?tab=account'],
       ['tab=featured', '/tools/ncm?tab=featured'],
@@ -231,20 +249,22 @@ describe('网抑云工具与插件设置', () => {
   it.each([
     { grants: ['plugin:ncm:debug'] },
     { grants: ['plugin:ncm:debug', 'system:plugins:manage'] },
-  ])('持有 $grants 时插件详情常驻页签只保留播放器位置和维护', async ({ grants }) => {
+  ])('持有 $grants 时插件详情常驻管理页签按用途排列', async ({ grants }) => {
     grants.forEach((id) => permissions.add(id))
     const tabs = await detailTabs(`tab=${maintenanceTabId}&view=api`)
     expect(tabs.map(({ id, label, permissions }) => ({ id, label, permissions }))).toEqual([
-      { id: positionSettingsTabId, label: '播放器位置', permissions: ['system:plugins:manage'] },
+      { id: settingsTabId, label: '音乐页', permissions: ['system:plugins:manage'] },
+      { id: positionSettingsTabId, label: '主题播放器', permissions: ['system:plugins:manage'] },
+      { id: musicAiSettingsTabId, label: '音乐 AI', permissions: ['system:plugins:manage'] },
+      { id: networkSettingsTabId, label: '网络与限流', permissions: ['system:plugins:manage'] },
       { id: maintenanceTabId, label: '维护', permissions: ['system:plugins:manage'] },
     ])
   })
 
   it.each([
     { search: 'tab=ncm-entry', tab: settingsTabId, hash: '' },
-    { search: 'tab=ncm-entry&section=music-ai', tab: settingsTabId, hash: '#ncm-ai-settings' },
-    { search: 'tab=ncm-entry&playlist=123', tab: settingsTabId, hash: '#ncm-mini-settings' },
-    { search: 'tab=ai', tab: settingsTabId, hash: '#ncm-ai-settings' },
+    { search: `tab=${legacySettingsTabId}&section=music-ai`, tab: musicAiSettingsTabId, hash: '' },
+    { search: 'tab=ncm-entry&playlist=123', tab: positionSettingsTabId, hash: '' },
     { search: 'tab=basic&view=debug', tab: maintenanceTabId, hash: '' },
   ])('旧插件页签 $search 只向管理员提供跳转', async ({ search, tab, hash }) => {
     currentRoute.query = Object.fromEntries(new URLSearchParams(search))
@@ -263,12 +283,11 @@ describe('网抑云工具与插件设置', () => {
     view.unmount()
   })
 
-  it('精选歌单页打开基本设置中的小播放器区', () => {
+  it('精选歌单页打开主题播放器', () => {
     expect(miniPlayerSettingsRoute).toEqual({
       name: 'PluginDetail',
       params: { name: 'plugin-ncm' },
-      query: { tab: settingsTabId },
-      hash: '#ncm-mini-settings',
+      query: { tab: positionSettingsTabId },
     })
   })
 
@@ -283,6 +302,12 @@ describe('网抑云工具与插件设置', () => {
     currentRoute.query = { tab: positionSettingsTabId }
     configApi.getNcmMyConfig.mockResolvedValue({ data: { canPublishSite } })
     configApi.getNcmConfigDefaults.mockResolvedValue({ data: defaults })
+    toolSettingsApi.getNcmPlaybackSettings.mockResolvedValue({
+      data: {
+        revision: 1, miniPlayer: { enabled: false, playlistId: '' }, playlists: [],
+        resume: true, musicPageEnabled: true, selectedPlaylistAvailable: false,
+      },
+    })
     const tabs = await detailTabs(`tab=${positionSettingsTabId}`)
     const position = tabs.find((tab) => tab.id === positionSettingsTabId)!
     return mountDetailTab(position.component)
@@ -300,7 +325,7 @@ describe('网抑云工具与插件设置', () => {
     const view = await openPositionSettings(false)
     expect(configApi.getNcmMyConfig).toHaveBeenCalledExactlyOnceWith({ clientId: 'mini-player' })
     expect(configApi.getNcmConfigDefaults).not.toHaveBeenCalled()
-    expect(view.find('button').exists()).toBe(false)
+    expect(view.find('[aria-label="默认悬浮位置"]').exists()).toBe(false)
     expect(configApi.publishNcmConfigDefaults).not.toHaveBeenCalled()
     view.unmount()
   })

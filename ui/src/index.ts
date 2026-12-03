@@ -9,10 +9,15 @@ import {
   musicAiSettingsTabId,
   pluginDisplayName,
   positionSettingsTabId,
+  settingsTabId,
+  networkSettingsTabId,
 } from '@/consoleNavigation'
 import { enablePluginDetailTabbar } from './views/console-tabbar'
 import './views/console-settings.css'
 
+const musicPageTab = markRaw(defineAsyncComponent(() => import('./views/MusicPageSettings.vue')))
+const musicAiTab = markRaw(defineAsyncComponent(() => import('./views/MusicAiSettings.vue')))
+const networkTab = markRaw(defineAsyncComponent(() => import('./views/NetworkSettingsTab.vue')))
 const maintenanceTab = markRaw(defineAsyncComponent(() => import('./views/NcmMaintenanceTab.vue')))
 const positionSettingsTab = markRaw(
   defineAsyncComponent(() => import('./views/MiniPlayerPositionSettings.vue')),
@@ -77,9 +82,27 @@ export default definePlugin({
       const query = new URLSearchParams(window.location.search)
       const tabs: PluginTab[] = [
         {
+          id: settingsTabId,
+          label: '音乐页',
+          component: musicPageTab,
+          permissions: ['system:plugins:manage'],
+        },
+        {
           id: positionSettingsTabId,
-          label: '播放器位置',
+          label: '主题播放器',
           component: positionSettingsTab,
+          permissions: ['system:plugins:manage'],
+        },
+        {
+          id: musicAiSettingsTabId,
+          label: '音乐 AI',
+          component: musicAiTab,
+          permissions: ['system:plugins:manage'],
+        },
+        {
+          id: networkSettingsTabId,
+          label: '网络与限流',
+          component: networkTab,
           permissions: ['system:plugins:manage'],
         },
         {
@@ -90,7 +113,7 @@ export default definePlugin({
         },
       ]
       const tab = query.get('tab')
-      if (tab === musicAiSettingsTabId || tab === legacySettingsTabId || tab === legacyDebugTabId) {
+      if (tab === legacySettingsTabId || tab === legacyDebugTabId) {
         tabs.push({
           id: tab,
           label: '设置',

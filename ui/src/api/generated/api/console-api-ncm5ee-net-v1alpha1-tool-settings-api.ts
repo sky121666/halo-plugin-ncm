@@ -22,6 +22,10 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
+import type { NcmPlaybackSettings } from '../models';
+// @ts-ignore
+import type { NcmPlaybackSettingsWrite } from '../models';
+// @ts-ignore
 import type { NcmToolConfig } from '../models';
 /**
  * ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi - axios parameter creator
@@ -29,6 +33,43 @@ import type { NcmToolConfig } from '../models';
  */
 export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * 读取主题播放器、共用续播开关和选中歌单的可用状态
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getNcmPlaybackSettings: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/apis/console.api.ncm.5ee.net/v1alpha1/tool-settings/-/playback`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * 读取网抑云工具设置
          * @param {*} [options] Override http request option.
@@ -60,6 +101,56 @@ export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiAxiosParamCreator = funct
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 按配置版本一次保存播放器和跨页自动续播
+         * @param {string} xNCMRequest 同源写入请求填写 1
+         * @param {NcmPlaybackSettingsWrite} ncmPlaybackSettingsWrite
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateNcmPlaybackSettings: async (xNCMRequest: string, ncmPlaybackSettingsWrite: NcmPlaybackSettingsWrite, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'xNCMRequest' is not null or undefined
+            assertParamExists('updateNcmPlaybackSettings', 'xNCMRequest', xNCMRequest)
+            // verify required parameter 'ncmPlaybackSettingsWrite' is not null or undefined
+            assertParamExists('updateNcmPlaybackSettings', 'ncmPlaybackSettingsWrite', ncmPlaybackSettingsWrite)
+            const localVarPath = `/apis/console.api.ncm.5ee.net/v1alpha1/tool-settings/-/playback`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xNCMRequest != null) {
+                localVarHeaderParameter['X-NCM-Request'] = String(xNCMRequest);
+            }
+
+
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(ncmPlaybackSettingsWrite, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -127,6 +218,17 @@ export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp = function(configurati
     const localVarAxiosParamCreator = ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiAxiosParamCreator(configuration)
     return {
         /**
+         * 读取主题播放器、共用续播开关和选中歌单的可用状态
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getNcmPlaybackSettings(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmPlaybackSettings>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getNcmPlaybackSettings(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.getNcmPlaybackSettings']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 读取网抑云工具设置
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -135,6 +237,19 @@ export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp = function(configurati
             const localVarAxiosArgs = await localVarAxiosParamCreator.getNcmToolSettings(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.getNcmToolSettings']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 按配置版本一次保存播放器和跨页自动续播
+         * @param {string} xNCMRequest 同源写入请求填写 1
+         * @param {NcmPlaybackSettingsWrite} ncmPlaybackSettingsWrite
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateNcmPlaybackSettings(xNCMRequest: string, ncmPlaybackSettingsWrite: NcmPlaybackSettingsWrite, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmPlaybackSettings>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateNcmPlaybackSettings(xNCMRequest, ncmPlaybackSettingsWrite, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.updateNcmPlaybackSettings']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -161,12 +276,29 @@ export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFactory = function (confi
     const localVarFp = ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(configuration)
     return {
         /**
+         * 读取主题播放器、共用续播开关和选中歌单的可用状态
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getNcmPlaybackSettings(options?: RawAxiosRequestConfig): AxiosPromise<NcmPlaybackSettings> {
+            return localVarFp.getNcmPlaybackSettings(options).then((request) => request(axios, basePath));
+        },
+        /**
          * 读取网抑云工具设置
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         getNcmToolSettings(options?: RawAxiosRequestConfig): AxiosPromise<NcmToolConfig> {
             return localVarFp.getNcmToolSettings(options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 按配置版本一次保存播放器和跨页自动续播
+         * @param {ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettingsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateNcmPlaybackSettings(requestParameters: ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettingsRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmPlaybackSettings> {
+            return localVarFp.updateNcmPlaybackSettings(requestParameters.xNCMRequest, requestParameters.ncmPlaybackSettingsWrite, options).then((request) => request(axios, basePath));
         },
         /**
          * 保存网抑云工具设置，版本冲突时返回 409
@@ -179,6 +311,27 @@ export const ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFactory = function (confi
         },
     };
 };
+
+/**
+ * Request parameters for updateNcmPlaybackSettings operation in ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.
+ * @export
+ * @interface ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettingsRequest
+ */
+export interface ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettingsRequest {
+    /**
+     * 同源写入请求填写 1
+     * @type {string}
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettings
+     */
+    readonly xNCMRequest: string
+
+    /**
+     *
+     * @type {NcmPlaybackSettingsWrite}
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettings
+     */
+    readonly ncmPlaybackSettingsWrite: NcmPlaybackSettingsWrite
+}
 
 /**
  * Request parameters for updateNcmToolSettings operation in ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi.
@@ -209,6 +362,16 @@ export interface ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmToolSettings
  */
 export class ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi extends BaseAPI {
     /**
+     * 读取主题播放器、共用续播开关和选中歌单的可用状态
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi
+     */
+    public getNcmPlaybackSettings(options?: RawAxiosRequestConfig) {
+        return ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(this.configuration).getNcmPlaybackSettings(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * 读取网抑云工具设置
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -216,6 +379,17 @@ export class ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi extends BaseAPI {
      */
     public getNcmToolSettings(options?: RawAxiosRequestConfig) {
         return ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(this.configuration).getNcmToolSettings(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 按配置版本一次保存播放器和跨页自动续播
+     * @param {ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettingsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ConsoleApiNcm5eeNetV1alpha1ToolSettingsApi
+     */
+    public updateNcmPlaybackSettings(requestParameters: ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiUpdateNcmPlaybackSettingsRequest, options?: RawAxiosRequestConfig) {
+        return ConsoleApiNcm5eeNetV1alpha1ToolSettingsApiFp(this.configuration).updateNcmPlaybackSettings(requestParameters.xNCMRequest, requestParameters.ncmPlaybackSettingsWrite, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

@@ -79,7 +79,7 @@ public class FrontstageSettingsService {
         }));
     }
 
-    private static NcmFrontstageSettings readNative(JsonNode group) {
+    static NcmFrontstageSettings readNative(JsonNode group) {
         var defaults = NcmFrontstageSettings.fromLegacy(PageSetting.DEFAULT, FinderSetting.DEFAULT, PlayerSetting.DEFAULT);
         if (group.isMissingNode()) return defaults;
         if (!(group instanceof ObjectNode values)) throw new IllegalStateException("音乐页设置格式无效");

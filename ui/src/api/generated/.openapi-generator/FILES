@@ -9,6 +9,8 @@ api/console-api-ncm5ee-net-v1alpha1-device-api.ts
 api/console-api-ncm5ee-net-v1alpha1-featured-playlist-api.ts
 api/console-api-ncm5ee-net-v1alpha1-frontstage-settings-api.ts
 api/console-api-ncm5ee-net-v1alpha1-guest-status-api.ts
+api/console-api-ncm5ee-net-v1alpha1-music-ai-status-api.ts
+api/console-api-ncm5ee-net-v1alpha1-network-settings-api.ts
 api/console-api-ncm5ee-net-v1alpha1-tool-settings-api.ts
 api/uc-api-ncm5ee-net-v1alpha1-binding-api.ts
 api/uc-api-ncm5ee-net-v1alpha1-me-api.ts
@@ -35,6 +37,7 @@ models/ncm-config-write.ts
 models/ncm-device-status.ts
 models/ncm-featured-item.ts
 models/ncm-featured-list.ts
+models/ncm-featured-player-usage.ts
 models/ncm-featured-preview.ts
 models/ncm-featured-reorder-request.ts
 models/ncm-featured-resolve-request.ts
@@ -66,8 +69,14 @@ models/ncm-me-tracks-result.ts
 models/ncm-mini-player-playlist-choice.ts
 models/ncm-mini-player-settings.ts
 models/ncm-music-ai-capabilities.ts
+models/ncm-music-ai-status.ts
 models/ncm-music-page-metadata.ts
 models/ncm-my-config.ts
+models/ncm-network-config.ts
+models/ncm-network-settings.ts
+models/ncm-network-update.ts
+models/ncm-playback-settings-write.ts
+models/ncm-playback-settings.ts
 models/ncm-qr-confirm-request.ts
 models/ncm-qr-key.ts
 models/ncm-tool-ai-settings.ts

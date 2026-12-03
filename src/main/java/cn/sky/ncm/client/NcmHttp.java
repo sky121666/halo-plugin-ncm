@@ -66,6 +66,11 @@ public class NcmHttp {
         return client;
     }
 
+    /** 保存前复用连接时的允许名单及 DNS 规则，不建立连接或传输凭据。 */
+    public Mono<Void> validateProxy(ProxySpec spec, boolean authenticated) {
+        return NcmEgress.proxyAddress(spec, trustedProxyAuthorities, authenticated).then();
+    }
+
     public String proxyStatus() {
         return proxy.status();
     }
@@ -123,7 +128,8 @@ public class NcmHttp {
                 case "socks4" -> ProxyProvider.Proxy.SOCKS4;
                 default -> null;
             };
-            if (type == null || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getPort() == 0
+            if (type == null || uri.getHost() == null || uri.getRawAuthority().endsWith(":")
+                || uri.getRawUserInfo() != null || uri.getPort() == 0
                 || uri.getPort() > 65535 || uri.getRawQuery() != null || uri.getRawFragment() != null
                 || !uri.getRawPath().isEmpty() && !"/".equals(uri.getRawPath())) {
                 return null;

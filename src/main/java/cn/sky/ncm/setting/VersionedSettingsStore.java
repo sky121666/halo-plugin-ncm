@@ -27,6 +27,7 @@ final class VersionedSettingsStore<T> {
     private static final JsonMapper JSON = JsonMapper.shared();
 
     record Snapshot<T>(Long revision, T settings) {}
+    record GroupSnapshot(Long revision, ObjectNode values) {}
 
     private final ReactiveExtensionClient client;
     private final ReactiveSettingFetcher fetcher;
@@ -81,7 +82,11 @@ final class VersionedSettingsStore<T> {
     }
 
     Mono<Snapshot<T>> read() {
-        return nativeConfig().map(this::snapshot);
+        return readGroup().map(this::snapshot);
+    }
+
+    Mono<GroupSnapshot> readGroup() {
+        return nativeConfig().map(config -> new GroupSnapshot(SettingsRevision.current(config), group(config)));
     }
 
     Mono<Snapshot<T>> save(Long revision, T settings) {
@@ -89,14 +94,20 @@ final class VersionedSettingsStore<T> {
     }
 
     Mono<Snapshot<T>> save(Long revision, T settings, Function<T, Mono<Void>> validate) {
+        return updateGroup(revision, values -> validate.apply(decode.apply(values.path(section)))
+            .then(Mono.fromRunnable(() -> values.set(section, JSON.valueToTree(settings))))).map(this::snapshot);
+    }
+
+    Mono<GroupSnapshot> updateGroup(Long revision, Function<ObjectNode, Mono<Void>> edit) {
         return nativeConfig().flatMap(config -> {
-            var current = snapshot(config);
-            if (!Objects.equals(revision, current.revision())) {
+            if (!Objects.equals(revision, SettingsRevision.current(config))) {
                 return Mono.error(conflict());
             }
-            return validate.apply(current.settings()).then(Mono.defer(() -> {
-                putGroup(config, group(config).set(section, JSON.valueToTree(settings)));
-                return client.update(config).map(this::snapshot);
+            var values = group(config);
+            return edit.apply(values).then(Mono.defer(() -> {
+                putGroup(config, values);
+                SettingsRevision.markEdited(config);
+                return client.update(config).map(saved -> new GroupSnapshot(SettingsRevision.current(saved), group(saved)));
             }));
         }).onErrorMap(OptimisticLockingFailureException.class, error -> conflict());
     }
@@ -118,8 +129,8 @@ final class VersionedSettingsStore<T> {
             .switchIfEmpty(Mono.error(new IllegalStateException("网抑云配置资源尚未初始化")));
     }
 
-    private Snapshot<T> snapshot(ConfigMap config) {
-        return new Snapshot<>(config.getMetadata().getVersion(), decode.apply(group(config).path(section)));
+    private Snapshot<T> snapshot(GroupSnapshot saved) {
+        return new Snapshot<>(saved.revision(), decode.apply(saved.values().path(section)));
     }
 
     private static ObjectNode group(ConfigMap config) {

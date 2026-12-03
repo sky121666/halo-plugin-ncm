@@ -21,6 +21,8 @@ export * from './api/console-api-ncm5ee-net-v1alpha1-device-api';
 export * from './api/console-api-ncm5ee-net-v1alpha1-featured-playlist-api';
 export * from './api/console-api-ncm5ee-net-v1alpha1-frontstage-settings-api';
 export * from './api/console-api-ncm5ee-net-v1alpha1-guest-status-api';
+export * from './api/console-api-ncm5ee-net-v1alpha1-music-ai-status-api';
+export * from './api/console-api-ncm5ee-net-v1alpha1-network-settings-api';
 export * from './api/console-api-ncm5ee-net-v1alpha1-tool-settings-api';
 export * from './api/uc-api-ncm5ee-net-v1alpha1-binding-api';
 export * from './api/uc-api-ncm5ee-net-v1alpha1-me-api';

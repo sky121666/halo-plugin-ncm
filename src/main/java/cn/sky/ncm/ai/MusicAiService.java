@@ -19,7 +19,7 @@ import reactor.core.publisher.Mono;
 import run.halo.app.plugin.extensionpoint.ExtensionGetter;
 
 @Service
-class MusicAiService {
+public class MusicAiService {
     private static final Logger LOG = LoggerFactory.getLogger(MusicAiService.class);
     private static final String FOUNDATION_ID = "ai-foundation";
     private static final int MAX_LYRIC_LENGTH = 12_000;
@@ -55,7 +55,13 @@ class MusicAiService {
     Mono<Boolean> available(Authentication viewer) {
         return settings.access(viewer)
             .filter(MusicAiSettings.Access.ALLOWED::equals)
-            .flatMap(ignored -> foundation())
+            .flatMap(ignored -> modelReady())
+            .defaultIfEmpty(false);
+    }
+
+    /** 供管理端检查默认模型，仅解析依赖，不执行生成或占用调用额度。 */
+    public Mono<Boolean> modelReady() {
+        return foundation()
             .flatMap(FoundationMusicAi::available)
             .defaultIfEmpty(false);
     }

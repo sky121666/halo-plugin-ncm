@@ -47,7 +47,7 @@ class ProxySettingsTest {
         var secret = new Secret();
         var metadata = new Metadata();
         metadata.setName("proxy-fixture");
-        metadata.setLabels(Map.of(SecretStore.LABEL_PLUGIN, SecretStore.PLUGIN_NAME));
+        metadata.setLabels(Map.of(SecretStore.LABEL_PLUGIN, SecretStore.PLUGIN_NAME, SecretStore.LABEL_PURPOSE, "proxy-credentials"));
         secret.setMetadata(metadata);
         secret.setStringData(Map.of("username", "reader", "password", "fixture-pass"));
         when(client.fetch(Secret.class, "proxy-fixture")).thenReturn(Mono.just(secret));
@@ -76,13 +76,17 @@ class ProxySettingsTest {
         String legacy = "http://reader:" + "fixture-pass" + "@127.0.0.1:7890";
         configure(legacy, "");
         var config = new ConfigMap();
+        var configMetadata = new Metadata();
+        configMetadata.setName(ProxySettings.CONFIG);
+        configMetadata.setVersion(5L);
+        config.setMetadata(configMetadata);
         config.setData(Map.of("advanced", "{\"proxy\":\"" + legacy + "\",\"proxyHops\":2}", "other", "{}"));
         when(client.fetch(ConfigMap.class, ProxySettings.CONFIG)).thenReturn(Mono.just(config));
         when(client.update(any(ConfigMap.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(secrets.write(anyString(), eq("proxy-credentials"), anyString(), anyMap())).thenReturn(Mono.empty());
         var secret = new Secret();
         var metadata = new Metadata();
-        metadata.setLabels(Map.of(SecretStore.LABEL_PLUGIN, SecretStore.PLUGIN_NAME));
+        metadata.setLabels(Map.of(SecretStore.LABEL_PLUGIN, SecretStore.PLUGIN_NAME, SecretStore.LABEL_PURPOSE, "proxy-credentials"));
         secret.setMetadata(metadata);
         when(client.fetch(eq(Secret.class), anyString())).thenReturn(Mono.just(secret));
         when(secrets.read(anyString(), org.mockito.ArgumentMatchers.eq("proxy-credentials"))).thenReturn(Mono.just(Map.of("username", "reader", "password", "fixture-pass")));

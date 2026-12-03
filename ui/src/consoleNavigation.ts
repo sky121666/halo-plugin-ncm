@@ -21,10 +21,8 @@ export function pluginSettingsRoute(tab: string, query: LocationQueryRaw = {}) {
 }
 
 export function settingsSectionRoute(section: 'music-page' | 'mini-player' | 'music-ai') {
-  const route = pluginSettingsRoute(settingsTabId)
-  if (section === 'mini-player') return { ...route, hash: '#ncm-mini-settings' }
-  if (section === 'music-ai') return { ...route, hash: '#ncm-ai-settings' }
-  return route
+  if (section === 'mini-player') return pluginSettingsRoute(positionSettingsTabId)
+  return pluginSettingsRoute(section === 'music-ai' ? musicAiSettingsTabId : settingsTabId)
 }
 
 export const musicPageSettingsRoute = settingsSectionRoute('music-page')

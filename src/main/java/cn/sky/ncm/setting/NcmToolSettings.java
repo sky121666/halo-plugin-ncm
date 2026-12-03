@@ -24,6 +24,15 @@ public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
     @Schema(name = "NcmMiniPlayerSettings", requiredProperties = {"enabled", "playlistId"})
     public record MiniPlayer(Boolean enabled, String playlistId) {
         static final MiniPlayer DEFAULT = new MiniPlayer(false, "");
+
+        void validateForSave() {
+            if (enabled == null || playlistId == null) {
+                throw new ServerWebInputException("播放器设置不完整");
+            }
+            if ((enabled || !playlistId.isEmpty()) && !FeaturedInput.validId(playlistId)) {
+                throw new ServerWebInputException("请选择已发布的精选歌单");
+            }
+        }
     }
 
     void validateForSave() {
@@ -38,9 +47,6 @@ public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
         if (ai.dailyCallLimit() != null && ai.dailyCallLimit() < 0) {
             throw new ServerWebInputException("每日调用上限须为非负整数");
         }
-        String playlist = miniPlayer.playlistId();
-        if ((Boolean.TRUE.equals(miniPlayer.enabled()) || !playlist.isEmpty()) && !FeaturedInput.validId(playlist)) {
-            throw new ServerWebInputException("请选择已发布的精选歌单");
-        }
+        miniPlayer.validateForSave();
     }
 }

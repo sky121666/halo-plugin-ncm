@@ -11,6 +11,7 @@ import static org.springdoc.core.fn.builders.parameter.Builder.parameterBuilder;
 import cn.sky.ncm.client.Js;
 import cn.sky.ncm.endpoint.dto.NcmFeaturedItem;
 import cn.sky.ncm.endpoint.dto.NcmFeaturedList;
+import cn.sky.ncm.endpoint.dto.NcmFeaturedPlayerUsage;
 import cn.sky.ncm.endpoint.dto.NcmFeaturedPreview;
 import cn.sky.ncm.endpoint.dto.NcmFeaturedReorderRequest;
 import cn.sky.ncm.endpoint.dto.NcmFeaturedResolveRequest;
@@ -21,6 +22,7 @@ import cn.sky.ncm.featured.FeaturedService;
 import cn.sky.ncm.featured.NcmFeaturedPlaylist;
 import cn.sky.ncm.finder.FeaturedBridge;
 import cn.sky.ncm.finder.vo.SongVo;
+import cn.sky.ncm.setting.ToolSettingsService;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import java.net.URI;
 import java.util.ArrayList;
@@ -74,9 +76,11 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
     static final int MAX_REORDER = 500;
 
     private final FeaturedService service;
+    private final ToolSettingsService tools;
 
-    public NcmFeaturedEndpoint(FeaturedService service) {
+    public NcmFeaturedEndpoint(FeaturedService service, ToolSettingsService tools) {
         this.service = service;
+        this.tools = tools;
     }
 
     @Override
@@ -101,6 +105,11 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
             .POST(BASE + "/-/reorder", r -> guarded(r, () -> reorder(r)), b -> returns(jsonBody(
                 op(b, "ReorderNcmFeaturedPlaylists", TAG, "按给出的完整顺序重新排序；和服务器上的列表不一致时返回 409"),
                 NcmFeaturedReorderRequest.class), NcmFeaturedList.class))
+            .GET(BASE + "/{name}/player-usage", r -> EndpointSupport.privateOk(service.get(name(r))
+                    .flatMap(row -> tools.isPlayerSelection(row.getSpec().getPlaylistId()))
+                    .map(NcmFeaturedPlayerUsage::new), NcmFeaturedPlayerUsage.class),
+                b -> returns(nameParam(op(b, "GetNcmFeaturedPlayerUsage", TAG, "读取本歌单是否被主题播放器选中")),
+                    NcmFeaturedPlayerUsage.class))
             .PUT(BASE + "/{name}", r -> guarded(r, () -> update(r)), b -> returns(jsonBody(nameParam(
                 op(b, "UpdateNcmFeaturedPlaylist", TAG, "修改显示标题和简介，留空表示使用网易云的")),
                 NcmFeaturedSaveRequest.class), NcmFeaturedItem.class))

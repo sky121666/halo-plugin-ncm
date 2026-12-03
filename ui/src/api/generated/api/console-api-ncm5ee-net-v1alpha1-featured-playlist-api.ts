@@ -26,6 +26,8 @@ import type { NcmFeaturedItem } from '../models';
 // @ts-ignore
 import type { NcmFeaturedList } from '../models';
 // @ts-ignore
+import type { NcmFeaturedPlayerUsage } from '../models';
+// @ts-ignore
 import type { NcmFeaturedPreview } from '../models';
 // @ts-ignore
 import type { NcmFeaturedReorderRequest } from '../models';
@@ -83,7 +85,7 @@ export const ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiAxiosParamCreator = f
             };
         },
         /**
-         * 添加歌单并核对一次；默认草稿。publish=true 但本次核对不能确认可公开时仍保存为草稿，并返回 409 说明原因
+         * 默认保存草稿。publish=true 时先创建草稿，再返回 307。客户端保留 POST 和写入请求头跟随 Location，由该记录的发布权限决定结果。发布返回 403、409 或连接中断时，草稿可能已保存。
          * @param {NcmFeaturedSaveRequest} ncmFeaturedSaveRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -144,6 +146,47 @@ export const ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiAxiosParamCreator = f
             }
 
             const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 读取本歌单是否被主题播放器选中
+         * @param {string} name 记录名，格式为 playlist-{网易云歌单 ID}
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getNcmFeaturedPlayerUsage: async (name: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'name' is not null or undefined
+            assertParamExists('getNcmFeaturedPlayerUsage', 'name', name)
+            const localVarPath = `/apis/console.api.ncm.5ee.net/v1alpha1/featured-playlists/{name}/player-usage`
+                .replace(`{${"name"}}`, encodeURIComponent(String(name)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
@@ -490,7 +533,7 @@ export const ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiFp = function(configu
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 添加歌单并核对一次；默认草稿。publish=true 但本次核对不能确认可公开时仍保存为草稿，并返回 409 说明原因
+         * 默认保存草稿。publish=true 时先创建草稿，再返回 307。客户端保留 POST 和写入请求头跟随 Location，由该记录的发布权限决定结果。发布返回 403、409 或连接中断时，草稿可能已保存。
          * @param {NcmFeaturedSaveRequest} ncmFeaturedSaveRequest
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -511,6 +554,18 @@ export const ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiFp = function(configu
             const localVarAxiosArgs = await localVarAxiosParamCreator.deleteNcmFeaturedPlaylist(name, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApi.deleteNcmFeaturedPlaylist']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 读取本歌单是否被主题播放器选中
+         * @param {string} name 记录名，格式为 playlist-{网易云歌单 ID}
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getNcmFeaturedPlayerUsage(name: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<NcmFeaturedPlayerUsage>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getNcmFeaturedPlayerUsage(name, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApi.getNcmFeaturedPlayerUsage']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -618,7 +673,7 @@ export const ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiFactory = function (c
             return localVarFp.checkNcmFeaturedPlaylist(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
-         * 添加歌单并核对一次；默认草稿。publish=true 但本次核对不能确认可公开时仍保存为草稿，并返回 409 说明原因
+         * 默认保存草稿。publish=true 时先创建草稿，再返回 307。客户端保留 POST 和写入请求头跟随 Location，由该记录的发布权限决定结果。发布返回 403、409 或连接中断时，草稿可能已保存。
          * @param {ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiCreateNcmFeaturedPlaylistRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -634,6 +689,15 @@ export const ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiFactory = function (c
          */
         deleteNcmFeaturedPlaylist(requestParameters: ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiDeleteNcmFeaturedPlaylistRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
             return localVarFp.deleteNcmFeaturedPlaylist(requestParameters.name, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 读取本歌单是否被主题播放器选中
+         * @param {ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsageRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getNcmFeaturedPlayerUsage(requestParameters: ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsageRequest, options?: RawAxiosRequestConfig): AxiosPromise<NcmFeaturedPlayerUsage> {
+            return localVarFp.getNcmFeaturedPlayerUsage(requestParameters.name, options).then((request) => request(axios, basePath));
         },
         /**
          * 发布到 /music 的歌单，按显示顺序
@@ -738,6 +802,20 @@ export interface ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiDeleteNcmFeatured
      * 记录名，格式为 playlist-{网易云歌单 ID}
      * @type {string}
      * @memberof ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiDeleteNcmFeaturedPlaylist
+     */
+    readonly name: string
+}
+
+/**
+ * Request parameters for getNcmFeaturedPlayerUsage operation in ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApi.
+ * @export
+ * @interface ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsageRequest
+ */
+export interface ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsageRequest {
+    /**
+     * 记录名，格式为 playlist-{网易云歌单 ID}
+     * @type {string}
+     * @memberof ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsage
      */
     readonly name: string
 }
@@ -859,7 +937,7 @@ export class ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApi extends BaseAPI {
     }
 
     /**
-     * 添加歌单并核对一次；默认草稿。publish=true 但本次核对不能确认可公开时仍保存为草稿，并返回 409 说明原因
+     * 默认保存草稿。publish=true 时先创建草稿，再返回 307。客户端保留 POST 和写入请求头跟随 Location，由该记录的发布权限决定结果。发布返回 403、409 或连接中断时，草稿可能已保存。
      * @param {ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiCreateNcmFeaturedPlaylistRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -878,6 +956,17 @@ export class ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApi extends BaseAPI {
      */
     public deleteNcmFeaturedPlaylist(requestParameters: ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiDeleteNcmFeaturedPlaylistRequest, options?: RawAxiosRequestConfig) {
         return ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiFp(this.configuration).deleteNcmFeaturedPlaylist(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 读取本歌单是否被主题播放器选中
+     * @param {ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsageRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApi
+     */
+    public getNcmFeaturedPlayerUsage(requestParameters: ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiGetNcmFeaturedPlayerUsageRequest, options?: RawAxiosRequestConfig) {
+        return ConsoleApiNcm5eeNetV1alpha1FeaturedPlaylistApiFp(this.configuration).getNcmFeaturedPlayerUsage(requestParameters.name, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

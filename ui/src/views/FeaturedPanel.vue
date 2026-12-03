@@ -22,6 +22,7 @@ import {
   VTag,
 } from '@halo-dev/components'
 import { utils } from '@halo-dev/ui-shared'
+import { isAxiosError } from 'axios'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ncmConsoleApiClient, NCM_REQUEST_HEADER } from '@/api'
 import type { NcmFeaturedItem, NcmFeaturedPreview, NcmFeaturedTrack } from '@/api/generated'
@@ -222,10 +223,51 @@ async function save(publish: boolean) {
 
 // ---------- 列表：发布、下架、核对、删除、排序 ----------
 
-async function act(item: NcmFeaturedItem, action: keyof typeof ACTIONS) {
+async function confirmWithdrawal(item: NcmFeaturedItem, action: 'unpublish' | 'remove') {
+  let selected: boolean
+  try {
+    const { data } = await featuredApi.getNcmFeaturedPlayerUsage({ name: item.name })
+    if (typeof data.selected !== 'boolean') throw new Error('缺少歌单使用状态')
+    selected = data.selected
+  } catch (reason) {
+    Toast.error(
+      isAxiosError(reason) && reason.response?.status === 403
+        ? '没有查看歌单使用情况的权限。'
+        : '读取歌单使用情况失败，请重试。',
+    )
+    return false
+  }
+  if (!selected && action === 'unpublish') return true
+
+  const verb = action === 'remove' ? '移除' : '下架'
+  return new Promise<boolean>((resolve) => {
+    Dialog.warning({
+      title: `${verb}精选歌单`,
+      description: selected
+        ? `主题播放器已选用「${item.displayTitle}」。${verb}后，播放器将无法使用这份歌单。`
+        : `将「${item.displayTitle}」从本站精选歌单移除。`,
+      confirmType: 'danger',
+      confirmText: verb,
+      cancelText: '取消',
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+}
+
+async function act(item: NcmFeaturedItem, action: keyof typeof ACTIONS | 'remove') {
   if (listLocked.value) return
   busy.value = item.name
   try {
+    if (action === 'unpublish' || action === 'remove') {
+      if (!(await confirmWithdrawal(item, action))) return
+    }
+    if (action === 'remove') {
+      await featuredApi.deleteNcmFeaturedPlaylist({ name: item.name }, writeOptions)
+      items.value = items.value.filter((x) => x.name !== item.name)
+      Toast.success('已移除精选歌单')
+      return
+    }
     const { method, message } = ACTIONS[action]
     const { data } = await featuredApi[method]({ name: item.name }, writeOptions)
     replaceItem(data)
@@ -236,29 +278,6 @@ async function act(item: NcmFeaturedItem, action: keyof typeof ACTIONS) {
   } finally {
     busy.value = ''
   }
-}
-
-function remove(item: NcmFeaturedItem) {
-  if (listLocked.value) return
-  Dialog.warning({
-    title: '移除精选歌单',
-    description: `将「${item.displayTitle}」从本站精选歌单移除。`,
-    confirmType: 'danger',
-    confirmText: '移除',
-    onConfirm: async () => {
-      if (listLocked.value) return
-      busy.value = item.name
-      try {
-        await featuredApi.deleteNcmFeaturedPlaylist({ name: item.name }, writeOptions)
-        items.value = items.value.filter((x) => x.name !== item.name)
-        Toast.success('已移除精选歌单')
-      } catch (e) {
-        Toast.error(errorText(e, '移除精选歌单失败'))
-      } finally {
-        busy.value = ''
-      }
-    },
-  })
 }
 
 async function move(item: NcmFeaturedItem, delta: -1 | 1) {
@@ -673,9 +692,9 @@ onBeforeUnmount(stopAudio)
                       size="sm"
                       :disabled="listLocked"
                       :route="miniPlayerSettingsRoute"
-                      :aria-label="`小播放器设置 ${item.displayTitle}`"
+                      :aria-label="`主题播放器设置 ${item.displayTitle}`"
                     >
-                      小播放器设置
+                      主题播放器设置
                     </VButton>
                     <VButton size="sm" :disabled="listLocked" @click="edit(item)">编辑展示</VButton>
                     <VButton
@@ -714,7 +733,7 @@ onBeforeUnmount(stopAudio)
                           @click="act(item, 'unpublish')"
                           >下架</VDropdownItem
                         >
-                        <VDropdownItem v-close-popper type="danger" @click="remove(item)"
+                        <VDropdownItem v-close-popper type="danger" @click="act(item, 'remove')"
                           >移除</VDropdownItem
                         >
                       </template>

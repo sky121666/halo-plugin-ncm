@@ -1,5 +1,6 @@
 package cn.sky.ncm.setting;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.util.Arrays;
 import java.util.List;
 
@@ -11,9 +12,10 @@ import java.util.List;
  * @param rateLimitPublic   公开接口每个 IP 每分钟最多请求数，0 为不限制
  * @param rateLimitUser     个人 / 写操作接口每个用户每分钟最多请求数，0 为不限制
  * @param maxUploadMb       旧版上传设置字段，用于读取已有配置
- * @param trustedProxies    可信代理地址：IP 或网段，英文逗号或换行分隔；为空时为本机和内网地址
+ * @param trustedProxies    可信代理地址：IP 或网段，英文逗号或换行分隔；为空时仅信任本机环回地址
  * @param proxyHops         代理层数（1~5）：X-Forwarded-For 从右往左数第几个是访客 IP。例如 CDN + Nginx 为 2
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public record AdvancedSetting(String proxy, Boolean trustProxyHeaders, Integer rateLimitPublic, Integer rateLimitUser,
                               Integer maxUploadMb, String trustedProxies, Integer proxyHops, String proxySecret,
                               Integer musicSearchPerMinute, Integer musicSuggestPerMinute,

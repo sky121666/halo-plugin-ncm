@@ -102,6 +102,15 @@ public final class ClientIp {
         }
     }
 
+    /** 设置表单与实际匹配使用相同的无 DNS 字面量解析器。 */
+    public static boolean validNetwork(String network) {
+        var parts = network.split("/", 2);
+        var address = parse(parts[0]);
+        if (address == null || parts.length == 1) return address != null;
+        return parts[1].matches("[0-9]{1,3}")
+            && Integer.parseInt(parts[1]) <= address.getAddress().length * 8;
+    }
+
     /** 直接连接的地址是否可信代理。configured 为空时只信任环回地址。 */
     static boolean trustedProxy(String peer, List<String> configured) {
         InetAddress a = parse(peer);

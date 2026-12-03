@@ -45,10 +45,14 @@ public final class NcmEgress {
     }
 
     static Mono<InetSocketAddress> proxyAddress(NcmHttp.ProxySpec proxy, String trusted) {
+        return proxyAddress(proxy, trusted, proxy.username() != null);
+    }
+
+    static Mono<InetSocketAddress> proxyAddress(NcmHttp.ProxySpec proxy, String trusted, boolean authenticated) {
         String authority = proxy.host() + ":" + proxy.port();
         boolean explicit = trusted != null && Arrays.stream(trusted.split("[,\\s]+"))
             .anyMatch(authority::equalsIgnoreCase);
-        if (proxy.username() != null && !explicit) {
+        if (authenticated && !explicit) {
             return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "认证代理需要部署端授权"));
         }
         return resolve(proxy.host(), proxy.port(), explicit);

@@ -7,7 +7,9 @@ import static cn.sky.ncm.endpoint.EndpointSupport.privateOk;
 import static cn.sky.ncm.endpoint.EndpointSupport.returns;
 import static cn.sky.ncm.endpoint.EndpointSupport.writeHeader;
 import static cn.sky.ncm.endpoint.EndpointSupport.writeUsername;
+import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
 
+import cn.sky.ncm.setting.NcmPlaybackSettings;
 import cn.sky.ncm.setting.NcmToolConfig;
 import cn.sky.ncm.setting.ToolSettingsService;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -40,6 +42,17 @@ public class NcmToolSettingsEndpoint implements CustomEndpoint {
                     .flatMap(service::save), NcmToolConfig.class),
                 b -> returns(writeHeader(jsonBody(op(b, "UpdateNcmToolSettings", TAG,
                     "保存网抑云工具设置，版本冲突时返回 409"), NcmToolConfig.class)), NcmToolConfig.class))
+            .GET(PATH + "/playback", request -> privateOk(service.readPlayback(), NcmPlaybackSettings.class),
+                b -> returns(op(b, "GetNcmPlaybackSettings", TAG, "读取主题播放器、共用续播开关和选中歌单的可用状态"),
+                    NcmPlaybackSettings.class))
+            .PUT(PATH + "/playback", request -> privateOk(writeUsername(request)
+                    .then(EndpointSupport.jsonBody(request, NcmPlaybackSettings.Write.class, 4096,
+                        DeserializationFeature.ACCEPT_FLOAT_AS_INT))
+                    .flatMap(service::savePlayback), NcmPlaybackSettings.class),
+                b -> returns(writeHeader(jsonBody(op(b, "UpdateNcmPlaybackSettings", TAG, "按配置版本一次保存播放器和跨页自动续播"),
+                    NcmPlaybackSettings.Write.class)), NcmPlaybackSettings.class)
+                    .response(responseBuilder().responseCode("409").description("设置已更新，请重新载入"))
+                    .response(responseBuilder().responseCode("413").description("请求体超过 4096 字节")))
             .build()
             .filter(NcmRequestSecurity::privateEndpoint);
     }
