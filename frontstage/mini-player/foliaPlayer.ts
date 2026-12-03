@@ -34,6 +34,8 @@ function acceptsSwup(value: unknown): value is MusicNavigation {
         && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
 }
 
+type PlayResult = 'playing' | 'blocked' | 'error' | 'cancelled' | 'timeout';
+
 export class FoliaPlayer {
     private engine?: FoliaPlayback;
     private opening?: Promise<FoliaPlayback>;
@@ -43,14 +45,23 @@ export class FoliaPlayer {
     private returnTo = pagePath();
     private pendingPlay?: AbortController;
     private failure?: string;
+    private attempt?: { promise: Promise<PlayResult>; finish(result: PlayResult): void };
     private selection;
 
     constructor(private readonly playlistId: string,
                 private readonly session: Pick<typeof import('./playbackSession.js'),
                     'readPlaybackSession' | 'readResumablePlaybackSession'>,
-                private readonly update: () => void) {
+                private readonly publish: () => void) {
         this.selection = this.readSelection();
     }
+
+    private readonly update = () => {
+        if (this.attempt) {
+            const {phase} = this.view();
+            if (phase === 'playing' || phase === 'error') this.attempt.finish(phase);
+        }
+        this.publish();
+    };
 
     private readSelection(): PlaybackPosition | null {
         const saved = this.session.readPlaybackSession();
@@ -125,8 +136,36 @@ export class FoliaPlayer {
         });
     }
 
+    play(fromEntry = false): Promise<PlayResult> {
+        if (this.attempt) return this.attempt.promise;
+        const {phase} = this.view();
+        if (phase === 'playing') return Promise.resolve('playing');
+
+        let resolve!: (result: PlayResult) => void;
+        const promise = new Promise<PlayResult>(done => { resolve = done; });
+        const finish = (result: PlayResult) => {
+            if (this.attempt?.promise !== promise) return;
+            window.clearTimeout(timeout);
+            this.attempt = undefined;
+            resolve(result);
+        };
+        const timeout = window.setTimeout(() => finish('timeout'), 45_000);
+        this.attempt = {promise, finish};
+        if (phase !== 'loading') {
+            if (this.engine?.view().track.id && !this.failure) {
+                // Older frames, still open during an upgrade, only have the toggle command.
+                if (this.engine.resume) void this.engine.resume().catch(() => finish('error'));
+                else this.engine.toggle();
+            } else {
+                this.startSelection(fromEntry ? null : this.readSelection());
+            }
+        }
+        return promise;
+    }
+
     toggle() {
         if (this.pendingPlay) {
+            this.attempt?.finish('cancelled');
             this.pendingPlay.abort();
             this.pendingPlay = undefined;
             this.update();
@@ -136,8 +175,11 @@ export class FoliaPlayer {
             this.engine.toggle();
             return;
         }
-        this.selection = this.readSelection();
-        const selection = this.selection;
+        this.startSelection(this.readSelection());
+    }
+
+    private startSelection(selection: PlaybackPosition | null) {
+        this.selection = selection;
         this.playWhenReady((engine, signal) => selection
             ? engine.play(selection) : engine.playPlaylist(this.playlistId, signal));
     }
@@ -227,6 +269,7 @@ export class FoliaPlayer {
                 this.opening = undefined;
                 reject(new Error('播放器加载失败，点击重试'));
             }, 20_000);
+            frame.addEventListener('ncm:playback-blocked', () => this.attempt?.finish('blocked'));
             frame.addEventListener('ncm:playback-ready', () => {
                 const engine = frame.ncmPlayback;
                 if (!engine) return;
@@ -268,6 +311,7 @@ export function createThemePlayer(playback: FoliaPlayer, views: Set<() => void>)
             notify();
             return () => { views.delete(notify); };
         },
+        play: () => playback.play(),
         toggle: () => playback.toggle(),
         step(direction: -1 | 1) {
             if ((direction === -1 || direction === 1) && getSnapshot().canStep) playback.step(direction);

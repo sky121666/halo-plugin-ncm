@@ -30,6 +30,7 @@ const changed = computed(
     !!config.value &&
     (playerChanged.value ||
       (draft.value.showFloating ?? true) !== (config.value.miniPlayer.showFloating ?? true) ||
+      (draft.value.autoplayOnEntry ?? false) !== (config.value.miniPlayer.autoplayOnEntry ?? false) ||
       resume.value !== config.value.resume),
 )
 const validSelection = computed(() =>
@@ -133,6 +134,14 @@ async function save() {
           @update:model-value="draft.showFloating = $event"
         />
         <span>显示悬浮黑胶</span>
+      </label>
+      <label v-if="draft.enabled" class="flex min-h-9 items-center gap-3 pl-5 text-sm text-gray-700">
+        <VSwitch
+          :model-value="draft.autoplayOnEntry ?? false"
+          :disabled="busy || conflict"
+          @update:model-value="draft.autoplayOnEntry = $event"
+        />
+        <span>进站自动播放</span>
       </label>
       <label class="flex min-h-9 items-center gap-3 text-sm font-medium text-gray-700">
         <VSwitch v-model="resume" :disabled="busy || conflict" />

@@ -13,6 +13,7 @@ import {
 
 interface FoliaActions {
     time(): number;
+    resume(): Promise<void>;
     toggle(): void;
     step(direction: -1 | 1): void;
     seek(time: number): void;
@@ -73,6 +74,7 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
         };
         const engine: FoliaPlayback = {
             view: () => playbackView(current.current.time()),
+            resume: () => current.current.resume(),
             toggle: () => current.current.toggle(),
             step: direction => current.current.step(direction),
             seek: time => current.current.seek(time),

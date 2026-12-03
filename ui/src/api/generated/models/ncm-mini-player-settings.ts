@@ -21,6 +21,12 @@
  */
 export interface NcmMiniPlayerSettings {
     /**
+     * 进站自动播放。默认关闭，旧客户端写入时保留现值。
+     * @type {boolean}
+     * @memberof NcmMiniPlayerSettings
+     */
+    'autoplayOnEntry'?: boolean;
+    /**
      *
      * @type {boolean}
      * @memberof NcmMiniPlayerSettings

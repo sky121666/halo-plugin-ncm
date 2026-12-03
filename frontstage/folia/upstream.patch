@@ -19541,3 +19541,63 @@ diff --git a/test/unit/cache/persistPlaybackCache.test.ts b/test/unit/cache/pers
 
          const didSearch = await searchDeps.submitSearch({
              query: trimmedQuery,
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2063,6 +2063,7 @@
+     ]);
+
+     useHaloEmbeddedPlayback({
++        resume: resumePlayback,
+         time: () => currentTime.get(),
+         toggle: togglePlay,
+         step: direction => { if (direction === 1) void handleNextTrack(); else handlePrevTrack(); },
+--- a/src/components/app/playback/bridges/usePlaybackAudioBridge.ts
++++ b/src/components/app/playback/bridges/usePlaybackAudioBridge.ts
+@@ -1,3 +1,4 @@
++import { notifyPlaybackBlocked } from '../../../../halo/playbackSession';
+ import { useCallback, useEffect, useMemo, useRef } from 'react';
+ import type { MutableRefObject, RefObject } from 'react';
+ import { PlayerState } from '../../../../types';
+@@ -406,6 +407,7 @@
+                             }
+
+                             if (error.name === 'NotAllowedError') {
++                                notifyPlaybackBlocked();
+                                 setStatusMsg({ type: 'info', text: t('status.clickToPlay') });
+                                 setPlayerState(PlayerState.PAUSED);
+                             }
+--- a/src/components/app/playback/bridges/usePlaybackTransportController.ts
++++ b/src/components/app/playback/bridges/usePlaybackTransportController.ts
+@@ -1,3 +1,4 @@
++import { notifyPlaybackBlocked } from '../../../../halo/playbackSession';
+ import { useCallback, useEffect, useRef } from 'react';
+ import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
+ import { PlayerState } from '../../../../types';
+@@ -191,6 +192,13 @@
+         } catch (error) {
+             playbackFade.abortFadeIn(fadeToken);
+             if (!isCurrent()) return;
++            if (error instanceof DOMException && error.name === 'NotAllowedError') {
++                notifyPlaybackBlocked();
++                setStatusMsg({ type: 'info', text: t('status.clickToPlay') });
++                setPlayerState(PlayerState.PAUSED);
++                return;
++            }
++
+             const recovery = await recoverOnlinePlaybackSource({
+                 failedSrc: audio.currentSrc || audioSrc,
+                 resumeAt: audio.currentTime,
+@@ -204,13 +212,7 @@
+
+             if (!audio.paused && !audio.ended) {
+                 setPlayerState(PlayerState.PLAYING);
+-                return;
+-            }
+-
+-            if (error instanceof DOMException && error.name === 'NotAllowedError') {
+-                setStatusMsg({ type: 'info', text: t('status.clickToPlay') });
+-                setPlayerState(PlayerState.PAUSED);
+                 return;
+             }
+
+             // An online song whose address was asked for again and refused says why; so does one whose

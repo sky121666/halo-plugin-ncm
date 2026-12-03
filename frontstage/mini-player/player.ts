@@ -545,4 +545,13 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
     scheduleMount();
     document.addEventListener('swup:page:view', scheduleMount);
     if (entry?.dataset.ncmResume === 'true') playback.resume();
+    if (entry?.dataset.ncmAutoplayOnEntry === 'true') {
+        const onVisible = () => {
+            if (document.visibilityState !== 'visible') return;
+            document.removeEventListener('visibilitychange', onVisible);
+            if (session.claimEntryAutoplay()) void playback.play(true);
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        onVisible();
+    }
 }

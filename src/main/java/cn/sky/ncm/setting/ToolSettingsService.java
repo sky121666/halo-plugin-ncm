@@ -73,12 +73,13 @@ public class ToolSettingsService {
             var ai = settings.ai();
             var player = settings.miniPlayer();
             // 兼容未提供新字段的客户端。版本校验仍在写入时执行。
-            var updated = ai.dailyCallLimit() != null && player.showFloating() != null
+            var updated = ai.dailyCallLimit() != null && player.showFloating() != null && player.autoplayOnEntry() != null
                 ? Mono.just(settings) : store.read().map(current ->
                 new NcmToolSettings(new NcmToolSettings.Ai(ai.enabled(), ai.audience(), ai.allowedRoles(),
                     Objects.requireNonNullElse(ai.dailyCallLimit(), current.settings().ai().dailyCallLimit())),
                     new NcmToolSettings.MiniPlayer(player.enabled(), player.playlistId(),
-                        Objects.requireNonNullElse(player.showFloating(), current.settings().miniPlayer().showFloating()))));
+                        Objects.requireNonNullElse(player.showFloating(), current.settings().miniPlayer().showFloating()),
+                        Objects.requireNonNullElse(player.autoplayOnEntry(), current.settings().miniPlayer().autoplayOnEntry()))));
             return updated.flatMap(value -> store.save(request.revision(), value,
                 current -> validateMiniPlayer(current.miniPlayer(), value.miniPlayer()))).flatMap(this::snapshot);
         }));
@@ -138,7 +139,8 @@ public class ToolSettingsService {
                     }
                     values.withObjectProperty("tools").withObjectProperty("miniPlayer")
                         .put("enabled", selection.enabled()).put("playlistId", selection.playlistId())
-                        .put("showFloating", Objects.requireNonNullElse(selection.showFloating(), previous.showFloating()));
+                        .put("showFloating", Objects.requireNonNullElse(selection.showFloating(), previous.showFloating()))
+                        .put("autoplayOnEntry", Objects.requireNonNullElse(selection.autoplayOnEntry(), previous.autoplayOnEntry()));
                     values.withObjectProperty("music").put("resume", request.resume());
                     return Mono.empty();
                 }).map(saved -> playbackSnapshot(saved, choices)));
@@ -160,7 +162,8 @@ public class ToolSettingsService {
 
     private static NcmToolSettings.MiniPlayer canonicalPlayer(NcmToolSettings.MiniPlayer player) {
         var id = player.playlistId();
-        return id.startsWith("0") ? new NcmToolSettings.MiniPlayer(player.enabled(), FeaturedInput.parse(id).playlistId(), player.showFloating())
+        return id.startsWith("0") ? new NcmToolSettings.MiniPlayer(player.enabled(), FeaturedInput.parse(id).playlistId(),
+                player.showFloating(), player.autoplayOnEntry())
             : player;
     }
 
@@ -209,7 +212,7 @@ public class ToolSettingsService {
         boolean validPlaylist = FeaturedInput.validId(playlist);
         return new NcmToolSettings.MiniPlayer(
             validPlaylist && player.path("enabled").isBoolean() && player.path("enabled").asBoolean(),
-            validPlaylist ? playlist : "", player.path("showFloating").asBoolean(true));
+            validPlaylist ? playlist : "", player.path("showFloating").asBoolean(true), player.path("autoplayOnEntry").asBoolean(false));
     }
 
     static NcmToolSettings.Ai readAi(JsonNode group) {

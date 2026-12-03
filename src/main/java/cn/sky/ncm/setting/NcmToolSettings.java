@@ -24,11 +24,17 @@ public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
     @Schema(name = "NcmMiniPlayerSettings", requiredProperties = {"enabled", "playlistId"})
     public record MiniPlayer(Boolean enabled, String playlistId,
                              @Schema(description = "显示自动悬浮黑胶。旧配置默认显示，旧客户端写入时保留现值。")
-                             Boolean showFloating) {
+                             Boolean showFloating,
+                             @Schema(description = "进站自动播放。默认关闭，旧客户端写入时保留现值。")
+                             Boolean autoplayOnEntry) {
         static final MiniPlayer DEFAULT = new MiniPlayer(false, "");
 
         public MiniPlayer(Boolean enabled, String playlistId) {
-            this(enabled, playlistId, true);
+            this(enabled, playlistId, true, false);
+        }
+
+        public MiniPlayer(Boolean enabled, String playlistId, Boolean showFloating) {
+            this(enabled, playlistId, showFloating, null);
         }
 
         boolean sameSelection(MiniPlayer other) {

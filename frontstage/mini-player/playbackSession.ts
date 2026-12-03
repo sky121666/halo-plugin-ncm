@@ -27,6 +27,7 @@ export interface PlaybackView {
 
 export interface FoliaPlayback {
     view(): PlaybackView;
+    resume?(): Promise<void>;
     toggle(): void;
     step(direction: -1 | 1): void;
     seek(position: number): void;
@@ -143,6 +144,22 @@ export const canResumePlayback = (session: PlaybackSession) =>
 export function readResumablePlaybackSession(): PlaybackSession | null {
     const saved = readPlaybackSession();
     return saved && !('closed' in saved) && canResumePlayback(saved) ? saved : null;
+}
+
+/** A fresh visit gets one attempt; existing sessions follow the independent resume setting. */
+export function claimEntryAutoplay(): boolean {
+    const key = 'ncm-player:entry-attempted';
+    try {
+        if (sessionStorage.getItem(key)) return false;
+        sessionStorage.setItem(key, '1');
+        return readPlaybackSession()?.tab !== tab;
+    } catch {
+        return false;
+    }
+}
+
+export function notifyPlaybackBlocked() {
+    owningFoliaFrame()?.dispatchEvent(new Event('ncm:playback-blocked'));
 }
 
 export function rememberPlayback(position: PlaybackPosition) {
