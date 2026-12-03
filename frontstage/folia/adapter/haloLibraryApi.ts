@@ -18,12 +18,14 @@ import type { NcmMeTracksResult } from './generated/ncm-me-tracks-result';
 import type { NcmQrConfirmRequest } from './generated/ncm-qr-confirm-request';
 import type { NcmQrKey } from './generated/ncm-qr-key';
 import { toSong } from './haloApi';
+import { foliaSessionSignal } from './haloFoliaBinding';
 
 const api = '/apis/uc.api.ncm.5ee.net/v1alpha1/';
 const mine = 'me/-/';
 const segment = encodeURIComponent;
 
 export const bindingPath = api + 'binding';
+export const confirmedSongLikes = new EventTarget();
 export const playlistTrackChanges = new EventTarget();
 
 export class LibraryRequestError extends Error {
@@ -114,8 +116,15 @@ export const libraryApi = {
         request<NcmMeRankRecords>(mine + 'records/rank?type=' + range, { signal }),
     checkLikes: (ids: string[], signal: AbortSignal) =>
         request<NcmMeLikeCheck>(mine + 'likes/check?ids=' + segment(ids.join(',')), { signal }),
-    like: (id: string, liked: boolean, signal?: AbortSignal) =>
-        request<NcmMeLikeResult>(mine + 'likes/' + segment(id), { method: liked ? 'PUT' : 'DELETE', signal }),
+    async like(id: string, liked: boolean, signal = foliaSessionSignal()) {
+        const result = await request<NcmMeLikeResult>(mine + 'likes/' + segment(id), {
+            method: liked ? 'PUT' : 'DELETE', signal,
+        });
+        signal.throwIfAborted();
+        if (result.liked !== liked) throw new LibraryRequestError(502, '红心状态未确认，请重新读取。');
+        confirmedSongLikes.dispatchEvent(new CustomEvent('change', { detail: { id, liked } }));
+        return result;
+    },
     subscription: (id: string, signal: AbortSignal) =>
         request<NcmMeSubscriptionResult>(subscriptionPath(id), { signal }),
     subscribe: (id: string, subscribed: boolean, signal?: AbortSignal) =>

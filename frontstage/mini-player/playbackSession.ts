@@ -25,7 +25,20 @@ export interface PlaybackView {
     note: string;
 }
 
+export type LoopMode = 'off' | 'all' | 'one';
+export type QueueTrack = Readonly<Required<Pick<PlaybackTrack, 'id' | 'title' | 'artist' | 'cover'>>>;
+
+export interface FoliaControls {
+    getQueue(): readonly QueueTrack[];
+    getSettings(): { volume: number; loopMode: LoopMode; liked: boolean | null; canLike: boolean; canPlayAt: boolean };
+    setVolume(value: number): boolean;
+    setLoopMode(mode: LoopMode): boolean;
+    setLiked(value: boolean): Promise<void>;
+    playAt(index: number): boolean;
+}
+
 export interface FoliaPlayback {
+    controls?: FoliaControls;
     view(): PlaybackView;
     resume?(): Promise<void>;
     toggle(): void;

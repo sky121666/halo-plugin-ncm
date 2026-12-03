@@ -1,4 +1,4 @@
-import type { FoliaFrame, FoliaPlayback, PlaybackPosition, PlaybackView } from './playbackSession.js';
+import type { FoliaFrame, FoliaPlayback, LoopMode, PlaybackPosition, PlaybackView, QueueTrack } from './playbackSession.js';
 
 interface MusicVisit {
     to: { url: string; document?: Document };
@@ -39,6 +39,8 @@ type PlayResult = 'playing' | 'blocked' | 'error' | 'cancelled' | 'timeout';
 export class FoliaPlayer {
     private engine?: FoliaPlayback;
     private opening?: Promise<FoliaPlayback>;
+    private preparing?: Promise<void>;
+    private resumePreview?: PlaybackPosition;
     private unsubscribe?: () => void;
     private shell?: { dialog: HTMLDialogElement; status: HTMLDivElement };
     private swup?: MusicNavigation;
@@ -112,12 +114,54 @@ export class FoliaPlayer {
         this.swup.navigate(href);
     }
 
+    get controls() { return this.engine?.controls; }
+    get savedQueue() { return this.selection?.queue; }
+    get queueWhileRestoring() { return this.resumePreview?.queue; }
+
+    prepare(): Promise<void> {
+        if (this.preparing) return this.preparing;
+        if (!this.engine && !this.opening) this.resumePreview = this.selection ?? undefined;
+        // The embedded music page already restores its queue with autoplay disabled.
+        // Wait for that queue; issuing play(selection) here would start the old song.
+        const prepare = this.ready().then(engine => {
+            if (!engine.controls) throw new Error('当前播放引擎不支持静默准备，请刷新页面');
+            if (!this.resumePreview || engine.controls.getQueue().length) return;
+            return new Promise<void>((resolve, reject) => {
+                const timeout = window.setTimeout(() => {
+                    stop();
+                    reject(new Error('上次的播放队列尚未就绪，请重试'));
+                }, 12_000);
+                const onQueue = () => {
+                    if (this.resumePreview && !engine.controls?.getQueue().length) return;
+                    window.clearTimeout(timeout);
+                    stop();
+                    resolve();
+                };
+                const stop = engine.subscribe(onQueue);
+                onQueue();
+            });
+        }).catch((error: unknown) => {
+            this.resumePreview = undefined;
+            this.publish();
+            throw error;
+        }).finally(() => { this.preparing = undefined; });
+        this.preparing = prepare;
+        return prepare;
+    }
     get hasTrack() { return Boolean(this.engine?.view().track.id); }
 
     view(): PlaybackView {
         const live = this.engine?.view();
         const saved = this.selection;
-        const visible = live ?? {
+        const preview = this.resumePreview;
+        // Folia sets the restored song and queue before loading media metadata and applying its seek.
+        // Keep the paused clock visible through that handoff, including a saved position of zero.
+        if (preview && live && (live.phase === 'playing' || live.phase === 'error'
+            || (live.track.id && live.track.id !== preview.queue[preview.index]?.id)
+            || (live.size && live.duration > 0 && (preview.time === 0 || live.position > 0)))) {
+            this.resumePreview = undefined;
+        }
+        const visible = (this.resumePreview ? undefined : live) ?? {
             track: saved?.queue[saved.index] ?? {id: '', title: '网抑云', artist: ''},
             size: saved?.queue.length ?? 0, index: saved?.index ?? 0,
             position: saved?.time ?? 0, duration: saved?.duration ?? 0,
@@ -137,6 +181,7 @@ export class FoliaPlayer {
     }
 
     play(fromEntry = false): Promise<PlayResult> {
+        this.resumePreview = undefined;
         if (this.attempt) return this.attempt.promise;
         const {phase} = this.view();
         if (phase === 'playing') return Promise.resolve('playing');
@@ -164,6 +209,7 @@ export class FoliaPlayer {
     }
 
     toggle() {
+        this.resumePreview = undefined;
         if (this.pendingPlay) {
             this.attempt?.finish('cancelled');
             this.pendingPlay.abort();
@@ -184,8 +230,13 @@ export class FoliaPlayer {
             ? engine.play(selection) : engine.playPlaylist(this.playlistId, signal));
     }
 
-    step(direction: -1 | 1) { this.engine?.step(direction); }
-    seek(position: number) { this.engine?.seek(position); }
+    step(direction: -1 | 1) { this.resumePreview = undefined; this.engine?.step(direction); }
+    seek(position: number) { this.resumePreview = undefined; this.engine?.seek(position); }
+    playAt(index: number) {
+        const accepted = this.controls?.playAt(index) ?? false;
+        if (accepted) this.resumePreview = undefined;
+        return accepted;
+    }
 
     private playWhenReady(start: (engine: FoliaPlayback, signal: AbortSignal) => void | Promise<void>) {
         const request = this.pendingPlay = new AbortController();
@@ -223,6 +274,7 @@ export class FoliaPlayer {
     }
 
     private show(url: string) {
+        this.resumePreview = undefined;
         const shell = this.shell ??= this.createShell();
         const lyrics = new URL(url, location.origin).searchParams.get('view') === 'lyrics';
         const target = pagePath();
@@ -288,20 +340,66 @@ export class FoliaPlayer {
     }
 }
 
-export function createThemePlayer(playback: FoliaPlayer, views: Set<() => void>) {
+const emptyQueue: readonly QueueTrack[] = Object.freeze([]);
+
+export function createThemePlayer(playback: FoliaPlayer, views: Set<() => void>, showFloating = true) {
+    let source: readonly unknown[] | undefined;
+    let queue = emptyQueue;
+    let queueRevision = 0;
+    function getQueue() {
+        const restored = playback.controls?.getQueue();
+        const live = restored?.length || !playback.queueWhileRestoring ? restored : undefined;
+        const saved = playback.queueWhileRestoring ?? playback.savedQueue;
+        const next = live ?? playback.queueWhileRestoring ?? (playback.hasTrack ? undefined : saved);
+        if (next !== source) {
+            source = next;
+            const tracks = live ?? (next && saved ? Object.freeze(saved.map(({id, title, artist, cover}) =>
+                Object.freeze({id, title, artist, cover: cover ?? ''}))) : emptyQueue);
+            if (queue.length !== tracks.length || tracks.some((track, i) => {
+                const previous = queue[i];
+                return !previous || previous.id !== track.id || previous.title !== track.title
+                    || previous.artist !== track.artist || previous.cover !== track.cover;
+            })) {
+                queue = tracks;
+                queueRevision++;
+            }
+        }
+        return queue;
+    }
     function getSnapshot() {
         const {track, phase, position, duration, size, index, trial, note} = playback.view();
+        getQueue();
+        const settings = playback.controls?.getSettings();
         const ready = phase !== 'loading' && playback.hasTrack;
         return {
             track: {id: track.id, title: track.title, artist: track.artist, cover: track.cover ?? ''},
             phase, position, duration, size, index, trial, note,
+            showFloating, queueRevision,
+            volume: settings?.volume ?? null, loopMode: settings?.loopMode ?? null, liked: settings?.liked ?? null,
+            canSetVolume: !!settings, canSetLoopMode: !!settings, canLike: settings?.canLike ?? false,
+            canPlayAt: phase !== 'loading' && (settings?.canPlayAt ?? false),
             canToggle: true, canStep: ready && size > 1, canSeek: ready && duration > 0,
         };
     }
 
     return Object.freeze({
         version: 1 as const,
-        getSnapshot,
+        getSnapshot, getQueue,
+        prepare: () => playback.prepare(),
+        playAt(index: number) {
+            return Number.isInteger(index) && getSnapshot().canPlayAt && playback.playAt(index);
+        },
+        setVolume(value: number) {
+            return Number.isFinite(value) && value >= 0 && value <= 1 && (playback.controls?.setVolume(value) ?? false);
+        },
+        setLoopMode(mode: LoopMode) {
+            return (mode === 'off' || mode === 'all' || mode === 'one') && (playback.controls?.setLoopMode(mode) ?? false);
+        },
+        async setLiked(value: boolean) {
+            if (typeof value !== 'boolean') throw new TypeError('红心状态必须是布尔值');
+            if (!playback.controls) throw new Error('播放器尚未就绪');
+            await playback.controls.setLiked(value);
+        },
         subscribe(listener: (state: ReturnType<typeof getSnapshot>) => void) {
             const notify = () => {
                 try { listener(getSnapshot()); }

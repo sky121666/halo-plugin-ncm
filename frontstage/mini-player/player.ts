@@ -51,7 +51,8 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
             if (views.has(render)) render();
         }
     });
-    const controls = createThemePlayer(playback, views);
+    const showFloating = entry?.dataset.ncmFloating !== 'false';
+    const controls = createThemePlayer(playback, views, showFloating);
     let mountScheduled = false;
     document.addEventListener('ncm:swup-ready', event => playback.attachSwup((event as CustomEvent<unknown>).detail));
     document.dispatchEvent(new Event('ncm:request-swup'));
@@ -521,11 +522,13 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
     customElements.define(tag, MiniPlayer);
     window.NcmThemePlayer = controls;
     window.dispatchEvent(new Event('ncm:theme-player-ready'));
+    const ownerSelector = '[data-ncm-floating-owner="theme"]';
+    let themeOwnsFloating = !!document.querySelector(ownerSelector);
     function mount() {
         if (!document.body) return;
         const automatic = document.querySelector(tag + '[data-floating]');
         const slots = Array.from(document.querySelectorAll<HTMLElement>(tag + ':not([data-floating])'));
-        if (slots.length || entry?.dataset.ncmFloating === 'false') {
+        if (slots.length || !showFloating || themeOwnsFloating) {
             slots.forEach((slot, index) => slot.toggleAttribute('data-duplicate', index > 0));
             automatic?.remove();
         } else if (!automatic) {
@@ -543,7 +546,14 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
         });
     }
     scheduleMount();
-    document.addEventListener('swup:page:view', scheduleMount);
+    document.addEventListener('swup:page:view', event => {
+        const visit = (event as CustomEvent).detail?.visit;
+        // Swup may keep the previous body and only replace its content container.
+        if (!visit?.meta?.ncmMusic) {
+            themeOwnsFloating = !!(visit?.to?.document ?? document).querySelector(ownerSelector);
+        }
+        scheduleMount();
+    });
     if (entry?.dataset.ncmResume === 'true') playback.resume();
     if (entry?.dataset.ncmAutoplayOnEntry === 'true') {
         const onVisible = () => {

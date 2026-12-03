@@ -2,13 +2,16 @@ import { useEffect, useRef } from 'react';
 import {
     selectDisplayDuration, selectDisplayPlayerState, selectDisplaySong, usePlaybackStore,
 } from '../stores/usePlaybackStore';
+import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
+import { shownLoopMode } from '../utils/loopMode';
+import { observeCurrentLike } from './haloCurrentLike';
 import { omni } from '../services/onlineMusic/omni';
 import { PlayerState, type SongResult } from '../types';
 import { readPlaylist, toSong } from './haloApi';
 import { useHaloTrackFeedback } from './haloProvider';
 import {
     isPlaybackId, owningFoliaFrame, playbackTime, readPlaybackSession,
-    type FoliaPlayback, type PlaybackPosition, type PlaybackView,
+    type FoliaPlayback, type PlaybackPosition, type PlaybackView, type QueueTrack,
 } from './playbackSession';
 
 interface FoliaActions {
@@ -21,7 +24,14 @@ interface FoliaActions {
     openLyrics(): void;
 }
 
-function playbackView(time: number): PlaybackView {
+function queueTrack(song: SongResult): QueueTrack {
+    return {
+        id: String(song.id), title: song.name, artist: song.artists.map(artist => artist.name).join(' / '),
+        cover: song.album?.coverUrl ?? '',
+    };
+}
+
+function playbackView(time: number, index: number): PlaybackView {
     const state = usePlaybackStore.getState();
     const song = selectDisplaySong(state);
     const feedback = song && useHaloTrackFeedback.getState().get(String(song.id));
@@ -33,12 +43,9 @@ function playbackView(time: number): PlaybackView {
     const phase = loading ? 'loading' : playing ? 'playing' : feedback?.failed ? 'error'
         : song ? 'paused' : 'idle';
     return {
-        track: {
-            id: song ? String(song.id) : '', title: song?.name ?? '网抑云',
-            artist: song?.artists.map(artist => artist.name).join(' / ') ?? '', cover: song?.album?.coverUrl,
-        },
+        track: song ? queueTrack(song) : {id: '', title: '网抑云', artist: ''},
         size: state.playQueue.length,
-        index: Math.max(0, state.playQueue.findIndex(track => track.id === song?.id)),
+        index,
         position: playbackTime(time), duration: playbackTime(selectDisplayDuration(state)),
         phase, trial, note: loading ? '加载音源…' : note,
     };
@@ -72,8 +79,67 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
             const song = queue[position.index];
             if (song) current.current.play(song, queue, position.time, autoplay);
         };
+        const listeners = new Set<() => void>();
+        const like = observeCurrentLike(() => { for (const listener of listeners) listener(); });
+        let source: SongResult[] | undefined;
+        let queue: readonly QueueTrack[] = Object.freeze([]);
+        let index = 0;
+        let displayed: SongResult | null = null;
+        function readQueue() {
+            const state = usePlaybackStore.getState();
+            const song = selectDisplaySong(state);
+            const changed = state.playQueue !== source;
+            if (changed) {
+                const next = state.playQueue.map((song, i) => {
+                    const previous = queue[i];
+                    if (source?.[i] === song) return previous;
+                    const item = queueTrack(song);
+                    return previous && previous.id === item.id && previous.title === item.title
+                        && previous.artist === item.artist && previous.cover === item.cover ? previous : Object.freeze(item);
+                });
+                if (next.length !== queue.length || next.some((item, i) => item !== queue[i])) queue = Object.freeze(next);
+                source = state.playQueue;
+            }
+            if (changed || song !== displayed) {
+                displayed = song;
+                const exact = song ? state.playQueue.indexOf(song) : -1;
+                index = exact >= 0 ? exact : Math.max(0, state.playQueue.findIndex(item => item.id === song?.id));
+            }
+            return queue;
+        }
         const engine: FoliaPlayback = {
-            view: () => playbackView(current.current.time()),
+            controls: {
+                getQueue: readQueue,
+                getSettings() {
+                    const { volume, isMuted, loopMode } = useAudioSettingsStore.getState();
+                    const state = usePlaybackStore.getState();
+                    const liked = like.value();
+                    return { volume: isMuted ? 0 : volume, loopMode: shownLoopMode(loopMode, state.isFmMode),
+                        liked, canLike: liked !== null, canPlayAt: state.playQueue.length > 0 && !state.isFmMode };
+                },
+                setVolume(value) {
+                    const audio = useAudioSettingsStore.getState();
+                    audio.handleSetVolume(value);
+                    if (value > 0 && audio.isMuted) audio.handleSetMuted(false);
+                    return true;
+                },
+                setLoopMode(mode) {
+                    if (mode === 'all' && usePlaybackStore.getState().isFmMode) return false;
+                    useAudioSettingsStore.getState().handleSetLoopMode(mode);
+                    return true;
+                },
+                setLiked: value => like.set(value),
+                playAt(index) {
+                    const { playQueue, isFmMode } = usePlaybackStore.getState();
+                    if (isFmMode || !Number.isInteger(index) || !playQueue[index]) return false;
+                    current.current.play(playQueue[index], playQueue, 0, true);
+                    return true;
+                },
+            },
+            view: () => {
+                readQueue();
+                return playbackView(current.current.time(), index);
+            },
             resume: () => current.current.resume(),
             toggle: () => current.current.toggle(),
             step: direction => current.current.step(direction),
@@ -97,11 +163,17 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
             subscribe: change => {
                 const stopPlayback = usePlaybackStore.subscribe(change);
                 const stopFeedback = useHaloTrackFeedback.subscribe(change);
+                const stopAudio = useAudioSettingsStore.subscribe((next, prev) => {
+                    if (next.volume !== prev.volume || next.isMuted !== prev.isMuted || next.loopMode !== prev.loopMode) change();
+                });
+                listeners.add(change);
                 const events = ['timeupdate', 'loadedmetadata', 'seeked'] as const;
                 events.forEach(type => document.addEventListener(type, change, true));
                 return () => {
                     stopPlayback();
                     stopFeedback();
+                    stopAudio();
+                    listeners.delete(change);
                     events.forEach(type => document.removeEventListener(type, change, true));
                 };
             },
@@ -109,6 +181,7 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
         frame.ncmPlayback = engine;
         frame.dispatchEvent(new Event('ncm:playback-ready'));
         return () => {
+            like.dispose();
             if (frame.ncmPlayback === engine) delete frame.ncmPlayback;
         };
     }, []);
