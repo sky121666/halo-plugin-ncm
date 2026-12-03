@@ -5,6 +5,7 @@ import cn.sky.ncm.client.NcmResponse;
 import cn.sky.ncm.finder.FeaturedBridge;
 import cn.sky.ncm.finder.vo.PlaylistVo;
 import cn.sky.ncm.finder.vo.SongVo;
+import cn.sky.ncm.me.PlaylistVisibility;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Set;
@@ -38,22 +39,31 @@ public final class FeaturedCheck {
 
     /** 用游客身份取得的 playlist_detail 核验公开权限。 */
     public static Access access(NcmResponse r) {
+        return access(null, r);
+    }
+
+    static Access access(String id, NcmResponse r) {
         if (r == null) {
             return new Access(ERROR, null, "暂时无法确认（没有拿到网易云的返回），请稍后重新核对");
         }
         JsonNode body = r.body();
         int code = body == null ? r.status() : body.path("code").asInt(r.status());
-        if (r.status() == 200 && code == 200 && FeaturedBridge.hasPlaylist(body)) {
-            if (FeaturedBridge.isPrivatePlaylist(body.path("playlist"))) {
-                return new Access(PRIVATE, null, "这是私密歌单，访客看不到，不能公开");
+        if (r.successful() && FeaturedBridge.hasPlaylist(body)) {
+            var playlist = body.path("playlist");
+            if (id != null && !id.equals(playlist.path("id").asText())) {
+                return new Access(ERROR, null, "网易云返回的歌单 ID 不匹配，请重新核对");
+            }
+            if (!PlaylistVisibility.isPublic(playlist)) {
+                return new Access(PRIVATE, null, "歌单未公开，游客无法访问");
             }
             return new Access(OK, FeaturedBridge.playlist(body), null);
         }
         // 插件把网易云的部分业务码（400、502 等）也记成 HTTP 200，所以再看一下 body 里的 code
-        if (DENIED.contains(r.status()) || (r.status() == 200 && (code == 200 || code == 400 || DENIED.contains(code)))) {
+        if (DENIED.contains(r.transportStatus()) || (r.transportStatus() == 200 && r.status() == 200
+            && (code == 200 || code == 400 || DENIED.contains(code)))) {
             return new Access(MISSING, null, "歌单不存在、已被删除，或者访客没有权限访问");
         }
-        return new Access(ERROR, null, "暂时无法确认（网易云返回 " + (code != 200 ? code : r.status()) + message(r)
+        return new Access(ERROR, null, "暂时无法确认（网易云返回 " + (code != 200 ? code : r.transportStatus()) + message(r)
             + "），请稍后重新核对");
     }
 

@@ -108,7 +108,7 @@ public class NcmFeaturedEndpoint implements CustomEndpoint {
             .GET(BASE + "/{name}/player-usage", r -> EndpointSupport.privateOk(service.get(name(r))
                     .flatMap(row -> tools.isPlayerSelection(row.getSpec().getPlaylistId()))
                     .map(NcmFeaturedPlayerUsage::new), NcmFeaturedPlayerUsage.class),
-                b -> returns(nameParam(op(b, "GetNcmFeaturedPlayerUsage", TAG, "读取本歌单是否被主题播放器选中")),
+                b -> returns(nameParam(op(b, "GetNcmFeaturedPlayerUsage", TAG, "读取本歌单是否配置为游客默认歌单")),
                     NcmFeaturedPlayerUsage.class))
             .PUT(BASE + "/{name}", r -> guarded(r, () -> update(r)), b -> returns(jsonBody(nameParam(
                 op(b, "UpdateNcmFeaturedPlaylist", TAG, "修改显示标题和简介，留空表示使用网易云的")),

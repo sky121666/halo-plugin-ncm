@@ -71,7 +71,8 @@ public class FinderSource {
         }
         return settings.advanced()
             .flatMap(advanced -> {
-                int ttl = advanced.siteContentCacheTtl();
+                // 歌单可能随时转私密或删除。游客每次建队列时重新核对，同一时刻的读取仍可合并。
+                int ttl = "playlist_detail".equals(api) ? 0 : advanced.siteContentCacheTtl();
                 var key = new ResponseCache.Key("finder", def.name(), query);
                 var hit = ttl > 0 ? cache.get(key) : null;
                 if (hit != null) {

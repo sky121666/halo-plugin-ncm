@@ -7,7 +7,7 @@ import { Status } from '../components/modal/settings/kit/Status';
 import { settingsTokens, useSettingsKitTheme } from '../components/modal/settings/kit/kitTheme';
 import { kitMotionTokens, useKitReducedMotion } from '../components/modal/settings/kit/motion';
 import { isSongUnavailable } from '../services/onlineMusic/songAvailability';
-import type { SongResult } from '../types';
+import type { SongResult, UnifiedSong } from '../types';
 import type { MediaId, OmniCollection } from '../types/onlineMusic';
 import { openAddSongsToPlaylist } from '../stores/useAddToPlaylistStore';
 import type { NcmAccountView } from './generated/ncm-account-view';
@@ -19,8 +19,10 @@ import type { NcmMeSongPage } from './generated/ncm-me-song-page';
 import { HaloMusicHeader } from './HaloMusicHeader';
 import { useHaloAccount } from './HaloAccount';
 import { canSaveHaloTrack, haloSettings, libraryHref, libraryTarget, toCollection, type LibraryNavigate, type LibraryTarget } from './haloApi';
-import { foliaSessionSignal, haloSessionChanges } from './haloFoliaBinding';
-import { libraryApi, LibraryRequestError, playlistTrackChanges, toPrivateSong } from './haloLibraryApi';
+import { foliaSessionSignal, foliaUser, haloSessionChanges } from './haloFoliaBinding';
+import { expiredBindingDetail, libraryApi, LibraryRequestError, playlistTrackChanges, toPrivateSong } from './haloLibraryApi';
+import { confirmedPlaylists } from './haloPlaylistEntry';
+import { personalPlaylistPage, playlistOrigin } from './haloPlaylistPages';
 import { HaloPlaylistEditor, type PlaylistEdit } from './HaloPlaylistEditor';
 import { PlaylistFeedback, playlistIssue, type PlaylistIssue } from './PlaylistFeedback';
 import { useLibraryReactions, type ReactionState } from './libraryReactions';
@@ -32,7 +34,7 @@ type Playback = {
     onOpen: (collection: OmniCollection) => void;
 };
 type Props = Playback & { path: string; isDaylight: boolean; onNavigate: LibraryNavigate; onHome?: () => void; onSearch: () => void };
-type Row = { song: NcmMeSong; annotation?: string };
+type Row = { song: NcmMeSong; track?: UnifiedSong; annotation?: string };
 
 const tabs: readonly { target: LibraryTarget; label: string }[] = [
     { target: { tab: 'playlists' }, label: '我的歌单' },
@@ -54,9 +56,6 @@ function subscribeToSession(onChange: () => void) {
     haloSessionChanges.addEventListener('identitychange', onChange);
     return () => haloSessionChanges.removeEventListener('identitychange', onChange);
 }
-
-// MeService.EXPIRED is serialized as the problem detail of a 403.
-const expiredBindingDetail = '网易云登录已失效，请在「个人中心 → 网抑云」重新绑定';
 
 type ReadResult<T> = { value: T; error?: never } | { value?: T; error: unknown };
 function useRead<T>(load: ((signal: AbortSignal) => Promise<T>) | null, retain?: 'loading' | 'transient-error') {
@@ -228,9 +227,9 @@ function Subscription({ playlist }: { playlist: NcmMePlaylist }) {
     </div>;
 }
 
-function Songs({ rows, title, empty, emptyAction, status, indexBase = 0, liked = false, onChanged, onPlay, onAdd, onOpen, onRemove, tools }: Playback & {
+function Songs({ rows, title, empty, emptyAction, status, indexBase = 0, liked = false, pagedPlaylist = false, onChanged, onPlay, onAdd, onOpen, onRemove, tools }: Playback & {
     rows: Row[]; title: string; empty: string; emptyAction?: React.ReactNode; status?: React.ReactNode;
-    indexBase?: number; liked?: boolean; onChanged?: () => void;
+    indexBase?: number; liked?: boolean; pagedPlaylist?: boolean; onChanged?: () => void;
     onRemove?: (song: NcmMeSong) => void;
     tools?: React.ReactNode;
 }) {
@@ -239,7 +238,7 @@ function Songs({ rows, title, empty, emptyAction, status, indexBase = 0, liked =
     const tracks = useMemo(() => {
         const occurrences = new Map<string, number>();
         return rows.map(row => {
-            const track = toPrivateSong(row.song);
+            const track = row.track ?? toPrivateSong(row.song);
             const id = String(track.id);
             const occurrence = occurrences.get(id) ?? 0;
             occurrences.set(id, occurrence + 1);
@@ -274,7 +273,7 @@ function Songs({ rows, title, empty, emptyAction, status, indexBase = 0, liked =
             {(queue.length > 0 || tools) && <div className="halo-library-edit-actions">
                 {queue.length > 0 && <button type="button" className="halo-gallery-action halo-gallery-play"
                     onClick={() => onPlay(queue[0], queue)} data-halo-library-play-page>
-                    <Play size={17} aria-hidden="true" /> 播放本页
+                    <Play size={17} aria-hidden="true" /> {pagedPlaylist ? '从本页播放' : '播放本页'}
                 </button>}
                 {tools}
             </div>}
@@ -292,7 +291,7 @@ function Songs({ rows, title, empty, emptyAction, status, indexBase = 0, liked =
                     : value ? '取消红心' : '点红心';
             const unavailable = isSongUnavailable(track);
             const items: MenuItem[] = [{
-                id: 'queue', label: '加入播放队列', icon: ListPlus, disabled: unavailable, onSelect: () => onAdd(track),
+                id: 'queue', label: '加入播放队列', icon: ListPlus, disabled: unavailable, onSelect: () => onAdd(toPrivateSong(song)),
             }];
             if (onRemove) {
                 items.push({ id: 'remove', label: '从歌单移除', icon: Trash2, onSelect: () => onRemove(song) });
@@ -327,17 +326,34 @@ function Songs({ rows, title, empty, emptyAction, status, indexBase = 0, liked =
 
 type Content =
     | { kind: 'playlists'; items: NcmMePlaylist[] }
-    | { kind: 'playlist'; page: NcmMePlaylistTracks }
-    | { kind: 'likes'; page: NcmMeSongPage }
+    | { kind: 'playlist'; page: NcmMePlaylistTracks; tracks: UnifiedSong[] }
+    | { kind: 'likes'; page: NcmMeSongPage; tracks: UnifiedSong[] }
     | { kind: 'recent'; records: NcmMeRecentRecords }
     | { kind: 'rank'; rows: Row[] };
 
 async function readContent(target: LibraryTarget, offset: number, signal: AbortSignal): Promise<Content> {
     switch (target.tab) {
         case 'playlists':
-            if (target.playlist) return { kind: 'playlist', page: await libraryApi.playlist(target.playlist, offset, pageSize, signal) };
+            if (target.playlist) {
+                const detail = await libraryApi.playlist(target.playlist, offset, pageSize, signal);
+                if (detail.playlist?.id !== target.playlist) throw new Error('个人歌单返回的 ID 不匹配。');
+                const liked = detail.playlist.own && detail.playlist.likedSongs;
+                const page = liked ? { ...await libraryApi.likes(offset, pageSize, signal), playlist: detail.playlist } : detail;
+                const source = { id: target.playlist, kind: liked ? 'likes' as const : 'library' as const };
+                return { kind: 'playlist', page, tracks: personalPlaylistPage(source, offset, pageSize, page).items };
+            }
             return { kind: 'playlists', items: (await libraryApi.playlists(signal)).items };
-        case 'likes': return { kind: 'likes', page: await libraryApi.likes(offset, pageSize, signal) };
+        case 'likes': {
+            const userId = foliaUser()?.id;
+            const page = await libraryApi.likes(offset, pageSize, signal);
+            if (!page.items.length) return { kind: 'likes', page, tracks: [] };
+            if (userId === undefined) throw new Error('未能确认个人曲库账号。');
+            const mine = await confirmedPlaylists(userId, signal);
+            const id = mine.find(playlist => playlist.own && playlist.likedSongs)?.id;
+            // Older accounts may expose a likes feed without a corresponding playlist in their library.
+            const tracks = id ? personalPlaylistPage({id, kind: 'likes'}, offset, pageSize, page).items : page.items.map(toPrivateSong);
+            return { kind: 'likes', page, tracks };
+        }
         case 'recent': return { kind: 'recent', records: await libraryApi.recent(signal) };
         case 'rank':
             return { kind: 'rank', rows: (await libraryApi.rank(target.range, signal)).items.map(row => ({
@@ -440,7 +456,9 @@ function LibraryContent({ target, onNavigate, isDaylight, ...playback }: Playbac
                 <ArrowLeft size={17} aria-hidden="true" /> 返回歌单
             </LibraryLink>
         </div>}
-        <Songs {...playback} title={playlist?.name ?? '喜欢的歌曲'} rows={content.page.items.map(song => ({ song }))}
+        <Songs {...playback} title={playlist?.name ?? '喜欢的歌曲'}
+            rows={content.page.items.map((song, i) => ({ song, track: content.tracks[i] }))}
+            pagedPlaylist={Boolean(playlistOrigin(content.tracks[0]))}
             empty={content.kind === 'likes' ? '还没有喜欢的歌' : '这份歌单还没有曲目'}
             emptyAction={content.kind === 'likes' ? <LibraryLink to={{ tab: 'playlists' }} navigate={onNavigate}
                 className="halo-gallery-action">查看我的歌单</LibraryLink> : undefined}

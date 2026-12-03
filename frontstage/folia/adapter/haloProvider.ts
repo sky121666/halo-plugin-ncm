@@ -20,6 +20,7 @@ import {
     getFoliaAlbums, getFoliaPlaylists, haloExplore, haloRecommendations, personalCollection, toFoliaCollection,
 } from './haloHomeData';
 import { libraryApi, LibraryRequestError, readOwnMusic, toPrivateSong } from './haloLibraryApi';
+import { readPlaylistTracks } from './haloPlaylistPages';
 
 type Kind = 'song' | 'playlist' | 'album' | 'artist';
 const searchSize = 30;
@@ -28,6 +29,11 @@ const songDetailsPerRequest = 100;
 function pageOf<T>(items: T[], offset: number, total: number) {
     return { items, total, nextOffset: offset + items.length, hasMore: items.length > 0 && offset + items.length < total };
 }
+
+const markLibraryPlaylist = (item: ProviderCollection): ProviderCollection =>
+    ({ ...item, providerData: { ...item.providerData, haloLibrary: true } });
+const inPersonalLibrary = (item?: ProviderCollection) =>
+    item?.providerData?.haloLibrary === true || item?.providerData?.haloPrivate === true;
 
 async function search<T, R>(kind: Kind, query: string, offset: number, convert: (item: T) => R) {
     const data = await haloGet<{ items: T[]; total: number }>(musicSearch, {
@@ -217,7 +223,10 @@ export const haloProvider: OnlineMusicProvider = {
         },
     },
     library: {
-        getUserPlaylists: getFoliaPlaylists,
+        async getUserPlaylists(userId, limit, offset) {
+            const page = await getFoliaPlaylists(userId, limit, offset);
+            return { ...page, items: page.items.map(markLibraryPlaylist) };
+        },
         getUserAlbums: getFoliaAlbums,
         getLikedSongIds: userId => readOwnMusic('likes/ids', {}, requireFoliaBinding(userId)),
         async getListeningRankCollections(user) {
@@ -314,21 +323,19 @@ export const haloProvider: OnlineMusicProvider = {
             return { ...page, items: page.items.map(cloudSong) };
         },
         async getPlaylistDetail(id, collection) {
-            if (collection?.providerData?.haloPrivate) {
-                const result = await libraryApi.playlist(String(id), 0, 1, requireFoliaBinding());
-                return result.playlist ? personalCollection(result.playlist) : null;
+            if (inPersonalLibrary(collection)) {
+                const signal = requireFoliaBinding();
+                const result = await libraryApi.playlist(String(id), 0, 1, signal);
+                signal.throwIfAborted();
+                return result.playlist ? markLibraryPlaylist(personalCollection(result.playlist)) : null;
             }
             return toCollection(await readPlaylist(id, 0), 'playlist');
         },
         async getPlaylistTracks(id, limit, offset, collection) {
-            if (collection?.providerData?.haloPrivate) {
-                const result = await libraryApi.playlist(String(id), offset, Math.min(limit, 100), requireFoliaBinding());
-                const items = (result.items ?? []).map(toPrivateSong);
-                return pageOf(items, offset, result.total ?? offset + items.length);
-            }
-            const list = await readPlaylist(id, limit, offset);
-            const items = (list.tracks ?? []).map(toSong);
-            return pageOf(items, offset, list.trackCount ?? offset + items.length);
+            const personal = inPersonalLibrary(collection);
+            const kind = !personal ? 'public' : collection?.isLiked && collection.isOwned ? 'likes' : 'library';
+            return readPlaylistTracks({ id: String(id), kind }, offset, limit,
+                personal ? requireFoliaBinding() : foliaSessionSignal());
         },
         async getAlbumDetail(id) {
             return toCollection(await readCollection('album', id), 'album');

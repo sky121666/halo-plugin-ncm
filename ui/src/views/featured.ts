@@ -73,6 +73,9 @@ export function stateInfo(item: Pick<NcmFeaturedItem, 'published' | 'state' | 'l
 } {
   if (item.state === 'missing') return { state: 'error', text: '已失效：歌单不存在或已删除' }
   if (item.state === 'private') return { state: 'error', text: '私密或访客无权访问，访客看不到' }
+  if (item.state === 'ok' && item.lastError) {
+    return { state: 'warning', text: item.published ? '已发布 · 游客访问待复核' : '草稿 · 游客访问待复核' }
+  }
   if (item.state === 'error' || item.state === 'unchecked') {
     return {
       state: 'warning',

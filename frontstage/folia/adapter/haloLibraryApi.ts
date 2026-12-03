@@ -32,6 +32,15 @@ export class LibraryRequestError extends Error {
     constructor(readonly status: number, message: string) { super(message); }
 }
 
+// These are the three binding failures emitted by MeService. A permission denial can also be a 403.
+export const expiredBindingDetail = '网易云登录已失效，请在「个人中心 → 网抑云」重新绑定';
+export function isBindingFailure(error: unknown) {
+    return error instanceof LibraryRequestError && error.status === 403 && [
+        expiredBindingDetail, '还没有绑定网易云账号，请在「个人中心 → 网抑云」绑定',
+        '保存的网易云登录信息无法读取，请在「个人中心 → 网抑云」重新绑定',
+    ].includes(error.message.trim());
+}
+
 async function request<T>(path: string, { signal, method = 'GET', body, timeoutMs = 15000 }: {
     signal?: AbortSignal;
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -149,5 +158,5 @@ export function toPrivateSong(item: NcmMeSong) {
         fee: item.fee,
     });
     if (song.sourceRef.kind !== 'online') return song;
-    return { ...song, sourceRef: { ...song.sourceRef, providerData: { haloPrivate: true } } };
+    return { ...song, sourceRef: { ...song.sourceRef, providerData: { ...song.sourceRef.providerData, haloPrivate: true } } };
 }

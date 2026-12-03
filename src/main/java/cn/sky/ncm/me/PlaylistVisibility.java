@@ -17,9 +17,13 @@ public final class PlaylistVisibility {
         return playlist;
     }
 
+    public static boolean isPublic(JsonNode playlist) {
+        return "0".equals(playlist.path("privacy").asText());
+    }
+
     /** viewerUid 为空表示游客。上游未声明公开时，须有绑定 UID 对应的所有权或当前协作关系。 */
     public static JsonNode requireVisible(JsonNode playlist, String viewerUid) {
-        if ("0".equals(playlist.path("privacy").asText())
+        if (isPublic(playlist)
             || viewerUid != null && viewerUid.equals(MeMapper.creatorId(playlist))) {
             return playlist;
         }

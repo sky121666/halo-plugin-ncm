@@ -22,12 +22,23 @@ public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
     }
 
     @Schema(name = "NcmMiniPlayerSettings", requiredProperties = {"enabled", "playlistId"})
-    public record MiniPlayer(Boolean enabled, String playlistId,
+    public record MiniPlayer(Boolean enabled,
+                             @Schema(description = "游客默认精选歌单 ID。空字符串表示未配置。")
+                             String playlistId,
                              @Schema(description = "显示自动悬浮黑胶。旧配置默认显示，旧客户端写入时保留现值。")
                              Boolean showFloating,
                              @Schema(description = "进站自动播放。默认关闭，旧客户端写入时保留现值。")
                              Boolean autoplayOnEntry) {
         static final MiniPlayer DEFAULT = new MiniPlayer(false, "");
+
+        public MiniPlayer {
+            if (playlistId != null) {
+                playlistId = playlistId.strip();
+                if (playlistId.startsWith("0") && FeaturedInput.validId(playlistId)) {
+                    playlistId = FeaturedInput.trimZeros(playlistId);
+                }
+            }
+        }
 
         public MiniPlayer(Boolean enabled, String playlistId) {
             this(enabled, playlistId, true, false);
@@ -37,16 +48,12 @@ public record NcmToolSettings(Ai ai, MiniPlayer miniPlayer) {
             this(enabled, playlistId, showFloating, null);
         }
 
-        boolean sameSelection(MiniPlayer other) {
-            return Objects.equals(enabled, other.enabled) && Objects.equals(playlistId, other.playlistId);
-        }
-
         void validateForSave() {
             if (enabled == null || playlistId == null) {
                 throw new ServerWebInputException("播放器设置不完整");
             }
-            if ((enabled || !playlistId.isEmpty()) && !FeaturedInput.validId(playlistId)) {
-                throw new ServerWebInputException("请选择已发布的精选歌单");
+            if (!playlistId.isEmpty() && !FeaturedInput.validId(playlistId)) {
+                throw new ServerWebInputException("游客默认歌单 ID 须为 1 到 20 位的正整数，或留空");
             }
         }
     }

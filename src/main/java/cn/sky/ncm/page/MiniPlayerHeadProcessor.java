@@ -5,15 +5,25 @@ import cn.sky.ncm.setting.ClientConfigService;
 import cn.sky.ncm.setting.FrontstageSettingsService;
 import cn.sky.ncm.setting.NcmToolSettings;
 import cn.sky.ncm.setting.ToolSettingsService;
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.JarURLConnection;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.zip.ZipEntry;
 import org.springframework.stereotype.Component;
 import org.thymeleaf.context.ITemplateContext;
 import org.thymeleaf.model.AttributeValueQuotes;
@@ -39,27 +49,55 @@ public class MiniPlayerHeadProcessor implements TemplateHeadProcessor {
         this.frontstage = frontstage;
         this.featured = featured;
         this.preferences = preferences;
-        this.assetQuery = assetQuery(Objects.requireNonNullElse(plugin.getVersion(), "0"));
+        this.assetQuery = assetQuery(Objects.requireNonNullElse(plugin.getVersion(), "0"),
+            MiniPlayerHeadProcessor.class.getResource(RESOURCE_DIR + "player.js"));
     }
 
-    private static String assetQuery(String version) {
+    static String assetQuery(String version, URL entry) {
+        if (entry == null) return "?v=" + version; // 生成 OpenAPI 时不构建前端。
         try {
             var digest = MessageDigest.getInstance("SHA-256");
-            for (var name : List.of("theme.css", "player.js", "player.css", "lens.js", "playbackSession.js",
-                "foliaPlayer.js", "placement.js", "positionPreferences.js", "appearance.js")) {
-                try (var resource = MiniPlayerHeadProcessor.class.getResourceAsStream(RESOURCE_DIR + name)) {
-                    if (resource == null) {
-                        // OpenAPI generation omits the frontend build.
-                        return "?v=" + version;
+            if (entry.openConnection() instanceof JarURLConnection jar) {
+                jar.setUseCaches(false);
+                String path = jar.getEntryName();
+                String prefix = path.substring(0, path.lastIndexOf('/') + 1);
+                try (var file = jar.getJarFile()) {
+                    var entries = file.stream().filter(e -> e.getName().startsWith(prefix)
+                        && playerAsset(e.getName().substring(prefix.length())))
+                        .sorted(Comparator.comparing(ZipEntry::getName)).toList();
+                    for (var asset : entries) {
+                        hashAsset(digest, asset.getName().substring(prefix.length()), file.getInputStream(asset));
                     }
-                    digest.update(resource.readAllBytes());
+                }
+            } else {
+                var root = Path.of(entry.toURI()).getParent();
+                try (var files = Files.walk(root)) {
+                    var names = files.filter(Files::isRegularFile)
+                        .map(p -> root.relativize(p).toString().replace(File.separatorChar, '/'))
+                        .filter(MiniPlayerHeadProcessor::playerAsset).sorted().toList();
+                    for (String name : names) {
+                        hashAsset(digest, name, Files.newInputStream(root.resolve(name)));
+                    }
                 }
             }
             return "?v=" + version + "&r=" + HexFormat.of().formatHex(digest.digest(), 0, 8);
         } catch (IOException error) {
             throw new UncheckedIOException("无法读取小播放器资源", error);
-        } catch (NoSuchAlgorithmException error) {
+        } catch (NoSuchAlgorithmException | URISyntaxException error) {
             throw new IllegalStateException(error);
+        }
+    }
+
+    private static boolean playerAsset(String name) {
+        return name.endsWith(".js") || name.endsWith(".css");
+    }
+
+    private static void hashAsset(MessageDigest digest, String name, InputStream input) throws IOException {
+        try (input) {
+            digest.update(name.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(input.readAllBytes());
+            digest.update((byte) 0);
         }
     }
 
@@ -70,11 +108,15 @@ public class MiniPlayerHeadProcessor implements TemplateHeadProcessor {
             .doOnNext(page -> appendAppearance(context, model))
             .flatMap(page -> tools.current().map(NcmToolSettings::miniPlayer)
                 .filter(widget -> Boolean.TRUE.equals(widget.enabled()))
-                .flatMap(widget -> featured.publishedPlaylist(widget.playlistId())
-                    .flatMap(playlist -> preferences.site("mini-player").mapNotNull(ClientConfigService.Snapshot::config)
-                        .defaultIfEmpty(Map.of()).onErrorReturn(Map.of())
-                        .doOnNext(defaults -> append(context, model, playlist.getSpec().getPlaylistId(),
-                            Boolean.TRUE.equals(page.resume()), widget, defaults)))))
+                .flatMap(widget -> {
+                    var playlistId = widget.playlistId().isEmpty() ? Mono.just("")
+                        : featured.publishedPlaylist(widget.playlistId()).map(row -> row.getSpec().getPlaylistId())
+                            .defaultIfEmpty("").onErrorReturn("");
+                    var position = preferences.site("mini-player").mapNotNull(ClientConfigService.Snapshot::config)
+                        .defaultIfEmpty(Map.of()).onErrorReturn(Map.of());
+                    return Mono.zip(playlistId, position).doOnNext(pair -> append(context, model, pair.getT1(),
+                        Boolean.TRUE.equals(page.resume()), widget, pair.getT2()));
+                }))
             .onErrorComplete()
             .then();
     }

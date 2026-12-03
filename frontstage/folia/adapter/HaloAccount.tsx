@@ -3,12 +3,12 @@ import { LoaderCircle, LogIn, UserRound } from 'lucide-react';
 import { PlatformMark } from '../components/login/PlatformMark';
 import { useOnlineProviderAccountStore } from '../stores/useOnlineProviderAccountStore';
 import { omni } from '../services/onlineMusic/omni';
-import { libraryApi, LibraryRequestError, readOwnMusic } from './haloLibraryApi';
-import { foliaBindingKey, invalidateFoliaBinding, setFoliaBinding } from './haloFoliaBinding';
+import { LibraryRequestError } from './haloLibraryApi';
+import { cancelPlaybackAccountRead, foliaBindingKey, haloSessionChanges, invalidateFoliaBinding,
+    resolvePlaybackAccount, setFoliaBinding } from './haloFoliaBinding';
 import { notifyHaloAccountChange } from './haloAccountNotice';
 import { watchHaloAccount, type AccountCheckReason } from './haloAccountWatch';
 import type { NcmAccountView } from './generated/ncm-account-view';
-import type { NcmMeProfile } from './generated/ncm-me-profile';
 import { HaloAuthDialog } from './HaloAuthDialog';
 import { useHaloMusicAiAvailability } from './haloMusicAi';
 import { HaloBindingDialog } from './HaloBindingDialog';
@@ -40,23 +40,6 @@ const AccountContext = createContext<{
 function refreshProviderAccount() {
     useOnlineProviderAccountStore.getState().clearAccount('netease');
     void omni.readAccount('netease', 'sign-in');
-}
-
-function updateFoliaBinding(account?: NcmAccountView, forceChange = false) {
-    if (setFoliaBinding(account, forceChange)) refreshProviderAccount();
-}
-
-async function readBinding(signal: AbortSignal): Promise<NcmAccountView> {
-    const account = await libraryApi.binding(signal);
-    if (!account.bound || account.readable === false || account.sessionExpired || account.userId) return account;
-    try {
-        const profile = await readOwnMusic<NcmMeProfile>('profile', {}, signal);
-        const userId = Number(profile.userId);
-        return Number.isSafeInteger(userId) && userId > 0 ? { ...account, userId } : account;
-    } catch (error) {
-        if (error instanceof LibraryRequestError && error.status === 403) return libraryApi.binding(signal);
-        throw error;
-    }
 }
 
 function accountControl(source: DialogOrigin | undefined, boundOnly: boolean) {
@@ -114,31 +97,23 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
-        if (reason === 'notification') {
-            invalidateFoliaBinding();
-            refreshProviderAccount();
-        }
+        if (reason === 'notification') invalidateFoliaBinding();
+        if (reason === 'login') cancelPlaybackAccountRead();
         let next: ConfirmedAccount;
         try {
-            next = { kind: 'account', account: await readBinding(controller.signal) };
+            const account = await resolvePlaybackAccount(controller.signal);
+            next = account ? { kind: 'account', account } : { kind: 'guest' };
         } catch (error) {
             if (controller.signal.aborted) return undefined;
-            if (error instanceof LibraryRequestError && error.status === 401) {
-                next = { kind: 'guest' };
-            } else {
-                request.current = null;
-                const denied = error instanceof LibraryRequestError && error.status === 403;
-                if (denied) {
-                    updateFoliaBinding();
-                    if (origin.current?.mode === 'binding') {
-                        bindingSession.current += 1;
-                        closeDialog();
-                    }
-                }
-                const failure = { kind: 'error', error } as const;
-                if (reason !== 'poll' || denied) setState(failure);
-                return failure;
+            request.current = null;
+            const denied = error instanceof LibraryRequestError && error.status === 403;
+            if (denied && origin.current?.mode === 'binding') {
+                bindingSession.current += 1;
+                closeDialog();
             }
+            const failure = { kind: 'error', error } as const;
+            if (reason !== 'poll' || denied) setState(failure);
+            return failure;
         }
         if (controller.signal.aborted) return undefined;
         request.current = null;
@@ -150,7 +125,6 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
         const bindingChanged = foliaBindingKey(previous?.kind === 'account' ? previous.account : undefined)
             !== foliaBindingKey(account);
         confirmed.current = next;
-        updateFoliaBinding(account, ownerChanged && reason !== 'notification');
         if (origin.current?.mode === 'binding'
             && (!account || origin.current.bindingAccount?.bindingContext !== account.bindingContext)) {
             bindingSession.current += 1;
@@ -179,6 +153,10 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
     }, [read]);
 
     useEffect(() => {
+        // A playback-initiated check can be the first observer of a switch. Join its pending result.
+        const syncAccountView = () => { if (!request.current) void read(); };
+        haloSessionChanges.addEventListener('accountread', syncAccountView);
+        haloSessionChanges.addEventListener('bindingchange', refreshProviderAccount);
         const stopWatching = watchHaloAccount(reason => { void read(reason); }, () => {
             const current = confirmed.current;
             return origin.current?.mode === 'binding' || (current?.kind === 'account' && Boolean(foliaBindingKey(current.account)));
@@ -187,6 +165,8 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
         return () => {
             request.current?.abort();
             stopWatching();
+            haloSessionChanges.removeEventListener('accountread', syncAccountView);
+            haloSessionChanges.removeEventListener('bindingchange', refreshProviderAccount);
         };
     }, [read]);
 
@@ -203,7 +183,7 @@ export function HaloAccountProvider({ children }: { children: ReactNode }) {
         request.current = null;
         const next = { kind: 'account', account } as const;
         confirmed.current = next;
-        updateFoliaBinding(account, true);
+        setFoliaBinding(account, true);
         setState(next);
         notifyHaloAccountChange();
     }

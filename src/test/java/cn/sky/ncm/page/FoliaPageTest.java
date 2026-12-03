@@ -184,7 +184,7 @@ class FoliaPageTest {
     @Test
     void catalogLinksOpenTheRequestedFoliaEntry() throws Exception {
         var playlist = PlaylistVo.builder().id("21").name("精选 <唱片>").build();
-        when(finder.playlist("21", 0)).thenReturn(Mono.just(playlist));
+        when(finder.playlistPage("21", 0, 0)).thenReturn(Mono.just(playlist));
         when(featured.decorate("21", playlist)).thenReturn(Mono.just(playlist));
         when(finder.album("22")).thenReturn(Mono.just(AlbumVo.builder().id("22").name("专辑").build()));
         when(finder.artist("23", 50)).thenReturn(Mono.just(ArtistVo.builder().id("23").name("歌手").build()));

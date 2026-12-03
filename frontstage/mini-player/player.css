@@ -303,6 +303,7 @@ input::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: var(
     clip-path: inset(50%);
     white-space: nowrap;
 }
+.panel > .binding { align-self: center; color: inherit; font-size: 12px; }
 
 @media (prefers-reduced-transparency: reduce) {
     .panel {

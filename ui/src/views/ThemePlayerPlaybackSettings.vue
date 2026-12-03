@@ -18,17 +18,11 @@ const conflict = ref(false)
 const error = ref('')
 const playlists = computed(() => config.value?.playlists ?? [])
 const canManagePlaylists = computed(() => utils.permission.has(['plugin:ncm:manage']))
-const playerChanged = computed(() => {
-  const saved = config.value?.miniPlayer
-  return (
-    !!saved &&
-    (draft.value.enabled !== saved.enabled || draft.value.playlistId !== saved.playlistId)
-  )
-})
 const changed = computed(
   () =>
     !!config.value &&
-    (playerChanged.value ||
+    (draft.value.enabled !== config.value.miniPlayer.enabled ||
+      draft.value.playlistId !== config.value.miniPlayer.playlistId ||
       (draft.value.showFloating ?? true) !== (config.value.miniPlayer.showFloating ?? true) ||
       (draft.value.autoplayOnEntry ?? false) !== (config.value.miniPlayer.autoplayOnEntry ?? false) ||
       resume.value !== config.value.resume),
@@ -43,17 +37,19 @@ const canSave = computed(
     changed.value &&
     !conflict.value &&
     !busy.value &&
-    (!playerChanged.value ||
-      !draft.value.enabled ||
-      (config.value?.musicPageEnabled && validSelection.value)),
+    !!config.value &&
+    (!draft.value.enabled || config.value.miniPlayer.enabled || config.value.musicPageEnabled) &&
+    (!draft.value.playlistId || draft.value.playlistId === config.value.miniPlayer.playlistId || validSelection.value),
 )
 const options = computed(() => {
-  const available = playlists.value.map(({ id, title }) => ({ label: title, value: id }))
   const savedId = config.value?.miniPlayer.playlistId
-  if (savedId && !available.some(({ value }) => value === savedId)) {
-    available.unshift({ label: '原歌单暂不可用', value: savedId })
-  }
-  return available
+  const unavailable = savedId && !config.value?.selectedPlaylistAvailable
+  return [
+    { label: '不设置', value: '' },
+    ...(unavailable ? [{ label: `原歌单暂不可用（${savedId}）`, value: savedId, attrs: { disabled: true } }] : []),
+    ...playlists.value.filter(({ id }) => !unavailable || id !== savedId)
+      .map(({ id, title }) => ({ label: title, value: id })),
+  ]
 })
 watch(changed, (dirty) => emit('update:dirty', dirty))
 
@@ -153,10 +149,10 @@ async function save() {
             v-model="draft.playlistId"
             type="select"
             name="themePlayerPlaylist"
-            label="播放歌单"
-            :placeholder="playlists.length ? '选择已发布的精选歌单' : '暂无已发布的歌单'"
+            label="游客默认歌单"
+            help="可选任意作者已公开并发布到本站精选的歌单。"
             :options="options"
-            :disabled="busy || conflict || !playlists.length"
+            :disabled="busy || conflict"
           />
         </div>
         <VButton v-if="canManagePlaylists" :route="featuredRoute">管理歌单</VButton>
@@ -165,8 +161,8 @@ async function save() {
         音乐页已关闭，播放设置暂不生效。
         <VButton size="sm" :route="musicPageSettingsRoute">音乐页设置</VButton>
       </p>
-      <p v-if="draft.enabled && !validSelection" class="text-sm text-gray-600">
-        {{ draft.playlistId ? '所选歌单暂不可用。' : '请选择已发布且游客可访问的歌单。' }}
+      <p v-if="draft.playlistId && !validSelection" role="status" class="text-sm text-gray-600">
+        游客默认歌单暂不可用，可清空或更换。<template v-if="canManagePlaylists">也可在「管理歌单」重新核对。</template>
       </p>
     </div>
     <template v-if="config" #footer>

@@ -130,23 +130,23 @@ public class MusicPageRouter {
 
     Mono<ServerResponse> playlist(ServerRequest r) {
         String id = r.pathVariable("id");
-        return opened().flatMap(s -> finder.playlist(id, 0)
-            .switchIfEmpty(notFound())
-            .flatMap(found -> featured.decorate(id, found))
-            .flatMap(pl -> {
-                if (!asJson(r)) {
+        boolean jsonView = asJson(r);
+        return opened().flatMap(s -> {
+            int limit = jsonView ? queryInteger(r, "limit", s.size(), 0, 200) : 0;
+            int offset = jsonView ? queryInteger(r, "offset", 0, 0, 20000) : 0;
+            return finder.playlistPage(id, offset, limit)
+                .switchIfEmpty(Mono.defer(() -> featured.guestPlaylistUnavailable(id, false).then(notFound())))
+                .flatMap(found -> featured.decorate(id, found))
+                .flatMap(pl -> {
+                    if (jsonView) return json(HttpStatus.OK, Map.of("playlist", pl), NO_STORE);
                     Map<String, Object> schema = new LinkedHashMap<>();
                     schema.put("numTracks", pl.getTrackCount());
                     return showDetail(s, new FoliaPage.Detail("playlist", r.path(), pl.getName(),
                         pl.getDescription(), pl.getCoverUrl(), pl.getUrl(), withTracks(pl, List.of()), schema));
-                }
-                int limit = queryInteger(r, "limit", s.size(), 0, 200);
-                int offset = queryInteger(r, "offset", 0, 0, 20000);
-                return (limit == 0 ? Mono.just(List.<SongVo>of())
-                    : finder.playlistTracks(id, offset, limit).collectList())
-                    .flatMap(tracks -> json(HttpStatus.OK, Map.of("playlist", withTracks(pl, tracks)), NO_STORE));
-            })
-            .onErrorResume(NcmUnavailableException.class, e -> unavailable(r, s, e)));
+                })
+                .onErrorResume(NcmUnavailableException.class, e -> "playlist_detail".equals(e.api())
+                    ? featured.guestPlaylistUnavailable(id, true).then(unavailable(r, s, e)) : unavailable(r, s, e));
+        });
     }
 
     Mono<ServerResponse> album(ServerRequest r) {

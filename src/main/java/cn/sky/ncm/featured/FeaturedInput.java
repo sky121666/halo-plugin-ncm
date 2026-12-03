@@ -204,7 +204,7 @@ public final class FeaturedInput {
         return m.find() ? m.group(1) : null;
     }
 
-    static String trimZeros(String id) {
+    public static String trimZeros(String id) {
         return id.replaceFirst("^0+(?=\\d)", "");
     }
 

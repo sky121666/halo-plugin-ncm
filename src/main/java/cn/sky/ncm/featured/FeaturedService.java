@@ -110,14 +110,40 @@ public class FeaturedService {
     }
 
     public Flux<NcmFeaturedPlaylist> publishedPlaylists() {
-        return list().flatMapIterable(rows -> rows).filter(FeaturedService::visible);
+        return list().flatMapIterable(rows -> rows).filter(FeaturedService::visible).filter(this::guestDefaultAvailable);
     }
 
+    /** 主题页只读本地发布记录及最近的游客核对结果，渲染不等待网易云。 */
     public Mono<NcmFeaturedPlaylist> publishedPlaylist(String playlistId) {
+        return publishedRecord(playlistId).filter(this::guestDefaultAvailable);
+    }
+
+    private boolean guestDefaultAvailable(NcmFeaturedPlaylist row) {
+        var cached = homeCache.get(row.getSpec().getPlaylistId());
+        return cached != null ? cached.access().ok() : row.getStatus().getLastError() == null;
+    }
+
+    /** 新选游客默认歌单时，用游客身份重新核对，并在核对后确认这条记录仍已发布。 */
+    public Mono<NcmFeaturedPlaylist> verifyGuestDefault(String playlistId) {
+        return publishedRecord(playlistId).flatMap(row -> refreshGuestAccess(row.getSpec().getPlaylistId())
+            .filter(FeaturedCheck.Access::ok).flatMap(access -> publishedPlaylist(playlistId)));
+    }
+
+    /** 游客读取曲目时也可能先于定时核对发现失效，只记录本站已发布的精选歌单。 */
+    public Mono<Void> guestPlaylistUnavailable(String playlistId, boolean temporary) {
+        var state = temporary ? FeaturedCheck.ERROR : FeaturedCheck.MISSING;
+        return publishedRecord(playlistId).doOnNext(row -> cacheGuestAccess(row.getSpec().getPlaylistId(),
+            new FeaturedCheck.Access(state, null, null))).then().onErrorResume(error -> {
+                log.debug("[ncm] 无法记录游客歌单 {} 的访问结果", playlistId, error);
+                return Mono.empty();
+            });
+    }
+
+    private Mono<NcmFeaturedPlaylist> publishedRecord(String playlistId) {
         return Mono.justOrEmpty(playlistId).filter(FeaturedInput::validId)
-            .flatMap(id -> client.fetch(NcmFeaturedPlaylist.class,
-                NcmFeaturedPlaylist.nameOf(FeaturedInput.trimZeros(id))))
-            .filter(FeaturedService::visible);
+            .map(FeaturedInput::trimZeros)
+            .flatMap(id -> client.fetch(NcmFeaturedPlaylist.class, NcmFeaturedPlaylist.nameOf(id))
+                .filter(FeaturedService::visible).filter(row -> id.equals(row.getSpec().getPlaylistId())));
     }
 
     public Mono<NcmFeaturedPlaylist> get(String name) {
@@ -265,7 +291,7 @@ public class FeaturedService {
 
     /** 用游客身份取歌单信息和曲目版权信息。失败的部分记为待确认。 */
     Mono<CheckResult> inspect(String id) {
-        return opt(remote.detail(id)).map(r -> FeaturedCheck.access(r.orElse(null))).flatMap(access -> {
+        return opt(remote.detail(id)).map(r -> FeaturedCheck.access(id, r.orElse(null))).flatMap(access -> {
             if (!access.ok()) {
                 return Mono.just(new CheckResult(access, null, null));
             }
@@ -434,7 +460,11 @@ public class FeaturedService {
         }
         return client.fetch(NcmFeaturedPlaylist.class, NcmFeaturedPlaylist.nameOf(FeaturedInput.trimZeros(playlistId)))
             .filter(FeaturedService::visible)
-            .map(p -> overlay(p, base))
+            .map(p -> {
+                // 详情来自刚刚成功的游客读取，清除之前的失效记录。
+                homeCache.computeIfPresent(p.getSpec().getPlaylistId(), (key, c) -> c.access().ok() ? c : null);
+                return overlay(p, base);
+            })
             .defaultIfEmpty(base)
             .onErrorReturn(base);
     }
@@ -445,15 +475,19 @@ public class FeaturedService {
         if (c != null && c.expireAt() > now && !(retry && FeaturedCheck.ERROR.equals(c.access().state()))) {
             return Mono.just(c.access());
         }
+        return refreshGuestAccess(id);
+    }
+
+    private Mono<FeaturedCheck.Access> refreshGuestAccess(String id) {
         return opt(remote.detail(id))
-            .map(r -> FeaturedCheck.access(r.orElse(null)))
-            .doOnNext(a -> {
-                if (homeCache.size() > 500) {
-                    homeCache.clear();
-                }
-                long ttl = FeaturedCheck.ERROR.equals(a.state()) ? HOME_ERROR_TTL.toMillis() : HOME_OK_TTL.toMillis();
-                homeCache.put(id, new Cached(a, System.currentTimeMillis() + ttl));
-            });
+            .map(r -> FeaturedCheck.access(id, r.orElse(null)))
+            .doOnNext(a -> cacheGuestAccess(id, a));
+    }
+
+    private void cacheGuestAccess(String id, FeaturedCheck.Access a) {
+        if (homeCache.size() > 500) homeCache.clear();
+        long ttl = FeaturedCheck.ERROR.equals(a.state()) ? HOME_ERROR_TTL.toMillis() : HOME_OK_TTL.toMillis();
+        homeCache.put(id, new Cached(a, System.currentTimeMillis() + ttl));
     }
 
     /** 站长填的标题、简介优先；其余字段（包括曲目）保持网易云的。 */

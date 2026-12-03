@@ -244,7 +244,7 @@ async function confirmWithdrawal(item: NcmFeaturedItem, action: 'unpublish' | 'r
     Dialog.warning({
       title: `${verb}精选歌单`,
       description: selected
-        ? `主题播放器已选用「${item.displayTitle}」。${verb}后，播放器将无法使用这份歌单。`
+        ? `「${item.displayTitle}」是游客默认歌单。${verb}后，游客将失去这份默认歌单，已登录用户仍可使用个人播放队列。`
         : `将「${item.displayTitle}」从本站精选歌单移除。`,
       confirmType: 'danger',
       confirmText: verb,
@@ -620,7 +620,7 @@ onBeforeUnmount(stopAudio)
         <div class="ncm-settings-heading">
           <div class="min-w-0">
             <h2 id="ncm-featured-list-title" class="font-medium">精选歌单</h2>
-            <p class="text-sm text-gray-600">已发布的歌单展示在音乐页，也可供站点小播放器使用。</p>
+            <p class="text-sm text-gray-600">游客可访问的已发布歌单会展示在音乐页，也可选为游客默认歌单。</p>
           </div>
           <div class="ncm-settings-heading-actions">
             <a :href="musicPageUrl" target="_blank" rel="noopener" class="ncm-settings-action-link">

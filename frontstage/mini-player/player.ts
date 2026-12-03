@@ -32,7 +32,7 @@ const clock = (seconds: number) => {
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 };
 
-if (isPlaybackId(playlist) && !customElements.get(tag)) {
+if ((playlist === '' || isPlaybackId(playlist)) && !customElements.get(tag)) {
     const {avoidFloatingControls, bindPositionDrag, buttonPixels, buttonPosition, layoutFor, moveWithKey, placePanel, readPositions} = placement;
     const sitePosition = (value?: string) => {
         if (!value) return;
@@ -93,6 +93,7 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
                 <button class="reset-position" type="button">恢复默认位置</button>
             </div>
             <span class="status" role="status"></span>
+            <a class="binding" href="/music/library" hidden>绑定网易云</a>
         </section>`;
 
     class MiniPlayer extends HTMLElement {
@@ -109,6 +110,7 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
         private readonly skipButtons: NodeListOf<HTMLButtonElement>;
         private readonly slider: HTMLInputElement;
         private readonly status: HTMLElement;
+        private readonly binding: HTMLAnchorElement;
         private readonly position: HTMLElement;
         private readonly duration: HTMLElement;
         private readonly index: HTMLElement;
@@ -143,6 +145,7 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
             this.skipButtons = this.root.querySelectorAll('.previous,.next');
             this.slider = this.root.querySelector('input')!;
             this.status = this.root.querySelector('.status')!;
+            this.binding = this.root.querySelector('.binding')!;
             this.position = this.root.querySelector('.position')!;
             this.duration = this.root.querySelector('.duration')!;
             this.index = this.root.querySelector('.index')!;
@@ -482,7 +485,8 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
         }
 
         private render = () => {
-            const {track, position, duration, phase, index, size, note, trial, canSeek, canStep} = controls.getSnapshot();
+            const {track, position, duration, phase, index, size, note, trial, canSeek, canStep,
+                canToggle, needsUserGesture, bindingRequired, playingElsewhere} = controls.getSnapshot();
             this.dataset.phase = phase;
             this.button.title = phase === 'playing' ? track.title + ' · 正在播放' : '音乐播放器';
             if (this.sleeveSource !== track.cover) {
@@ -491,7 +495,7 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
             }
             if (this.panel.hidden) return;
             this.trackTitle.textContent = track.title;
-            this.artist.textContent = track.artist;
+            this.artist.textContent = playingElsewhere ? note : track.artist;
             this.member.hidden = !trial;
             if (track.id) {
                 this.trackLink.setAttribute('href', musicLyricsPath);
@@ -512,10 +516,13 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
             this.slider.style.setProperty('--played', (duration ? position / duration * 100 : 0) + '%');
             this.playButton.setAttribute('aria-label', phase === 'playing' ? '暂停' : phase === 'loading'
                 ? '取消加载' : phase === 'error' ? '重试播放' : position > 0 ? '继续播放' : '播放');
-            this.playButton.title = phase === 'error' ? note : '';
+            this.playButton.disabled = !canToggle;
+            this.playButton.title = playingElsewhere || phase === 'error' ? note : needsUserGesture ? '点击播放' : '';
             for (const button of this.skipButtons) button.disabled = !canStep;
             this.index.textContent = size ? String(index + 1) + ' / ' + String(size) : '';
-            if (this.status.textContent !== note) this.status.textContent = note;
+            const status = bindingRequired ? '' : needsUserGesture ? '点击播放' : note;
+            if (this.status.textContent !== status) this.status.textContent = status;
+            this.binding.hidden = !bindingRequired;
         };
     }
 
@@ -554,12 +561,13 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
         }
         scheduleMount();
     });
-    if (entry?.dataset.ncmResume === 'true') playback.resume();
-    if (entry?.dataset.ncmAutoplayOnEntry === 'true') {
+    if (entry?.dataset.ncmResume === 'true' || entry?.dataset.ncmAutoplayOnEntry === 'true') {
         const onVisible = () => {
             if (document.visibilityState !== 'visible') return;
             document.removeEventListener('visibilitychange', onVisible);
-            if (session.claimEntryAutoplay()) void playback.play(true);
+            const resume = entry?.dataset.ncmResume === 'true' && session.shouldResumePlayback();
+            const fresh = entry?.dataset.ncmAutoplayOnEntry === 'true' && session.claimEntryAutoplay();
+            if (resume || fresh) void session.whenPlaybackIsFree(signal => playback.automatic(resume ? 'resume' : 'entry', signal));
         };
         document.addEventListener('visibilitychange', onVisible);
         onVisible();

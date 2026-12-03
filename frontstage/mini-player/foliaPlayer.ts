@@ -35,6 +35,7 @@ function acceptsSwup(value: unknown): value is MusicNavigation {
 }
 
 type PlayResult = 'playing' | 'blocked' | 'error' | 'cancelled' | 'timeout';
+type PlaybackIntent = 'manual' | 'entry' | 'resume';
 
 export class FoliaPlayer {
     private engine?: FoliaPlayback;
@@ -47,17 +48,42 @@ export class FoliaPlayer {
     private returnTo = pagePath();
     private pendingPlay?: AbortController;
     private failure?: string;
+    private notice?: 'binding-required' | 'empty';
+    private gestureNeeded = false;
+    private userActed = false;
+    private elsewhere = false;
+    private sawOtherPlayer = false;
     private attempt?: { promise: Promise<PlayResult>; finish(result: PlayResult): void };
     private selection;
 
     constructor(private readonly playlistId: string,
                 private readonly session: Pick<typeof import('./playbackSession.js'),
-                    'readPlaybackSession' | 'readResumablePlaybackSession'>,
+                    'readPlaybackSession' | 'readResumablePlaybackSession'>
+                    & Partial<Pick<typeof import('./playbackSession.js'), 'readPersonalPlaybackHint' | 'documentOwner'
+                        | 'pauseTabResume' | 'playingElsewhere' | 'observePlaybackOwner'>>,
                 private readonly publish: () => void) {
+        this.elsewhere = this.session.playingElsewhere?.() === true;
+        this.sawOtherPlayer = this.elsewhere;
+        if (this.elsewhere) this.session.pauseTabResume?.();
         this.selection = this.readSelection();
+        this.session.observePlaybackOwner?.(elsewhere => {
+            this.elsewhere = elsewhere;
+            if (elsewhere) {
+                this.sawOtherPlayer = true;
+                this.gestureNeeded = false;
+                this.pendingPlay?.abort();
+                this.pendingPlay = undefined;
+                this.attempt?.finish('cancelled');
+                this.session.pauseTabResume?.();
+            }
+            this.publish();
+        });
     }
 
     private readonly update = () => {
+        const live = this.engine?.view().phase;
+        if (live === 'playing' || live === 'error') this.gestureNeeded = false;
+        if (live === 'playing') this.notice = undefined;
         if (this.attempt) {
             const {phase} = this.view();
             if (phase === 'playing' || phase === 'error') this.attempt.finish(phase);
@@ -66,7 +92,8 @@ export class FoliaPlayer {
     };
 
     private readSelection(): PlaybackPosition | null {
-        const saved = this.session.readPlaybackSession();
+        if (this.session.readPersonalPlaybackHint?.()) return null;
+        const saved = this.session.readPlaybackSession(true);
         return saved && !('closed' in saved) ? saved : null;
     }
 
@@ -115,16 +142,23 @@ export class FoliaPlayer {
     }
 
     get controls() { return this.engine?.controls; }
+    get playingElsewhere() { return this.elsewhere; }
+    get needsUserGesture() { return this.gestureNeeded; }
+    get bindingRequired() { return this.notice === 'binding-required'; }
     get savedQueue() { return this.selection?.queue; }
     get queueWhileRestoring() { return this.resumePreview?.queue; }
 
     prepare(): Promise<void> {
+        if (this.playingElsewhere) return Promise.resolve();
         if (this.preparing) return this.preparing;
         if (!this.engine && !this.opening) this.resumePreview = this.selection ?? undefined;
         // The embedded music page already restores its queue with autoplay disabled.
         // Wait for that queue; issuing play(selection) here would start the old song.
-        const prepare = this.ready().then(engine => {
+        const prepare = this.ready().then(async engine => {
             if (!engine.controls) throw new Error('当前播放引擎不支持静默准备，请刷新页面');
+            if (!this.pendingPlay && !engine.view().track.id && this.session.readPersonalPlaybackHint?.()) {
+                await engine.restorePersonal?.(false);
+            }
             if (!this.resumePreview || engine.controls.getQueue().length) return;
             return new Promise<void>((resolve, reject) => {
                 const timeout = window.setTimeout(() => {
@@ -167,20 +201,33 @@ export class FoliaPlayer {
             position: saved?.time ?? 0, duration: saved?.duration ?? 0,
             phase: saved ? 'paused' as const : 'idle' as const, trial: false, note: '',
         };
+        if (this.playingElsewhere) return {...visible, phase: visible.track.id ? 'paused' : 'idle', note: '正在其他页面播放'};
         if (this.pendingPlay) return {...visible, phase: 'loading',
             note: this.engine ? '正在加载歌单…' : '正在打开播放器…'};
-        return this.failure ? {...visible, phase: 'error', note: this.failure} : visible;
+        if (this.failure) return {...visible, phase: 'error', note: this.failure};
+        if (this.notice) return {...visible, note: this.bindingRequired ? '绑定网易云后可播放个人歌单' : '暂无可播放的歌单'};
+        return visible;
     }
 
-    resume() {
-        if (this.pendingPlay || this.engine || !this.session.readResumablePlaybackSession()) return;
-        this.playWhenReady(engine => {
-            const saved = this.session.readResumablePlaybackSession();
-            if (saved) engine.play(saved);
-        });
+    automatic(intent: 'entry' | 'resume', signal: AbortSignal) {
+        if (signal.aborted || this.userActed || this.sawOtherPlayer) return Promise.resolve<PlayResult>('cancelled');
+        return intent === 'resume' ? this.resume(signal) : this.requestPlay(intent, signal);
     }
 
-    play(fromEntry = false): Promise<PlayResult> {
+    resume(signal?: AbortSignal): Promise<PlayResult> {
+        if (!this.session.readResumablePlaybackSession() && !this.session.readPersonalPlaybackHint?.()?.playing) {
+            return Promise.resolve('cancelled');
+        }
+        return this.requestPlay('resume', signal);
+    }
+
+    play(): Promise<PlayResult> {
+        this.userActed = true;
+        return this.requestPlay('manual');
+    }
+
+    private requestPlay(intent: PlaybackIntent, signal?: AbortSignal): Promise<PlayResult> {
+        if (this.playingElsewhere) return Promise.resolve('cancelled');
         this.resumePreview = undefined;
         if (this.attempt) return this.attempt.promise;
         const {phase} = this.view();
@@ -191,56 +238,88 @@ export class FoliaPlayer {
         const finish = (result: PlayResult) => {
             if (this.attempt?.promise !== promise) return;
             window.clearTimeout(timeout);
+            signal?.removeEventListener('abort', cancel);
             this.attempt = undefined;
             resolve(result);
         };
-        const timeout = window.setTimeout(() => finish('timeout'), 45_000);
+        const cancel = () => {
+            this.pendingPlay?.abort();
+            this.pendingPlay = undefined;
+            this.session.pauseTabResume?.();
+            finish('cancelled');
+            this.update();
+        };
+        const timeout = window.setTimeout(() => {
+            this.pendingPlay?.abort();
+            this.pendingPlay = undefined;
+            finish('timeout');
+            this.update();
+        }, 45_000);
         this.attempt = {promise, finish};
+        signal?.addEventListener('abort', cancel, {once: true});
         if (phase !== 'loading') {
-            if (this.engine?.view().track.id && !this.failure) {
+            if (intent === 'manual' && this.engine?.view().track.id && !this.failure && !this.notice) {
                 // Older frames, still open during an upgrade, only have the toggle command.
                 if (this.engine.resume) void this.engine.resume().catch(() => finish('error'));
                 else this.engine.toggle();
             } else {
-                this.startSelection(fromEntry ? null : this.readSelection());
+                this.startSelection(intent);
             }
         }
         return promise;
     }
 
     toggle() {
+        if (this.playingElsewhere) return;
+        this.userActed = true;
         this.resumePreview = undefined;
         if (this.pendingPlay) {
             this.attempt?.finish('cancelled');
             this.pendingPlay.abort();
             this.pendingPlay = undefined;
+            this.session.pauseTabResume?.();
             this.update();
             return;
         }
-        if (this.engine?.view().track.id && !this.failure) {
+        if (this.engine?.view().track.id && !this.failure && !this.notice) {
+            if (this.engine.view().phase === 'playing') this.session.pauseTabResume?.();
             this.engine.toggle();
             return;
         }
-        this.startSelection(this.readSelection());
+        this.startSelection('manual');
     }
 
-    private startSelection(selection: PlaybackPosition | null) {
-        this.selection = selection;
-        this.playWhenReady((engine, signal) => selection
-            ? engine.play(selection) : engine.playPlaylist(this.playlistId, signal));
+    private startSelection(intent: PlaybackIntent) {
+        this.selection = intent === 'entry' ? null : this.readSelection();
+        this.playWhenReady(async (engine, signal) => {
+            if (intent !== 'entry' && this.session.readPersonalPlaybackHint?.()
+                && await engine.restorePersonal?.(true, signal)) return;
+            signal.throwIfAborted();
+            const selection = intent === 'resume' ? this.session.readResumablePlaybackSession() : this.selection;
+            if (selection) return engine.play(selection);
+            if (intent === 'resume') { this.attempt?.finish('cancelled'); return; }
+            const notice = intent === 'entry' ? await engine.playPlaylist(this.playlistId, signal, true)
+                : await engine.playPlaylist(this.playlistId, signal);
+            if (notice && !signal.aborted) {
+                this.notice = notice;
+                this.attempt?.finish(intent === 'manual' ? 'error' : 'cancelled');
+            }
+        });
     }
 
     step(direction: -1 | 1) { this.resumePreview = undefined; this.engine?.step(direction); }
     seek(position: number) { this.resumePreview = undefined; this.engine?.seek(position); }
     playAt(index: number) {
         const accepted = this.controls?.playAt(index) ?? false;
-        if (accepted) this.resumePreview = undefined;
+        if (accepted) { this.userActed = true; this.resumePreview = undefined; }
         return accepted;
     }
 
     private playWhenReady(start: (engine: FoliaPlayback, signal: AbortSignal) => void | Promise<void>) {
         const request = this.pendingPlay = new AbortController();
         this.failure = undefined;
+        this.notice = undefined;
+        this.gestureNeeded = false;
         this.update();
         void this.ready().then(engine => {
             if (!request.signal.aborted) return start(engine, request.signal);
@@ -311,6 +390,7 @@ export class FoliaPlayer {
         frame.dataset.ncmFoliaFrame = '';
         frame.title = '网抑云';
         frame.src = musicPath;
+        frame.ncmDocumentOwner = this.session.documentOwner;
         frame.ncmReturnToBlog = () => {
             if (this.swup) this.swup.navigate('/');
             else location.assign('/');
@@ -321,7 +401,27 @@ export class FoliaPlayer {
                 this.opening = undefined;
                 reject(new Error('播放器加载失败，点击重试'));
             }, 20_000);
-            frame.addEventListener('ncm:playback-blocked', () => this.attempt?.finish('blocked'));
+            frame.addEventListener('ncm:playback-blocked', () => {
+                this.gestureNeeded = !this.playingElsewhere;
+                this.attempt?.finish(this.gestureNeeded ? 'blocked' : 'cancelled');
+                this.publish();
+            });
+            frame.addEventListener('ncm:playback-elsewhere', () => {
+                this.gestureNeeded = false;
+                this.attempt?.finish('cancelled');
+                this.publish();
+            });
+            frame.addEventListener('ncm:playback-identity', () => {
+                this.notice = undefined;
+                this.failure = undefined;
+                this.gestureNeeded = false;
+                this.resumePreview = undefined;
+                this.selection = null;
+                this.pendingPlay?.abort();
+                this.pendingPlay = undefined;
+                this.attempt?.finish('cancelled');
+                this.publish();
+            });
             frame.addEventListener('ncm:playback-ready', () => {
                 const engine = frame.ncmPlayback;
                 if (!engine) return;
@@ -369,16 +469,18 @@ export function createThemePlayer(playback: FoliaPlayer, views: Set<() => void>,
     function getSnapshot() {
         const {track, phase, position, duration, size, index, trial, note} = playback.view();
         getQueue();
-        const settings = playback.controls?.getSettings();
-        const ready = phase !== 'loading' && playback.hasTrack;
+        const elsewhere = playback.playingElsewhere;
+        const settings = elsewhere ? undefined : playback.controls?.getSettings();
+        const ready = !elsewhere && phase !== 'loading' && playback.hasTrack;
         return {
             track: {id: track.id, title: track.title, artist: track.artist, cover: track.cover ?? ''},
             phase, position, duration, size, index, trial, note,
-            showFloating, queueRevision,
+            showFloating, queueRevision, playingElsewhere: elsewhere,
+            needsUserGesture: !elsewhere && playback.needsUserGesture, bindingRequired: !elsewhere && playback.bindingRequired,
             volume: settings?.volume ?? null, loopMode: settings?.loopMode ?? null, liked: settings?.liked ?? null,
             canSetVolume: !!settings, canSetLoopMode: !!settings, canLike: settings?.canLike ?? false,
             canPlayAt: phase !== 'loading' && (settings?.canPlayAt ?? false),
-            canToggle: true, canStep: ready && size > 1, canSeek: ready && duration > 0,
+            canToggle: !elsewhere, canStep: ready && size > 1, canSeek: ready && duration > 0,
         };
     }
 
@@ -390,13 +492,16 @@ export function createThemePlayer(playback: FoliaPlayer, views: Set<() => void>,
             return Number.isInteger(index) && getSnapshot().canPlayAt && playback.playAt(index);
         },
         setVolume(value: number) {
-            return Number.isFinite(value) && value >= 0 && value <= 1 && (playback.controls?.setVolume(value) ?? false);
+            return !playback.playingElsewhere && Number.isFinite(value) && value >= 0 && value <= 1
+                && (playback.controls?.setVolume(value) ?? false);
         },
         setLoopMode(mode: LoopMode) {
-            return (mode === 'off' || mode === 'all' || mode === 'one') && (playback.controls?.setLoopMode(mode) ?? false);
+            return !playback.playingElsewhere && (mode === 'off' || mode === 'all' || mode === 'one')
+                && (playback.controls?.setLoopMode(mode) ?? false);
         },
         async setLiked(value: boolean) {
             if (typeof value !== 'boolean') throw new TypeError('红心状态必须是布尔值');
+            if (playback.playingElsewhere) throw new Error('正在其他页面播放');
             if (!playback.controls) throw new Error('播放器尚未就绪');
             await playback.controls.setLiked(value);
         },

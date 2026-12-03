@@ -19601,3 +19601,308 @@ diff --git a/test/unit/cache/persistPlaybackCache.test.ts b/test/unit/cache/pers
              }
 
              // An online song whose address was asked for again and refused says why; so does one whose
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -131,6 +131,7 @@
+ import { useSessionRestoreController } from './components/app/playback/restore/useSessionRestoreController';
+ import { useHaloPlaybackSession } from './halo/haloPlayback';
+ import { playableHaloAudioSource } from './halo/haloAudioSource';
++import { HaloPlayCancelled, haloDeckTransport, playHaloDeck } from './halo/haloAudioOwnership';
+ import { useHaloEmbeddedPlayback } from './halo/haloEmbeddedPlayback';
+ import { resumeTimeForMedia } from './halo/playbackSession';
+ import { DeferredSurface } from './halo/DeferredSurface';
+@@ -1362,6 +1363,7 @@
+     const handlePauseDuringTransition = useCallback(() => pauseDuringTransitionRef.current(), []);
+ 
+     const { resumePlayback, pausePlayback } = usePlaybackTransportController({
++        webDeck: haloDeckTransport,
+         stageActiveEntryKind,
+         isNowPlayingStageActive,
+         audioRef,
+@@ -1960,6 +1962,7 @@
+     };
+     useHaloPlaybackSession(audioRef, pausePlayback, {
+         playSong,
++        cancelAutoplay: () => { shouldAutoPlay.current = false; },
+         abortTransition: automix.abortTransition,
+         getDisplayElement: automix.getDisplayElement,
+         keepDisplayedTrack: cancelBlendToDisplayedTrack,
+@@ -2023,8 +2026,16 @@
+         if (audioRef.current) {
+             audioRef.current.currentTime = time;
+             if (audioRef.current.paused) {
+-                void audioRef.current.play();
+-                setPlayerState(PlayerState.PLAYING);
++                const deck = audioRef.current;
++                void playHaloDeck(deck, () => audioRef.current === deck).then(() => {
++                    setPlayerState(PlayerState.PLAYING);
++                    void publishStagePlayerPlaybackUpdate();
++                }, error => {
++                    if (!(error instanceof HaloPlayCancelled) && audioRef.current === deck && deck.paused) {
++                        setPlayerState(PlayerState.PAUSED);
++                    }
++                });
++                return;
+             }
+             void publishStagePlayerPlaybackUpdate();
+         }
+@@ -2068,9 +2079,8 @@
+         toggle: togglePlay,
+         step: direction => { if (direction === 1) void handleNextTrack(); else handlePrevTrack(); },
+         seek: seekMainAudio,
+-        play: (song, queue, time, autoplay) => {
+-            void playSong(song, queue, false, { startAtSec: time, autoplay, shouldNavigateToPlayer: false });
+-        },
++        play: (song, queue, time, autoplay) =>
++            playSong(song, queue, false, { startAtSec: time, autoplay, shouldNavigateToPlayer: false }),
+         // The outer Swup visit already added the history entry.
+         openLyrics: () => navigateToPlayer({ replace: true }),
+     });
+@@ -2664,10 +2674,12 @@
+                     if (effectiveLoopMode === 'one') {
+                         audioElement.currentTime = 0;
+                         audioElement.load();
+-                        const replayPromise = audioElement.play();
++                        const replayPromise = playHaloDeck(audioElement, () => audioRef.current === audioElement);
+                         if (replayPromise !== undefined) {
+-                            replayPromise.catch(() => {
+-                                setPlayerState(PlayerState.PAUSED);
++                            replayPromise.catch(error => {
++                                if (!(error instanceof HaloPlayCancelled) && audioRef.current === audioElement && audioElement.paused) {
++                                    setPlayerState(PlayerState.PAUSED);
++                                }
+                             });
+                         }
+                         return;
+--- a/src/components/app/playback/bridges/usePlaybackAudioBridge.ts
++++ b/src/components/app/playback/bridges/usePlaybackAudioBridge.ts
+@@ -1,3 +1,4 @@
++import { HaloAudioAccessError, HaloPlayCancelled, playHaloDeck } from '../../../../halo/haloAudioOwnership';
+ import { notifyPlaybackBlocked } from '../../../../halo/playbackSession';
+ import { useCallback, useEffect, useMemo, useRef } from 'react';
+ import type { MutableRefObject, RefObject } from 'react';
+@@ -382,7 +383,9 @@
+                 }
+ 
+                 syncOutputGain(getTargetPlaybackVolume(), 0);
+-                const playPromise = audioRef.current.play();
++                const deck = audioRef.current;
++                const playPromise = playHaloDeck(deck, () => audioRef.current === deck
++                    && usePlaybackStore.getState().audioSrc === audioSrc && !suppressAutoplayRef.current);
+                 if (playPromise !== undefined) {
+                     playPromise
+                         .then(() => {
+@@ -390,6 +393,12 @@
+                             setupAudioAnalyzer();
+                         })
+                         .catch(error => {
++                            if (error instanceof HaloPlayCancelled) return;
++                            if (error instanceof HaloAudioAccessError) {
++                                setStatusMsg({ type: 'info', text: error.message });
++                                setPlayerState(PlayerState.PAUSED);
++                                return;
++                            }
+                             if (audioRef.current && !audioRef.current.paused && !audioRef.current.ended) {
+                                 setPlayerState(PlayerState.PLAYING);
+                                 return;
+--- a/src/components/app/playback/bridges/usePlaybackTransportController.ts
++++ b/src/components/app/playback/bridges/usePlaybackTransportController.ts
+@@ -1,3 +1,4 @@
++import { HaloAudioAccessError, HaloPlayCancelled } from '../../../../halo/haloAudioOwnership';
+ import { notifyPlaybackBlocked } from '../../../../halo/playbackSession';
+ import { useCallback, useEffect, useRef } from 'react';
+ import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
+@@ -19,7 +20,18 @@
+ 
+ // src/components/app/playback/bridges/usePlaybackTransportController.ts
+ 
++type WebDeckTransport = {
++    play(deck: HTMLAudioElement, wanted: () => boolean, prepare: () => void | Promise<void>): Promise<void>;
++    prime?(deck: HTMLAudioElement): void;
++};
++const nativeDeckTransport: WebDeckTransport = {
++    play(deck, wanted, prepare) {
++        const ready = prepare();
++        return ready ? ready.then(() => wanted() ? deck.play() : undefined) : deck.play();
++    },
++};
+ type UsePlaybackTransportControllerParams = {
++    webDeck?: WebDeckTransport;
+     stageActiveEntryKind: string | null;
+     isNowPlayingStageActive: boolean;
+     audioRef: RefObject<HTMLAudioElement | null>;
+@@ -58,6 +70,7 @@
+ 
+ // Owns play and pause transport behavior across main playback and Stage lyric-only playback.
+ export function usePlaybackTransportController({
++    webDeck = nativeDeckTransport,
+     stageActiveEntryKind,
+     isNowPlayingStageActive,
+     audioRef,
+@@ -149,18 +162,7 @@
+         // decision follows the latest transport intent, including a later resume.
+         const shouldAutoplay = () => wantsPlayback.current && isSameSource();
+ 
+-        setupAudioAnalyzer();
+-        if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+-            try {
+-                await audioContextRef.current.resume();
+-            } catch (error) {
+-                if (!isCurrent()) return;
+-                throw error;
+-            }
+-        }
+-        if (!isCurrent()) return;
+-
+-        syncOutputGain(getTargetPlaybackVolume(), 0);
++        webDeck.prime?.(audio);
+         // A failed refresh of an address that ran out still falls back to the old one below, as before.
+         // Its reason is kept so that, should that play fail too, the message names it.
+         let refreshFailure: OnlineFailure | undefined;
+@@ -178,20 +180,31 @@
+             refreshFailure = refreshed.failure;
+         }
+ 
+-        // Silent first, ramped up once play() has really started. Null when the fade is off or
+-        // there is no Web Audio graph, and the two calls below are then no-ops. Only for an element
+-        // that is actually stopped: pressing play on one that is already sounding must not dip it.
+-        const fadeToken = audio.paused || audio.ended
+-            ? playbackFade.prepareFadeIn()
+-            : null;
++        let fadeToken: number | null = null;
++        const prepareOutput = () => {
++            // Opening the graph selects the platform audio session. Only the winning deck may do this.
++            setupAudioAnalyzer();
++            const context = audioContextRef.current;
++            const ready = context?.state === 'suspended' ? context.resume() : undefined;
++            syncOutputGain(getTargetPlaybackVolume(), 0);
++            if (audio.paused || audio.ended) fadeToken = playbackFade.prepareFadeIn();
++            return ready;
++        };
+         try {
+-            await audio.play();
++            await webDeck.play(audio, isCurrent, prepareOutput);
+             if (!isCurrent()) { playbackFade.abortFadeIn(fadeToken); return; }
+             playbackFade.runFadeIn(fadeToken);
+             setPlayerState(PlayerState.PLAYING);
+         } catch (error) {
+             playbackFade.abortFadeIn(fadeToken);
+             if (!isCurrent()) return;
++            if (error instanceof HaloPlayCancelled) return;
++            if (error instanceof HaloAudioAccessError) {
++                wantsPlayback.current = false;
++                setStatusMsg({ type: 'info', text: error.message });
++                setPlayerState(PlayerState.PAUSED);
++                return;
++            }
+             if (error instanceof DOMException && error.name === 'NotAllowedError') {
+                 notifyPlaybackBlocked();
+                 setStatusMsg({ type: 'info', text: t('status.clickToPlay') });
+@@ -224,7 +237,7 @@
+             setPlayerState(PlayerState.PAUSED);
+             throw error;
+         }
+-    }, [activePlaybackContext, audioContextRef, audioRef, audioSrc, currentTime, duration, getSyntheticStageLyricsTime, getTargetPlaybackVolume, isNowPlayingStageActive, isTransitionAudible, recoverOnlinePlaybackSource, setPlayerState, setStatusMsg, setupAudioAnalyzer, shouldRefreshCurrentOnlineAudioSource, stageActiveEntryKind, stageLyricsClockRef, startExternalSong, syncOutputGain, syncStageLyricsClock, t]);
++    }, [activePlaybackContext, audioContextRef, audioRef, audioSrc, currentTime, duration, getSyntheticStageLyricsTime, getTargetPlaybackVolume, isNowPlayingStageActive, isTransitionAudible, recoverOnlinePlaybackSource, setPlayerState, setStatusMsg, setupAudioAnalyzer, shouldRefreshCurrentOnlineAudioSource, stageActiveEntryKind, stageLyricsClockRef, startExternalSong, syncOutputGain, syncStageLyricsClock, t, webDeck]);
+ 
+     const pausePlayback = useCallback(() => {
+         if (isNowPlayingStageActive) {
+--- a/src/components/app/playback/currentSong.ts
++++ b/src/components/app/playback/currentSong.ts
+@@ -164,6 +164,7 @@
+  * tells that work of another song, not of a drop that left the key where it was.
+  */
+ export const playsDroppedSoFar = (): number => playsDropped;
++export const playsStartedSoFar = (): number => playsStarted;
+ 
+ /**
+  * Which start of a song the song asked for is, for telling one start from the next
+--- a/src/components/app/playback/restore/useSessionRestoreController.ts
++++ b/src/components/app/playback/restore/useSessionRestoreController.ts
+@@ -1,5 +1,6 @@
+ import { useEffect, useRef } from 'react';
+ import { readHaloPlaybackSession } from '../../../../halo/haloPlayback';
++import { owningFoliaFrame, readPersonalPlaybackHint } from '../../../../halo/playbackSession';
+ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+ import { readPublicPlaybackCache } from '../persistPlaybackCache';
+ import { getLocalSongs } from '../../../../services/db';
+@@ -107,12 +108,14 @@
+             try {
+                 const playbackState = readHaloPlaybackSession();
+                 const savedSession = playbackState === 'closed' ? null : playbackState;
+-                const cached = await readPublicPlaybackCache();
+-                let lastSong = savedSession?.song ?? cached.song;
++                // The Halo session hook arbitrates standalone starts. The parent chooses when to load private media.
++                if (readPersonalPlaybackHint() || (savedSession && !owningFoliaFrame())) return;
++                const cached = savedSession ? null : await readPublicPlaybackCache();
++                let lastSong = savedSession?.song ?? cached?.song;
+                 if (lastSong) lastSong = normalizePlaybackSongSource(lastSong);
+-                if (playbackState === 'closed' && lastSong?.sourceRef?.kind === 'online'
++                if (!savedSession && lastSong?.sourceRef?.kind === 'online'
+                     && lastSong.sourceRef.providerId === 'netease') return;
+-                let lastQueue: SongResult[] | null = savedSession?.queue ?? cached.queue;
++                let lastQueue: SongResult[] | null = savedSession?.queue ?? cached?.queue ?? null;
+ 
+                 if (lastQueue) lastQueue = lastQueue.map(normalizePlaybackSongSource);
+ 
+--- a/src/hooks/useAudioOutputDevice.ts
++++ b/src/hooks/useAudioOutputDevice.ts
+@@ -1,3 +1,4 @@
++import { playHaloDeck } from '../halo/haloAudioOwnership';
+ import { useCallback, useEffect } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import type { MutableRefObject, RefObject } from 'react';
+@@ -60,6 +61,8 @@
+             return true;
+         }
+ 
++        const originalSource = audioElement?.getAttribute('src');
++        const stillCurrent = () => audioRef.current === audioElement && audioElement?.getAttribute('src') === originalSource;
+         let attempt = 0;
+         const maxRetryCount = 4;
+         let shouldPauseBeforeSwitch = normalizedTargetDeviceId === 'default' || normalizedTargetDeviceId === 'communications';
+@@ -77,7 +80,7 @@
+ 
+                 if (audioElement && shouldPauseBeforeSwitch && wasPlaying) {
+                     try {
+-                        await audioElement.play();
++                        await playHaloDeck(audioElement, stillCurrent);
+                     } catch (resumeError) {
+                         console.warn('[App] Audio output switched but playback did not resume automatically', {
+                             resumeError,
+@@ -93,7 +96,7 @@
+                 if (isAbortError && attempt < maxRetryCount) {
+                     if (audioElement && wasPlaying && audioElement.paused) {
+                         try {
+-                            await audioElement.play();
++                            await playHaloDeck(audioElement, stillCurrent);
+                         } catch {
+                             // Ignore resume failures during retry path; a later successful switch will attempt again.
+                         }
+@@ -123,7 +126,7 @@
+ 
+                 if (audioElement && wasPlaying && audioElement.paused) {
+                     try {
+-                        await audioElement.play();
++                        await playHaloDeck(audioElement, stillCurrent);
+                     } catch {
+                         // Ignore resume failures on final error; user will see the status message.
+                     }
+--- a/src/services/automix/useAutomixDecks.ts
++++ b/src/services/automix/useAutomixDecks.ts
+@@ -1,3 +1,4 @@
++import { playHaloDeck } from '../../halo/haloAudioOwnership';
+ import { useCallback, useEffect, useRef, useState } from 'react';
+ import type { MutableRefObject } from 'react';
+ import { PlayerState } from '../../types';
+@@ -358,7 +359,9 @@
+                     '[Automix] the deck holding the next track was never started, starting it',
+                     { deck, at: element.currentTime, readyState: element.readyState, ended: element.ended },
+                 );
+-                void element.play().catch(() => { });
++                void playHaloDeck(element, () => playerStateRef.current !== PlayerState.PAUSED
++                    && sessionRef.current?.getPhase() === 'idle' && sessionRef.current.getActiveDeck() === deck)
++                    .catch(() => {});
+                 return;
+             }
+             // No source yet: the next track is still resolving. Keep looking rather than

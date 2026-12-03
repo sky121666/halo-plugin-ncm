@@ -81,18 +81,24 @@ public class ToolSettingsService {
                         Objects.requireNonNullElse(player.showFloating(), current.settings().miniPlayer().showFloating()),
                         Objects.requireNonNullElse(player.autoplayOnEntry(), current.settings().miniPlayer().autoplayOnEntry()))));
             return updated.flatMap(value -> store.save(request.revision(), value,
-                current -> validateMiniPlayer(current.miniPlayer(), value.miniPlayer()))).flatMap(this::snapshot);
+                current -> validateMiniPlayer(current.miniPlayer(), value.miniPlayer(),
+                    Mono.defer(() -> frontstage.current().map(page -> Boolean.TRUE.equals(page.enabled()))))))
+                .flatMap(this::snapshot);
         }));
     }
 
-    private Mono<Void> validateMiniPlayer(NcmToolSettings.MiniPlayer current, NcmToolSettings.MiniPlayer requested) {
-        if (!Boolean.TRUE.equals(requested.enabled()) || requested.sameSelection(current)) {
-            return Mono.empty();
+    private Mono<Void> validateMiniPlayer(NcmToolSettings.MiniPlayer current, NcmToolSettings.MiniPlayer requested,
+                                          Mono<Boolean> musicEnabled) {
+        Mono<Void> checkPage = requested.enabled() && !current.enabled()
+            ? musicEnabled.filter(Boolean.TRUE::equals)
+                .switchIfEmpty(Mono.error(new ServerWebInputException("请先开启音乐页"))).then()
+            : Mono.empty();
+        String id = requested.playlistId();
+        if (id.isEmpty() || id.equals(current.playlistId())) {
+            return checkPage;
         }
-        return frontstage.current().filter(settings -> Boolean.TRUE.equals(settings.enabled()))
-            .switchIfEmpty(Mono.error(new ServerWebInputException("请先开启音乐页")))
-            .flatMap(settings -> featured.publishedPlaylist(requested.playlistId()))
-            .switchIfEmpty(Mono.error(new ServerWebInputException("所选歌单未发布或暂不可公开访问")))
+        return checkPage.then(Mono.defer(() -> featured.verifyGuestDefault(id)))
+            .switchIfEmpty(Mono.error(new ServerWebInputException("所选歌单未发布或游客暂不可访问")))
             .then();
     }
 
@@ -122,49 +128,37 @@ public class ToolSettingsService {
             if (request.revision() == null || request.miniPlayer() == null || request.resume() == null) {
                 throw new ServerWebInputException("缺少配置版本、播放器或续播设置");
             }
-            var player = request.miniPlayer();
-            player.validateForSave();
-            var selection = canonicalPlayer(player);
-            return initializePlayback().then(playlistChoices()).flatMap(choices ->
-                store.updateGroup(request.revision(), values -> {
-                    var previous = canonicalPlayer(readMiniPlayer(values.path("tools")));
-                    var music = FrontstageSettingsService.readNative(values.path("music"));
-                    if (selection.enabled() && !selection.sameSelection(previous)) {
-                        if (!Boolean.TRUE.equals(music.enabled())) {
-                            throw new ServerWebInputException("请先开启音乐页");
-                        }
-                        if (!available(choices, selection)) {
-                            throw new ServerWebInputException("所选歌单未发布或暂不可公开访问");
-                        }
-                    }
-                    values.withObjectProperty("tools").withObjectProperty("miniPlayer")
-                        .put("enabled", selection.enabled()).put("playlistId", selection.playlistId())
-                        .put("showFloating", Objects.requireNonNullElse(selection.showFloating(), previous.showFloating()))
-                        .put("autoplayOnEntry", Objects.requireNonNullElse(selection.autoplayOnEntry(), previous.autoplayOnEntry()));
-                    values.withObjectProperty("music").put("resume", request.resume());
-                    return Mono.empty();
-                }).map(saved -> playbackSnapshot(saved, choices)));
+            var selection = request.miniPlayer();
+            selection.validateForSave();
+            // 本次保存只取一次候选：新歌单核对后读取，列表可读才提交，再随保存结果返回。
+            var choices = Mono.defer(this::playlistChoices).cache();
+            return initializePlayback().then(store.updateGroup(request.revision(), values -> {
+                var previous = readMiniPlayer(values.path("tools"));
+                var music = FrontstageSettingsService.readNative(values.path("music"));
+                return validateMiniPlayer(previous, selection, Mono.just(Boolean.TRUE.equals(music.enabled())))
+                    .then(choices).then(Mono.fromRunnable(() -> {
+                        values.withObjectProperty("tools").withObjectProperty("miniPlayer")
+                            .put("enabled", selection.enabled()).put("playlistId", selection.playlistId())
+                            .put("showFloating", Objects.requireNonNullElse(selection.showFloating(), previous.showFloating()))
+                            .put("autoplayOnEntry", Objects.requireNonNullElse(selection.autoplayOnEntry(), previous.autoplayOnEntry()));
+                        values.withObjectProperty("music").put("resume", request.resume());
+                    }));
+            })).flatMap(saved -> choices.map(rows -> playbackSnapshot(saved, rows)));
         });
     }
 
     public Mono<Boolean> isPlayerSelection(String playlistId) {
+        if (!FeaturedInput.validId(playlistId)) return Mono.just(false);
         return initialize().then(store.readGroup()).map(saved ->
-            canonicalPlayer(readMiniPlayer(saved.values().path("tools"))).playlistId().equals(playlistId));
+            readMiniPlayer(saved.values().path("tools")).playlistId().equals(FeaturedInput.trimZeros(playlistId)));
     }
 
     private NcmPlaybackSettings playbackSnapshot(VersionedSettingsStore.GroupSnapshot saved,
                                                  List<NcmToolConfig.PlaylistChoice> choices) {
         var music = FrontstageSettingsService.readNative(saved.values().path("music"));
-        var player = canonicalPlayer(readMiniPlayer(saved.values().path("tools")));
+        var player = readMiniPlayer(saved.values().path("tools"));
         return new NcmPlaybackSettings(saved.revision(), player, Boolean.TRUE.equals(music.resume()),
             Boolean.TRUE.equals(music.enabled()), available(choices, player), choices);
-    }
-
-    private static NcmToolSettings.MiniPlayer canonicalPlayer(NcmToolSettings.MiniPlayer player) {
-        var id = player.playlistId();
-        return id.startsWith("0") ? new NcmToolSettings.MiniPlayer(player.enabled(), FeaturedInput.parse(id).playlistId(),
-                player.showFloating(), player.autoplayOnEntry())
-            : player;
     }
 
     private static boolean available(List<NcmToolConfig.PlaylistChoice> choices, NcmToolSettings.MiniPlayer player) {
@@ -208,11 +202,11 @@ public class ToolSettingsService {
 
     private static NcmToolSettings.MiniPlayer readMiniPlayer(JsonNode group) {
         var player = group.path("miniPlayer");
-        String playlist = player.path("playlistId").asText("");
-        boolean validPlaylist = FeaturedInput.validId(playlist);
+        String playlist = player.path("playlistId").asText("").strip();
         return new NcmToolSettings.MiniPlayer(
-            validPlaylist && player.path("enabled").isBoolean() && player.path("enabled").asBoolean(),
-            validPlaylist ? playlist : "", player.path("showFloating").asBoolean(true), player.path("autoplayOnEntry").asBoolean(false));
+            player.path("enabled").isBoolean() && player.path("enabled").asBoolean(),
+            FeaturedInput.validId(playlist) ? playlist : "",
+            player.path("showFloating").asBoolean(true), player.path("autoplayOnEntry").asBoolean(false));
     }
 
     static NcmToolSettings.Ai readAi(JsonNode group) {

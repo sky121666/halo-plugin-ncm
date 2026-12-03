@@ -43,7 +43,7 @@ public class NcmToolSettingsEndpoint implements CustomEndpoint {
                 b -> returns(writeHeader(jsonBody(op(b, "UpdateNcmToolSettings", TAG,
                     "保存网抑云工具设置，版本冲突时返回 409"), NcmToolConfig.class)), NcmToolConfig.class))
             .GET(PATH + "/playback", request -> privateOk(service.readPlayback(), NcmPlaybackSettings.class),
-                b -> returns(op(b, "GetNcmPlaybackSettings", TAG, "读取主题播放器、共用续播开关和选中歌单的可用状态"),
+                b -> returns(op(b, "GetNcmPlaybackSettings", TAG, "读取主题播放器、播放开关和游客默认歌单的可用状态"),
                     NcmPlaybackSettings.class))
             .PUT(PATH + "/playback", request -> privateOk(writeUsername(request)
                     .then(EndpointSupport.jsonBody(request, NcmPlaybackSettings.Write.class, 4096,

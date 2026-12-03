@@ -1,13 +1,17 @@
 import { useEffect, useRef } from 'react';
+import { playsStartedSoFar } from '../components/app/playback/currentSong';
 import {
     selectDisplayDuration, selectDisplayPlayerState, selectDisplaySong, usePlaybackStore,
 } from '../stores/usePlaybackStore';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { shownLoopMode } from '../utils/loopMode';
 import { observeCurrentLike } from './haloCurrentLike';
+import { restorePersonalPlayback } from './haloPlayback';
 import { omni } from '../services/onlineMusic/omni';
 import { PlayerState, type SongResult } from '../types';
-import { readPlaylist, toSong } from './haloApi';
+import { songFromPlaybackTrack } from './haloPersonalPlayback';
+import { selectEntryPlaylist } from './haloPlaylistEntry';
+import { observeHaloPlaylistQueue } from './haloPlaylistContinuation';
 import { useHaloTrackFeedback } from './haloProvider';
 import {
     isPlaybackId, owningFoliaFrame, playbackTime, readPlaybackSession,
@@ -69,18 +73,19 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
     const current = useRef(actions);
     current.current = actions;
     useEffect(() => {
+        const listeners = new Set<() => void>();
+        const changed = () => { for (const listener of listeners) listener(); };
+        const pages = observeHaloPlaylistQueue(changed);
         const frame = owningFoliaFrame();
-        if (!frame) return;
+        if (!frame) return () => pages.dispose();
+        let starting: AbortController | undefined;
         const loadSelection = (position: PlaybackPosition, autoplay: boolean) => {
-            const queue = position.queue.map(track => toSong({
-                id: track.id, name: track.title, artistNames: track.artist, coverUrl: track.cover,
-                durationMs: track.durationMs,
-            }));
+            starting?.abort();
+            const queue = position.queue.map(track => songFromPlaybackTrack(track));
             const song = queue[position.index];
             if (song) current.current.play(song, queue, position.time, autoplay);
         };
-        const listeners = new Set<() => void>();
-        const like = observeCurrentLike(() => { for (const listener of listeners) listener(); });
+        const like = observeCurrentLike(changed);
         let source: SongResult[] | undefined;
         let queue: readonly QueueTrack[] = Object.freeze([]);
         let index = 0;
@@ -132,28 +137,45 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
                 playAt(index) {
                     const { playQueue, isFmMode } = usePlaybackStore.getState();
                     if (isFmMode || !Number.isInteger(index) || !playQueue[index]) return false;
+                    starting?.abort();
                     current.current.play(playQueue[index], playQueue, 0, true);
                     return true;
                 },
             },
             view: () => {
                 readQueue();
-                return playbackView(current.current.time(), index);
+                const view = playbackView(current.current.time(), index);
+                const pagingNote = pages.note();
+                return pagingNote ? { ...view, note: [view.note, pagingNote].filter(Boolean).join(' · ') } : view;
             },
             resume: () => current.current.resume(),
             toggle: () => current.current.toggle(),
-            step: direction => current.current.step(direction),
+            step: direction => {
+                if (direction === 1) pages.stepNext(() => current.current.step(1),
+                    (song, queue) => current.current.play(song, queue, 0, true));
+                else current.current.step(direction);
+            },
             seek: time => current.current.seek(time),
             play: position => loadSelection(position, true),
-            async playPlaylist(id, signal) {
-                const playlist = await readPlaylist(id, 100, 0, signal);
-                signal.throwIfAborted();
-                const queue = (playlist.tracks ?? []).filter(track => isPlaybackId(track.id)).map(toSong);
-                if (!queue.length) throw new Error('歌单暂无曲目');
-                const legacy = readLegacySelection(id);
-                const index = legacy ? queue.findIndex(song => song.id === legacy.id) : -1;
-                const time = index >= 0 && legacy ? legacy.time : 0;
-                current.current.play(queue[Math.max(0, index)], queue, time, true);
+            restorePersonal: (autoplay, signal) => restorePersonalPlayback(autoplay,
+                (song, queue, time, resume) => current.current.play(song, queue, time, resume), signal),
+            async playPlaylist(id, signal, fromEntry = false) {
+                starting?.abort();
+                const request = starting = new AbortController();
+                const active = AbortSignal.any([signal, request.signal]);
+                const starts = playsStartedSoFar();
+                try {
+                    const selected = await selectEntryPlaylist(id, active, fromEntry);
+                    active.throwIfAborted();
+                    if (playsStartedSoFar() !== starts) return;
+                    if (typeof selected === 'string') return selected;
+                    const { queue } = selected;
+                    const legacy = selected.publicSelection ? readLegacySelection(id) : null;
+                    const index = legacy ? queue.findIndex(song => song.id === legacy.id) : -1;
+                    current.current.play(queue[Math.max(0, index)], queue, index >= 0 && legacy ? legacy.time : 0, true);
+                } finally {
+                    if (starting === request) starting = undefined;
+                }
             },
             openLyrics: selection => {
                 current.current.openLyrics();
@@ -181,6 +203,8 @@ export function useHaloEmbeddedPlayback(actions: FoliaActions) {
         frame.ncmPlayback = engine;
         frame.dispatchEvent(new Event('ncm:playback-ready'));
         return () => {
+            starting?.abort();
+            pages.dispose();
             like.dispose();
             if (frame.ncmPlayback === engine) delete frame.ncmPlayback;
         };

@@ -1,6 +1,7 @@
 package cn.sky.ncm.finder;
 
 import cn.sky.ncm.api.PlaylistTracks;
+import cn.sky.ncm.featured.FeaturedInput;
 import cn.sky.ncm.finder.vo.AlbumVo;
 import cn.sky.ncm.finder.vo.ArtistVo;
 import cn.sky.ncm.finder.vo.HotKeywordVo;
@@ -9,6 +10,7 @@ import cn.sky.ncm.finder.vo.PlaylistVo;
 import cn.sky.ncm.finder.vo.SearchResultVo;
 import cn.sky.ncm.finder.vo.SongVo;
 import cn.sky.ncm.finder.vo.SuggestVo;
+import cn.sky.ncm.me.PlaylistVisibility;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -109,14 +111,19 @@ public class NcmFinderImpl implements NcmFinder {
 
     @Override
     public Mono<PlaylistVo> playlist(String id, Integer limit) {
+        return playlistPage(id, 0, limit == null ? 50 : limit);
+    }
+
+    /** 同一份游客可见的详情同时给出歌单信息和本页曲目 ID。 */
+    public Mono<PlaylistVo> playlistPage(String id, int offset, int limit) {
         if (!validId(id)) {
             return Mono.empty();
         }
-        String pid = id.trim();
         int n = limit(limit, 50);
-        return publicPlaylistDetail(pid).flatMap(detail -> n == 0
+        return publicPlaylistDetail(id.trim()).flatMap(detail -> n == 0
             ? Mono.just(NcmVoMapper.playlist(detail, List.of()))
-            : readPlaylistTracks(detail, 0, n).collectList().map(tracks -> NcmVoMapper.playlist(detail, tracks)));
+            : readPlaylistTracks(detail, Math.max(0, offset), n).collectList()
+                .map(tracks -> NcmVoMapper.playlist(detail, tracks)));
     }
 
     @Override
@@ -134,9 +141,11 @@ public class NcmFinderImpl implements NcmFinder {
     }
 
     private Mono<JsonNode> publicPlaylistDetail(String id) {
-        return call("playlist_detail", Map.of("id", id))
-            .filter(body -> body.path("code").asInt(200) == 200 && NcmVoMapper.hasPlaylist(body)
-                && !NcmVoMapper.isPrivatePlaylist(body.path("playlist")));
+        String canonicalId = FeaturedInput.trimZeros(id);
+        return call("playlist_detail", Map.of("id", canonicalId))
+            .filter(body -> body.path("code").asInt(200) == 200
+                && canonicalId.equals(body.path("playlist").path("id").asText())
+                && PlaylistVisibility.isPublic(body.path("playlist")));
     }
 
     private Flux<SongVo> readPlaylistTracks(JsonNode detail, int offset, int limit) {

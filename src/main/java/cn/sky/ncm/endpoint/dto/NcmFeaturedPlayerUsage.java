@@ -4,4 +4,4 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 @Schema(requiredProperties = {"selected"})
 public record NcmFeaturedPlayerUsage(
-    @Schema(description = "此歌单是否被主题播放器选中，包括播放器暂时关闭的情况") boolean selected) {}
+    @Schema(description = "是否配置为游客默认歌单，包含主题播放器暂时关闭的情况") boolean selected) {}
