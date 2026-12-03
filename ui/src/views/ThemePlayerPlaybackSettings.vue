@@ -26,7 +26,11 @@ const playerChanged = computed(() => {
   )
 })
 const changed = computed(
-  () => !!config.value && (playerChanged.value || resume.value !== config.value.resume),
+  () =>
+    !!config.value &&
+    (playerChanged.value ||
+      (draft.value.showFloating ?? true) !== (config.value.miniPlayer.showFloating ?? true) ||
+      resume.value !== config.value.resume),
 )
 const validSelection = computed(() =>
   draft.value.playlistId === config.value?.miniPlayer.playlistId
@@ -120,7 +124,15 @@ async function save() {
     <div v-if="config" class="ncm-settings-fields">
       <label class="flex min-h-9 items-center gap-3 text-sm font-medium text-gray-700">
         <VSwitch v-model="draft.enabled" :disabled="busy || conflict" />
-        <span>在博客页面显示悬浮播放器</span>
+        <span>启用主题播放器</span>
+      </label>
+      <label v-if="draft.enabled" class="flex min-h-9 items-center gap-3 pl-5 text-sm text-gray-700">
+        <VSwitch
+          :model-value="draft.showFloating ?? true"
+          :disabled="busy || conflict"
+          @update:model-value="draft.showFloating = $event"
+        />
+        <span>显示悬浮黑胶</span>
       </label>
       <label class="flex min-h-9 items-center gap-3 text-sm font-medium text-gray-700">
         <VSwitch v-model="resume" :disabled="busy || conflict" />

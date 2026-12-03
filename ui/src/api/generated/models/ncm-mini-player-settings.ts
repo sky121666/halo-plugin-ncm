@@ -32,4 +32,10 @@ export interface NcmMiniPlayerSettings {
      * @memberof NcmMiniPlayerSettings
      */
     'playlistId': string;
+    /**
+     * 显示自动悬浮黑胶。旧配置默认显示，旧客户端写入时保留现值。
+     * @type {boolean}
+     * @memberof NcmMiniPlayerSettings
+     */
+    'showFloating'?: boolean;
 }

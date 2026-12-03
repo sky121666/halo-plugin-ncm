@@ -7,7 +7,7 @@ function versionedAsset(name: string) {
     return url.href;
 }
 
-const [{observeLens}, session, {FoliaPlayer}, placement, {PositionPreferences}, appearance] = await Promise.all([
+const [{observeLens}, session, {FoliaPlayer, createThemePlayer}, placement, {PositionPreferences}, appearance] = await Promise.all([
     import(versionedAsset('./lens.js')) as Promise<typeof import('./lens.js')>,
     import(versionedAsset('./playbackSession.js')) as Promise<typeof import('./playbackSession.js')>,
     import(versionedAsset('./foliaPlayer.js')) as Promise<typeof import('./foliaPlayer.js')>,
@@ -46,7 +46,12 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
     const preferences = new PositionPreferences(defaults, () =>
         document.querySelector<MiniPlayer>(tag + '[data-floating]')?.scheduleGeometry());
     const views = new Set<() => void>();
-    const playback = new FoliaPlayer(playlist, session, () => views.forEach(render => render()));
+    const playback = new FoliaPlayer(playlist, session, () => {
+        for (const render of Array.from(views)) {
+            if (views.has(render)) render();
+        }
+    });
+    const controls = createThemePlayer(playback, views);
     let mountScheduled = false;
     document.addEventListener('ncm:swup-ready', event => playback.attachSwup((event as CustomEvent<unknown>).detail));
     document.dispatchEvent(new Event('ncm:request-swup'));
@@ -163,10 +168,10 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
                 preferences.set(this.layout(), null);
                 this.setOpen(false, true);
             });
-            this.root.querySelector('.previous')!.addEventListener('click', () => playback.step(-1));
-            this.root.querySelector('.next')!.addEventListener('click', () => playback.step(1));
-            this.playButton.addEventListener('click', () => playback.toggle());
-            this.slider.addEventListener('input', () => playback.seek(this.slider.valueAsNumber));
+            this.root.querySelector('.previous')!.addEventListener('click', () => controls.step(-1));
+            this.root.querySelector('.next')!.addEventListener('click', () => controls.step(1));
+            this.playButton.addEventListener('click', controls.toggle);
+            this.slider.addEventListener('input', () => controls.seek(this.slider.valueAsNumber));
             this.trackLink.addEventListener('click', event => {
                 if (!this.trackLink.hasAttribute('href') || event.defaultPrevented) return;
                 playback.openLyrics(event, musicLyricsPath);
@@ -237,7 +242,10 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
             window.addEventListener('resize', scheduleAppearance, {passive: true, signal});
             this.updateAppearance();
             document.addEventListener('pointerdown', event => {
-                if (!this.panel.hidden && !event.composedPath().includes(this)) this.setOpen(false);
+                if (this.panel.hidden) return;
+                const inside = event.composedPath().some(node =>
+                    node === this || (node instanceof Element && node.hasAttribute('data-ncm-player-controls')));
+                if (!inside) this.setOpen(false);
             }, {signal});
             let musicWasOpen = false;
             document.addEventListener('swup:page:view', () => {
@@ -473,7 +481,7 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
         }
 
         private render = () => {
-            const {track, position, duration, phase, index, size, note, trial} = playback.view();
+            const {track, position, duration, phase, index, size, note, trial, canSeek, canStep} = controls.getSnapshot();
             this.dataset.phase = phase;
             this.button.title = phase === 'playing' ? track.title + ' · 正在播放' : '音乐播放器';
             if (this.sleeveSource !== track.cover) {
@@ -498,24 +506,26 @@ if (isPlaybackId(playlist) && !customElements.get(tag)) {
             this.duration.textContent = duration > 0 ? clock(duration) : '—';
             this.slider.max = String(duration || 1);
             this.slider.value = String(duration > 0 ? position : 0);
-            this.slider.disabled = !playback.hasTrack || duration === 0 || phase === 'loading';
+            this.slider.disabled = !canSeek;
             this.slider.setAttribute('aria-valuetext', clock(position) + ' / ' + (duration > 0 ? clock(duration) : '未知'));
             this.slider.style.setProperty('--played', (duration ? position / duration * 100 : 0) + '%');
             this.playButton.setAttribute('aria-label', phase === 'playing' ? '暂停' : phase === 'loading'
                 ? '取消加载' : phase === 'error' ? '重试播放' : position > 0 ? '继续播放' : '播放');
             this.playButton.title = phase === 'error' ? note : '';
-            for (const button of this.skipButtons) button.disabled = !playback.hasTrack || size < 2 || phase === 'loading';
+            for (const button of this.skipButtons) button.disabled = !canStep;
             this.index.textContent = size ? String(index + 1) + ' / ' + String(size) : '';
             if (this.status.textContent !== note) this.status.textContent = note;
         };
     }
 
     customElements.define(tag, MiniPlayer);
+    window.NcmThemePlayer = controls;
+    window.dispatchEvent(new Event('ncm:theme-player-ready'));
     function mount() {
         if (!document.body) return;
         const automatic = document.querySelector(tag + '[data-floating]');
         const slots = Array.from(document.querySelectorAll<HTMLElement>(tag + ':not([data-floating])'));
-        if (slots.length) {
+        if (slots.length || entry?.dataset.ncmFloating === 'false') {
             slots.forEach((slot, index) => slot.toggleAttribute('data-duplicate', index > 0));
             automatic?.remove();
         } else if (!automatic) {

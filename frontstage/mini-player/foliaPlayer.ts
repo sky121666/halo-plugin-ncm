@@ -244,3 +244,43 @@ export class FoliaPlayer {
         return this.opening;
     }
 }
+
+export function createThemePlayer(playback: FoliaPlayer, views: Set<() => void>) {
+    function getSnapshot() {
+        const {track, phase, position, duration, size, index, trial, note} = playback.view();
+        const ready = phase !== 'loading' && playback.hasTrack;
+        return {
+            track: {id: track.id, title: track.title, artist: track.artist, cover: track.cover ?? ''},
+            phase, position, duration, size, index, trial, note,
+            canToggle: true, canStep: ready && size > 1, canSeek: ready && duration > 0,
+        };
+    }
+
+    return Object.freeze({
+        version: 1 as const,
+        getSnapshot,
+        subscribe(listener: (state: ReturnType<typeof getSnapshot>) => void) {
+            const notify = () => {
+                try { listener(getSnapshot()); }
+                catch (error) { console.error('[NcmThemePlayer] 订阅回调失败', error); }
+            };
+            views.add(notify);
+            notify();
+            return () => { views.delete(notify); };
+        },
+        toggle: () => playback.toggle(),
+        step(direction: -1 | 1) {
+            if ((direction === -1 || direction === 1) && getSnapshot().canStep) playback.step(direction);
+        },
+        seek(seconds: number) {
+            const {canSeek, duration} = getSnapshot();
+            if (canSeek && Number.isFinite(seconds)) playback.seek(Math.min(duration, Math.max(0, seconds)));
+        },
+    });
+}
+
+declare global {
+    interface Window {
+        NcmThemePlayer?: ReturnType<typeof createThemePlayer>;
+    }
+}

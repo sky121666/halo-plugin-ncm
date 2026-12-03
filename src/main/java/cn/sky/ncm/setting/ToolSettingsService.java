@@ -71,17 +71,21 @@ public class ToolSettingsService {
             var settings = request.settings();
             settings.validateForSave();
             var ai = settings.ai();
-            // 旧客户端保存其他设置时，保留站长已设的上限，包括 0。
-            var updated = ai.dailyCallLimit() != null ? Mono.just(settings) : store.read().map(current ->
+            var player = settings.miniPlayer();
+            // 兼容未提供新字段的客户端。版本校验仍在写入时执行。
+            var updated = ai.dailyCallLimit() != null && player.showFloating() != null
+                ? Mono.just(settings) : store.read().map(current ->
                 new NcmToolSettings(new NcmToolSettings.Ai(ai.enabled(), ai.audience(), ai.allowedRoles(),
-                    current.settings().ai().dailyCallLimit()), settings.miniPlayer()));
+                    Objects.requireNonNullElse(ai.dailyCallLimit(), current.settings().ai().dailyCallLimit())),
+                    new NcmToolSettings.MiniPlayer(player.enabled(), player.playlistId(),
+                        Objects.requireNonNullElse(player.showFloating(), current.settings().miniPlayer().showFloating()))));
             return updated.flatMap(value -> store.save(request.revision(), value,
                 current -> validateMiniPlayer(current.miniPlayer(), value.miniPlayer()))).flatMap(this::snapshot);
         }));
     }
 
     private Mono<Void> validateMiniPlayer(NcmToolSettings.MiniPlayer current, NcmToolSettings.MiniPlayer requested) {
-        if (!Boolean.TRUE.equals(requested.enabled()) || requested.equals(current)) {
+        if (!Boolean.TRUE.equals(requested.enabled()) || requested.sameSelection(current)) {
             return Mono.empty();
         }
         return frontstage.current().filter(settings -> Boolean.TRUE.equals(settings.enabled()))
@@ -124,7 +128,7 @@ public class ToolSettingsService {
                 store.updateGroup(request.revision(), values -> {
                     var previous = canonicalPlayer(readMiniPlayer(values.path("tools")));
                     var music = FrontstageSettingsService.readNative(values.path("music"));
-                    if (selection.enabled() && !selection.equals(previous)) {
+                    if (selection.enabled() && !selection.sameSelection(previous)) {
                         if (!Boolean.TRUE.equals(music.enabled())) {
                             throw new ServerWebInputException("请先开启音乐页");
                         }
@@ -133,7 +137,8 @@ public class ToolSettingsService {
                         }
                     }
                     values.withObjectProperty("tools").withObjectProperty("miniPlayer")
-                        .put("enabled", selection.enabled()).put("playlistId", selection.playlistId());
+                        .put("enabled", selection.enabled()).put("playlistId", selection.playlistId())
+                        .put("showFloating", Objects.requireNonNullElse(selection.showFloating(), previous.showFloating()));
                     values.withObjectProperty("music").put("resume", request.resume());
                     return Mono.empty();
                 }).map(saved -> playbackSnapshot(saved, choices)));
@@ -155,7 +160,7 @@ public class ToolSettingsService {
 
     private static NcmToolSettings.MiniPlayer canonicalPlayer(NcmToolSettings.MiniPlayer player) {
         var id = player.playlistId();
-        return id.startsWith("0") ? new NcmToolSettings.MiniPlayer(player.enabled(), FeaturedInput.parse(id).playlistId())
+        return id.startsWith("0") ? new NcmToolSettings.MiniPlayer(player.enabled(), FeaturedInput.parse(id).playlistId(), player.showFloating())
             : player;
     }
 
@@ -204,7 +209,7 @@ public class ToolSettingsService {
         boolean validPlaylist = FeaturedInput.validId(playlist);
         return new NcmToolSettings.MiniPlayer(
             validPlaylist && player.path("enabled").isBoolean() && player.path("enabled").asBoolean(),
-            validPlaylist ? playlist : "");
+            validPlaylist ? playlist : "", player.path("showFloating").asBoolean(true));
     }
 
     static NcmToolSettings.Ai readAi(JsonNode group) {

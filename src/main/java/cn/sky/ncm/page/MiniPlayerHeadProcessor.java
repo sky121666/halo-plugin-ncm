@@ -74,7 +74,7 @@ public class MiniPlayerHeadProcessor implements TemplateHeadProcessor {
                     .flatMap(playlist -> preferences.site("mini-player").mapNotNull(ClientConfigService.Snapshot::config)
                         .defaultIfEmpty(Map.of()).onErrorReturn(Map.of())
                         .doOnNext(defaults -> append(context, model, playlist.getSpec().getPlaylistId(),
-                            Boolean.TRUE.equals(page.resume()), defaults)))))
+                            Boolean.TRUE.equals(page.resume()), !Boolean.FALSE.equals(widget.showFloating()), defaults)))))
             .onErrorComplete()
             .then();
     }
@@ -91,11 +91,12 @@ public class MiniPlayerHeadProcessor implements TemplateHeadProcessor {
     }
 
     private void append(ITemplateContext context, IModel model, String playlistId, boolean resume,
-                        Map<String, Object> defaults) {
+                        boolean showFloating, Map<String, Object> defaults) {
         var factory = context.getModelFactory();
         var attributes = new LinkedHashMap<>(Map.of(
             "type", "module", "src", ASSETS + "player.js" + assetQuery,
-            "data-ncm-mini-player", playlistId, "data-ncm-resume", Boolean.toString(resume)
+            "data-ncm-mini-player", playlistId, "data-ncm-resume", Boolean.toString(resume),
+            "data-ncm-floating", Boolean.toString(showFloating)
         ));
         for (String layout : List.of("wide", "compact")) {
             if (defaults.get(layout) instanceof Map<?, ?> point
