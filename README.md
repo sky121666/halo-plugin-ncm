@@ -25,7 +25,18 @@
 | 进站自动播放 | 关 | 新标签页首次显示博客时尝试播放一次。浏览器拦截时，访客可点播放键。 |
 | 跨页自动续播 | 开 | 刷新或整页跳转后，尝试恢复本标签页刚才正在播放的音乐。手动暂停后保持暂停。 |
 
-当前 `main` 分支已支持「进站自动播放」和 `window.NcmThemePlayer.play()`，这两项尚未发布正式版。第三方插件可用 `play()` 开始或继续播放，重复调用会共用同一次启动请求。[接口与接入示例](docs/开发与接口.md#第三方插件的播放按钮)
+### 前台 JavaScript API
+
+网抑云在启用播放器的主题页面公开 `window.NcmThemePlayer`。主题和第三方插件的前端脚本可以在同一页面读取状态、控制当前标签页的播放。
+
+| 用途 | 公开方法 |
+| --- | --- |
+| 读取与订阅状态 | `getSnapshot()`、`subscribe(listener)` |
+| 准备与控制播放 | `prepare()`、`play()`、`toggle()`、`step(-1)`、`step(1)`、`seek(seconds)` |
+| 读取队列与选曲 | `getQueue()`、`playAt(index)` |
+| 音量、循环与红心 | `setVolume(value)`、`setLoopMode(mode)`、`setLiked(boolean)` |
+
+以上为 `main` 分支接口。使用已安装版本时可按方法名检测支持情况。「进站自动播放」及新接口尚未发布正式版。[接口说明与接入示例](docs/开发与接口.md#共享播放接口)
 
 <p>
   <img src="docs/screenshots/mini-player-light.webp" width="316" alt="浅色主题下的悬浮黑胶与播放面板">
