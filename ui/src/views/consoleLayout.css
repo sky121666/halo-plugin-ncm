@@ -1,0 +1,679 @@
+/*
+ * 严格限定在 .music-scope / .music-modal-body / .music-card-node 内的布局与 FormKit 对齐修正。
+ * 不替代 @halo-dev/components 控件，不污染 Halo 宿主样式。
+ */
+
+.music-scope,
+.music-modal-body {
+  --music-border: #eaecf0;
+  --music-border-strong: #d0d5dd;
+  --music-surface-subtle: #f9fafb;
+  --music-surface-active: #f2f4f7;
+  --music-ink: #111827;
+  --music-ink-secondary: #4b5563;
+  --music-ink-muted: #6b7280;
+  --music-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
+.music-scope *,
+.music-modal-body * {
+  box-sizing: border-box;
+}
+
+.music-page-container {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1rem;
+  max-width: 1320px;
+  width: 100%;
+  min-width: 0;
+}
+
+.music-page-tabs {
+  justify-self: start;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+/* 防止任何 VCard 撑破视口宽度 */
+.music-scope .card-wrapper,
+.music-scope .card-header,
+.music-scope .card-body,
+.music-scope .card-footer {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 补齐 Halo VCard #header 插槽默认缺失的内边距（与原生 .card-header-title 12px 16px 对齐） */
+.music-scope .music-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  min-height: 3.25rem;
+  padding: 0.75rem 1rem;
+}
+
+.music-scope .music-card-header-main {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.music-scope .music-card-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--music-ink);
+  text-wrap: balance;
+}
+
+.music-scope .music-card-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.375rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: 9999px;
+  background: var(--music-surface-active);
+  color: var(--music-ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.music-scope .music-card-meta {
+  font-size: 0.8125rem;
+  color: var(--music-ink-muted);
+  white-space: nowrap;
+}
+
+.music-scope .music-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--music-border);
+  background: var(--music-surface-subtle);
+}
+
+.music-scope .music-card-footer--end {
+  justify-content: flex-end;
+}
+
+.music-scope .music-card-pad {
+  padding: 1rem;
+}
+
+.music-scope .music-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+}
+
+.music-scope .music-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.music-scope .music-muted {
+  color: var(--music-ink-muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+/* 左栏音源切换 + 右栏主内容 */
+.music-scope .music-workspace {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  min-width: 0;
+}
+
+.music-scope .music-rail {
+  position: sticky;
+  top: 4.5rem;
+  min-width: 0;
+}
+
+.music-scope .music-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.375rem;
+}
+
+.music-scope .music-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.5625rem 0.625rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--music-ink-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--music-ease-out),
+    border-color 160ms var(--music-ease-out),
+    color 160ms var(--music-ease-out),
+    transform 120ms var(--music-ease-out);
+}
+
+.music-scope .music-rail-item:hover {
+  background: var(--music-surface-subtle);
+  color: var(--music-ink);
+}
+
+.music-scope .music-rail-item:active {
+  transform: scale(0.99);
+}
+
+.music-scope .music-rail-item:focus-visible {
+  outline: 2px solid #111827;
+  outline-offset: -2px;
+}
+
+.music-scope .music-rail-item--active {
+  background: var(--music-surface-active);
+  border-color: var(--music-border);
+  color: var(--music-ink);
+}
+
+.music-scope .music-rail-item--active:hover {
+  background: var(--music-surface-active);
+}
+
+.music-scope .music-rail-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.music-scope .music-rail-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #d1d5db;
+}
+
+.music-scope .music-rail-dot--on {
+  background: #10b981;
+}
+
+.music-scope .music-rail-dot--warn {
+  background: #f59e0b;
+}
+
+.music-scope .music-rail-dot--off {
+  background: #9ca3af;
+}
+
+.music-scope .music-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.4375rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  background: color-mix(in srgb, var(--music-badge-color, #4b5563) 12%, #ffffff);
+  color: var(--music-badge-color, #374151);
+  border: 1px solid color-mix(in srgb, var(--music-badge-color, #4b5563) 20%, transparent);
+}
+
+.music-scope .music-badge--sm {
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 0.3125rem;
+  font-size: 0.6875rem;
+}
+
+/* 消除 Halo 全局 FormKit 的垂直内边距、first:pt-0 与 divide-y 造成的错位与孤立横线 */
+.music-scope .music-form-clean .formkit-form,
+.music-modal-body .formkit-form {
+  display: block;
+}
+
+.music-scope .music-form-clean .formkit-form > * + *,
+.music-modal-body .formkit-form > * + * {
+  border-top-width: 0 !important;
+}
+
+.music-scope .music-form-clean .formkit-outer,
+.music-card-node .formkit-outer {
+  margin: 0 !important;
+  padding: 0 !important;
+  border-top-width: 0 !important;
+  border-bottom-width: 0 !important;
+  max-width: none !important;
+  min-width: 0;
+}
+
+.music-scope .music-form-clean .formkit-wrapper,
+.music-modal-body .formkit-wrapper,
+.music-card-node .formkit-wrapper {
+  max-width: none !important;
+  width: 100%;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.music-scope .music-form-clean .formkit-label,
+.music-modal-body .formkit-label,
+.music-card-node .formkit-label {
+  margin-top: 0 !important;
+  margin-bottom: 0.375rem !important;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #374151;
+}
+
+.music-scope .music-form-clean .formkit-inner,
+.music-modal-body .formkit-inner,
+.music-card-node .formkit-inner {
+  margin: 0 !important;
+}
+
+.music-scope .music-form-clean .formkit-help,
+.music-modal-body .formkit-help,
+.music-card-node .formkit-help {
+  margin-top: 0.25rem !important;
+  margin-bottom: 0 !important;
+  font-size: 0.75rem;
+  color: var(--music-ink-muted);
+}
+
+.music-scope .music-form-clean .formkit-messages,
+.music-modal-body .formkit-messages,
+.music-card-node .formkit-messages {
+  margin: 0.25rem 0 0 !important;
+  padding: 0 !important;
+}
+
+.music-scope .music-form-clean .formkit-messages:empty,
+.music-modal-body .formkit-messages:empty,
+.music-card-node .formkit-messages:empty {
+  display: none !important;
+}
+
+.music-modal-body .formkit-outer {
+  margin: 0 0 0.875rem !important;
+  padding: 0 !important;
+  border-top-width: 0 !important;
+  max-width: none !important;
+}
+
+.music-modal-body .formkit-outer:last-child {
+  margin-bottom: 0 !important;
+}
+
+/* 策略三列等齐表单网格 */
+.music-scope .music-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+  min-width: 0;
+}
+
+.music-scope .music-form-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.music-scope .music-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--music-border);
+}
+
+.music-scope .music-role-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--music-border);
+}
+
+/* 账号池顶部名额条（4px 细进度条 + 像素对齐的内联修改控件） */
+.music-scope .music-quota-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 1.5rem;
+  flex-wrap: wrap;
+  padding: 0.875rem 1rem;
+  border-bottom: 1px solid var(--music-border);
+  background: var(--music-surface-subtle);
+}
+
+.music-scope .music-quota-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 200px;
+  flex: 1 1 240px;
+  max-width: 380px;
+}
+
+.music-scope .music-quota-headline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.music-scope .music-quota-value {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--music-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.music-scope .music-meter {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: #e5e7eb;
+  overflow: hidden;
+}
+
+.music-scope .music-meter__fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: #10b981;
+  transition: width 220ms var(--music-ease-out);
+}
+
+.music-scope .music-meter__fill--warn {
+  background: #f59e0b;
+}
+
+.music-scope .music-meter__fill--full {
+  background: #ef4444;
+}
+
+.music-scope .music-quota-editor {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.music-scope .music-quota-editor-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #374151;
+  white-space: nowrap;
+}
+
+.music-scope .music-quota-input {
+  width: 5.5rem;
+}
+
+.music-scope .music-quota-input input {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 次级分组头 */
+.music-scope .music-sub-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5625rem 1rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--music-ink-secondary);
+  background: var(--music-surface-subtle);
+  border-top: 1px solid var(--music-border);
+  border-bottom: 1px solid var(--music-border);
+}
+
+/* 紧凑安静的空状态（避免整屏空白插画） */
+.music-scope .music-empty-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  padding: 2.25rem 1rem;
+  color: var(--music-ink-muted);
+  text-align: center;
+}
+
+.music-scope .music-empty-compact__icon {
+  font-size: 1.5rem;
+  color: #9ca3af;
+}
+
+.music-scope .music-empty-compact__title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--music-ink-secondary);
+}
+
+.music-scope .music-empty-compact__action {
+  margin-top: 0.5rem;
+}
+
+/* L3 折叠技术详情 */
+.music-scope .music-details {
+  border: 1px solid var(--music-border);
+  border-radius: 0.5rem;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.music-scope .music-details__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 1rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--music-ink-muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: color 140ms var(--music-ease-out), background-color 140ms var(--music-ease-out);
+}
+
+.music-scope .music-details__summary::-webkit-details-marker {
+  display: none;
+}
+
+.music-scope .music-details__summary:hover {
+  color: var(--music-ink);
+  background: var(--music-surface-subtle);
+}
+
+.music-scope .music-details__chevron {
+  transition: transform 180ms var(--music-ease-out);
+  font-size: 1rem;
+}
+
+.music-scope .music-details[open] .music-details__chevron {
+  transform: rotate(90deg);
+}
+
+.music-scope .music-details__body {
+  padding: 0.875rem 1rem;
+  border-top: 1px solid var(--music-border);
+  background: var(--music-surface-subtle);
+  display: grid;
+  gap: 0.875rem;
+}
+
+.music-scope .music-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem 1rem;
+}
+
+.music-scope .music-kv__label {
+  font-size: 0.75rem;
+  color: var(--music-ink-muted);
+}
+
+.music-scope .music-kv__val {
+  margin-top: 0.125rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--music-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.music-scope .music-cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.music-scope .music-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  border: 1px solid var(--music-border);
+  background: #ffffff;
+  font-size: 0.75rem;
+  color: var(--music-ink-secondary);
+}
+
+/* 个人中心二维码与绑定态 */
+.music-scope .music-bound-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  flex-wrap: wrap;
+}
+
+.music-scope .music-qr-panel {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--music-border);
+  border-radius: 0.625rem;
+  background: var(--music-surface-subtle);
+  margin-top: 1rem;
+}
+
+.music-scope .music-qr-img {
+  display: block;
+  width: 184px;
+  height: 184px;
+  border-radius: 0.375rem;
+  background: #ffffff;
+  padding: 0.375rem;
+  border: 1px solid var(--music-border);
+}
+
+/* 精选歌单预检紧凑指标 */
+.music-scope .music-preflight-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--music-ink-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.music-scope .music-preflight-ok {
+  color: #059669;
+  font-weight: 500;
+}
+
+.music-scope .music-preflight-bad {
+  color: #dc2626;
+}
+
+@media (max-width: 1120px) {
+  .music-scope .music-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .music-scope .music-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .music-scope .music-rail {
+    position: static;
+  }
+
+  .music-scope .music-rail-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 0.375rem;
+  }
+
+  .music-scope .music-rail-item {
+    width: auto;
+    flex: none;
+    padding: 0.4375rem 0.75rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .music-page-container {
+    padding: 0.75rem;
+  }
+
+  .music-scope .music-form-grid,
+  .music-scope .music-form-grid--2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .music-scope .music-rail-item,
+  .music-scope .music-meter__fill,
+  .music-scope .music-details__chevron {
+    transition: none;
+  }
+
+  .music-scope .music-rail-item:active {
+    transform: none;
+  }
+}

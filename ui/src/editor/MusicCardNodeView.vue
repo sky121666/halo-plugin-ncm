@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import '../views/consoleLayout.css'
 import { VAlert, VButton, VCard, VSpace, VTag } from '@halo-dev/components'
 import { NodeViewWrapper, type NodeViewProps } from '@halo-dev/richtext-editor'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -9,6 +10,7 @@ import {
   encodeResourceRef,
   type ResourceKind,
 } from '@/api/resourceRef'
+import { formatResourceKind } from '../views/musicLabels'
 
 const props = defineProps<NodeViewProps>()
 const providers = ref<MusicProviderView[]>([])
@@ -24,13 +26,18 @@ const form = reactive({
 })
 
 const providerOptions = computed(() =>
-  providers.value.map((p) => ({ value: p.id, label: `${p.displayName} (${p.id})` })),
+  providers.value.map((p) => ({ value: p.id, label: p.displayName })),
 )
 
+const displayProviderName = computed(() => {
+  const id = String(props.node.attrs.provider || 'netease')
+  return providers.value.find((p) => p.id === id)?.displayName || id
+})
+
 const kindOptions = [
-  { value: 'TRACK', label: '单曲 (TRACK)' },
-  { value: 'PLAYLIST', label: '歌单 (PLAYLIST)' },
-  { value: 'ALBUM', label: '专辑 (ALBUM)' },
+  { value: 'TRACK', label: '单曲' },
+  { value: 'PLAYLIST', label: '歌单' },
+  { value: 'ALBUM', label: '专辑' },
 ]
 
 const needsServerId = computed(() => {
@@ -98,9 +105,9 @@ function apply() {
     <VCard :body-class="['!p-3']">
       <div v-if="!editing" class="music-card-node__row">
         <VSpace align="center">
-          <VTag theme="primary" rounded>
-            {{ String(node.attrs.provider || 'netease').toUpperCase() }} ·
-            {{ node.attrs.kind || node.attrs.legacyType || 'TRACK' }}
+          <VTag theme="default" rounded>
+            {{ displayProviderName }} ·
+            {{ formatResourceKind(String(node.attrs.kind || node.attrs.legacyType || 'TRACK')) }}
           </VTag>
           <strong>{{ node.attrs.title || node.attrs.itemId || node.attrs.legacyId }}</strong>
           <VTag v-if="node.attrs.legacyId" theme="default">旧版只读卡片</VTag>
@@ -203,5 +210,6 @@ function apply() {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 0.75rem;
+  align-items: start;
 }
 </style>

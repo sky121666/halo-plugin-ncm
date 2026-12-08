@@ -6,7 +6,6 @@ import {
   VAlert,
   VButton,
   VCard,
-  VEmpty,
   VEntity,
   VEntityContainer,
   VEntityField,
@@ -20,6 +19,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import RiAddCircleLine from '~icons/ri/add-circle-line'
 import RiArrowDownLine from '~icons/ri/arrow-down-line'
 import RiArrowUpLine from '~icons/ri/arrow-up-line'
+import RiPlayList2Line from '~icons/ri/play-list-2-line'
+import RiRefreshLine from '~icons/ri/refresh-line'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,
@@ -29,6 +30,7 @@ import {
   type MusicPreflightJobView,
   type MusicProviderView,
 } from '@/api'
+import { formatJobState } from './musicLabels'
 
 const providers = ref<MusicProviderView[]>([])
 const items = ref<MusicFeaturedPlaylistView[]>([])
@@ -50,8 +52,18 @@ const form = reactive({
 })
 
 const providerOptions = computed(() =>
-  providers.value.map((p) => ({ value: p.id, label: `${p.displayName} (${p.id})` })),
+  providers.value.map((p) => ({ value: p.id, label: p.displayName })),
 )
+
+function badgeStyle(providerId: string) {
+  const color = providerOf(providerId)?.badge?.color || '#4b5563'
+  return { '--music-badge-color': color }
+}
+
+function badgeGlyph(providerId: string): string {
+  const p = providerOf(providerId)
+  return p?.badge?.glyph || (p?.displayName || providerId).slice(0, 1)
+}
 
 function providerOf(id: string): MusicProviderView | undefined {
   return providers.value.find((p) => p.id === id)
@@ -273,19 +285,18 @@ onBeforeUnmount(() => {
   <VCard :body-class="['!p-0']">
     <template #header>
       <div class="music-card-header">
-        <div>
-          <h3 class="music-card-title">已配置精选歌单（{{ items.length }}）</h3>
-          <p class="music-card-desc">
-            仅已发布歌单会出现在 /music；游客预检严格固定使用纯游客身份，绝不借用个人 VIP 凭据。
-          </p>
+        <div class="music-card-header-main">
+          <h3 class="music-card-title">精选歌单</h3>
+          <span class="music-card-count">{{ items.length }}</span>
         </div>
-        <VSpace>
-          <VButton size="sm" :loading="loading" @click="loadData">刷新</VButton>
+        <VSpace spacing="xs">
+          <VButton size="sm" :loading="loading" @click="loadData">
+            <template #icon><RiRefreshLine /></template>
+            刷新
+          </VButton>
           <VButton type="secondary" size="sm" @click="openAddModal">
-            <template #icon>
-              <RiAddCircleLine />
-            </template>
-            新增精选歌单
+            <template #icon><RiAddCircleLine /></template>
+            新增歌单
           </VButton>
         </VSpace>
       </div>
@@ -301,28 +312,36 @@ onBeforeUnmount(() => {
 
     <VLoading v-else-if="loading && items.length === 0" />
 
-    <VEmpty
-      v-else-if="items.length === 0"
-      title="暂无精选歌单"
-      message="点击右上角「新增精选歌单」添加公开源或已启用 Showcase 的只读歌单。"
-    >
-      <template #actions>
-        <VButton type="secondary" @click="openAddModal">新增精选歌单</VButton>
-      </template>
-    </VEmpty>
+    <div v-else-if="items.length === 0" class="music-empty-compact">
+      <RiPlayList2Line class="music-empty-compact__icon" aria-hidden="true" />
+      <p class="music-empty-compact__title">暂无精选歌单</p>
+      <div class="music-empty-compact__action">
+        <VButton size="sm" type="secondary" @click="openAddModal">新增歌单</VButton>
+      </div>
+    </div>
 
     <VEntityContainer v-else>
       <VEntity v-for="(item, idx) in items" :key="item.id">
         <template #start>
-          <VEntityField :title="item.title" :description="`ID: ${item.playlistId}`">
+          <VEntityField>
+            <template #description>
+              <span
+                class="music-badge"
+                :style="badgeStyle(item.providerId)"
+                :title="providerOf(item.providerId)?.displayName || item.providerId"
+                aria-hidden="true"
+              >
+                {{ badgeGlyph(item.providerId) }}
+              </span>
+            </template>
+          </VEntityField>
+          <VEntityField
+            :title="item.title"
+            :description="`${providerOf(item.providerId)?.displayName || item.providerId} · ${item.playlistId}`"
+          >
             <template #extra>
-              <VSpace>
-                <VTag theme="default" rounded>
-                  {{ providerOf(item.providerId)?.displayName || item.providerId }}
-                </VTag>
-                <VTag v-if="item.usesShowcase" theme="primary" rounded>Showcase</VTag>
-                <VTag v-if="item.guestDefaultPlayer" theme="secondary" rounded>游客默认</VTag>
-              </VSpace>
+              <VTag v-if="item.guestDefaultPlayer" theme="secondary" rounded>游客默认</VTag>
+              <VTag v-else-if="item.usesShowcase" theme="default" rounded>展柜</VTag>
             </template>
           </VEntityField>
         </template>
@@ -339,17 +358,21 @@ onBeforeUnmount(() => {
 
           <VEntityField>
             <template #description>
-              <VSpace v-if="jobs[item.id]" spacing="xs">
-                <VTag theme="primary">完整 {{ jobs[item.id]!.full }}</VTag>
-                <VTag theme="default">试听 {{ jobs[item.id]!.trial }}</VTag>
-                <VTag theme="default">不可播 {{ jobs[item.id]!.unavailable }}</VTag>
-                <VTag theme="default">{{ jobs[item.id]!.state }}</VTag>
-              </VSpace>
-              <VSpace v-else-if="item.preflight" spacing="xs">
-                <VTag theme="primary">完整 {{ item.preflight.fullCount }}</VTag>
-                <VTag theme="default">试听 {{ item.preflight.trialCount }}</VTag>
-                <VTag theme="default">不可播 {{ item.preflight.unavailableCount }}</VTag>
-              </VSpace>
+              <span v-if="jobs[item.id]" class="music-preflight-line">
+                <span class="music-preflight-ok">{{ jobs[item.id]!.full }} 完整</span>
+                <span>{{ jobs[item.id]!.trial }} 试听</span>
+                <span v-if="jobs[item.id]!.unavailable > 0" class="music-preflight-bad">
+                  {{ jobs[item.id]!.unavailable }} 不可播
+                </span>
+                <span class="music-muted">{{ formatJobState(jobs[item.id]!.state) }}</span>
+              </span>
+              <span v-else-if="item.preflight" class="music-preflight-line">
+                <span class="music-preflight-ok">{{ item.preflight.fullCount }} 完整</span>
+                <span>{{ item.preflight.trialCount }} 试听</span>
+                <span v-if="item.preflight.unavailableCount > 0" class="music-preflight-bad">
+                  {{ item.preflight.unavailableCount }} 不可播
+                </span>
+              </span>
               <span v-else class="music-muted">未预检</span>
             </template>
           </VEntityField>
@@ -361,6 +384,7 @@ onBeforeUnmount(() => {
                   size="xs"
                   :disabled="busy || idx === 0"
                   title="上移"
+                  aria-label="上移"
                   @click="moveItem(idx, -1)"
                 >
                   <template #icon><RiArrowUpLine /></template>
@@ -369,6 +393,7 @@ onBeforeUnmount(() => {
                   size="xs"
                   :disabled="busy || idx === items.length - 1"
                   title="下移"
+                  aria-label="下移"
                   @click="moveItem(idx, 1)"
                 >
                   <template #icon><RiArrowDownLine /></template>
@@ -392,7 +417,7 @@ onBeforeUnmount(() => {
                   :disabled="busy"
                   @click="startPreflight(item)"
                 >
-                  游客预检
+                  预检
                 </VButton>
                 <VButton
                   v-if="jobs[item.id]?.state === 'RUNNING'"
@@ -412,60 +437,62 @@ onBeforeUnmount(() => {
     </VEntityContainer>
   </VCard>
 
-  <VModal v-model:visible="addModalVisible" :width="520" title="新增多源精选歌单">
-    <FormKit
-      id="music-add-featured-form"
-      type="form"
-      :actions="false"
-      :config="{ validationVisibility: 'submit' }"
-      @submit="addFeatured"
-    >
+  <VModal v-model:visible="addModalVisible" :width="500" title="新增精选歌单">
+    <div class="music-modal-body">
       <FormKit
-        v-model="form.providerId"
-        type="select"
-        name="providerId"
-        label="音源"
-        :options="providerOptions"
-        validation="required"
-      />
-      <FormKit
-        v-if="providerOf(form.providerId)?.serverModel === 'ADMIN_MANAGED_SERVER'"
-        v-model="form.serverId"
-        type="text"
-        name="serverId"
-        label="托管服务器 ID (serverId)"
-        placeholder="UUIDv4"
-        validation="required"
-      />
-      <FormKit
-        v-model="form.playlistId"
-        type="text"
-        name="playlistId"
-        label="歌单原生 ID"
-        placeholder="如 24381616"
-        validation="required"
-      />
-      <FormKit
-        v-model="form.title"
-        type="text"
-        name="title"
-        label="展示标题"
-        placeholder="留空则默认使用歌单 ID"
-      />
-      <FormKit
-        v-model="form.description"
-        type="textarea"
-        name="description"
-        label="简介（可选）"
-      />
-      <FormKit v-model="form.published" type="checkbox" name="published" label="立即发布到前台" />
-      <FormKit
-        v-model="form.guestDefaultPlayer"
-        type="checkbox"
-        name="guestDefaultPlayer"
-        label="设为游客默认播放器歌单"
-      />
-    </FormKit>
+        id="music-add-featured-form"
+        type="form"
+        :actions="false"
+        :config="{ validationVisibility: 'submit' }"
+        @submit="addFeatured"
+      >
+        <FormKit
+          v-model="form.providerId"
+          type="select"
+          name="providerId"
+          label="音源"
+          :options="providerOptions"
+          validation="required"
+        />
+        <FormKit
+          v-if="providerOf(form.providerId)?.serverModel === 'ADMIN_MANAGED_SERVER'"
+          v-model="form.serverId"
+          type="text"
+          name="serverId"
+          label="托管服务器 ID"
+          placeholder="填写已注册服务器的 UUID"
+          validation="required"
+        />
+        <FormKit
+          v-model="form.playlistId"
+          type="text"
+          name="playlistId"
+          label="歌单 ID"
+          placeholder="如 24381616"
+          validation="required"
+        />
+        <FormKit
+          v-model="form.title"
+          type="text"
+          name="title"
+          label="展示标题"
+          placeholder="留空则默认使用歌单 ID"
+        />
+        <FormKit
+          v-model="form.description"
+          type="textarea"
+          name="description"
+          label="简介（可选）"
+        />
+        <FormKit v-model="form.published" type="checkbox" name="published" label="立即发布到前台" />
+        <FormKit
+          v-model="form.guestDefaultPlayer"
+          type="checkbox"
+          name="guestDefaultPlayer"
+          label="设为游客默认播放器歌单"
+        />
+      </FormKit>
+    </div>
     <template #footer>
       <VSpace>
         <VButton type="secondary" :loading="busy" @click="submitForm('music-add-featured-form')">
@@ -476,31 +503,3 @@ onBeforeUnmount(() => {
     </template>
   </VModal>
 </template>
-
-<style scoped>
-.music-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-  width: 100%;
-}
-
-.music-card-title {
-  margin: 0;
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-
-.music-card-desc,
-.music-muted {
-  margin: 0.2rem 0 0;
-  font-size: 0.78rem;
-  opacity: 0.7;
-}
-
-.music-card-pad {
-  padding: 1rem;
-}
-</style>

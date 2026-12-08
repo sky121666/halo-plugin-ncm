@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import './consoleLayout.css'
 import { VButton, VEmpty, VPageHeader, VSpace, VTabbar } from '@halo-dev/components'
 import { utils } from '@halo-dev/ui-shared'
 import { computed, defineAsyncComponent } from 'vue'
@@ -21,8 +22,8 @@ const canEditSettings = computed(() =>
 )
 
 const tabs = computed(() => [
-  ...(canManageProviders.value ? [{ id: 'providers', label: '音源与账号池' }] : []),
-  ...(canManageFeatured.value ? [{ id: 'featured', label: '精选歌单与预检' }] : []),
+  ...(canManageProviders.value ? [{ id: 'providers', label: '音源管理' }] : []),
+  ...(canManageFeatured.value ? [{ id: 'featured', label: '精选歌单' }] : []),
 ])
 
 const activeTab = computed(
@@ -57,42 +58,28 @@ function openMusicPage() {
           <template #icon>
             <RiExternalLinkLine />
           </template>
-          预览 /music
+          打开音乐页
         </VButton>
       </VSpace>
     </template>
   </VPageHeader>
 
-  <div class="music-console-content">
-    <VTabbar
-      v-if="tabs.length > 1"
-      :active-id="activeTab"
-      :items="tabs"
-      type="outline"
-      class="music-console-tabs"
-      @update:active-id="selectTab"
-    />
+  <div class="music-scope music-page-container">
+    <nav v-if="tabs.length > 1" aria-label="多音源音乐管理分区" class="music-page-tabs">
+      <VTabbar
+        :active-id="activeTab"
+        :items="tabs"
+        type="outline"
+        @update:active-id="selectTab"
+      />
+    </nav>
 
     <ConsoleProvidersView v-if="activeTab === 'providers'" />
     <ConsoleFeaturedView v-else-if="activeTab === 'featured'" />
     <VEmpty
       v-else
       title="无可用管理分区"
-      message="当前账号缺少音源管理或精选歌单管理权限，请联系站点管理员。"
+      message="当前账号缺少音源管理或精选歌单管理权限。"
     />
   </div>
 </template>
-
-<style scoped>
-.music-console-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  margin: 1rem;
-}
-
-.music-console-tabs {
-  justify-self: start;
-  max-width: 100%;
-}
-</style>
