@@ -1,6 +1,12 @@
 package cn.sky.music.app;
 
-import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
+import static cn.sky.music.app.OpenApiSupport.jsonBody;
+import static cn.sky.music.app.OpenApiSupport.okJson;
+import static cn.sky.music.app.OpenApiSupport.pathParam;
+import static cn.sky.music.app.OpenApiSupport.queryParam;
+import static cn.sky.music.app.OpenApiSupport.writeHeader;
+
+import cn.sky.music.app.dto.MusicApiDtos;
 
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
@@ -95,54 +101,90 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
-            .GET("/providers/{p}/policy", this::getPolicy, b -> b.operationId("GetConsoleProviderPolicy").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/providers/{p}/policy", this::putPolicy, b -> b.operationId("UpdateConsoleProviderPolicy").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/quota", this::getQuota, b -> b.operationId("GetConsoleProviderQuota").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/providers/{p}/quota", this::putQuota, b -> b.operationId("UpdateConsoleProviderQuota").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/servers/list", this::listServers, b -> b.operationId("ListConsoleNasServers").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/servers/create", this::createServer, b -> b.operationId("CreateConsoleNasServer").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/providers/{p}/servers/{serverId}", this::updateServer, b -> b.operationId("UpdateConsoleNasServer").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .DELETE("/providers/{p}/servers/{serverId}", this::retireServer, b -> b.operationId("RetireConsoleNasServer").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/showcase", this::getShowcase, b -> b.operationId("GetConsoleShowcase").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/providers/{p}/showcase", this::putShowcase, b -> b.operationId("UpdateConsoleShowcase").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .DELETE("/providers/{p}/showcase", this::deleteShowcase, b -> b.operationId("DeleteConsoleShowcase").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/accounts", this::listAccounts, b -> b.operationId("ListConsoleProviderAccounts").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .DELETE("/providers/{p}/accounts/{bindingId}", this::forceRevoke, b -> b.operationId("RevokeConsoleBinding").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/accounts/cancel-reservation", this::cancelReservation, b -> b.operationId("CancelConsoleReservation").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/denylist/list", this::listDenylist, b -> b.operationId("ListConsoleDenylist").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/denylist/remove", this::removeDenylist, b -> b.operationId("RemoveConsoleDenylist").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/featured-playlists", this::listFeatured, b -> b.operationId("ListConsoleFeaturedPlaylists").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/featured-playlists", this::createFeatured, b -> b.operationId("CreateConsoleFeaturedPlaylist").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/featured-playlists/{id}", this::updateFeatured, b -> b.operationId("UpdateConsoleFeaturedPlaylist").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .DELETE("/featured-playlists/{id}", this::deleteFeatured, b -> b.operationId("DeleteConsoleFeaturedPlaylist").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/featured-playlists/-/reorder", this::reorderFeatured, b -> b.operationId("ReorderConsoleFeaturedPlaylists").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/featured-playlists/{id}/preflight", this::startPreflight, b -> b.operationId("StartConsoleFeaturedPreflight").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/preflight-jobs/{jobId}", this::getPreflight, b -> b.operationId("GetConsolePreflightJob").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .DELETE("/preflight-jobs/{jobId}", this::cancelPreflight, b -> b.operationId("CancelConsolePreflightJob").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/policy", this::getPolicy, b -> okJson(
+                pathParam(b.operationId("GetConsoleProviderPolicy").tag(TAG).description("读取音源开关与受众策略"), "p", "音源 ID"),
+                MusicApiDtos.ProviderPolicyView.class))
+            .PUT("/providers/{p}/policy", this::putPolicy, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UpdateConsoleProviderPolicy").tag(TAG).description("更新音源开关与受众策略（乐观锁）"), "p", "音源 ID")),
+                    MusicApiDtos.ProviderPolicyUpdateRequest.class, true),
+                MusicApiDtos.ProviderPolicyUpdateResponse.class))
+            .GET("/providers/{p}/quota", this::getQuota, b -> okJson(
+                pathParam(b.operationId("GetConsoleProviderQuota").tag(TAG).description("读取账号池名额与待删队列预算"), "p", "音源 ID"),
+                MusicApiDtos.ProviderQuotaView.class))
+            .PUT("/providers/{p}/quota", this::putQuota, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UpdateConsoleProviderQuota").tag(TAG).description("更新账号池有效名额上限（乐观锁）"), "p", "音源 ID")),
+                    MusicApiDtos.ProviderQuotaUpdateRequest.class, true),
+                MusicApiDtos.ProviderQuotaView.class))
+            .GET("/providers/{p}/servers/list", this::listServers, b -> okJson(
+                pathParam(b.operationId("ListConsoleNasServers").tag(TAG).description("列出托管 NAS 服务器"), "p", "音源 ID"),
+                MusicApiDtos.NasServerListResponse.class))
+            .POST("/providers/{p}/servers/create", this::createServer, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("CreateConsoleNasServer").tag(TAG).description("注册新的托管 NAS 服务器（baseUrl 不可变）"), "p", "音源 ID")),
+                    MusicApiDtos.NasServerCreateRequest.class, true),
+                MusicApiDtos.NasServerView.class))
+            .PUT("/providers/{p}/servers/{serverId}", this::updateServer, b -> okJson(
+                jsonBody(writeHeader(pathParam(pathParam(b.operationId("UpdateConsoleNasServer").tag(TAG).description("更新托管 NAS 非身份属性"), "p", "音源 ID"), "serverId", "服务器 UUID")),
+                    MusicApiDtos.NasServerUpdateRequest.class, true),
+                MusicApiDtos.NasServerView.class))
+            .DELETE("/providers/{p}/servers/{serverId}", this::retireServer, b -> okJson(
+                writeHeader(pathParam(pathParam(b.operationId("RetireConsoleNasServer").tag(TAG).description("永久退役托管 NAS 服务器并分批撤销关联绑定"), "p", "音源 ID"), "serverId", "服务器 UUID")),
+                MusicApiDtos.NasServerRetireResponse.class))
+            .GET("/providers/{p}/showcase", this::getShowcase, b -> okJson(
+                pathParam(b.operationId("GetConsoleShowcase").tag(TAG).description("列出独立只读 Showcase 展柜账号"), "p", "音源 ID"),
+                MusicApiDtos.ShowcaseListResponse.class))
+            .PUT("/providers/{p}/showcase", this::putShowcase, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UpdateConsoleShowcase").tag(TAG).description("配置并启用独立只读 Showcase 账号"), "p", "音源 ID")),
+                    MusicApiDtos.ShowcaseSaveRequest.class, true),
+                MusicApiDtos.ShowcaseView.class))
+            .DELETE("/providers/{p}/showcase", this::deleteShowcase, b -> okJson(
+                queryParam(writeHeader(pathParam(b.operationId("DeleteConsoleShowcase").tag(TAG).description("停用 Showcase 并使已签发媒体票据立即失效"), "p", "音源 ID")),
+                    "serverId", true, "服务器 UUID"),
+                MusicApiDtos.ShowcaseDisableResponse.class))
+            .GET("/providers/{p}/accounts", this::listAccounts, b -> okJson(
+                pathParam(b.operationId("ListConsoleProviderAccounts").tag(TAG).description("列出已绑定账号与进行中占位（脱敏审计）"), "p", "音源 ID"),
+                MusicApiDtos.AccountsAuditResponse.class))
+            .DELETE("/providers/{p}/accounts/{bindingId}", this::forceRevoke, b -> okJson(
+                queryParam(queryParam(writeHeader(pathParam(pathParam(b.operationId("RevokeConsoleBinding").tag(TAG).description("管理员强制解绑（可选拉黑）"), "p", "音源 ID"), "bindingId", "绑定 ID")),
+                    "deny", false, "是否同时拉黑（1/true）"), "reason", false, "拉黑原因"),
+                MusicApiDtos.RevokeBindingResponse.class))
+            .POST("/providers/{p}/accounts/cancel-reservation", this::cancelReservation, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("CancelConsoleReservation").tag(TAG).description("管理员取消进行中绑号占位"), "p", "音源 ID")),
+                    MusicApiDtos.AdminCancelReservationRequest.class, true),
+                MusicApiDtos.CancelResultResponse.class))
+            .GET("/providers/{p}/denylist/list", this::listDenylist, b -> okJson(
+                pathParam(b.operationId("ListConsoleDenylist").tag(TAG).description("列出音源绑定黑名单"), "p", "音源 ID"),
+                MusicApiDtos.DenylistResponse.class))
+            .POST("/providers/{p}/denylist/remove", this::removeDenylist, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("RemoveConsoleDenylist").tag(TAG).description("移出音源绑定黑名单"), "p", "音源 ID")),
+                    MusicApiDtos.RemoveDenylistRequest.class, true),
+                MusicApiDtos.RemoveDenylistResponse.class))
+            .GET("/featured-playlists", this::listFeatured, b -> okJson(
+                b.operationId("ListConsoleFeaturedPlaylists").tag(TAG).description("列出站长精选歌单"),
+                MusicApiDtos.FeaturedPlaylistListResponse.class))
+            .POST("/featured-playlists", this::createFeatured, b -> okJson(
+                jsonBody(writeHeader(b.operationId("CreateConsoleFeaturedPlaylist").tag(TAG).description("新增站长精选歌单")),
+                    MusicApiDtos.FeaturedPlaylistCreateRequest.class, true),
+                MusicApiDtos.FeaturedPlaylistView.class))
+            .PUT("/featured-playlists/{id}", this::updateFeatured, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UpdateConsoleFeaturedPlaylist").tag(TAG).description("更新站长精选歌单"), "id", "精选歌单 ID")),
+                    MusicApiDtos.FeaturedPlaylistUpdateRequest.class, true),
+                MusicApiDtos.FeaturedPlaylistView.class))
+            .DELETE("/featured-playlists/{id}", this::deleteFeatured, b -> okJson(
+                writeHeader(pathParam(b.operationId("DeleteConsoleFeaturedPlaylist").tag(TAG).description("删除站长精选歌单"), "id", "精选歌单 ID")),
+                MusicApiDtos.FeaturedDeleteResponse.class))
+            .POST("/featured-playlists/-/reorder", this::reorderFeatured, b -> okJson(
+                jsonBody(writeHeader(b.operationId("ReorderConsoleFeaturedPlaylists").tag(TAG).description("重排精选歌单顺序")),
+                    MusicApiDtos.FeaturedReorderRequest.class, true),
+                MusicApiDtos.FeaturedReorderResponse.class))
+            .POST("/featured-playlists/{id}/preflight", this::startPreflight, b -> okJson(
+                writeHeader(pathParam(b.operationId("StartConsoleFeaturedPreflight").tag(TAG).description("启动纯游客可播率后台预检任务"), "id", "精选歌单 ID")),
+                MusicApiDtos.PreflightJobView.class))
+            .GET("/preflight-jobs/{jobId}", this::getPreflight, b -> okJson(
+                pathParam(b.operationId("GetConsolePreflightJob").tag(TAG).description("查询预检任务进度"), "jobId", "预检任务 ID"),
+                MusicApiDtos.PreflightJobView.class))
+            .DELETE("/preflight-jobs/{jobId}", this::cancelPreflight, b -> okJson(
+                writeHeader(pathParam(b.operationId("CancelConsolePreflightJob").tag(TAG).description("取消预检任务"), "jobId", "预检任务 ID")),
+                MusicApiDtos.CancelResultResponse.class))
             .build();
     }
 

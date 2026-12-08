@@ -1,40 +1,75 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import QRCode from 'qrcode'
 import {
-  musicApi,
-  type AuthFlowDescriptor,
-  type ProviderDescriptor,
-  type UcBindingPollResult,
-  type UcBindingStartResult,
-  type UcBindingStatus,
-} from '@/api/musicClient'
-import './music.css'
+  Dialog,
+  Toast,
+  VAlert,
+  VButton,
+  VCard,
+  VEmpty,
+  VLoading,
+  VPageHeader,
+  VSpace,
+  VStatusDot,
+  VTabbar,
+  VTag,
+} from '@halo-dev/components'
+import QRCode from 'qrcode'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import RiExternalLinkLine from '~icons/ri/external-link-line'
+import RiMusic2Line from '~icons/ri/music-2-line'
+import {
+  formatApiError,
+  MUSIC_WRITE_HEADER,
+  musicPublicApi,
+  musicUcApi,
+  type MusicAuthFlowView,
+  type MusicProviderView,
+  type MusicUcBindingPollView,
+  type MusicUcBindingStartView,
+  type MusicUcBindingStatusView,
+} from '@/api'
 
-const providers = ref<ProviderDescriptor[]>([])
+const providers = ref<MusicProviderView[]>([])
 const selectedId = ref('')
-const status = ref<UcBindingStatus | null>(null)
+const status = ref<MusicUcBindingStatusView | null>(null)
 const selectedFlowId = ref('')
 const serverId = ref('')
 const inputFields = reactive<Record<string, string>>({})
 const riskAckAccepted = ref(false)
 const riskToken = ref('')
 
-const activeStart = ref<UcBindingStartResult | null>(null)
+const activeStart = ref<MusicUcBindingStartView | null>(null)
 const qrDataUrl = ref('')
-const pollState = ref<UcBindingPollResult | null>(null)
+const pollState = ref<MusicUcBindingPollView | null>(null)
+const loading = ref(false)
 const busy = ref(false)
-const notice = ref('')
-const error = ref('')
+const loadError = ref('')
 let pollTimer: number | null = null
 
-const currentProvider = computed(() => providers.value.find(p => p.id === selectedId.value) ?? null)
-const currentFlow = computed<AuthFlowDescriptor | null>(() => {
+const providerTabs = computed(() =>
+  providers.value.map((p) => ({
+    id: p.id,
+    label: `${p.displayName}${p.effective.bound ? '（已绑定）' : ''}`,
+  })),
+)
+
+const currentProvider = computed(
+  () => providers.value.find((p) => p.id === selectedId.value) ?? null,
+)
+const currentFlow = computed<MusicAuthFlowView | null>(() => {
   const list = currentProvider.value?.authFlows ?? []
-  return list.find(f => f.id === selectedFlowId.value) ?? list[0] ?? null
+  return list.find((f) => f.id === selectedFlowId.value) ?? list[0] ?? null
 })
+const flowOptions = computed(() =>
+  (currentProvider.value?.authFlows ?? []).map((f) => ({
+    value: f.id,
+    label: `${f.label} (${f.id}${f.multiReplicaStateless ? '' : ' · 实时通道'})`,
+  })),
+)
 const needsServerId = computed(
-  () => currentProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER' || Boolean(currentFlow.value?.requiresUpstreamServer),
+  () =>
+    currentProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER' ||
+    Boolean(currentFlow.value?.requiresUpstreamServer),
 )
 
 function stopPolling() {
@@ -53,33 +88,39 @@ function clearFlowSession() {
 }
 
 async function loadProviders() {
-  error.value = ''
+  loading.value = true
+  loadError.value = ''
   try {
-    const all = await musicApi.listProviders()
-    providers.value = all
-      .filter(p => p.enabled && (p.effective.canBind || p.effective.bound))
+    const { data } = await musicPublicApi.listMusicProviders()
+    providers.value = (data.items ?? [])
+      .filter((p) => p.enabled && (p.effective.canBind || p.effective.bound))
       .sort((a, b) => a.order - b.order)
     if (!selectedId.value && providers.value.length > 0) {
       selectedId.value = providers.value[0]!.id
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载音源列表失败'
+    loadError.value = formatApiError(e, '加载音源列表失败')
+  } finally {
+    loading.value = false
   }
 }
 
 async function loadStatus() {
   if (!selectedId.value) return
   clearFlowSession()
-  error.value = ''
-  notice.value = ''
+  loading.value = true
+  loadError.value = ''
   try {
-    status.value = await musicApi.ucBindingStatus(selectedId.value)
+    const { data } = await musicUcApi.getUcBindingStatus({ p: selectedId.value })
+    status.value = data
     const flows = currentProvider.value?.authFlows ?? []
     selectedFlowId.value = flows[0]?.id ?? ''
-    Object.keys(inputFields).forEach(k => delete inputFields[k])
+    Object.keys(inputFields).forEach((k) => delete inputFields[k])
     riskAckAccepted.value = false
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '读取绑定状态失败'
+    loadError.value = formatApiError(e, '读取绑定状态失败')
+  } finally {
+    loading.value = false
   }
 }
 
@@ -89,10 +130,14 @@ watch(selectedId, () => {
 
 watch(selectedFlowId, () => {
   clearFlowSession()
-  Object.keys(inputFields).forEach(k => delete inputFields[k])
+  Object.keys(inputFields).forEach((k) => delete inputFields[k])
 })
 
-async function renderQr(start: UcBindingStartResult) {
+function selectProvider(id: string | number) {
+  selectedId.value = String(id)
+}
+
+async function renderQr(start: MusicUcBindingStartView) {
   if (start.qrImageDataUrl) {
     qrDataUrl.value = start.qrImageDataUrl
     return
@@ -108,40 +153,45 @@ async function renderQr(start: UcBindingStartResult) {
 async function startBinding() {
   if (!currentProvider.value || !currentFlow.value) return
   if (needsServerId.value && !serverId.value.trim()) {
-    error.value = '请填写管理员分配的服务器 ID (serverId)'
+    Toast.error('请填写管理员分配的服务器 ID (serverId)')
     return
   }
   if (needsServerId.value && !riskAckAccepted.value) {
-    error.value = '绑定托管 NAS 账号前请先勾选凭据安全确认'
+    Toast.error('绑定托管 NAS 账号前请先勾选凭据安全确认')
     return
   }
   busy.value = true
-  error.value = ''
-  notice.value = ''
   clearFlowSession()
   try {
     if (needsServerId.value) {
-      const ack = await musicApi.ucRiskAck(currentProvider.value.id)
+      const { data: ack } = await musicUcApi.issueUcRiskAck({
+        ...MUSIC_WRITE_HEADER,
+        p: currentProvider.value.id,
+      })
       riskToken.value = ack.riskToken
     }
     const payloadInput: Record<string, string> = {}
     for (const k of currentFlow.value.fields ?? []) {
       if (inputFields[k]) payloadInput[k] = inputFields[k]!.trim()
     }
-    const res = await musicApi.ucStartBinding(currentProvider.value.id, {
-      flowId: currentFlow.value.id,
-      serverId: needsServerId.value ? serverId.value.trim() : null,
-      input: payloadInput,
+    const { data: res } = await musicUcApi.startUcBinding({
+      ...MUSIC_WRITE_HEADER,
+      p: currentProvider.value.id,
+      musicUcBindingStartRequest: {
+        flowId: currentFlow.value.id,
+        serverId: needsServerId.value ? serverId.value.trim() : undefined,
+        input: payloadInput,
+      },
     })
     activeStart.value = res
-    notice.value = res.message || '已发起绑定流程'
+    Toast.info(res.message || '已发起绑定流程')
     await renderQr(res)
 
     if (currentFlow.value.kind === 'QR' && !res.immediateConfirmReady) {
       beginPolling(currentProvider.value.id, res.opId)
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '发起绑定失败'
+    Toast.error(formatApiError(e, '发起绑定失败'))
   } finally {
     busy.value = false
   }
@@ -151,17 +201,21 @@ function beginPolling(providerId: string, opId: string) {
   stopPolling()
   const tick = async () => {
     try {
-      const p = await musicApi.ucPollBinding(providerId, opId)
+      const { data: p } = await musicUcApi.pollUcBinding({ p: providerId, opId })
       pollState.value = p
       if (p.state === 'CONFIRMED') {
         stopPolling()
         await confirmBinding()
-      } else if (p.state === 'EXPIRED' || p.state === 'REJECTED' || p.state === 'CHANNEL_UNAVAILABLE') {
+      } else if (
+        p.state === 'EXPIRED' ||
+        p.state === 'REJECTED' ||
+        p.state === 'CHANNEL_UNAVAILABLE'
+      ) {
         stopPolling()
       }
     } catch (e) {
       stopPolling()
-      error.value = e instanceof Error ? e.message : '轮询失败'
+      Toast.error(formatApiError(e, '轮询失败'))
     }
   }
   void tick()
@@ -171,23 +225,26 @@ function beginPolling(providerId: string, opId: string) {
 async function confirmBinding() {
   if (!currentProvider.value || !activeStart.value) return
   busy.value = true
-  error.value = ''
   try {
     const payloadInput: Record<string, string> = {}
     for (const k of currentFlow.value?.fields ?? []) {
       if (inputFields[k]) payloadInput[k] = inputFields[k]!.trim()
     }
-    await musicApi.ucConfirmBinding(currentProvider.value.id, {
-      opId: activeStart.value.opId,
-      riskToken: riskToken.value || undefined,
-      input: payloadInput,
+    await musicUcApi.confirmUcBinding({
+      ...MUSIC_WRITE_HEADER,
+      p: currentProvider.value.id,
+      musicUcBindingConfirmRequest: {
+        opId: activeStart.value.opId,
+        riskToken: riskToken.value || undefined,
+        input: payloadInput,
+      },
     })
     clearFlowSession()
-    notice.value = '账号绑定成功！凭据已采用独立密钥加密保存，仅您本人可使用。'
+    Toast.success('账号绑定成功！凭据已采用独立密钥加密保存，仅您本人可使用。')
     await loadProviders()
     await loadStatus()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '确认绑定失败'
+    Toast.error(formatApiError(e, '确认绑定失败'))
   } finally {
     busy.value = false
   }
@@ -197,50 +254,82 @@ async function cancelActiveReservation() {
   const opId = activeStart.value?.opId || status.value?.activeReservation?.opId
   if (!currentProvider.value || !opId) return
   busy.value = true
-  error.value = ''
   try {
-    await musicApi.ucCancelBinding(currentProvider.value.id, opId)
+    await musicUcApi.cancelUcBinding({
+      ...MUSIC_WRITE_HEADER,
+      p: currentProvider.value.id,
+      musicUcBindingCancelRequest: { opId },
+    })
     clearFlowSession()
-    notice.value = '已取消当前绑号会话并释放名额'
+    Toast.info('已取消当前绑号会话并释放名额')
     await loadStatus()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '取消失败'
+    Toast.error(formatApiError(e, '取消失败'))
   } finally {
     busy.value = false
   }
 }
 
-async function unbindAccount() {
+function unbindAccount() {
   const bindingId = status.value?.binding?.bindingId
-  if (!currentProvider.value || !bindingId) return
-  if (!window.confirm('确定解绑当前账号？解绑后您的个人凭据将被立即销毁且媒体票据即刻失效。')) return
-  busy.value = true
-  error.value = ''
-  try {
-    await musicApi.ucUnbind(currentProvider.value.id, bindingId, true)
-    notice.value = '已安全解绑'
-    await loadProviders()
-    await loadStatus()
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '解绑失败'
-  } finally {
-    busy.value = false
-  }
+  const p = currentProvider.value?.id
+  if (!p || !bindingId) return
+  Dialog.warning({
+    title: '解绑音乐账号',
+    description: '解绑后您的个人加密凭据将被立即销毁，已签发的媒体票据即刻失效。',
+    confirmType: 'danger',
+    confirmText: '确认解绑',
+    cancelText: '取消',
+    onConfirm: async () => {
+      busy.value = true
+      try {
+        await musicUcApi.unbindUcAccount({
+          ...MUSIC_WRITE_HEADER,
+          p,
+          musicUcUnbindRequest: {
+            expectedBindingId: bindingId,
+            retainDevice: true,
+          },
+        })
+        Toast.success('已安全解绑')
+        await loadProviders()
+        await loadStatus()
+      } catch (e) {
+        Toast.error(formatApiError(e, '解绑失败'))
+      } finally {
+        busy.value = false
+      }
+    },
+  })
 }
 
-async function resetDevice() {
-  if (!currentProvider.value) return
-  if (!window.confirm('重置该音源的个人独立设备标识（不会影响其他用户）？')) return
-  busy.value = true
-  error.value = ''
-  try {
-    await musicApi.ucResetDevice(currentProvider.value.id)
-    notice.value = '已重置设备标识'
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '重置失败'
-  } finally {
-    busy.value = false
-  }
+function resetDevice() {
+  const p = currentProvider.value?.id
+  if (!p) return
+  Dialog.warning({
+    title: '重置独立设备标识',
+    description: '仅重置您本人在该音源下的保留设备标识，不会影响其他用户。',
+    confirmText: '确认重置',
+    cancelText: '取消',
+    onConfirm: async () => {
+      busy.value = true
+      try {
+        await musicUcApi.resetUcDevice({
+          ...MUSIC_WRITE_HEADER,
+          p,
+        })
+        Toast.success('已重置设备标识')
+      } catch (e) {
+        Toast.error(formatApiError(e, '重置失败'))
+      } finally {
+        busy.value = false
+      }
+    },
+  })
+}
+
+function openMusicPage() {
+  window.open(status.value?.bound ? '/music/library' : '/music', '_blank', 'noopener,noreferrer')
 }
 
 onMounted(() => {
@@ -253,132 +342,248 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="hm-page">
-    <div class="hm-row" style="justify-content: space-between">
-      <div>
-        <h2 style="margin: 0; font-size: 18px">我的音乐账号绑定</h2>
-        <p class="hm-muted" style="margin: 4px 0 0">
-          每个音源凭据独立加密存储、仅本人可见可用；游客及其他用户永远不会借用您的登录态。
-        </p>
-      </div>
-      <a class="hm-btn" href="/music" target="_blank" rel="noopener">打开音乐页</a>
-    </div>
+  <VPageHeader title="我的音乐账号">
+    <template #icon>
+      <RiMusic2Line />
+    </template>
+    <template #actions>
+      <VButton @click="openMusicPage">
+        <template #icon><RiExternalLinkLine /></template>
+        {{ status?.bound ? '打开个人曲库' : '打开音乐页' }}
+      </VButton>
+    </template>
+  </VPageHeader>
 
-    <div v-if="error" class="hm-alert hm-alert-err">{{ error }}</div>
-    <div v-if="notice" class="hm-alert hm-alert-ok">{{ notice }}</div>
+  <div class="music-uc-content">
+    <VAlert
+      type="info"
+      title="独立加密隔离"
+      description="每个音源凭据独立加密存储、仅本人可见可用；游客及其他用户永远不会借用您的登录态。"
+      :closable="false"
+    />
 
-    <div v-if="providers.length === 0" class="hm-card">
-      <div class="hm-muted">当前没有对您开放个人绑定的音源（默认仅管理员可绑定，可在后台「多音源音乐 → 音源管理」调整策略）。</div>
-    </div>
+    <VAlert v-if="loadError" type="error" :title="loadError" :closable="false">
+      <template #actions>
+        <VButton size="sm" @click="selectedId ? loadStatus() : loadProviders()">重试</VButton>
+      </template>
+    </VAlert>
+
+    <VLoading v-if="loading && providers.length === 0" />
+
+    <VCard v-else-if="providers.length === 0">
+      <VEmpty
+        title="暂无可绑定的音源"
+        message="当前没有对您开放个人绑定的音源（默认仅管理员可绑定，可在后台「多音源音乐 → 音源与账号池」调整策略）。"
+      />
+    </VCard>
 
     <template v-else>
-      <div class="hm-provider-strip">
-        <button
-          v-for="p in providers"
-          :key="p.id"
-          type="button"
-          class="hm-pill"
-          :class="{ 'is-active': p.id === selectedId }"
-          @click="selectedId = p.id"
-        >
-          <span class="hm-badge" :style="{ background: p.badge.color }">{{ p.badge.glyph }}</span>
-          <span>{{ p.displayName }}</span>
-          <span v-if="p.effective.bound" class="hm-tag hm-tag-ok">已绑定</span>
-        </button>
-      </div>
+      <VTabbar
+        :active-id="selectedId"
+        :items="providerTabs"
+        type="pills"
+        class="music-uc-tabs"
+        @update:active-id="selectProvider"
+      />
 
-      <div v-if="currentProvider && status" class="hm-card">
-        <h3 class="hm-card-title">{{ currentProvider.displayName }} · 绑定状态</h3>
+      <VCard v-if="currentProvider && status">
+        <template #header>
+          <div class="music-card-header">
+            <h3 class="music-card-title">{{ currentProvider.displayName }} · 绑定状态</h3>
+            <VStatusDot
+              v-if="status.bound && status.binding"
+              :state="status.binding.status === 'ACTIVE' ? 'success' : 'warning'"
+              :text="status.binding.status"
+            />
+            <VTag v-else-if="status.denied" theme="default">已限制</VTag>
+            <VTag v-else theme="default">未绑定</VTag>
+          </div>
+        </template>
 
-        <div v-if="status.denied" class="hm-alert hm-alert-err">
-          管理员已限制您在此音源上的绑定权限，如需恢复请联系站点管理员。
-        </div>
+        <VAlert
+          v-if="status.denied"
+          type="error"
+          title="绑定权限已受限"
+          description="管理员已限制您在此音源上的绑定权限，如需恢复请联系站点管理员。"
+          :closable="false"
+        />
 
-        <div v-else-if="status.bound && status.binding" class="hm-row" style="justify-content: space-between">
+        <div v-else-if="status.bound && status.binding" class="music-bound-row">
           <div>
-            <div>
-              <strong>{{ status.binding.profile?.nickname || status.binding.accountId }}</strong>
-              <span class="hm-tag" style="margin-left: 8px">{{ status.binding.status }}</span>
-            </div>
-            <div class="hm-muted">
+            <strong>{{ status.binding.profile?.nickname || status.binding.accountId }}</strong>
+            <div class="music-muted">
               账号 ID: {{ status.binding.accountId }} · Binding: {{ status.binding.bindingId }}
               <span v-if="status.binding.serverId"> · Server: {{ status.binding.serverId }}</span>
             </div>
           </div>
-          <div class="hm-row">
-            <button type="button" class="hm-btn" :disabled="busy" @click="resetDevice">重置设备标识</button>
-            <button type="button" class="hm-btn hm-btn-danger" :disabled="busy" @click="unbindAccount">解绑账号</button>
-          </div>
+          <VSpace>
+            <VButton :disabled="busy" @click="resetDevice">重置设备标识</VButton>
+            <VButton type="danger" :disabled="busy" @click="unbindAccount">解绑账号</VButton>
+          </VSpace>
         </div>
 
-        <template v-else-if="currentProvider.effective.canBind">
-          <div v-if="status.activeReservation && !activeStart" class="hm-alert hm-alert-warn hm-row" style="justify-content: space-between">
-            <span>存在进行中的绑号占位（通道 {{ status.activeReservation.flowId }}），可取消后重新发起。</span>
-            <button type="button" class="hm-btn" :disabled="busy" @click="cancelActiveReservation">取消占位</button>
-          </div>
+        <VSpace v-else-if="currentProvider.effective.canBind" direction="column" align="stretch">
+          <VAlert
+            v-if="status.activeReservation && !activeStart"
+            type="warning"
+            :title="`存在进行中的绑号占位（通道 ${status.activeReservation.flowId}）`"
+            description="可先取消占位释放名额后再重新发起。"
+            :closable="false"
+          >
+            <template #actions>
+              <VButton size="sm" :disabled="busy" @click="cancelActiveReservation">取消占位</VButton>
+            </template>
+          </VAlert>
 
-          <div class="hm-grid">
-            <label class="hm-field">
-              <span>登录通道</span>
-              <select v-model="selectedFlowId">
-                <option v-for="f in currentProvider.authFlows" :key="f.id" :value="f.id">
-                  {{ f.label }} ({{ f.id }}{{ f.multiReplicaStateless ? '' : ' · 实时通道' }})
-                </option>
-              </select>
-            </label>
-
-            <label v-if="needsServerId" class="hm-field">
-              <span>托管服务器 ID (serverId)</span>
-              <input v-model="serverId" type="text" placeholder="填写管理员注册的 UUIDv4 serverId" />
-            </label>
-
-            <label v-for="field in currentFlow?.fields ?? []" :key="field" class="hm-field">
-              <span>{{ field }}</span>
-              <input
+          <FormKit type="form" :actions="false" @submit="startBinding">
+            <div class="music-form-grid">
+              <FormKit
+                v-model="selectedFlowId"
+                type="select"
+                name="flowId"
+                label="登录通道"
+                :options="flowOptions"
+              />
+              <FormKit
+                v-if="needsServerId"
+                v-model="serverId"
+                type="text"
+                name="serverId"
+                label="托管服务器 ID (serverId)"
+                placeholder="填写管理员注册的 UUIDv4 serverId"
+              />
+              <FormKit
+                v-for="field in currentFlow?.fields ?? []"
+                :key="field"
                 v-model="inputFields[field]"
-                :type="field.toLowerCase().includes('pass') || field.toLowerCase().includes('key') ? 'password' : 'text'"
+                :type="
+                  field.toLowerCase().includes('pass') || field.toLowerCase().includes('key')
+                    ? 'password'
+                    : 'text'
+                "
+                :name="field"
+                :label="field"
                 :placeholder="`输入 ${field}`"
               />
-            </label>
-          </div>
+            </div>
 
-          <label v-if="needsServerId" class="hm-row" style="font-size: 13px">
-            <input v-model="riskAckAccepted" type="checkbox" />
-            <span>我已知晓并确认该托管服务器的凭据加密保存提示，凭据仅用于本人访问。</span>
-          </label>
+            <FormKit
+              v-if="needsServerId"
+              v-model="riskAckAccepted"
+              type="checkbox"
+              name="riskAck"
+              label="我已知晓并确认该托管服务器的凭据加密保存提示，凭据仅用于本人访问。"
+            />
 
-          <div class="hm-row">
-            <button type="button" class="hm-btn hm-btn-primary" :disabled="busy || !currentFlow" @click="startBinding">
-              {{ currentFlow?.kind === 'QR' ? '获取二维码' : (currentFlow?.kind === 'SMS' ? '发送验证码' : '开始验证') }}
-            </button>
-            <button
-              v-if="activeStart && (activeStart.immediateConfirmReady || currentFlow?.kind !== 'QR')"
-              type="button"
-              class="hm-btn hm-btn-primary"
-              :disabled="busy"
-              @click="confirmBinding"
-            >
-              提交确认绑定
-            </button>
-            <button v-if="activeStart" type="button" class="hm-btn" :disabled="busy" @click="cancelActiveReservation">
-              取消本次会话
-            </button>
-          </div>
+            <VSpace>
+              <VButton
+                type="secondary"
+                :loading="busy"
+                :disabled="!currentFlow"
+                @click="startBinding"
+              >
+                {{
+                  currentFlow?.kind === 'QR'
+                    ? '获取二维码'
+                    : currentFlow?.kind === 'SMS'
+                      ? '发送验证码'
+                      : '开始验证'
+                }}
+              </VButton>
+              <VButton
+                v-if="activeStart && (activeStart.immediateConfirmReady || currentFlow?.kind !== 'QR')"
+                type="primary"
+                :loading="busy"
+                @click="confirmBinding"
+              >
+                提交确认绑定
+              </VButton>
+              <VButton v-if="activeStart" :disabled="busy" @click="cancelActiveReservation">
+                取消本次会话
+              </VButton>
+            </VSpace>
+          </FormKit>
 
-          <div v-if="qrDataUrl" class="hm-qr-box">
-            <img :src="qrDataUrl" alt="登录二维码" />
-            <div class="hm-muted">
+          <div v-if="qrDataUrl" class="music-qr-box">
+            <img :src="qrDataUrl" alt="登录二维码" class="music-qr-img" />
+            <div class="music-muted">
               状态：<strong>{{ pollState?.state || 'WAITING' }}</strong>
               <span v-if="pollState?.nickname">（{{ pollState.nickname }}）</span>
             </div>
-            <div v-if="pollState?.message" class="hm-muted">{{ pollState.message }}</div>
+            <div v-if="pollState?.message" class="music-muted">{{ pollState.message }}</div>
           </div>
 
-          <div v-if="pollState?.switchChannelSuggested" class="hm-alert hm-alert-warn">
-            {{ pollState.failureHint || '当前通道暂不可用，请手动改选上方其他登录通道并重新获取二维码（系统不会自动跨非等价身份切换）。' }}
-          </div>
-        </template>
-      </div>
+          <VAlert
+            v-if="pollState?.switchChannelSuggested"
+            type="warning"
+            title="当前通道暂不可用"
+            :description="
+              pollState.failureHint ||
+              '请手动改选上方其他登录通道并重新获取二维码（系统不会自动跨非等价身份切换）。'
+            "
+            :closable="false"
+          />
+        </VSpace>
+      </VCard>
     </template>
   </div>
 </template>
+
+<style scoped>
+.music-uc-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin: 1rem;
+}
+
+.music-uc-tabs {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.music-card-header,
+.music-bound-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.music-card-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.music-muted {
+  margin-top: 0.2rem;
+  font-size: 0.78rem;
+  opacity: 0.7;
+}
+
+.music-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.music-qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 1rem;
+  border: 1px dashed var(--color-border, #d1d5db);
+  border-radius: 0.5rem;
+  max-width: 260px;
+}
+
+.music-qr-img {
+  width: 200px;
+  height: 200px;
+}
+</style>

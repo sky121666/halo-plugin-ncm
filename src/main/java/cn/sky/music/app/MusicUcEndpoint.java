@@ -1,6 +1,13 @@
 package cn.sky.music.app;
 
-import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
+import static cn.sky.music.app.OpenApiSupport.jsonBody;
+import static cn.sky.music.app.OpenApiSupport.okJson;
+import static cn.sky.music.app.OpenApiSupport.pathParam;
+import static cn.sky.music.app.OpenApiSupport.queryIntParam;
+import static cn.sky.music.app.OpenApiSupport.queryParam;
+import static cn.sky.music.app.OpenApiSupport.writeHeader;
+
+import cn.sky.music.app.dto.MusicApiDtos;
 
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
@@ -106,30 +113,52 @@ public class MusicUcEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
-            .GET("/providers/{p}/binding/status", this::bindingStatus, b -> b.operationId("GetUcBindingStatus").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/binding/start", this::bindingStart, b -> b.operationId("StartUcBinding").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/binding/poll", this::bindingPoll, b -> b.operationId("PollUcBinding").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/binding/confirm", this::bindingConfirm, b -> b.operationId("ConfirmUcBinding").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/binding/cancel", this::bindingCancel, b -> b.operationId("CancelUcBinding").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/binding/unbind", this::bindingUnbind, b -> b.operationId("UnbindUcAccount").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/binding/risk-ack", this::bindingRiskAck, b -> b.operationId("IssueUcRiskAck").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/binding/reset-device", this::resetDevice, b -> b.operationId("ResetUcDevice").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/providers/{p}/me/{view}", this::meRead, b -> b.operationId("GetUcLibraryView").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/providers/{p}/me/{action}", this::meWrite, b -> b.operationId("CreateUcLibraryMutation").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/providers/{p}/me/{action}", this::meWrite, b -> b.operationId("UpdateUcLibraryMutation").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .DELETE("/providers/{p}/me/{action}", this::meWrite, b -> b.operationId("DeleteUcLibraryMutation").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/binding/status", this::bindingStatus, b -> okJson(
+                pathParam(b.operationId("GetUcBindingStatus").tag(TAG).description("读取当前用户在该音源的绑定与占位状态"), "p", "音源 ID"),
+                MusicApiDtos.UcBindingStatusView.class))
+            .POST("/providers/{p}/binding/start", this::bindingStart, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("StartUcBinding").tag(TAG).description("申请占位并发起绑号流程"), "p", "音源 ID")),
+                    MusicApiDtos.UcBindingStartRequest.class, true),
+                MusicApiDtos.UcBindingStartView.class))
+            .GET("/providers/{p}/binding/poll", this::bindingPoll, b -> okJson(
+                queryParam(pathParam(b.operationId("PollUcBinding").tag(TAG).description("只读轮询扫码状态"), "p", "音源 ID"),
+                    "opId", true, "绑号操作 ID"),
+                MusicApiDtos.UcBindingPollView.class))
+            .POST("/providers/{p}/binding/confirm", this::bindingConfirm, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("ConfirmUcBinding").tag(TAG).description("确认并原子提交账号绑定"), "p", "音源 ID")),
+                    MusicApiDtos.UcBindingConfirmRequest.class, true),
+                MusicApiDtos.UcBindingConfirmView.class))
+            .POST("/providers/{p}/binding/cancel", this::bindingCancel, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("CancelUcBinding").tag(TAG).description("取消当前绑号占位"), "p", "音源 ID")),
+                    MusicApiDtos.UcBindingCancelRequest.class, true),
+                MusicApiDtos.CancelResultResponse.class))
+            .POST("/providers/{p}/binding/unbind", this::bindingUnbind, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UnbindUcAccount").tag(TAG).description("解绑本人账号并销毁加密凭据"), "p", "音源 ID")),
+                    MusicApiDtos.UcUnbindRequest.class, true),
+                MusicApiDtos.UcUnbindResponse.class))
+            .POST("/providers/{p}/binding/risk-ack", this::bindingRiskAck, b -> okJson(
+                writeHeader(pathParam(b.operationId("IssueUcRiskAck").tag(TAG).description("签发一次性 HMAC 外站托管风控确认令牌"), "p", "音源 ID")),
+                MusicApiDtos.UcRiskAckView.class))
+            .POST("/providers/{p}/binding/reset-device", this::resetDevice, b -> okJson(
+                writeHeader(pathParam(b.operationId("ResetUcDevice").tag(TAG).description("清除本人保留的独立设备标识"), "p", "音源 ID")),
+                MusicApiDtos.UcResetDeviceResponse.class))
+            .GET("/providers/{p}/me/{view}", this::meRead, b -> okJson(
+                queryIntParam(queryIntParam(pathParam(pathParam(b.operationId("GetUcLibraryView").tag(TAG).description("读取个人曲库视图"),
+                    "p", "音源 ID"), "view", "profile|playlists|likes|albums|recent|recommendations"),
+                    "offset", false, "分页偏移"), "limit", false, "分页大小"),
+                Map.class))
+            .POST("/providers/{p}/me/{action}", this::meWrite, b -> okJson(
+                jsonBody(writeHeader(pathParam(pathParam(b.operationId("CreateUcLibraryMutation").tag(TAG).description("个人曲库写操作（POST）"),
+                    "p", "音源 ID"), "action", "写操作名")), Map.class, false),
+                Map.class))
+            .PUT("/providers/{p}/me/{action}", this::meWrite, b -> okJson(
+                jsonBody(writeHeader(pathParam(pathParam(b.operationId("UpdateUcLibraryMutation").tag(TAG).description("个人曲库写操作（PUT）"),
+                    "p", "音源 ID"), "action", "写操作名")), Map.class, false),
+                Map.class))
+            .DELETE("/providers/{p}/me/{action}", this::meWrite, b -> okJson(
+                jsonBody(writeHeader(pathParam(pathParam(b.operationId("DeleteUcLibraryMutation").tag(TAG).description("个人曲库写操作（DELETE）"),
+                    "p", "音源 ID"), "action", "写操作名")), Map.class, false),
+                Map.class))
             .build();
     }
 

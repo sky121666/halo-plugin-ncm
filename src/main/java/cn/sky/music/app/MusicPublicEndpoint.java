@@ -1,6 +1,12 @@
 package cn.sky.music.app;
 
-import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
+import static cn.sky.music.app.OpenApiSupport.jsonBody;
+import static cn.sky.music.app.OpenApiSupport.okJson;
+import static cn.sky.music.app.OpenApiSupport.pathParam;
+import static cn.sky.music.app.OpenApiSupport.queryParam;
+import static cn.sky.music.app.OpenApiSupport.writeHeader;
+
+import cn.sky.music.app.dto.MusicApiDtos;
 
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
@@ -96,24 +102,35 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
-            .GET("/providers", this::listProviders, b -> b.operationId("ListMusicProviders").tag(TAG)
-                .description("列出已注册音源的自描述元数据与当前访问者运行时有效能力。")
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/config-defaults", this::configDefaults, b -> b.operationId("GetMusicConfigDefaults").tag(TAG)
-                .description("读取按客户端白名单清洗后的站点默认前端偏好。")
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/my-configs/{client}", this::getMyConfig, b -> b.operationId("GetMyMusicConfig").tag(TAG)
-                .description("读取当前登录用户的客户端偏好配置（含 revision 与 schemaVersion）。")
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .PUT("/my-configs/{client}", this::putMyConfig, b -> b.operationId("UpdateMyMusicConfig").tag(TAG)
-                .description("保存当前登录用户的客户端偏好配置（强类型白名单 + 64 KiB 上限 + 乐观锁 revision + 未知键优雅忽略）。")
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/ai-themes", this::aiTheme, b -> b.operationId("GenerateMusicAiTheme").tag(TAG)
-                .description("可选 AI 主题配色生成（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。")
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .POST("/ai-segmentations", this::aiSegmentation, b -> b.operationId("GenerateMusicAiSegmentation").tag(TAG)
-                .description("可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。")
-                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers", this::listProviders, b -> okJson(b.operationId("ListMusicProviders").tag(TAG)
+                .description("列出已注册音源的自描述元数据与当前访问者运行时有效能力。"),
+                MusicApiDtos.ProviderListResponse.class))
+            .GET("/config-defaults", this::configDefaults, b -> okJson(
+                queryParam(b.operationId("GetMusicConfigDefaults").tag(TAG)
+                    .description("读取按客户端白名单清洗后的站点默认前端偏好。"),
+                    "client", false, "客户端标识（默认 folia）"),
+                MusicApiDtos.ConfigDefaultsView.class))
+            .GET("/my-configs/{client}", this::getMyConfig, b -> okJson(
+                pathParam(b.operationId("GetMyMusicConfig").tag(TAG)
+                    .description("读取当前登录用户的客户端偏好配置（含 revision 与 schemaVersion）。"),
+                    "client", "客户端标识（如 folia）"),
+                MusicApiDtos.UserConfigView.class))
+            .PUT("/my-configs/{client}", this::putMyConfig, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UpdateMyMusicConfig").tag(TAG)
+                    .description("保存当前登录用户的客户端偏好配置（强类型白名单 + 64 KiB 上限 + 乐观锁 revision + 未知键优雅忽略）。"),
+                    "client", "客户端标识（如 folia）")),
+                    MusicApiDtos.UserConfigUpdateRequest.class, true),
+                MusicApiDtos.UserConfigView.class))
+            .POST("/ai-themes", this::aiTheme, b -> okJson(
+                jsonBody(writeHeader(b.operationId("GenerateMusicAiTheme").tag(TAG)
+                    .description("可选 AI 主题配色生成（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。")),
+                    Map.class, false),
+                MusicApiDtos.AiActionResponse.class))
+            .POST("/ai-segmentations", this::aiSegmentation, b -> okJson(
+                jsonBody(writeHeader(b.operationId("GenerateMusicAiSegmentation").tag(TAG)
+                    .description("可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。")),
+                    Map.class, false),
+                MusicApiDtos.AiActionResponse.class))
             .build();
     }
 

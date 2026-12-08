@@ -1,6 +1,12 @@
 package cn.sky.music.app;
 
+import static cn.sky.music.app.OpenApiSupport.okJson;
+import static cn.sky.music.app.OpenApiSupport.pathParam;
+import static cn.sky.music.app.OpenApiSupport.queryIntParam;
+import static cn.sky.music.app.OpenApiSupport.queryParam;
 import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
+
+import cn.sky.music.app.dto.MusicApiDtos;
 import static org.springframework.web.reactive.function.server.RequestPredicates.GET;
 import static org.springframework.web.reactive.function.server.RouterFunctions.route;
 
@@ -84,26 +90,44 @@ public class MusicFrontstageRouter {
     @Bean
     public RouterFunction<ServerResponse> musicV1Routes() {
         return SpringdocRouteBuilder.route()
-            .GET("/music/v1/providers", this::providers, b -> b.operationId("FrontstageListProviders").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/featured", this::featured, b -> b.operationId("FrontstageListFeatured").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/explore/{provider}", this::explore, b -> b.operationId("FrontstageExplore").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/search/{provider}", this::search, b -> b.operationId("FrontstageSearch").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/suggest/{provider}", this::suggest, b -> b.operationId("FrontstageSuggest").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/catalog/{ref}", this::catalog, b -> b.operationId("FrontstageCatalog").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/play/{ref}", this::play, b -> b.operationId("FrontstageResolvePlay").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/lyrics/{ref}", this::lyrics, b -> b.operationId("FrontstageLyrics").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
-            .GET("/music/v1/media/{ref}", mediaProxy::handle, b -> b.operationId("FrontstageMediaProxy").tag(TAG)
+            .GET("/music/v1/providers", this::providers, b -> okJson(
+                b.operationId("FrontstageListProviders").tag(TAG).description("列出前台可用音源描述符"),
+                MusicApiDtos.ProviderListResponse.class))
+            .GET("/music/v1/featured", this::featured, b -> okJson(
+                b.operationId("FrontstageListFeatured").tag(TAG).description("列出已发布精选歌单"),
+                MusicApiDtos.FeaturedPlaylistListResponse.class))
+            .GET("/music/v1/explore/{provider}", this::explore, b -> okJson(
+                queryIntParam(pathParam(b.operationId("FrontstageExplore").tag(TAG).description("音源发现页推荐区块"), "provider", "音源 ID"),
+                    "limit", false, "区块项数上限"),
+                Map.class))
+            .GET("/music/v1/search/{provider}", this::search, b -> okJson(
+                queryParam(queryIntParam(queryIntParam(queryParam(queryParam(
+                    pathParam(b.operationId("FrontstageSearch").tag(TAG).description("音源搜索"), "provider", "音源 ID"),
+                    "q", true, "关键词"), "scope", false, "TRACK|ALBUM|ARTIST|PLAYLIST"),
+                    "offset", false, "分页偏移"), "limit", false, "分页大小"), "serverId", false, "NAS 服务器 UUID"),
+                Map.class))
+            .GET("/music/v1/suggest/{provider}", this::suggest, b -> okJson(
+                queryParam(pathParam(b.operationId("FrontstageSuggest").tag(TAG).description("搜索联想建议"), "provider", "音源 ID"),
+                    "q", true, "关键词"),
+                Map.class))
+            .GET("/music/v1/catalog/{ref}", this::catalog, b -> okJson(
+                queryIntParam(queryIntParam(pathParam(b.operationId("FrontstageCatalog").tag(TAG).description("读取曲目/专辑/歌手/歌单目录"), "ref", "Base64URL ResourceRef"),
+                    "offset", false, "分页偏移"), "limit", false, "分页大小"),
+                Map.class))
+            .GET("/music/v1/play/{ref}", this::play, b -> okJson(
+                queryParam(pathParam(b.operationId("FrontstageResolvePlay").tag(TAG).description("解析曲目播放地址或代理票据"), "ref", "Base64URL ResourceRef"),
+                    "quality", false, "音质标识"),
+                Map.class))
+            .GET("/music/v1/lyrics/{ref}", this::lyrics, b -> okJson(
+                pathParam(b.operationId("FrontstageLyrics").tag(TAG).description("获取多轨道歌词"), "ref", "Base64URL ResourceRef"),
+                Map.class))
+            .GET("/music/v1/media/{ref}", mediaProxy::handle, b -> queryParam(queryParam(
+                pathParam(b.operationId("FrontstageMediaProxy").tag(TAG).description("受控同源媒体代理（Range 音频/栅格封面）"), "ref", "Base64URL ResourceRef"),
+                "ticket", true, "短寿命 HMAC 媒体票据"), "size", false, "封面尺寸")
                 .response(responseBuilder().responseCode("200").description("Media stream or raster cover")))
-            .GET("/music/v1/cards/{ref}", this::card, b -> b.operationId("FrontstageCard").tag(TAG)
-                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/music/v1/cards/{ref}", this::card, b -> okJson(
+                pathParam(b.operationId("FrontstageCard").tag(TAG).description("获取文章插歌卡片元数据"), "ref", "Base64URL ResourceRef"),
+                Map.class))
             .build()
             .and(route(GET("/music/v1/**"), req -> HttpSupport.errorResponse(
                 new MusicException(MusicErrorCode.NOT_FOUND, "Unknown /music/v1 endpoint"))));
