@@ -1,0 +1,710 @@
+package cn.sky.music.app;
+
+import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder;
+
+import cn.sky.music.core.ProviderRegistry;
+import cn.sky.music.core.cache.HierarchicalCache;
+import cn.sky.music.core.featured.PreflightJobService;
+import cn.sky.music.core.model.FeaturedPlaylist;
+import cn.sky.music.core.model.ServerDefinition;
+import cn.sky.music.core.pool.AccountPoolService;
+import cn.sky.music.core.pool.AccountPoolService.PolicyUpdate;
+import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
+import cn.sky.music.core.security.AudiencePolicy;
+import cn.sky.music.core.security.SafeNetworkGuard;
+import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
+import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.ResourceRefCodec;
+import cn.sky.music.spi.model.CallerContext;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Component;
+import org.springframework.web.reactive.function.server.RouterFunction;
+import org.springframework.web.reactive.function.server.ServerRequest;
+import org.springframework.web.reactive.function.server.ServerResponse;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import run.halo.app.core.extension.endpoint.CustomEndpoint;
+import run.halo.app.extension.GroupVersion;
+import run.halo.app.extension.ListOptions;
+import run.halo.app.extension.ReactiveExtensionClient;
+
+/**
+ * {@code /apis/console.api.music.5ee.net/v1alpha1/**} 控制台音源策略、名额、NAS、Showcase、账号审计、
+ * 黑名单与精选歌单/预检管理接口（全表 4 段无重叠，通过 Halo 2.27 JVM RBAC 核验）。
+ */
+@Component
+public class MusicConsoleEndpoint implements CustomEndpoint {
+
+    private static final String TAG = "console.api.music.5ee.net/v1alpha1/MusicConsole";
+    private static final ParameterizedTypeReference<Map<String, Object>> MAP_TYPE = new ParameterizedTypeReference<>() {};
+
+    private final ProviderRegistry registry;
+    private final AccountPoolService poolService;
+    private final V1SecretStore secretStore;
+    private final ReactiveExtensionClient client;
+    private final MusicAccessService access;
+    private final PreflightJobService preflight;
+    private final RequestGuard guard;
+    private final MusicProvider.MusicClock clock;
+
+    public MusicConsoleEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        PreflightJobService preflight,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock
+    ) {
+        this.registry = registry;
+        this.poolService = poolService;
+        this.secretStore = secretStore;
+        this.client = client;
+        this.access = access;
+        this.preflight = preflight;
+        this.guard = guard;
+        this.clock = clock;
+    }
+
+    @Override
+    public GroupVersion groupVersion() {
+        return GroupVersion.parseAPIVersion("console.api.music.5ee.net/v1alpha1");
+    }
+
+    @Override
+    public RouterFunction<ServerResponse> endpoint() {
+        return SpringdocRouteBuilder.route()
+            .GET("/providers/{p}/policy", this::getPolicy, b -> b.operationId("GetConsoleProviderPolicy").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .PUT("/providers/{p}/policy", this::putPolicy, b -> b.operationId("UpdateConsoleProviderPolicy").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/quota", this::getQuota, b -> b.operationId("GetConsoleProviderQuota").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .PUT("/providers/{p}/quota", this::putQuota, b -> b.operationId("UpdateConsoleProviderQuota").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/servers/list", this::listServers, b -> b.operationId("ListConsoleNasServers").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .POST("/providers/{p}/servers/create", this::createServer, b -> b.operationId("CreateConsoleNasServer").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .PUT("/providers/{p}/servers/{serverId}", this::updateServer, b -> b.operationId("UpdateConsoleNasServer").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .DELETE("/providers/{p}/servers/{serverId}", this::retireServer, b -> b.operationId("RetireConsoleNasServer").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/showcase", this::getShowcase, b -> b.operationId("GetConsoleShowcase").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .PUT("/providers/{p}/showcase", this::putShowcase, b -> b.operationId("UpdateConsoleShowcase").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .DELETE("/providers/{p}/showcase", this::deleteShowcase, b -> b.operationId("DeleteConsoleShowcase").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/accounts", this::listAccounts, b -> b.operationId("ListConsoleProviderAccounts").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .DELETE("/providers/{p}/accounts/{bindingId}", this::forceRevoke, b -> b.operationId("RevokeConsoleBinding").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .POST("/providers/{p}/accounts/cancel-reservation", this::cancelReservation, b -> b.operationId("CancelConsoleReservation").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/providers/{p}/denylist/list", this::listDenylist, b -> b.operationId("ListConsoleDenylist").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .POST("/providers/{p}/denylist/remove", this::removeDenylist, b -> b.operationId("RemoveConsoleDenylist").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/featured-playlists", this::listFeatured, b -> b.operationId("ListConsoleFeaturedPlaylists").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .POST("/featured-playlists", this::createFeatured, b -> b.operationId("CreateConsoleFeaturedPlaylist").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .PUT("/featured-playlists/{id}", this::updateFeatured, b -> b.operationId("UpdateConsoleFeaturedPlaylist").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .DELETE("/featured-playlists/{id}", this::deleteFeatured, b -> b.operationId("DeleteConsoleFeaturedPlaylist").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .POST("/featured-playlists/-/reorder", this::reorderFeatured, b -> b.operationId("ReorderConsoleFeaturedPlaylists").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .POST("/featured-playlists/{id}/preflight", this::startPreflight, b -> b.operationId("StartConsoleFeaturedPreflight").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .GET("/preflight-jobs/{jobId}", this::getPreflight, b -> b.operationId("GetConsolePreflightJob").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .DELETE("/preflight-jobs/{jobId}", this::cancelPreflight, b -> b.operationId("CancelConsolePreflightJob").tag(TAG)
+                .response(responseBuilder().responseCode("200").description("OK")))
+            .build();
+    }
+
+    private Mono<ServerResponse> getPolicy(ServerRequest req) {
+        String p = req.pathVariable("p");
+        registry.require(p);
+        return guard.requireAuthenticated(req)
+            .then(poolService.getOrCreatePool(p))
+            .flatMap(pool -> {
+                var s = pool.getSpec();
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("provider", p);
+                out.put("enabled", s.isEnabled());
+                out.put("publicReadMode", s.getPublicReadMode().name());
+                out.put("publicReadRoles", s.getPublicReadRoles());
+                out.put("bindMode", s.getBindMode().name());
+                out.put("bindRoles", s.getBindRoles());
+                out.put("libraryWriteMode", s.getLibraryWriteMode().name());
+                out.put("policyVersion", s.getPolicyVersion());
+                out.put("poolVersion", pool.getMetadata().getVersion());
+                return HttpSupport.okJson(out, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+            })
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putPolicy(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    if (body.containsKey("effectiveMaxBindings") || body.containsKey("maxBindings")) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "Update quota via PUT /providers/{p}/quota with expectedPoolVersion"));
+                    }
+                    boolean enabled = !Boolean.FALSE.equals(body.get("enabled"));
+                    var pubMode = parseMode(body.get("publicReadMode"), AudiencePolicy.Mode.ALL);
+                    var bindMode = parseMode(body.get("bindMode"), AudiencePolicy.Mode.ADMIN_ONLY);
+                    var writeMode = parseWriteMode(body.get("libraryWriteMode"), LibraryWriteMode.INHERIT_BIND);
+                    Long expectedVer = body.get("expectedPoolVersion") instanceof Number n ? n.longValue() : null;
+                    return poolService.updatePolicy(p, new PolicyUpdate(
+                        enabled, pubMode, toStringSet(body.get("publicReadRoles")),
+                        bindMode, toStringSet(body.get("bindRoles")), writeMode, expectedVer));
+                })
+                .flatMap(pool -> HttpSupport.okJson(Map.of(
+                    "provider", p,
+                    "policyVersion", pool.getSpec().getPolicyVersion(),
+                    "poolVersion", pool.getMetadata().getVersion(),
+                    "enabled", pool.getSpec().isEnabled(),
+                    "bindMode", pool.getSpec().getBindMode().name()),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getQuota(ServerRequest req) {
+        String p = req.pathVariable("p");
+        registry.require(p);
+        return guard.requireAuthenticated(req)
+            .then(poolService.readQuota(p))
+            .flatMap(q -> HttpSupport.okJson(q, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putQuota(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    if (!(body.get("effectiveMaxBindings") instanceof Number maxNum)
+                        || !(body.get("expectedPoolVersion") instanceof Number verNum)) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "effectiveMaxBindings and expectedPoolVersion are required"));
+                    }
+                    return poolService.updateQuota(p, maxNum.intValue(), verNum.longValue());
+                })
+                .flatMap(q -> HttpSupport.okJson(q, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> listServers(ServerRequest req) {
+        String p = req.pathVariable("p");
+        registry.require(p);
+        return guard.requireAuthenticated(req)
+            .thenMany(client.listAll(ServerDefinition.class, ListOptions.builder().build(), Sort.unsorted()))
+            .filter(d -> d.getSpec() != null && p.equals(d.getSpec().getProviderId()))
+            .map(ServerDefinition::getSpec)
+            .collectList()
+            .flatMap(list -> HttpSupport.okJson(Map.of("items", list), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> createServer(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            MusicProvider provider = registry.require(p);
+            if (provider.descriptor().serverModel() != MusicProvider.ServerModel.ADMIN_MANAGED_SERVER) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Provider uses fixed upstream"));
+            }
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    String rawUrl = String.valueOf(body.getOrDefault("baseUrl", "")).trim();
+                    String fnId = body.get("fnId") == null ? "" : String.valueOf(body.get("fnId")).trim();
+                    if (rawUrl.isEmpty() && !fnId.isEmpty() && !provider.descriptor().allowedRelaySuffixes().isEmpty()) {
+                        rawUrl = SafeNetworkGuard.expandFnConnectCandidates(fnId).get(0).toString();
+                    }
+                    SafeNetworkGuard.validateBaseUri(rawUrl);
+                    List<String> cidrs = toStringList(body.get("allowedLanCidrs"));
+                    cidrs.forEach(SafeNetworkGuard.Cidr::parse);
+                    boolean allowLan = Boolean.TRUE.equals(body.get("allowLan"));
+                    if (allowLan && cidrs.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "allowLan requires explicit allowedLanCidrs"));
+                    }
+                    String serverId = UUID.randomUUID().toString();
+                    ServerDefinition.Spec spec = new ServerDefinition.Spec();
+                    spec.setDisplayName(String.valueOf(body.getOrDefault("displayName", rawUrl)).trim());
+                    spec.setBaseUrl(rawUrl);
+                    spec.setAllowLan(allowLan);
+                    spec.setAllowedLanCidrs(cidrs);
+                    spec.setSpkiSha256Pins(new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins"))));
+                    spec.setCreatedAt(clock.now());
+                    return poolService.registerServer(p, serverId)
+                        .then(client.create(ServerDefinition.create(p, serverId, spec)))
+                        .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    /** 仅允许更新非身份属性（展示名/速率/追加下一把 SPKI pin）；严禁原地修改 baseUrl！ */
+    private Mono<ServerResponse> updateServer(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            String serverId = req.pathVariable("serverId");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
+                    .filter(d -> d.getSpec() != null && p.equals(d.getSpec().getProviderId()) && !d.getSpec().isRetired())
+                    .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Active server not found")))
+                    .flatMap(def -> {
+                        if (body.containsKey("baseUrl") && !def.getSpec().getBaseUrl().equals(String.valueOf(body.get("baseUrl")).trim())) {
+                            return Mono.error(new MusicException(MusicErrorCode.CONFLICT,
+                                "baseUrl is immutable; retire this serverId and create a new server"));
+                        }
+                        if (body.containsKey("displayName")) {
+                            def.getSpec().setDisplayName(String.valueOf(body.get("displayName")).trim());
+                        }
+                        if (body.containsKey("spkiSha256Pins")) {
+                            def.getSpec().setSpkiSha256Pins(new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins"))));
+                        }
+                        if (body.get("maxConcurrentStreams") instanceof Number n) {
+                            def.getSpec().setMaxConcurrentStreams(Math.max(1, Math.min(n.intValue(), 64)));
+                        }
+                        return client.update(def);
+                    }))
+                .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> retireServer(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            String serverId = req.pathVariable("serverId");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                // 第一步：单次 Pool CAS 标记 RETIRED + authzEpoch++（瞬时阻断全量请求与在途续期）
+                .then(poolService.retireServer(p, serverId))
+                .doOnSuccess(ignored -> access.clearShowcasePublishedItems(serverId))
+                .then(client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
+                    .flatMap(def -> {
+                        def.getSpec().setRetired(true);
+                        def.getSpec().setRetiredAt(clock.now());
+                        return client.update(def);
+                    }).then())
+                // 第二步：首批异步分批撤销关联绑定/预留/Showcase
+                .then(poolService.drainRetiredServerBatch(p, serverId, 50))
+                .flatMap(drained -> HttpSupport.okJson(Map.of(
+                    "retired", true, "serverId", serverId, "drainedBatch", drained),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getShowcase(ServerRequest req) {
+        String p = req.pathVariable("p");
+        registry.require(p);
+        return guard.requireAuthenticated(req)
+            .then(poolService.getOrCreatePool(p))
+            .flatMap(pool -> {
+                List<Map<String, Object>> items = new ArrayList<>();
+                pool.getSpec().getShowcaseBindings().forEach((srvId, sc) -> items.add(Map.of(
+                    "serverId", srvId,
+                    "showcaseId", sc.getShowcaseId() == null ? "" : sc.getShowcaseId(),
+                    "upstreamSubject", sc.getUpstreamSubject() == null ? "" : sc.getUpstreamSubject(),
+                    "active", sc.isActive(),
+                    "showcaseEpoch", sc.getShowcaseEpoch())));
+                return HttpSupport.okJson(Map.of("items", items), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+            })
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putShowcase(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            MusicProvider provider = registry.require(p);
+            if (provider.descriptor().accessModel() != MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Provider does not support Showcase"));
+            }
+            var auth = provider.capability(MusicProvider.AuthCapability.class)
+                .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider missing auth"));
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    String serverId = String.valueOf(body.getOrDefault("serverId", "")).trim();
+                    String flowId = String.valueOf(body.getOrDefault("flowId", "password")).trim();
+                    if (serverId.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "serverId is required"));
+                    }
+                    if (!Boolean.TRUE.equals(body.get("acknowledgeCopyrightAndBandwidth"))) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "Must explicitly acknowledge copyright & bandwidth risks (acknowledgeCopyrightAndBandwidth=true)"));
+                    }
+                    Map<String, String> creds = new LinkedHashMap<>();
+                    if (body.get("credentials") instanceof Map<?, ?> m) {
+                        m.forEach((k, v) -> {
+                            if (k != null && v != null) creds.put(String.valueOf(k), String.valueOf(v));
+                        });
+                    }
+                    String opId = UUID.randomUUID().toString();
+                    return client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
+                        .filter(d -> d.getSpec() != null && !d.getSpec().isRetired())
+                        .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.GONE, "Server not active")))
+                        .flatMap(def -> auth.confirmAuth(flowId, serverId, def.getSpec().getBaseUrl(), creds, Map.of(), Map.of()))
+                        .flatMap(confirmed -> poolService.prepareShowcaseSecret(p, serverId, opId)
+                            .flatMap(secretName -> secretStore.createImmutable(new V1SecretStore.SecretMeta(
+                                    secretName, p, "showcase", serverId, opId,
+                                    clock.now().plusSeconds(300), true, "showcase-readonly"),
+                                confirmed.credentialFields())
+                                .flatMap(writeKeyId -> poolService.commitShowcase(
+                                    p, serverId, opId, confirmed.accountId(), writeKeyId))))
+                        .flatMap(sc -> HttpSupport.okJson(Map.of(
+                            "serverId", serverId,
+                            "active", sc.isActive(),
+                            "upstreamSubject", sc.getUpstreamSubject(),
+                            "showcaseEpoch", sc.getShowcaseEpoch()),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteShowcase(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            String serverId = HttpSupport.singleQueryParam(req, "serverId");
+            if (serverId == null || serverId.isBlank()) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "serverId query param is required"));
+            }
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .then(poolService.disableShowcase(p, serverId))
+                .doOnSuccess(ignored -> access.clearShowcasePublishedItems(serverId))
+                .then(HttpSupport.okJson(Map.of("disabled", true, "serverId", serverId),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> listAccounts(ServerRequest req) {
+        String p = req.pathVariable("p");
+        registry.require(p);
+        return guard.requireAuthenticated(req)
+            .then(poolService.getOrCreatePool(p))
+            .flatMap(pool -> {
+                List<Map<String, Object>> bindings = new ArrayList<>();
+                pool.getSpec().getBindings().forEach((ownerKey, b) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("ownerKey", ownerKey);
+                    m.put("bindingId", b.getBindingId());
+                    m.put("accountId", b.getAccountId());
+                    m.put("serverId", b.getServerId());
+                    m.put("status", b.getStatus().name());
+                    m.put("profile", b.getProfile());
+                    m.put("boundAt", b.getBoundAt());
+                    m.put("refreshedAt", b.getRefreshedAt());
+                    bindings.add(m);
+                });
+                List<Map<String, Object>> reservations = new ArrayList<>();
+                pool.getSpec().getReservations().forEach((ownerKey, r) -> reservations.add(Map.of(
+                    "ownerKey", ownerKey,
+                    "opId", r.getOpId(),
+                    "kind", r.getKind().name(),
+                    "flowId", r.getFlowId(),
+                    "slotDeadline", r.getSlotDeadline())));
+                return HttpSupport.okJson(Map.of(
+                    "provider", p,
+                    "poolVersion", pool.getMetadata().getVersion(),
+                    "bindings", bindings,
+                    "reservations", reservations),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+            })
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> forceRevoke(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            String bindingId = req.pathVariable("bindingId");
+            boolean deny = "1".equals(HttpSupport.singleQueryParam(req, "deny"))
+                || "true".equalsIgnoreCase(HttpSupport.singleQueryParam(req, "deny"));
+            String reason = HttpSupport.singleQueryParam(req, "reason");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .flatMap(admin -> poolService.forceRevokeBinding(p, bindingId, deny, admin.username(), reason))
+                .flatMap(ok -> HttpSupport.okJson(Map.of("revoked", ok, "bindingId", bindingId, "denied", deny),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> cancelReservation(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .zipWith(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(t -> {
+                    String ownerKey = String.valueOf(t.getT2().getOrDefault("ownerKey", "")).trim();
+                    String opId = String.valueOf(t.getT2().getOrDefault("opId", "")).trim();
+                    if (ownerKey.isEmpty() || opId.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "ownerKey and opId required"));
+                    }
+                    boolean deny = Boolean.TRUE.equals(t.getT2().get("deny"));
+                    String reason = t.getT2().get("reason") == null ? null : String.valueOf(t.getT2().get("reason"));
+                    return poolService.adminCancelReservation(p, ownerKey, opId, deny, t.getT1().username(), reason);
+                })
+                .flatMap(ok -> HttpSupport.okJson(Map.of("canceled", ok), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> listDenylist(ServerRequest req) {
+        String p = req.pathVariable("p");
+        registry.require(p);
+        return guard.requireAuthenticated(req)
+            .then(poolService.getOrCreatePool(p))
+            .flatMap(pool -> {
+                List<Map<String, Object>> items = new ArrayList<>();
+                pool.getSpec().getDeniedOwners().forEach((k, v) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("ownerKey", k);
+                    m.put("deniedAt", v.getDeniedAt());
+                    m.put("by", v.getBy());
+                    m.put("reason", v.getReason());
+                    items.add(m);
+                });
+                return HttpSupport.okJson(Map.of("items", items), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+            })
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> removeDenylist(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            registry.require(p);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    String ownerKey = String.valueOf(body.getOrDefault("ownerKey", "")).trim();
+                    if (ownerKey.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "ownerKey is required"));
+                    }
+                    return poolService.removeDenylist(p, ownerKey);
+                })
+                .flatMap(removed -> HttpSupport.okJson(Map.of("removed", removed),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> listFeatured(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .thenMany(client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted()))
+            .filter(f -> f.getSpec() != null)
+            .map(FeaturedPlaylist::getSpec)
+            .sort(Comparator.comparingInt(FeaturedPlaylist.Spec::getSortOrder))
+            .collectList()
+            .flatMap(items -> HttpSupport.okJson(Map.of("items", items), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> createFeatured(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    String providerId = String.valueOf(body.getOrDefault("providerId", "")).trim();
+                    String playlistId = String.valueOf(body.getOrDefault("playlistId", "")).trim();
+                    String serverId = body.get("serverId") == null ? null : String.valueOf(body.get("serverId")).trim();
+                    if (serverId != null && serverId.isEmpty()) serverId = null;
+                    MusicProvider provider = registry.require(providerId);
+                    if (playlistId.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "playlistId is required"));
+                    }
+                    ResourceRef ref = new ResourceRef(providerId, serverId, ResourceKind.PLAYLIST, playlistId);
+                    String id = UUID.randomUUID().toString();
+                    FeaturedPlaylist.Spec spec = new FeaturedPlaylist.Spec();
+                    spec.setProviderId(providerId);
+                    spec.setServerId(serverId);
+                    spec.setPlaylistId(playlistId);
+                    spec.setEncodedRef(ResourceRefCodec.encode(ref));
+                    spec.setTitle(String.valueOf(body.getOrDefault("title", playlistId)));
+                    spec.setDescription(String.valueOf(body.getOrDefault("description", "")));
+                    spec.setPublished(!Boolean.FALSE.equals(body.get("published")));
+                    spec.setGuestDefaultPlayer(Boolean.TRUE.equals(body.get("guestDefaultPlayer")));
+                    spec.setUsesShowcase(provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE);
+                    spec.setSortOrder(body.get("sortOrder") instanceof Number n ? n.intValue() : 100);
+                    spec.setUpdatedAt(clock.now());
+                    return client.create(FeaturedPlaylist.create(id, spec));
+                })
+                .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> updateFeatured(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id))
+                    .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Featured playlist not found")))
+                    .flatMap(fp -> {
+                        if (body.containsKey("title")) fp.getSpec().setTitle(String.valueOf(body.get("title")));
+                        if (body.containsKey("description")) fp.getSpec().setDescription(String.valueOf(body.get("description")));
+                        if (body.containsKey("published")) fp.getSpec().setPublished(Boolean.TRUE.equals(body.get("published")));
+                        if (body.containsKey("guestDefaultPlayer")) fp.getSpec().setGuestDefaultPlayer(Boolean.TRUE.equals(body.get("guestDefaultPlayer")));
+                        fp.getSpec().setUpdatedAt(clock.now());
+                        return client.update(fp);
+                    }))
+                .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteFeatured(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .then(client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id)))
+                .flatMap(client::delete)
+                .then(HttpSupport.okJson(Map.of("deleted", true, "id", id),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> reorderFeatured(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(body -> {
+                    List<String> ids = toStringList(body.get("ids"));
+                    return Flux.range(0, ids.size())
+                        .concatMap(i -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(ids.get(i)))
+                            .flatMap(fp -> {
+                                fp.getSpec().setSortOrder(i);
+                                fp.getSpec().setUpdatedAt(Instant.now());
+                                return client.update(fp);
+                            }))
+                        .then(HttpSupport.okJson(Map.of("reordered", ids.size()),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> startPreflight(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .then(client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id)))
+                .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Featured playlist not found")))
+                .flatMap(fp -> {
+                    MusicProvider provider = registry.require(fp.getSpec().getProviderId());
+                    if (!provider.descriptor().supportsGuestPreflight()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "Provider does not support anonymous guest preflight"));
+                    }
+                    var catalog = provider.capability(MusicProvider.CatalogCapability.class)
+                        .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Missing catalog capability"));
+                    var playback = provider.capability(MusicProvider.PlaybackCapability.class).orElse(null);
+                    // 游客预检严格固定使用纯游客身份
+                    CallerContext guest = CallerContext.guest(Map.of());
+                    return catalog.getPlaylist(guest, fp.getSpec().getPlaylistId(), 0, 500)
+                        .map(detail -> preflight.startOrReuse(
+                            id,
+                            detail.summary().revision(),
+                            detail.tracks(),
+                            2,
+                            playback == null ? null : tid -> playback.resolvePlay(guest, tid, "standard")
+                                .map(cn.sky.music.spi.model.MediaModels.PlayResolution::status),
+                            summary -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id))
+                                .flatMap(latest -> {
+                                    latest.getSpec().setPreflight(summary);
+                                    latest.getSpec().setTrackCount(detail.total());
+                                    latest.getSpec().setRevision(detail.summary().revision());
+                                    return client.update(latest);
+                                }).then()));
+                })
+                .flatMap(job -> HttpSupport.okJson(job, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getPreflight(ServerRequest req) {
+        String jobId = req.pathVariable("jobId");
+        return guard.requireAuthenticated(req)
+            .flatMap(c -> preflight.get(jobId)
+                .map(j -> HttpSupport.okJson(j, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+                .orElseGet(() -> HttpSupport.errorResponse(new MusicException(MusicErrorCode.NOT_FOUND, "Preflight job not found"))))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> cancelPreflight(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String jobId = req.pathVariable("jobId");
+            return guard.requireAuthenticated(req)
+                .flatMap(c -> HttpSupport.okJson(Map.of("canceled", preflight.cancel(jobId), "jobId", jobId),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private static AudiencePolicy.Mode parseMode(Object raw, AudiencePolicy.Mode def) {
+        if (raw == null) return def;
+        try {
+            return AudiencePolicy.Mode.valueOf(String.valueOf(raw).trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid audience mode: " + raw);
+        }
+    }
+
+    private static LibraryWriteMode parseWriteMode(Object raw, LibraryWriteMode def) {
+        if (raw == null) return def;
+        try {
+            return LibraryWriteMode.valueOf(String.valueOf(raw).trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid libraryWriteMode: " + raw);
+        }
+    }
+
+    private static Set<String> toStringSet(Object o) {
+        return new LinkedHashSet<>(toStringList(o));
+    }
+
+    private static List<String> toStringList(Object o) {
+        if (!(o instanceof List<?> raw)) return List.of();
+        return raw.stream().filter(java.util.Objects::nonNull).map(String::valueOf).map(String::trim)
+            .filter(s -> !s.isEmpty()).toList();
+    }
+}
