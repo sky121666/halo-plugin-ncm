@@ -11,11 +11,11 @@ spec:
     ai-foundation?: ">=1.4.0 & <2.0.0"
   author:
     name: sky
-  settingName: plugin-ncm-settings
-  configMapName: plugin-ncm-configmap
-  displayName: "网抑云"
+  settingName: plugin-ncm-v1-settings
+  configMapName: plugin-ncm-v1-configmap
+  displayName: "多音源音乐"
   logo: "static/brand-mark.png"
-  description: "接入网易云音乐服务的独立 Halo 插件，提供音乐页、精选歌单和站点小播放器。"
+  description: "多音源 Halo 音乐插件（网易云 / OpenSubsonic / 飞牛 / QQ / 酷狗），提供独立音乐页、统一产品 API、精选歌单、文章卡片与主题悬浮播放器。"
   homepage: https://github.com/sky121666/halo-plugin-ncm#readme
   repo: https://github.com/sky121666/halo-plugin-ncm
   issues: https://github.com/sky121666/halo-plugin-ncm/issues
@@ -23,4 +23,4 @@ spec:
     - name: "MIT"
       url: https://github.com/sky121666/halo-plugin-ncm/blob/main/LICENSE
     - name: "AGPL-3.0"
-      url: https://github.com/sky121666/halo-plugin-ncm/blob/main/licenses/folia-web.AGPL-3.0.txt
+      url: https://github.com/sky121666/halo-plugin-ncm/blob/main/licenses/folia-major.AGPL-3.0.txt

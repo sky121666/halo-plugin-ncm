@@ -1,0 +1,40 @@
+package cn.sky.music.app;
+
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import run.halo.app.extension.Extension;
+import run.halo.app.extension.GroupVersionKind;
+import run.halo.app.extension.SchemeManager;
+import run.halo.app.plugin.BasePlugin;
+import run.halo.app.plugin.PluginContext;
+
+/**
+ * {@code plugin-ncm} v1.0.0 插件生命周期入口（单 JAR 一体交付）。
+ */
+@Component
+@Slf4j
+public class MusicPlugin extends BasePlugin {
+
+    private static final List<Class<? extends Extension>> V1_MODELS = List.of();
+
+    private final SchemeManager schemeManager;
+
+    public MusicPlugin(PluginContext pluginContext, SchemeManager schemeManager) {
+        super(pluginContext);
+        this.schemeManager = schemeManager;
+    }
+
+    @Override
+    public void start() {
+        V1_MODELS.forEach(schemeManager::register);
+        log.info("[music-v1] 插件启动完成，已注册 {} 个 Extension 模型", V1_MODELS.size());
+    }
+
+    @Override
+    public void stop() {
+        V1_MODELS.forEach(model -> schemeManager.fetch(GroupVersionKind.fromExtension(model))
+            .ifPresent(schemeManager::unregister));
+        log.info("[music-v1] 插件已停止");
+    }
+}

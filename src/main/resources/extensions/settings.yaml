@@ -1,7 +1,136 @@
 apiVersion: v1alpha1
 kind: Setting
 metadata:
-  name: plugin-ncm-settings
+  name: plugin-ncm-v1-settings
+  labels:
+    plugin.halo.run/plugin-name: plugin-ncm
+    music.5ee.net/generation: v1
 spec:
-  # Halo 初始化原 ConfigMap。各页签使用带版本校验的管理接口保存。
-  forms: []
+  forms:
+    - group: frontstage
+      label: 音乐页与公开访问
+      formSchema:
+        - $formkit: checkbox
+          name: pageEnabled
+          label: 启用独立音乐页（/music）
+          value: true
+        - $formkit: text
+          name: pageTitle
+          label: 音乐页标题
+          value: "音乐"
+        - $formkit: select
+          name: publicSearchAudience
+          label: 匿名自由搜歌与点播
+          help: 小带宽或遭遇爬虫刷出口 IP 时可一键切换为「仅登录用户」，精选歌单与文章卡片不受影响。
+          value: "ALL"
+          options:
+            - label: 允许所有访客（纯游客态 + 限流 + 缓存）
+              value: "ALL"
+            - label: 仅登录用户（匿名访客仅看精选与卡片）
+              value: "AUTHENTICATED"
+    - group: player
+      label: 主题播放器
+      formSchema:
+        - $formkit: checkbox
+          name: enabled
+          label: 启用主题播放器
+          help: 为博客主题页面注入共享播放接口 window.MusicPlayer。
+          value: false
+        - $formkit: checkbox
+          name: showMiniVinyl
+          label: 显示悬浮黑胶
+          value: true
+        - $formkit: select
+          name: position
+          label: 悬浮位置
+          value: "bottom-right"
+          options:
+            - label: 右下角
+              value: "bottom-right"
+            - label: 左下角
+              value: "bottom-left"
+        - $formkit: checkbox
+          name: autoPlayOnEnter
+          label: 进站自动播放
+          value: false
+        - $formkit: checkbox
+          name: resumeAcrossPages
+          label: 跨页自动续播
+          value: true
+    - group: network
+      label: 网络、缓存与限流
+      formSchema:
+        - $formkit: text
+          name: outboundProxy
+          label: 出站 HTTP 代理
+          help: 可选，例如 http://127.0.0.1:7890。
+          value: ""
+        - $formkit: checkbox
+          name: trustProxyHeaders
+          label: 信任反向代理 IP 头
+          value: false
+        - $formkit: text
+          name: trustedProxies
+          label: 受信任代理 CIDR（逗号分隔）
+          value: ""
+        - $formkit: number
+          name: proxyHops
+          label: 代理跳数
+          value: 1
+          min: 1
+          max: 10
+        - $formkit: number
+          name: rateLimitPublicPerMinute
+          label: 公开接口每 IP 每分钟请求上限
+          value: 120
+          min: 1
+          max: 6000
+        - $formkit: number
+          name: rateLimitUserPerMinute
+          label: 个人接口每用户每分钟请求上限
+          value: 120
+          min: 1
+          max: 6000
+        - $formkit: number
+          name: searchPerMinute
+          label: 自由搜索每 IP 每分钟请求上限
+          value: 30
+          min: 1
+          max: 1200
+        - $formkit: number
+          name: publicCacheSeconds
+          label: 公开目录缓存时长（秒）
+          value: 300
+          min: 0
+          max: 3600
+        - $formkit: number
+          name: siteContentCacheSeconds
+          label: 精选与卡片缓存时长（秒）
+          value: 600
+          min: 0
+          max: 7200
+        - $formkit: number
+          name: proxyMaxConcurrentSite
+          label: 媒体代理全站最大并发流
+          value: 16
+          min: 1
+          max: 256
+        - $formkit: number
+          name: proxyMaxConcurrentPerIp
+          label: 媒体代理单 IP 最大并发流
+          value: 2
+          min: 1
+          max: 16
+    - group: ai
+      label: AI 辅助（可选 ai-foundation）
+      formSchema:
+        - $formkit: checkbox
+          name: enabled
+          label: 启用 AI 主题与歌词分段
+          value: false
+        - $formkit: number
+          name: dailyCallLimit
+          label: 每日全站调用上限
+          value: 100
+          min: 0
+          max: 10000

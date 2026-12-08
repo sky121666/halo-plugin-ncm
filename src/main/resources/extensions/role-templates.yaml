@@ -1,213 +1,209 @@
+# Halo v2.27.0 RBAC 角色模板（v1.0.0）
+# 约束：RbacRequestEvaluation.resourceNameMatches 遇首个不匹配即返回 false，
+# 故所有带 resourceNames 的 PolicyRule 均固定为单模式（长度 = 1）。
 apiVersion: v1alpha1
 kind: Role
 metadata:
-  name: plugin-ncm-role-public
+  name: plugin-music-v1-role-public
   labels:
     halo.run/role-template: "true"
     halo.run/hidden: "true"
     rbac.authorization.halo.run/aggregate-to-anonymous: "true"
+    music.5ee.net/generation: "v1"
 rules:
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
-    resources: [ "public", "meta" ]
-    verbs: [ "get" ]
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
+  - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "providers" ]
+    verbs: [ "list" ]
+  - apiGroups: [ "api.music.5ee.net" ]
     resources: [ "config-defaults" ]
-    verbs: [ "get" ]
+    verbs: [ "list" ]
 ---
 apiVersion: v1alpha1
 kind: Role
 metadata:
-  name: plugin-ncm-role-personal
+  name: plugin-music-v1-role-authenticated
   labels:
     halo.run/role-template: "true"
     halo.run/hidden: "true"
     rbac.authorization.halo.run/aggregate-to-authenticated: "true"
+    music.5ee.net/generation: "v1"
 rules:
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
-    resources: [ "personal" ]
-    verbs: [ "get" ]
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
-    resources: [ "public" ]
-    verbs: [ "get" ]
-  # Halo 将带名称且无子资源的 POST 识别为非资源请求。
-  - nonResourceURLs:
-      - "/apis/api.ncm.5ee.net/v1alpha1/public/*"
-      - "/apis/api.ncm.5ee.net/v1alpha1/personal/*"
-      - "/apis/api.ncm.halo.run/v1alpha1/public/*"
-      - "/apis/api.ncm.halo.run/v1alpha1/personal/*"
-    verbs: [ "create" ]
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm.halo.run" ]
+  - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "providers" ]
+    verbs: [ "list" ]
+  - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "config-defaults" ]
+    verbs: [ "list" ]
+  - apiGroups: [ "api.music.5ee.net" ]
     resources: [ "my-configs" ]
+    resourceNames: [ "folia" ]
     verbs: [ "get", "update" ]
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm-ai.halo.run" ]
-    resources: [ "capabilities" ]
-    resourceNames: [ "-" ]
+  - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "ai-themes" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "ai-segmentations" ]
+    verbs: [ "create" ]
+  # UC 绑定动作（实际是否允许绑定由服务端按单池 bindPolicy + 双边 PAT 再次裁决，默认 ADMIN_ONLY）
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/status" ]
     verbs: [ "get" ]
-  - apiGroups: [ "api.ncm.5ee.net", "api.ncm-ai.halo.run" ]
-    resources: [ "themes", "segmentations" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/start" ]
     verbs: [ "create" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "binding" ]
-    verbs: [ "list", "get", "delete" ]
-  - nonResourceURLs:
-      - "/apis/uc.api.ncm.5ee.net/v1alpha1/binding/qr-key"
-      - "/apis/uc.api.ncm.halo.run/v1alpha1/binding/qr-key"
-      - "/apis/uc.api.ncm.5ee.net/v1alpha1/binding/captcha"
-      - "/apis/uc.api.ncm.halo.run/v1alpha1/binding/captcha"
-      - "/apis/uc.api.ncm.5ee.net/v1alpha1/binding/cellphone"
-      - "/apis/uc.api.ncm.halo.run/v1alpha1/binding/cellphone"
-    verbs: [ "create" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "binding/qr-confirm" ]
-    resourceNames: [ "-" ]
-    verbs: [ "create" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "me/profile", "me/playlists", "me/albums", "me/recommendations", "me/likes", "me/records", "me/subscriptions", "me/cloud" ]
-    resourceNames: [ "-" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/poll" ]
     verbs: [ "get" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "me/playlists" ]
-    resourceNames: [ "-" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/confirm" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/cancel" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/unbind" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/risk-ack" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/binding" ]
+    resourceNames: [ "*/reset-device" ]
+    verbs: [ "create" ]
+  # UC 个人曲库只读视图（逐视图单列）
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/profile" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/playlists" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/likes" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/albums" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/cloud" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/recent" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/recommendations" ]
+    verbs: [ "get" ]
+  # UC 个人曲库写动作（服务端复查 libraryWrite + BIND 资格与对象归属）
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/like" ]
     verbs: [ "create", "delete" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "playlists/tracks" ]
-    verbs: [ "get", "create", "delete" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "me/likes", "me/subscriptions", "me/albums" ]
-    resourceNames: [ "-" ]
-    verbs: [ "update", "delete" ]
-  - apiGroups: [ "uc.api.ncm.5ee.net", "uc.api.ncm.halo.run" ]
-    resources: [ "me/recommendations" ]
-    resourceNames: [ "-" ]
-    verbs: [ "create", "update" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/playlist" ]
+    verbs: [ "create", "update", "delete" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/playlist-tracks" ]
+    verbs: [ "create", "delete" ]
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/me" ]
+    resourceNames: [ "*/subscribe" ]
+    verbs: [ "create", "delete" ]
 ---
 apiVersion: v1alpha1
 kind: Role
 metadata:
-  name: plugin-ncm-role-manage
+  name: plugin-music-v1-role-manage-featured
   labels:
     halo.run/role-template: "true"
+    music.5ee.net/generation: "v1"
   annotations:
-    rbac.authorization.halo.run/module: "网抑云"
-    rbac.authorization.halo.run/display-name: "网抑云精选歌单"
-    rbac.authorization.halo.run/ui-permissions: '["plugin:ncm:manage"]'
+    rbac.authorization.halo.run/module: "多音源音乐"
+    rbac.authorization.halo.run/display-name: "精选歌单管理"
+    rbac.authorization.halo.run/ui-permissions: '["plugin:music:featured:manage"]'
 rules:
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
     resources: [ "featured-playlists" ]
     verbs: [ "list", "create", "update", "delete" ]
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "featured-playlists/resolve", "featured-playlists/reorder" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "featured-playlists/reorder" ]
     resourceNames: [ "-" ]
     verbs: [ "create" ]
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "featured-playlists/preview" ]
-    resourceNames: [ "-" ]
-    verbs: [ "get" ]
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "featured-playlists/player-usage" ]
-    verbs: [ "get" ]
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "featured-playlists/publish", "featured-playlists/unpublish", "featured-playlists/check" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "featured-playlists/preflight" ]
+    resourceNames: [ "*" ]
     verbs: [ "create" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "preflight-jobs" ]
+    verbs: [ "get", "delete" ]
 ---
 apiVersion: v1alpha1
 kind: Role
 metadata:
-  name: plugin-ncm-role-site-account
+  name: plugin-music-v1-role-manage-providers
   labels:
     halo.run/role-template: "true"
+    music.5ee.net/generation: "v1"
   annotations:
-    rbac.authorization.halo.run/module: "网抑云"
-    rbac.authorization.halo.run/display-name: "网抑云游客状态"
-    rbac.authorization.halo.run/ui-permissions: '["plugin:ncm:account"]'
+    rbac.authorization.halo.run/module: "多音源音乐"
+    rbac.authorization.halo.run/display-name: "音源与账号池管理"
+    rbac.authorization.halo.run/ui-permissions: '["plugin:music:providers:manage"]'
 rules:
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "guest-status" ]
-    resourceNames: [ "-" ]
-    verbs: [ "get" ]
----
-apiVersion: v1alpha1
-kind: Role
-metadata:
-  name: plugin-ncm-role-debug
-  labels:
-    halo.run/role-template: "true"
-  annotations:
-    rbac.authorization.halo.run/module: "网抑云"
-    rbac.authorization.halo.run/display-name: "网抑云前台开发者日志"
-rules: []
----
-apiVersion: v1alpha1
-kind: Role
-metadata:
-  name: plugin-ncm-role-frontstage-settings
-  labels:
-    halo.run/role-template: "true"
-    halo.run/hidden: "true"
-    rbac.authorization.halo.run/aggregate-to-role-template-manage-plugins: "true"
-rules:
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "frontstage-settings" ]
-    resourceNames: [ "-" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/policy" ]
+    resourceNames: [ "*" ]
     verbs: [ "get", "update" ]
----
-apiVersion: v1alpha1
-kind: Role
-metadata:
-  name: plugin-ncm-role-configuration
-  labels:
-    halo.run/role-template: "true"
-    halo.run/hidden: "true"
-    rbac.authorization.halo.run/aggregate-to-role-template-manage-plugins: "true"
-rules:
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "tool-settings", "tool-settings/playback", "network-settings" ]
-    resourceNames: [ "-" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/quota" ]
+    resourceNames: [ "*" ]
     verbs: [ "get", "update" ]
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "music-ai-status" ]
-    resourceNames: [ "-" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/servers" ]
+    resourceNames: [ "*/list" ]
     verbs: [ "get" ]
-  - apiGroups: [ "console.api.ncm.5ee.net", "console.api.ncm.halo.run" ]
-    resources: [ "device" ]
-    verbs: [ "list" ]
-  - nonResourceURLs:
-      - "/apis/console.api.ncm.5ee.net/v1alpha1/device/refresh"
-      - "/apis/console.api.ncm.halo.run/v1alpha1/device/refresh"
-      - "/apis/console.api.ncm.5ee.net/v1alpha1/device/reset"
-      - "/apis/console.api.ncm.halo.run/v1alpha1/device/reset"
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/servers" ]
+    resourceNames: [ "*/create" ]
     verbs: [ "create" ]
----
-# 保留旧角色引用。新角色承担聚合与授权，别名只用于升级迁移。
-apiVersion: v1alpha1
-kind: Role
-metadata:
-  name: role-template-ncm-public
-  labels:
-    halo.run/hidden: "true"
-  annotations:
-    rbac.authorization.halo.run/dependencies: '["plugin-ncm-role-public"]'
-rules: []
----
-apiVersion: v1alpha1
-kind: Role
-metadata:
-  name: role-template-ncm-personal
-  labels:
-    halo.run/hidden: "true"
-  annotations:
-    rbac.authorization.halo.run/dependencies: '["plugin-ncm-role-personal"]'
-rules: []
----
-apiVersion: v1alpha1
-kind: Role
-metadata:
-  name: role-template-ncm-manage
-  labels:
-    # 保留菜单权限解析，并从新授权模板中排除旧角色。
-    halo.run/role-template: "false"
-    halo.run/hidden: "false"
-  annotations:
-    rbac.authorization.halo.run/display-name: "旧版网抑云管理"
-    rbac.authorization.halo.run/dependencies: '["plugin-ncm-role-manage"]'
-rules: []
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/servers" ]
+    resourceNames: [ "*/*" ]
+    verbs: [ "update", "delete" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/showcase" ]
+    resourceNames: [ "*" ]
+    verbs: [ "get", "update", "delete" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/accounts" ]
+    resourceNames: [ "*" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/accounts" ]
+    resourceNames: [ "*/*" ]
+    verbs: [ "delete" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/accounts" ]
+    resourceNames: [ "*/cancel-reservation" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/denylist" ]
+    resourceNames: [ "*/list" ]
+    verbs: [ "get" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "providers/denylist" ]
+    resourceNames: [ "*/remove" ]
+    verbs: [ "create" ]

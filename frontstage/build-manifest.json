@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "repository": "https://github.com/chthollyphile/folia-major",
+    "archiveUrlTemplate": "https://codeload.github.com/chthollyphile/folia-major/tar.gz/{revision}",
+    "revision": "4bae38ec993a0164f44c5515312d8d9444e73cac",
+    "sha256": "40da11082862baaa1363e506b4e61e0685851985898269cc57f8a0620d5c4424",
+    "license": "AGPL-3.0",
+    "nodeRequirement": ">=24.0.0"
+  },
+  "build": {
+    "basePath": "/plugins/plugin-ncm/assets/static/folia/",
+    "disablePwa": true,
+    "entryPlaceholders": [
+      "__MUSIC_FOLIA_HEAD__",
+      "__MUSIC_FOLIA_CONFIG__"
+    ]
+  },
+  "inputs": {
+    "brandMark": "src/main/resources/static/brand-mark.png",
+    "sharedMiniPlayerFiles": [
+      "frontstage/mini-player/playbackSession.ts",
+      "frontstage/mini-player/appearance.ts"
+    ],
+    "generatedModelsDir": "ui/src/api/generated/models",
+    "generatedModelGlobs": [
+      "music-*.ts"
+    ]
+  },
+  "configPolicy": "frontstage/folia/adapter/foliaConfigPolicy.json",
+  "archive": {
+    "filename": "halo-folia-source.tar.gz",
+    "includeUpstreamTarball": false,
+    "offlineNote": "Extract the pinned upstream archive (verified by sha256) and apply upstream.patch, copy adapter into src/halo, supply npm dependencies via npm ci (or a local npm cache mirror for air-gapped builds), then run build.mjs."
+  }
+}

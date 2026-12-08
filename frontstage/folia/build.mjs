@@ -1,130 +1,228 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync,
+    readFileSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/**
+ * 构建并打包固定版本的 folia-major (AGPL-3.0) Web 客户端。
+ * 所有上游坐标、SHA-256、基础路径与共享输入统一从 ../build-manifest.json 读取（与 Gradle 共享）。
+ *
+ * 用法：
+ *   node build.mjs            完整构建并输出 static/folia + AGPL 源码归档
+ *   node build.mjs --check    仅运行上游 typecheck 与 Halo 适配层单测
+ *   node build.mjs --archive  仅生成并校验 AGPL 源码归档（不跑 vite build）
+ */
 const directory = fileURLToPath(new URL('./', import.meta.url));
-const playbackSession = resolve(directory, '../mini-player/playbackSession.ts');
-const appearance = resolve(directory, '../mini-player/appearance.ts');
-const brandMark = resolve(directory, '../../src/main/resources/static/brand-mark.png');
-const { repository, revision, sha256 } = JSON.parse(readFileSync(join(directory, 'upstream.json'), 'utf8'));
-const build = resolve(directory, '../../build/folia');
-const cache = join(build, 'downloads');
-const output = join(build, 'resources');
-const base = '/plugins/plugin-ncm/assets/static/folia/';
-const upstream = 'https://codeload.github.com/folia-ce/folia-web/tar.gz/' + revision;
-const archive = join(cache, revision + '.tar.gz');
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !/^(?:VITE_|FOLIA_|VERCEL_|ELECTRON$|REQUIRE_COMMIT_NAME$)/.test(key)));
+const pluginRoot = resolve(directory, '../..');
+const manifestPath = resolve(directory, '../build-manifest.json');
+const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+
+const { repository, archiveUrlTemplate, revision, sha256, license, nodeRequirement } = manifest.upstream;
+const upstreamUrl = archiveUrlTemplate.replace('{revision}', revision);
+const basePath = manifest.build.basePath;
+const placeholders = manifest.build.entryPlaceholders ?? [];
+
+const buildDir = resolve(pluginRoot, 'build/folia');
+const cacheDir = join(buildDir, 'downloads');
+const outputDir = join(buildDir, 'resources');
+const archivePath = join(cacheDir, `${revision}.tar.gz`);
+const patchFile = join(directory, 'upstream.patch');
+const adapterDir = join(directory, 'adapter');
+
+const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+        !/^(?:VITE_|FOLIA_|VERCEL_|ELECTRON$|REQUIRE_COMMIT_NAME$)/.test(key)),
+);
 
 function run(command, args, cwd, env = cleanEnv) {
     const result = spawnSync(command, args, { cwd, env, stdio: 'inherit' });
-    if (result.status !== 0) throw result.error ?? new Error(command + ' exited with ' + result.status);
-}
-
-function valid(file) {
-    return existsSync(file) && createHash('sha256').update(readFileSync(file)).digest('hex') === sha256;
-}
-
-mkdirSync(cache, { recursive: true });
-const work = mkdtempSync(join(build, 'stage-'));
-try {
-    if (!valid(archive)) {
-        const download = join(work, 'folia.tar.gz');
-        run('curl', ['--fail', '--silent', '--show-error', '--location', '--retry', '2', '--max-time', '180',
-            '--output', download, upstream], work);
-        if (!valid(download)) throw new Error('Folia archive does not match upstream.json');
-        renameSync(download, archive);
+    if (result.status !== 0) {
+        throw result.error ?? new Error(`${command} ${args.join(' ')} exited with ${result.status}`);
     }
+}
 
-    const project = join(work, 'upstream');
-    mkdirSync(project);
-    run('tar', ['-xzf', archive, '--strip-components=1', '-C', project], work);
-    run('patch', ['-p1', '--batch', '--forward', '-i', join(directory, 'upstream.patch')], project);
-    cpSync(brandMark, join(project, 'src/assets/providers/netease.png'));
-    cpSync(join(directory, 'adapter'), join(project, 'src/halo'), { recursive: true });
-    cpSync(playbackSession, join(project, 'src/halo/playbackSession.ts'));
-    cpSync(appearance, join(project, 'src/halo/appearance.ts'));
-    const modelSource = resolve(directory, '../../ui/src/api/generated/models');
-    const models = join(work, 'api-models');
-    mkdirSync(models);
-    for (const name of readdirSync(modelSource)) {
-        if (/^ncm-(?:account-view|login-result|captcha-request|cellphone-login-request|(?:me|qr)-.+)\.ts$/.test(name)) {
-            cpSync(join(modelSource, name), join(models, name));
+function sha256Of(file) {
+    return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+function validArchive(file) {
+    return existsSync(file) && sha256Of(file) === sha256;
+}
+
+function globToRegex(glob) {
+    const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    return new RegExp(`^${escaped}$`);
+}
+
+function collectGeneratedModels(destDir) {
+    mkdirSync(destDir, { recursive: true });
+    const modelsDir = resolve(pluginRoot, manifest.inputs.generatedModelsDir);
+    if (!existsSync(modelsDir)) return 0;
+    const matchers = (manifest.inputs.generatedModelGlobs ?? []).map(globToRegex);
+    let copied = 0;
+    for (const name of readdirSync(modelsDir)) {
+        if (matchers.some(re => re.test(name))) {
+            cpSync(join(modelsDir, name), join(destDir, name));
+            copied++;
         }
     }
-    cpSync(models, join(project, 'src/halo/generated'), { recursive: true });
-    run('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'], project);
-    if (process.argv.includes('--check')) {
-        checkClient(project);
-    } else {
-        packageClient(project);
-    }
-} finally {
-    rmSync(work, { recursive: true, force: true });
+    return copied;
 }
 
-function checkClient(project) {
-    cpSync(join(directory, 'tests'), join(project, 'test/unit/halo'), { recursive: true });
-    run('npm', ['run', 'typecheck'], project);
-    run('npm', ['test', '--', 'test/unit/halo', 'test/unit/cache/themeCache.test.ts',
-        'test/unit/theme/themeGenerationRace.test.ts', 'test/unit/navigation/homeStageEntry.test.ts',
-        'test/unit/onlinePlayback.test.ts', 'test/unit/playback/onlineRecoveryController.test.ts',
-        'test/unit/playback/currentSongStageRoutes.test.ts', 'test/unit/obs/webObsTarget.test.ts'], project);
-}
-
-function packageClient(project) {
-    const config = JSON.parse(readFileSync(join(project, 'tsconfig.json'), 'utf8'));
-    writeFileSync(join(project, 'tsconfig.halo-build.json'), JSON.stringify({
-        extends: './tsconfig.json', exclude: [...config.exclude, 'test'],
-    }));
-    run('npm', ['run', 'typecheck', '--', '--project', 'tsconfig.halo-build.json'], project);
-    run('npm', ['run', 'build:web', '--', '--logLevel', 'warn'], project, {
-        ...cleanEnv, FOLIA_BASE_PATH: base, VITE_LIBRARY_INITIAL_SUITE: 'grid',
-        VERCEL_GIT_COMMIT_SHA: revision, VERCEL_GIT_COMMIT_REF: 'main',
-    });
-
-    const staging = join(work, 'resources');
-    const assets = join(staging, 'static/folia');
-    const privateEntry = join(staging, 'folia');
-    const dist = join(project, 'dist');
-    const ignored = new Set(['index.html', 'CNAME', 'folia-cover-sw.js', 'runtime-config.js', 'icon.svg.bak']);
-    const index = readFileSync(join(dist, 'index.html'), 'utf8');
-    if (!index.includes('__NCM_FOLIA_CONFIG__') || !index.includes('__NCM_FOLIA_HEAD__') || !index.includes(base + 'assets/')
-        || /registerSW|<script[^>]+src="https?:/.test(index)) throw new Error('Invalid Folia HTML entry');
-    cpSync(dist, assets, { recursive: true, filter: file => !ignored.has(basename(file)) });
-    mkdirSync(privateEntry, { recursive: true });
-    writeFileSync(join(privateEntry, 'index.html'), index);
-
-    const source = join(assets, 'source');
-    mkdirSync(source);
-    const notices = join(work, 'source-notices');
-    mkdirSync(notices);
-    cpSync(join(project, 'LICENSE'), join(notices, 'LICENSE'));
-    writeFileSync(join(notices, 'SOURCE.txt'), [
-        'Folia Web (AGPL-3.0) · Halo adaptation',
-        'Upstream: ' + repository,
-        'Corresponding upstream source: ' + upstream,
-        'SHA-256: ' + sha256,
-        'Extract the upstream archive, apply upstream.patch with patch -p1, and copy adapter into src/halo.',
-        'Copy brand-mark.png to src/assets/providers/netease.png for the Halo build.',
-        'Copy playbackSession.ts and appearance.ts into src/halo for playback and appearance integration.',
-        'Copy api-models into src/halo/generated to compile against the plugin OpenAPI types.',
-        'Build with Node.js 24 and npm ci, then npm run build:web with FOLIA_BASE_PATH=' + base,
-        'The bundled build.mjs automates these steps in the Halo plugin source tree.',
+function buildSourceNotice(targetDir, upstreamLicensePath) {
+    mkdirSync(targetDir, { recursive: true });
+    cpSync(upstreamLicensePath, join(targetDir, 'LICENSE'));
+    writeFileSync(join(targetDir, 'SOURCE.txt'), [
+        `Folia Web (${license}) · Halo multi-provider adaptation`,
+        `Upstream repository: ${repository}`,
+        `Pinned commit: ${revision}`,
+        `Upstream archive URL: ${upstreamUrl}`,
+        `Upstream archive SHA-256: ${sha256}`,
+        `Node requirement: ${nodeRequirement}`,
+        `Base path: ${basePath}`,
+        '',
+        manifest.archive.offlineNote,
         '',
     ].join('\n'));
-    run('tar', ['-czf', join(source, 'halo-adaptation.tar.gz'),
-        '-C', directory, 'upstream.json', 'upstream.patch', 'adapter', 'build.mjs',
-        '-C', resolve(directory, '../mini-player'), 'playbackSession.ts', 'appearance.ts',
-        '-C', dirname(brandMark), basename(brandMark),
-        '-C', work, 'api-models',
-        '-C', notices, 'LICENSE', 'SOURCE.txt'], work, { ...cleanEnv, COPYFILE_DISABLE: '1' });
-    cpSync(join(notices, 'LICENSE'), join(source, 'LICENSE.txt'));
-    cpSync(join(notices, 'SOURCE.txt'), join(source, 'SOURCE.txt'));
+}
 
-    rmSync(output, { recursive: true, force: true });
-    renameSync(staging, output);
-    console.log('Folia Web packaged at ' + revision.slice(0, 12));
+function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath) {
+    mkdirSync(sourceOutDir, { recursive: true });
+    const noticesDir = join(workDir, 'source-notices');
+    buildSourceNotice(noticesDir, upstreamLicensePath);
+
+    const tarArgs = ['-czf', join(sourceOutDir, manifest.archive.filename)];
+    tarArgs.push('-C', resolve(directory, '..'), 'build-manifest.json');
+    tarArgs.push('-C', directory, 'build.mjs');
+    if (existsSync(patchFile)) tarArgs.push('-C', directory, 'upstream.patch');
+    if (existsSync(adapterDir)) tarArgs.push('-C', directory, 'adapter');
+
+    for (const rel of manifest.inputs.sharedMiniPlayerFiles ?? []) {
+        const abs = resolve(pluginRoot, rel);
+        if (existsSync(abs)) tarArgs.push('-C', dirname(abs), basename(abs));
+    }
+    const brandMark = resolve(pluginRoot, manifest.inputs.brandMark);
+    if (existsSync(brandMark)) {
+        tarArgs.push('-C', dirname(brandMark), basename(brandMark));
+    }
+    tarArgs.push('-C', workDir, basename(modelsDir));
+    tarArgs.push('-C', noticesDir, 'LICENSE', 'SOURCE.txt');
+    if (manifest.archive.includeUpstreamTarball && existsSync(archivePath)) {
+        tarArgs.push('-C', cacheDir, basename(archivePath));
+    }
+    run('tar', tarArgs, workDir, { ...cleanEnv, COPYFILE_DISABLE: '1' });
+    cpSync(join(noticesDir, 'LICENSE'), join(sourceOutDir, 'LICENSE.txt'));
+    cpSync(join(noticesDir, 'SOURCE.txt'), join(sourceOutDir, 'SOURCE.txt'));
+}
+
+function ensureUpstreamArchive(workDir) {
+    if (validArchive(archivePath)) return;
+    if (existsSync(archivePath)) {
+        throw new Error(`Cached upstream archive SHA-256 mismatch: expected ${sha256}, got ${sha256Of(archivePath)}`);
+    }
+    const download = join(workDir, 'upstream.tar.gz');
+    run('curl', [
+        '--fail', '--silent', '--show-error', '--location', '--retry', '2', '--max-time', '180',
+        '--output', download, upstreamUrl,
+    ], workDir);
+    const actual = sha256Of(download);
+    if (actual !== sha256) {
+        throw new Error(`Downloaded upstream archive SHA-256 mismatch: expected ${sha256}, got ${actual}`);
+    }
+    renameSync(download, archivePath);
+}
+
+function stageProject(workDir, modelsDir) {
+    const project = join(workDir, 'upstream');
+    mkdirSync(project);
+    run('tar', ['-xzf', archivePath, '--strip-components=1', '-C', project], workDir);
+    if (existsSync(patchFile) && readFileSync(patchFile, 'utf8').trim().length > 0) {
+        run('patch', ['-p1', '--batch', '--forward', '-i', patchFile], project);
+    }
+    if (existsSync(adapterDir)) {
+        cpSync(adapterDir, join(project, 'src/halo'), { recursive: true });
+    }
+    for (const rel of manifest.inputs.sharedMiniPlayerFiles ?? []) {
+        const abs = resolve(pluginRoot, rel);
+        if (existsSync(abs)) {
+            mkdirSync(join(project, 'src/halo'), { recursive: true });
+            cpSync(abs, join(project, 'src/halo', basename(abs)));
+        }
+    }
+    cpSync(modelsDir, join(project, 'src/halo/generated'), { recursive: true });
+    return project;
+}
+
+const modeArchiveOnly = process.argv.includes('--archive');
+const modeCheck = process.argv.includes('--check');
+
+mkdirSync(cacheDir, { recursive: true });
+const workDir = mkdtempSync(join(buildDir, 'stage-'));
+try {
+    ensureUpstreamArchive(workDir);
+    const modelsDir = join(workDir, 'api-models');
+    collectGeneratedModels(modelsDir);
+
+    const project = stageProject(workDir, modelsDir);
+    const upstreamLicense = join(project, 'LICENSE');
+
+    if (modeArchiveOnly) {
+        const out = join(outputDir, 'static/folia/source');
+        rmSync(out, { recursive: true, force: true });
+        writeSourceBundle(out, workDir, modelsDir, upstreamLicense);
+        console.log(`AGPL source archive verified and written to ${out}`);
+        process.exit(0);
+    }
+
+    run('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'], project);
+
+    if (modeCheck) {
+        const testsDir = join(directory, 'tests');
+        if (existsSync(testsDir)) {
+            cpSync(testsDir, join(project, 'test/unit/halo'), { recursive: true });
+        }
+        run('npm', ['run', 'typecheck'], project);
+        if (existsSync(testsDir)) {
+            run('npm', ['test', '--', 'test/unit/halo'], project);
+        }
+        console.log(`folia-major check passed at ${revision.slice(0, 12)}`);
+    } else {
+        const buildEnv = {
+            ...cleanEnv,
+            FOLIA_BASE_PATH: basePath,
+            FOLIA_DISABLE_PWA: manifest.build.disablePwa ? '1' : '0',
+            VERCEL_GIT_COMMIT_SHA: revision,
+            VERCEL_GIT_COMMIT_REF: 'main',
+        };
+        run('npx', ['vite', 'build', '--base', basePath, '--logLevel', 'warn'], project, buildEnv);
+
+        const staging = join(workDir, 'resources');
+        const assets = join(staging, 'static/folia');
+        const privateEntry = join(staging, 'folia');
+        const dist = join(project, 'dist');
+        const ignored = new Set(['index.html', 'CNAME', 'folia-cover-sw.js', 'runtime-config.js', 'sw.js', 'registerSW.js']);
+        const index = readFileSync(join(dist, 'index.html'), 'utf8');
+        for (const token of placeholders) {
+            if (!index.includes(token)) {
+                throw new Error(`Missing required placeholder ${token} in built index.html`);
+            }
+        }
+        if (!index.includes(`${basePath}assets/`) || /registerSW|<script[^>]+src="https?:/.test(index)) {
+            throw new Error('Invalid Folia HTML entry (unexpected external script, registerSW, or base path)');
+        }
+        cpSync(dist, assets, { recursive: true, filter: file => !ignored.has(basename(file)) });
+        mkdirSync(privateEntry, { recursive: true });
+        writeFileSync(join(privateEntry, 'index.html'), index);
+
+        writeSourceBundle(join(assets, 'source'), workDir, modelsDir, upstreamLicense);
+        rmSync(outputDir, { recursive: true, force: true });
+        renameSync(staging, outputDir);
+        console.log(`folia-major packaged at ${revision.slice(0, 12)}`);
+    }
+} finally {
+    rmSync(workDir, { recursive: true, force: true });
 }
