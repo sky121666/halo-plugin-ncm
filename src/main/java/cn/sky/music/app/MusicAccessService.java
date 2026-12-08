@@ -390,12 +390,26 @@ public class MusicAccessService {
         boolean canBind = spec.isEnabled() && caller.authenticated()
             && !spec.getDeniedOwners().containsKey(caller.ownerKey())
             && AudiencePolicy.matches(spec.toBindRule(), RuleAction.BIND, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
-        boolean bound = caller.authenticated() && spec.getBindings().containsKey(caller.ownerKey());
+        Binding activeBinding = caller.authenticated() ? spec.getBindings().get(caller.ownerKey()) : null;
+        boolean bound = activeBinding != null;
         boolean canWrite = bound && canBind && switch (spec.getLibraryWriteMode()) {
             case DISABLED -> false;
             case ADMIN_ONLY -> AudiencePolicy.isEffectiveSuperAdmin(caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
             case INHERIT_BIND -> true;
         };
+        Map<String, Object> effective = new LinkedHashMap<>();
+        effective.put("canPublicRead", canPublic);
+        effective.put("canBind", canBind);
+        effective.put("bound", bound);
+        effective.put("canWrite", canWrite);
+        effective.put("ownerKey", caller.authenticated() ? caller.ownerKey() : "guest");
+        effective.put("authzEpoch", activeBinding != null ? activeBinding.getAuthzEpoch() : spec.getAuthzEpoch());
+        if (activeBinding != null) {
+            effective.put("bindingId", activeBinding.getBindingId());
+            if (activeBinding.getServerId() != null) {
+                effective.put("serverId", activeBinding.getServerId());
+            }
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", d.id());
         out.put("displayName", d.displayName());
@@ -409,11 +423,7 @@ public class MusicAccessService {
         out.put("authFlows", d.authFlows());
         out.put("lyricFormats", d.lyricFormats().stream().sorted().toList());
         out.put("supportsGuestPreflight", d.supportsGuestPreflight());
-        out.put("effective", Map.of(
-            "canPublicRead", canPublic,
-            "canBind", canBind,
-            "bound", bound,
-            "canWrite", canWrite));
+        out.put("effective", effective);
         return out;
     }
 }

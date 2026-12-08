@@ -1,0 +1,510 @@
+// AGPL-3.0 · Dynamic capability-driven OnlineMusicProvider factory backed by Halo /music/v1 & uc.api
+
+import type { SongResult, UnifiedSong } from '../types';
+import {
+    OnlineProviderError,
+    type AudioQualityPreference,
+    type MediaId,
+    type OnlineMusicProvider,
+    type ProviderAudioSource,
+    type ProviderCollection,
+    type ProviderExploreItem,
+    type ProviderExplorePage,
+    type ProviderLyricsResult,
+    type ProviderPage,
+    type ProviderUser,
+} from '../types/onlineMusic';
+import { getHaloRuntimeConfig, haloFetchJson, type HaloProviderDescriptorDto } from './haloApi';
+import { encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
+
+interface BackendTrackDto {
+    ref: HaloResourceRef;
+    title: string;
+    artists?: Array<{ ref: HaloResourceRef; name: string }>;
+    album?: { ref: HaloResourceRef; title: string; coverUrl?: string | null } | null;
+    durationMs?: number;
+    coverUrl?: string | null;
+    coverProxyRef?: HaloResourceRef | null;
+    availability?: string;
+    opaqueIds?: Record<string, string>;
+}
+
+interface BackendPlaylistSummaryDto {
+    ref: HaloResourceRef;
+    title: string;
+    description?: string | null;
+    coverUrl?: string | null;
+    creatorName?: string | null;
+    creatorId?: string | null;
+    trackCount?: number;
+    owned?: boolean;
+}
+
+interface BackendAlbumSummaryDto {
+    ref: HaloResourceRef;
+    title: string;
+    coverUrl?: string | null;
+    trackCount?: number | null;
+}
+
+interface BackendPlayDto {
+    status: string;
+    url?: string;
+    actualQuality?: string;
+    replayGainDb?: number | null;
+    expiresAt?: string | null;
+    trial?: {
+        originStartMs: number | null;
+        originEndMs: number | null;
+        durationMs: number | null;
+    } | null;
+    message?: string | null;
+}
+
+interface BackendLyricDocDto {
+    pureMusic?: boolean;
+    tracks?: Array<{
+        language: string;
+        role: string;
+        format: string;
+        content: string;
+        fallbackText?: string;
+    }>;
+}
+
+interface BackendPageDto<T> {
+    items?: T[];
+    offset?: number;
+    limit?: number;
+    total?: number;
+    hasMore?: boolean;
+}
+
+function mapQualityToBackend(quality: AudioQualityPreference): string {
+    switch (quality) {
+        case 'hires':
+            return 'hires';
+        case 'lossless':
+            return 'lossless';
+        case 'ultra':
+        case 'high':
+            return 'exhigh';
+        default:
+            return 'standard';
+    }
+}
+
+function mapQualityFromBackend(raw?: string): AudioQualityPreference {
+    switch ((raw ?? '').toLowerCase()) {
+        case 'hires':
+            return 'hires';
+        case 'lossless':
+        case 'flac':
+            return 'lossless';
+        case 'exhigh':
+        case 'higher':
+        case 'high':
+        case '320':
+            return 'high';
+        default:
+            return 'standard';
+    }
+}
+
+function extractItemId(input: MediaId | SongResult | ProviderCollection): string {
+    if (typeof input === 'string' || typeof input === 'number') return String(input);
+    if ('sourceRef' in input && input.sourceRef && input.sourceRef.kind === 'online') {
+        return input.sourceRef.mediaId;
+    }
+    return String(input.id);
+}
+
+function extractServerId(
+    input: unknown,
+    fallback: string | null,
+): string | null {
+    if (input && typeof input === 'object') {
+        const obj = input as { sourceRef?: { providerData?: Record<string, unknown> }; providerData?: Record<string, unknown> };
+        const pd = obj.sourceRef?.providerData ?? obj.providerData;
+        if (pd && typeof pd.serverId === 'string' && pd.serverId.length > 0) {
+            return pd.serverId;
+        }
+    }
+    return fallback;
+}
+
+function mapTrack(providerId: string, raw: BackendTrackDto): UnifiedSong {
+    const itemId = raw.ref?.itemId ?? '';
+    const serverId = raw.ref?.serverId ?? null;
+    const coverUrl = raw.coverUrl ?? raw.album?.coverUrl ?? undefined;
+    const artists = (raw.artists ?? []).map(a => ({
+        id: a.ref?.itemId ?? a.name,
+        name: a.name ?? '',
+        catalogRef: a.ref?.itemId
+            ? { providerId, kind: 'artist' as const, id: a.ref.itemId }
+            : undefined,
+    }));
+    const albumId = raw.album?.ref?.itemId ?? '';
+    const encodedRef = raw.ref ? encodeResourceRef(raw.ref) : '';
+    return {
+        id: itemId,
+        name: raw.title ?? '',
+        artists: artists.length > 0 ? artists : [{ id: 'unknown', name: '未知歌手' }],
+        album: {
+            id: albumId || 'unknown',
+            name: raw.album?.title ?? '',
+            coverUrl,
+            catalogRef: albumId ? { providerId, kind: 'album', id: albumId } : undefined,
+        },
+        durationMs: typeof raw.durationMs === 'number' ? raw.durationMs : 0,
+        sourceRef: {
+            kind: 'online',
+            providerId,
+            mediaId: itemId,
+            providerData: {
+                encodedRef,
+                serverId,
+                ...(raw.opaqueIds ?? {}),
+            },
+        },
+        fee: raw.availability === 'VIP_OR_PAID' ? 1 : 0,
+    };
+}
+
+function mapPlaylist(providerId: string, raw: BackendPlaylistSummaryDto): ProviderCollection {
+    return {
+        providerId,
+        id: raw.ref?.itemId ?? '',
+        name: raw.title ?? '',
+        type: 'playlist',
+        coverUrl: raw.coverUrl ?? undefined,
+        description: raw.description ?? undefined,
+        trackCount: raw.trackCount ?? undefined,
+        isOwned: Boolean(raw.owned),
+        creator: raw.creatorName
+            ? { id: raw.creatorId || raw.creatorName, nickname: raw.creatorName }
+            : undefined,
+        providerData: {
+            serverId: raw.ref?.serverId ?? null,
+            encodedRef: raw.ref ? encodeResourceRef(raw.ref) : '',
+        },
+    };
+}
+
+function mapAlbum(providerId: string, raw: BackendAlbumSummaryDto): ProviderCollection {
+    return {
+        providerId,
+        id: raw.ref?.itemId ?? '',
+        name: raw.title ?? '',
+        type: 'album',
+        coverUrl: raw.coverUrl ?? undefined,
+        trackCount: raw.trackCount ?? undefined,
+        providerData: {
+            serverId: raw.ref?.serverId ?? null,
+            encodedRef: raw.ref ? encodeResourceRef(raw.ref) : '',
+        },
+    };
+}
+
+/**
+ * Dynamically wraps any backend `ProviderDescriptor` (`playbackSurface === 'audio'`) as a native
+ * Folium 2.0 `OnlineMusicProvider` — zero hardcoded `if (provider === ...)` branching.
+ */
+export function createHaloOnlineProvider(desc: HaloProviderDescriptorDto): OnlineMusicProvider {
+    const providerId = desc.id;
+    const caps = new Set(desc.capabilities ?? []);
+    const defaultServerId = desc.effective?.serverId ?? null;
+    const cfg = getHaloRuntimeConfig();
+
+    const makeRef = (kind: ResourceKindName, itemId: string, serverId: string | null = defaultServerId): string =>
+        encodeResourceRef({ provider: providerId, serverId, kind, itemId });
+
+    const toPage = <T, R>(page: BackendPageDto<T> | null | undefined, mapFn: (x: T) => R, offset: number): ProviderPage<R> => {
+        const items = Array.isArray(page?.items) ? page.items.map(mapFn) : [];
+        return {
+            items,
+            total: typeof page?.total === 'number' ? page.total : items.length,
+            hasMore: Boolean(page?.hasMore),
+            nextOffset: offset + items.length,
+        };
+    };
+
+    const hasSearch = caps.has('SEARCH');
+    const hasPlayback = caps.has('PLAYBACK');
+    const hasLyrics = caps.has('LYRICS');
+    const hasAuth = caps.has('AUTH');
+    const hasLibRead = caps.has('LIBRARY_READ');
+    const hasLibWrite = caps.has('LIBRARY_WRITE') && Boolean(desc.effective?.canWrite);
+    const hasCatalog = caps.has('CATALOG');
+    const hasExplore = caps.has('EXPLORE');
+    const wordByWord = (desc.lyricFormats ?? []).some(f => ['yrc', 'qrc', 'krc'].includes(f));
+
+    return {
+        id: providerId,
+        displayName: desc.displayName,
+        shortName: desc.displayName,
+        mark: {
+            letter: desc.badge?.glyph || providerId.slice(0, 1).toUpperCase(),
+            color: desc.badge?.color || '#2563EB',
+        },
+        getAvailability: () => ({
+            configured: desc.enabled,
+            reason: desc.enabled ? undefined : 'not-configured',
+        }),
+        capabilities: {
+            search: hasSearch,
+            playback: hasPlayback,
+            lyrics: hasLyrics,
+            auth: hasAuth,
+            userLibrary: hasLibRead,
+            playlists: hasCatalog,
+            albums: hasCatalog,
+            artists: hasCatalog,
+            recommendations: hasLibRead,
+            mutations: hasLibWrite,
+            wordByWordLyrics: wordByWord,
+            playlistSubscription: hasLibWrite,
+            playlistTrackMutations: hasLibWrite,
+            likes: hasLibWrite,
+            userAlbums: hasLibRead,
+            playbackReports: false, // Halo never auto-scrobbles behind the user's back
+            explore: hasExplore,
+        },
+        normalizeSong: (raw: unknown) => mapTrack(providerId, raw as BackendTrackDto),
+        normalizeUser: (raw: unknown): ProviderUser => {
+            const u = (raw ?? {}) as Record<string, unknown>;
+            return {
+                id: String(u.accountId ?? u.id ?? ''),
+                nickname: String(u.nickname ?? ''),
+                avatarUrl: typeof u.avatarUrl === 'string' ? u.avatarUrl : undefined,
+                vipType: u.vip ? 1 : 0,
+            };
+        },
+        normalizeCollection: (raw: unknown, type?: string): ProviderCollection => {
+            if (type === 'album') return mapAlbum(providerId, raw as BackendAlbumSummaryDto);
+            return mapPlaylist(providerId, raw as BackendPlaylistSummaryDto);
+        },
+        search: hasSearch ? {
+            searchSongs: async (query, limit, offset) => {
+                const params = new URLSearchParams({ q: query, scope: 'TRACK', limit: String(limit), offset: String(offset) });
+                if (defaultServerId) params.set('serverId', defaultServerId);
+                const res = await haloFetchJson<{ tracks?: BackendPageDto<BackendTrackDto> }>(
+                    `${cfg.apiBase}/search/${encodeURIComponent(providerId)}?${params.toString()}`,
+                );
+                return toPage(res.tracks, t => mapTrack(providerId, t), offset);
+            },
+            searchAlbums: async (query, limit, offset) => {
+                const params = new URLSearchParams({ q: query, scope: 'ALBUM', limit: String(limit), offset: String(offset) });
+                if (defaultServerId) params.set('serverId', defaultServerId);
+                const res = await haloFetchJson<{ albums?: BackendPageDto<BackendAlbumSummaryDto> }>(
+                    `${cfg.apiBase}/search/${encodeURIComponent(providerId)}?${params.toString()}`,
+                );
+                return toPage(res.albums, a => mapAlbum(providerId, a), offset);
+            },
+            searchPlaylists: async (query, limit, offset) => {
+                const params = new URLSearchParams({ q: query, scope: 'PLAYLIST', limit: String(limit), offset: String(offset) });
+                if (defaultServerId) params.set('serverId', defaultServerId);
+                const res = await haloFetchJson<{ playlists?: BackendPageDto<BackendPlaylistSummaryDto> }>(
+                    `${cfg.apiBase}/search/${encodeURIComponent(providerId)}?${params.toString()}`,
+                );
+                return toPage(res.playlists, p => mapPlaylist(providerId, p), offset);
+            },
+        } : undefined,
+        playback: hasPlayback ? {
+            getSongDetail: async (id) => {
+                const encoded = makeRef('TRACK', String(id));
+                const t = await haloFetchJson<BackendTrackDto>(`${cfg.apiBase}/catalog/${encoded}`);
+                return t ? mapTrack(providerId, t) : null;
+            },
+            getAudioSource: async (song, quality): Promise<ProviderAudioSource | null> => {
+                const itemId = extractItemId(song);
+                const serverId = extractServerId(song, defaultServerId);
+                const encoded = makeRef('TRACK', itemId, serverId);
+                const q = encodeURIComponent(mapQualityToBackend(quality));
+                const dto = await haloFetchJson<BackendPlayDto>(`${cfg.apiBase}/play/${encoded}?quality=${q}`);
+                if (!dto.url || (dto.status !== 'FULL' && dto.status !== 'TRIAL')) {
+                    throw new OnlineProviderError(
+                        dto.status === 'REBIND_REQUIRED' ? 'auth-required' : 'not-playable',
+                        dto.message || `Track ${dto.status}`,
+                        providerId,
+                    );
+                }
+                const expiresAt = dto.expiresAt ? Date.parse(dto.expiresAt) : undefined;
+                return {
+                    url: dto.url,
+                    fetchedAt: Date.now(),
+                    expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined,
+                    quality: mapQualityFromBackend(dto.actualQuality),
+                    replayGain: typeof dto.replayGainDb === 'number'
+                        ? { trackGain: dto.replayGainDb }
+                        : undefined,
+                    preview: dto.status === 'TRIAL',
+                    // Never fabricate 0 when upstream trial originStartMs is unknown (null)
+                    clipStartMs: typeof dto.trial?.originStartMs === 'number' ? dto.trial.originStartMs : undefined,
+                };
+            },
+        } : undefined,
+        lyrics: hasLyrics ? {
+            getLyrics: async (song): Promise<ProviderLyricsResult> => {
+                const itemId = extractItemId(song);
+                const serverId = extractServerId(song, defaultServerId);
+                const encoded = makeRef('TRACK', itemId, serverId);
+                const doc = await haloFetchJson<BackendLyricDocDto>(`${cfg.apiBase}/lyrics/${encoded}`);
+                const tracks = doc.tracks ?? [];
+                const main = tracks.find(t => t.role === 'main');
+                const wbw = tracks.find(t => t.role === 'main' && ['yrc', 'qrc', 'krc'].includes(t.format));
+                const trans = tracks.find(t => t.role === 'translation');
+                const roma = tracks.find(t => t.role === 'romanization');
+                return {
+                    lyrics: null,
+                    mainText: main?.content ?? main?.fallbackText ?? null,
+                    wordByWordText: wbw?.content ?? null,
+                    translationText: trans?.content ?? null,
+                    romanizationText: roma?.content ?? null,
+                    isPureMusic: Boolean(doc.pureMusic),
+                };
+            },
+        } : undefined,
+        auth: hasAuth ? {
+            getLoginStatus: async () => {
+                if (!desc.effective?.bound) return null;
+                try {
+                    const p = await haloFetchJson<{ accountId: string; nickname: string; avatarUrl?: string; vip?: boolean }>(
+                        `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/profile`,
+                    );
+                    return {
+                        id: p.accountId,
+                        nickname: p.nickname,
+                        avatarUrl: p.avatarUrl,
+                        vipType: p.vip ? 1 : 0,
+                    };
+                } catch {
+                    return null;
+                }
+            },
+            logout: async () => {
+                const bindingId = desc.effective?.bindingId;
+                if (!bindingId) return;
+                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/binding/unbind`, {
+                    method: 'POST',
+                    body: JSON.stringify({ expectedBindingId: bindingId }),
+                });
+            },
+        } : undefined,
+        library: hasLibRead ? {
+            getUserPlaylists: async (_userId, limit, offset) => {
+                const res = await haloFetchJson<{ items?: BackendPlaylistSummaryDto[] }>(
+                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/playlists?offset=${offset}&limit=${limit}`,
+                );
+                const items = (res.items ?? []).map(p => mapPlaylist(providerId, p));
+                const baseOffset = offset ?? 0;
+                return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
+            },
+            getLikedSongIds: async () => {
+                const res = await haloFetchJson<{ ids?: string[] }>(
+                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/likes`,
+                );
+                return { ids: res.ids ?? [], whole: true };
+            },
+            getUserAlbums: async (_userId, limit, offset) => {
+                const res = await haloFetchJson<{ items?: BackendAlbumSummaryDto[] }>(
+                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/albums?offset=${offset}&limit=${limit}`,
+                );
+                const items = (res.items ?? []).map(a => mapAlbum(providerId, a));
+                const baseOffset = offset ?? 0;
+                return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
+            },
+        } : undefined,
+        catalog: hasCatalog ? {
+            getPlaylistDetail: async (id, collection) => {
+                const encoded = makeRef('PLAYLIST', String(id), extractServerId(collection, defaultServerId));
+                const res = await haloFetchJson<{ summary?: BackendPlaylistSummaryDto }>(
+                    `${cfg.apiBase}/catalog/${encoded}?offset=0&limit=1`,
+                );
+                return res.summary ? mapPlaylist(providerId, res.summary) : null;
+            },
+            getPlaylistTracks: async (id, limit, offset, collection) => {
+                const encoded = makeRef('PLAYLIST', String(id), extractServerId(collection, defaultServerId));
+                const res = await haloFetchJson<{ tracks?: BackendTrackDto[]; hasMore?: boolean; total?: number }>(
+                    `${cfg.apiBase}/catalog/${encoded}?offset=${offset}&limit=${limit}`,
+                );
+                const items = (res.tracks ?? []).map(t => mapTrack(providerId, t));
+                return {
+                    items,
+                    total: typeof res.total === 'number' ? res.total : items.length,
+                    hasMore: Boolean(res.hasMore),
+                    nextOffset: offset + items.length,
+                };
+            },
+            getAlbumDetail: async (id, collection) => {
+                const encoded = makeRef('ALBUM', String(id), extractServerId(collection, defaultServerId));
+                const res = await haloFetchJson<{ summary?: BackendAlbumSummaryDto }>(`${cfg.apiBase}/catalog/${encoded}`);
+                return res.summary ? mapAlbum(providerId, res.summary) : null;
+            },
+            getAlbumTracks: async (id, _limit, offset, collection) => {
+                const encoded = makeRef('ALBUM', String(id), extractServerId(collection, defaultServerId));
+                const res = await haloFetchJson<{ tracks?: BackendTrackDto[] }>(`${cfg.apiBase}/catalog/${encoded}`);
+                const items = (res.tracks ?? []).map(t => mapTrack(providerId, t));
+                const baseOffset = offset ?? 0;
+                return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
+            },
+        } : undefined,
+        explore: hasExplore ? {
+            getFeed: async (): Promise<ProviderExplorePage> => {
+                const res = await haloFetchJson<{
+                    blocks?: Array<{
+                        id: string;
+                        title: string;
+                        playlists?: BackendPlaylistSummaryDto[];
+                        tracks?: BackendTrackDto[];
+                        albums?: BackendAlbumSummaryDto[];
+                    }>;
+                }>(`${cfg.apiBase}/explore/${encodeURIComponent(providerId)}?limit=12`);
+                const sections = (res.blocks ?? []).map(block => {
+                    const items: ProviderExploreItem[] = [];
+                    for (const pl of block.playlists ?? []) {
+                        items.push({ kind: 'collection', collection: mapPlaylist(providerId, pl) });
+                    }
+                    for (const al of block.albums ?? []) {
+                        items.push({ kind: 'collection', collection: mapAlbum(providerId, al) });
+                    }
+                    for (const tr of block.tracks ?? []) {
+                        items.push({ kind: 'song', song: mapTrack(providerId, tr) });
+                    }
+                    return { id: block.id, title: block.title, items };
+                });
+                return { sections, refreshReadsAnew: true };
+            },
+        } : undefined,
+        mutations: hasLibWrite ? {
+            likeSong: async (song, liked) => {
+                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/like`, {
+                    method: liked ? 'POST' : 'DELETE',
+                    body: JSON.stringify({ trackId: extractItemId(song) }),
+                });
+            },
+            createPlaylist: async (name) => {
+                const res = await haloFetchJson<BackendPlaylistSummaryDto>(
+                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/playlist`,
+                    { method: 'POST', body: JSON.stringify({ title: name, isPrivate: false }) },
+                );
+                return mapPlaylist(providerId, res);
+            },
+            updatePlaylistTracks: async (operation, playlist, tracks) => {
+                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/playlist-tracks`, {
+                    method: operation === 'add' ? 'POST' : 'DELETE',
+                    body: JSON.stringify({
+                        playlistId: extractItemId(playlist),
+                        trackIds: tracks.map(extractItemId),
+                    }),
+                });
+            },
+            subscribePlaylist: async (playlist, subscribed) => {
+                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/subscribe`, {
+                    method: subscribed ? 'POST' : 'DELETE',
+                    body: JSON.stringify({ playlistId: extractItemId(playlist) }),
+                });
+            },
+        } : undefined,
+    };
+}

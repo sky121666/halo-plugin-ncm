@@ -18,10 +18,7 @@
   },
   "inputs": {
     "brandMark": "src/main/resources/static/brand-mark.png",
-    "sharedMiniPlayerFiles": [
-      "frontstage/mini-player/playbackSession.ts",
-      "frontstage/mini-player/appearance.ts"
-    ],
+    "sharedMiniPlayerFiles": [],
     "generatedModelsDir": "ui/src/api/generated/models",
     "generatedModelGlobs": [
       "music-*.ts"

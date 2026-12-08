@@ -53,3 +53,167 @@
      ],
      define: {
        '__COMMIT_HASH__': JSON.stringify(commitHash + commitSuffix),
+--- a/src/bootstrap.tsx
++++ b/src/bootstrap.tsx
+@@ -16,6 +16,8 @@
+ import { installSongNoteTagCommands } from './components/command-palette/songNoteTagCommandsInstaller';
+ import { isModsBridgeAvailable } from './mods/ipc';
+ import { registerWebSources } from './services/onlineMusic/web';
++import { bootHaloFrontstage } from './halo/entry';
++import { hasHaloRuntimeConfig } from './halo/haloApi';
+ import { noteFoliumFirstScreenMounted, startFoliumForMainWindow } from './mods/runtime/mainWindowStart';
+ import { installNativeDragGuard } from './utils/nativeDragGuard';
+ import { prewarmSavedVisualizer, prewarmVisualizersWhenIdle } from './components/visualizer/prewarmVisualizers';
+@@ -102,7 +104,7 @@
+ if (isMainApp) installLibrarySuiteChromeCommands();
+ // The web build has no mod runtime: its three platforms are registered here, in every window, before
+ // anything renders (Folium 2.0 plan §8, services/onlineMusic/web/). The desktop gets them from their source mods.
+-if (!isModsBridgeAvailable()) registerWebSources();
++if (!isModsBridgeAvailable() && !hasHaloRuntimeConfig()) registerWebSources();
+ // One search command per registered online source (no default platform), put in again when the sources change.
+ if (isMainApp) installProviderSearchCommands();
+ // One command per state each source can be switched to (Settings → Sources), following the main process's states.
+@@ -128,6 +130,11 @@
+ // 和 mod 加载并行跑，自带超时，失败只是这次不套用。
+ const bootNavidrome = async () => {
+     if (!isMainApp) return;
++    if (hasHaloRuntimeConfig()) {
++        await bootHaloFrontstage();
++        setNavidromeEnabledState(false);
++        return;
++    }
+     const result = await bootNavidromeServerPreset();
+     // useLibraryStore 在模块加载时就读过开关，这里补一次同步。
+     if (result === 'applied') setNavidromeEnabledState(isNavidromeEnabled());
+--- a/src/services/navidromeService.ts
++++ b/src/services/navidromeService.ts
+@@ -30,6 +30,7 @@
+     NavidromeServerProfile,
+ } from '../types/navidrome';
+ import md5 from 'blueimp-md5';
++import { blockDirectNavidromePasswordWrite, isHaloNavidromeManaged, shouldBlockNavidromeAutoScrobble } from '../halo/haloNavidromeBridge';
+ 
+ // LocalStorage key for config
+ const CONFIG_KEY = 'navidrome_config';
+@@ -45,6 +46,7 @@
+ 
+ // Check if Navidrome is enabled
+ export const isNavidromeEnabled = (): boolean => {
++    if (isHaloNavidromeManaged()) return false;
+     return localStorage.getItem(ENABLED_KEY) === 'true';
+ };
+ 
+@@ -55,6 +57,7 @@
+ 
+ // Get stored configuration
+ export const getNavidromeConfig = (): NavidromeConfig | null => {
++    if (isHaloNavidromeManaged()) return null;
+     try {
+         const stored = localStorage.getItem(CONFIG_KEY);
+         if (stored) {
+@@ -78,6 +81,7 @@
+ 
+ // Save configuration
+ export const saveNavidromeConfig = (config: NavidromeConfig, origin: NavidromeConfigOrigin = 'manual'): void => {
++    if (blockDirectNavidromePasswordWrite()) return;
+     clearStableUrlSaltCache();
+     localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+     if (origin === 'server') {
+@@ -511,6 +515,7 @@
+             submission?: boolean;
+         } = {}
+     ): Promise<boolean> => {
++        if (shouldBlockNavidromeAutoScrobble()) return false;
+         try {
+             const res = await fetchSubsonic<Record<string, never>>(config, 'scrobble', {
+                 id: songId,
+--- a/src/services/repositories/cacheRepository.ts
++++ b/src/services/repositories/cacheRepository.ts
+@@ -13,6 +13,7 @@
+   USER_CACHE_KEYS,
+   type CacheUsage,
+ } from './cacheUsage';
++import { isHaloPrivacyScopeEnabled, toScopedCacheKey, unwrapScopedCacheKey } from '../../halo/haloPrivacyScope';
+ 
+ // src/services/repositories/cacheRepository.ts
+ // Centralizes cache routing, legacy user-cache migration, prefix operations, cleanup, and usage metrics.
+@@ -61,13 +62,15 @@
+ const getTable = (name: CacheTableName): Table<StoredCacheEntry, string> => appDatabase.table(name);
+ 
+ export const putCacheEntry = async (key: string, data: unknown): Promise<void> => {
+-  await getTable(getCacheTableName(key)).put({ key, data, timestamp: Date.now() });
++  await getTable(getCacheTableName(key)).put({ key: toScopedCacheKey(key), data, timestamp: Date.now() });
+ };
+ 
+ export const readCacheEntry = async <T>(key: string): Promise<T | null> => {
+   const tableName = getCacheTableName(key);
+-  const entry = await getTable(tableName).get(key);
++  const scopedKey = toScopedCacheKey(key);
++  const entry = await getTable(tableName).get(scopedKey);
+   if (entry) return entry.data as T;
++  if (isHaloPrivacyScopeEnabled()) return null;
+ 
+   // Found where it used to live and moved on the way past. That is the whole migration: no version
+   // bump, no startup sweep, and a key nobody reads again is still cleared with its category like
+@@ -107,7 +110,10 @@
+ ): Promise<Array<{ key: string; data: T; timestamp: number }>> => {
+   const perTable = await Promise.all(tableNames.map(async name => {
+     const table = getTable(name);
+-    const keys = (await table.toCollection().primaryKeys()).map(String).filter(predicate);
++    const keys = (await table.toCollection().primaryKeys()).map(String).filter(rawKey => {
++      const logical = unwrapScopedCacheKey(rawKey);
++      return logical !== null && predicate(logical);
++    });
+     const rows: StoredCacheEntry[] = [];
+     for (let start = 0; start < keys.length; start += ROWS_PER_READ) {
+       if (start > 0) await new Promise(resolve => setTimeout(resolve, 0));
+@@ -118,8 +124,10 @@
+   }));
+   const byKey = new Map<string, { key: string; data: T; timestamp: number }>();
+   perTable.flat().forEach(entry => {
+-    byKey.set(entry.key, {
+-      key: entry.key,
++    const logicalKey = unwrapScopedCacheKey(entry.key);
++    if (logicalKey === null) return;
++    byKey.set(logicalKey, {
++      key: logicalKey,
+       data: entry.data as T,
+       timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : 0,
+     });
+@@ -145,7 +153,7 @@
+ };
+ 
+ export const removeCacheEntry = async (key: string): Promise<void> => {
+-  await getTable(getCacheTableName(key)).delete(key);
++  await getTable(getCacheTableName(key)).delete(toScopedCacheKey(key));
+ };
+ 
+ // The user's own playlists live in api_cache beside the caches (services/foliaPlaylist/foliaPlaylistRows.ts:
+--- a/src/services/lyricExport/collectOnlineLyrics.ts
++++ b/src/services/lyricExport/collectOnlineLyrics.ts
+@@ -3,6 +3,7 @@
+ import { migrateLyricDataRenderHints } from '../../utils/lyrics/renderHints';
+ import { judgeLyricsForExport } from '../../utils/lyrics/exportableLyrics';
+ import { readCacheEntriesByKey } from '../repositories/cacheRepository';
++import { assertExportScopeStable, buildScopeTag, getActivePrivacyScope } from '../../halo/haloPrivacyScope';
+ import { LYRIC_CACHE_META_SUFFIX, type LyricCacheSongMetadata } from './lyricCacheMetadata';
+ import type { ExportableLyric, LyricCollectionResult, SkippedLyric } from './types';
+ 
+@@ -52,7 +53,10 @@
+ );
+ 
+ export const collectOnlineLyrics = async (): Promise<LyricCollectionResult> => {
++    const capturedGeneration = getActivePrivacyScope().generation;
++    const capturedTag = buildScopeTag();
+     const entries = await readCacheEntriesByKey<unknown>(key => key.startsWith(LYRIC_PREFIX), ['metadata_cache', 'api_cache']);
++    assertExportScopeStable(capturedGeneration, capturedTag);
+     const groups = new Map<string, CacheGroup>();
+ 
+     for (const entry of entries) {
+@@ -117,5 +121,6 @@
+         result.entries.push(exportable);
+     }
+ 
++    assertExportScopeStable(capturedGeneration, capturedTag);
+     return result;
+ };
