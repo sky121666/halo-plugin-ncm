@@ -1,5 +1,5 @@
 /*
- * 多音源音乐插件（v1.0.0, MIT）：文章插歌卡片渲染脚本。
+ * 网抑云插件（v1.0.0, MIT）：文章插歌卡片渲染脚本。
  *
  * 同时兼容：
  *   1. 新版多源卡片：<div class="music-card" data-music-card data-ref="Base64URL" data-provider="..."><a href="...">标题</a></div>

@@ -1,4 +1,4 @@
-# 多音源音乐 · Halo 音乐插件 (`plugin-ncm` v1.0.0)
+# 网抑云 · Halo 多音源音乐插件 (`plugin-ncm` v1.0.0)
 
 为 **Halo 2.27.0+** 提供**后端优先、能力自描述、统一 OpenAPI** 的多音源音乐插件，单 JAR 一体交付：
 
@@ -18,7 +18,7 @@
 ## ⚠️ v1.0.0 破坏性升级须知（从 v0.1.x 升级必读）
 
 1. **升级前请先备份 Halo 数据库与插件加密密钥。**
-2. **不做 `v0.1.1` 账号与设置自动迁移**：`v1.0.0` 使用完全隔离的配置与对象代际（`plugin-ncm-v1-settings` / `plugin-ncm-v1-configmap` / `music.5ee.net/generation: v1`），绝不覆盖或删除旧版对象。升级后请在「插件详情 → 设置」与「工具 → 多音源音乐」重新配置策略并重新绑定个人账号。
+2. **不做 `v0.1.1` 账号与设置自动迁移**：`v1.0.0` 使用完全隔离的配置与对象代际（`plugin-ncm-v1-settings` / `plugin-ncm-v1-configmap` / `music.5ee.net/generation: v1`），绝不覆盖或删除旧版对象。升级后请在「插件详情 → 设置」与「工具 → 网抑云」重新配置策略并重新绑定个人账号。
 3. **旧文章卡片与分享链接保持只读兼容**：
    - 历史文章中的 `<div data-ncm-card data-type="song|playlist|album" data-id="数字ID">` 继续由 `/music/card/{type}/{id}`（固定 `netease`）渲染；
    - 历史分享链接 `/music/{song|playlist|album}/{numericId}` 自动 `301` 跳转至 `/music/netease/{kind}/{numericId}`；
@@ -42,8 +42,8 @@
 | 入口 | 路径 | 职责 |
 | --- | --- | --- |
 | 常规设置（Halo 原生 FormKit） | 插件详情 → 设置 | 音乐页开关与标题、游客搜索受众（`ALL`/`AUTHENTICATED`）、悬浮播放器位置与行为、出站代理/可信反代/限流/缓存、可选 AI 开关与日额度 |
-| 后台管理 | 工具 → 多音源音乐 (`/console/tools/music`) | 音源开关与受众策略、账号池名额与字节/槽位预算、脱敏账号审计/强退/黑名单、NAS 服务器注册与退役、Showcase 展柜、多源精选歌单排序与纯游客可播率预检 |
-| 个人中心 | 个人中心 → 音乐账号 (`/uc/music`) | 扫码（浏览器本地生成二维码）/短信/密码/NAS 绑定、非等价通道显式切换、解绑（`expectedBindingId` 防误删）、设备标识重置 |
+| 后台管理 | 工具 → 网抑云 (`/console/tools/music`) | 音源开关与受众策略、账号池名额与字节/槽位预算、脱敏账号审计/强退/黑名单、NAS 服务器注册与退役、Showcase 展柜、多源精选歌单排序与纯游客可播率预检 |
+| 个人中心 | 个人中心 → 网抑云 (`/uc/music`) | 扫码（浏览器本地生成二维码）/短信/密码/NAS 绑定、非等价通道显式切换、解绑（`expectedBindingId` 防误删）、设备标识重置 |
 
 默认策略：精选卡片与公开搜索 `ALL`（可一键收紧为 `AUTHENTICATED`）；个人绑号 `ADMIN_ONLY`（默认 `effectiveMaxBindings = 1`）；个人曲库写入 `INHERIT_BIND`（可收紧为 `ADMIN_ONLY` 或 `DISABLED`）。
 

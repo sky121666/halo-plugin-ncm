@@ -119,7 +119,7 @@ export const ExtensionMusicCard = Node.create<ExtensionOptions>({
             props: {
               editor,
               icon: markRaw(RiMusic2Line),
-              title: '多音源音乐卡片',
+              title: '音乐卡片',
               action: () => insertMusicCard(editor),
             },
           },
@@ -129,7 +129,7 @@ export const ExtensionMusicCard = Node.create<ExtensionOptions>({
         return {
           priority: 65,
           icon: markRaw(RiMusic2Line),
-          title: '多音源音乐卡片',
+          title: '音乐卡片',
           keywords: ['music', 'song', 'playlist', 'album', 'ncm', '音乐', '歌单', '卡片'],
           command: ({ editor, range }: { editor: Editor; range: Range }) => insertMusicCard(editor, range),
         }

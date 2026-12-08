@@ -132,7 +132,7 @@ metadata:
     halo.run/role-template: "true"
     music.5ee.net/generation: "v1"
   annotations:
-    rbac.authorization.halo.run/module: "多音源音乐"
+    rbac.authorization.halo.run/module: "网抑云"
     rbac.authorization.halo.run/display-name: "精选歌单管理"
     rbac.authorization.halo.run/ui-permissions: '["plugin:music:featured:manage"]'
 rules:
@@ -159,7 +159,7 @@ metadata:
     halo.run/role-template: "true"
     music.5ee.net/generation: "v1"
   annotations:
-    rbac.authorization.halo.run/module: "多音源音乐"
+    rbac.authorization.halo.run/module: "网抑云"
     rbac.authorization.halo.run/display-name: "音源与账号池管理"
     rbac.authorization.halo.run/ui-permissions: '["plugin:music:providers:manage"]'
 rules:

@@ -493,7 +493,7 @@ function initMiniPlayer(): MusicPlayerApi {
         titleEl.textContent = s.current.title
         titleEl.href = safeHref(s.current.pagePath) || '/music'
         const parts = [s.current.artist, s.trial ? '试听' : '', s.phase === 'error' ? s.message : ''].filter(Boolean)
-        subEl.textContent = parts.join(' · ') || (s.current.provider ? s.current.provider.toUpperCase() : '多音源音乐')
+        subEl.textContent = parts.join(' · ') || (s.current.provider ? s.current.provider.toUpperCase() : '网抑云')
         playBtn.textContent = s.phase === 'playing' ? '❚❚' : (s.phase === 'loading' ? '…' : '▶')
         timeEl.textContent = `${formatTime(s.positionSec)} / ${formatTime(s.durationSec)}`
         progress.value = s.durationSec > 0 ? String(Math.round((s.positionSec / s.durationSec) * 100)) : '0'

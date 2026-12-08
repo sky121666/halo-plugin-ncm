@@ -47,7 +47,7 @@ function openMusicPage() {
 </script>
 
 <template>
-  <VPageHeader title="多音源音乐">
+  <VPageHeader title="网抑云">
     <template #icon>
       <RiMusic2Line />
     </template>
@@ -65,7 +65,7 @@ function openMusicPage() {
   </VPageHeader>
 
   <div class="music-scope music-page-container">
-    <nav v-if="tabs.length > 1" aria-label="多音源音乐管理分区" class="music-page-tabs">
+    <nav v-if="tabs.length > 1" aria-label="网抑云管理分区" class="music-page-tabs">
       <VTabbar
         :active-id="activeTab"
         :items="tabs"

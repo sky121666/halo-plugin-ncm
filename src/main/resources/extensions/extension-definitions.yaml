@@ -7,8 +7,8 @@ metadata:
 spec:
   extensionPointName: template-head-processor
   className: cn.sky.music.app.MusicHeadProcessors$CardHeadProcessor
-  displayName: 多音源文章音乐卡片
-  description: 在文章页与独立页注入多音源音乐卡片脚本（兼容旧版网易云卡片只读渲染）。
+  displayName: 网抑云文章音乐卡片
+  description: 在文章页与独立页注入网抑云文章音乐卡片脚本（兼容旧版网易云卡片只读渲染）。
 ---
 apiVersion: plugin.halo.run/v1alpha1
 kind: ExtensionDefinition
@@ -19,5 +19,5 @@ metadata:
 spec:
   extensionPointName: template-head-processor
   className: cn.sky.music.app.MusicHeadProcessors$MiniPlayerHeadProcessor
-  displayName: 多音源站点悬浮播放器
+  displayName: 网抑云站点悬浮播放器
   description: 启用后向主题页面加载悬浮黑胶与共享播放接口 window.MusicPlayer。

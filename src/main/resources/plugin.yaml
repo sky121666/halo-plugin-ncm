@@ -13,7 +13,7 @@ spec:
     name: sky
   settingName: plugin-ncm-v1-settings
   configMapName: plugin-ncm-v1-configmap
-  displayName: "多音源音乐"
+  displayName: "网抑云"
   logo: "static/brand-mark.png"
   description: "多音源 Halo 音乐插件（网易云 / OpenSubsonic / 飞牛 / QQ / 酷狗），提供独立音乐页、统一产品 API、精选歌单、文章卡片与主题悬浮播放器。"
   homepage: https://github.com/sky121666/halo-plugin-ncm#readme

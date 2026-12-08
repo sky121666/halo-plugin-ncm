@@ -2,7 +2,7 @@ import { definePlugin } from '@halo-dev/ui-shared'
 import { markRaw } from 'vue'
 import RiMusic2Line from '~icons/ri/music-2-line'
 
-const DISPLAY_NAME = '多音源音乐'
+const DISPLAY_NAME = '网抑云'
 
 export default definePlugin({
   components: {},
@@ -41,10 +41,10 @@ export default definePlugin({
         name: 'MusicUcBinding',
         component: () => import('./views/UcBindingView.vue'),
         meta: {
-          title: '音乐账号绑定',
+          title: DISPLAY_NAME,
           searchable: true,
           menu: {
-            name: '音乐账号',
+            name: DISPLAY_NAME,
             icon: markRaw(RiMusic2Line),
             priority: 10,
           },

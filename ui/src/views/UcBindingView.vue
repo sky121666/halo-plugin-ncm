@@ -343,7 +343,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <VPageHeader title="音乐账号">
+  <VPageHeader title="网抑云">
     <template #icon>
       <RiMusic2Line />
     </template>
