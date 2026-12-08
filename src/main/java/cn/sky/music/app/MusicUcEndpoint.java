@@ -319,63 +319,94 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     }
                     Map<String, String> input = toStringMap(body.get("input"));
                     String riskToken = str(body, "riskToken");
-                    Instant riskExp = null;
-                    if (riskToken != null && !riskToken.isBlank()) {
-                        riskExp = verifyRiskToken(riskToken, p, caller.ownerKey());
-                    }
-                    String riskHash = (riskToken == null || riskToken.isBlank()) ? null : sha256Hex(riskToken);
-                    final Instant finalRiskExp = riskExp != null ? riskExp : clock.now().plus(Duration.ofMinutes(15));
 
-                    // Step 1: 外调前先 CAS 认领 DISPATCHED + attemptId（与一次性风控令牌同次认领）
                     return enforceUserRateLimit(caller, "bind-confirm:" + p)
-                        .then(poolService.claimConfirmDispatch(new ClaimConfirmRequest(
-                            p, caller.ownerKey(), opId, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
-                            p, riskHash, finalRiskExp, Duration.ofSeconds(45))))
-                        .flatMap(attemptId -> poolService.getOrCreatePool(p).flatMap(pool -> {
-                            Reservation res = pool.getSpec().getReservations().get(caller.ownerKey());
-                            if (res == null || !opId.equals(res.getOpId())) {
-                                return Mono.error(new MusicException(MusicErrorCode.GONE, "Reservation disappeared"));
+                        // Step 0: 若前一次 confirm 已提交但响应丢失，按 opId 幂等回读已提交绑定而非误报 GONE
+                        .then(poolService.inspectCommitOutcome(p, caller.ownerKey(), opId, null))
+                        .flatMap(outcome -> {
+                            if (outcome == AccountPoolService.RecoveryOutcome.ALREADY_COMMITTED) {
+                                return poolService.getOrCreatePool(p).flatMap(pool -> {
+                                    Binding existing = pool.getSpec().getBindings().get(caller.ownerKey());
+                                    if (existing != null) {
+                                        return bindingJsonResponse(p, existing);
+                                    }
+                                    return Mono.error(new MusicException(MusicErrorCode.GONE, "Committed binding no longer active"));
+                                });
                             }
-                            return secretStore.read(res.getSessionSecretName(), p, "session", caller.ownerKey())
-                                .map(V1SecretStore.DecryptedSecret::fields)
-                                .defaultIfEmpty(Map.of())
-                                .flatMap(sessFields -> loadExistingDevice(p, caller.ownerKey(), res.getReusedDeviceSecretName())
-                                    .flatMap(devFields -> resolveServerBaseUrl(provider, res.getServerId())
-                                        .flatMap(baseUrl -> auth.confirmAuth(res.getFlowId(), res.getServerId(),
-                                            baseUrl.isEmpty() ? null : baseUrl, input, sessFields, devFields))))
-                                .flatMap(confirmed -> {
-                                    // Step 2: 写入已登记名称的不可变加密 Secret（含 cred 与首次 device）
-                                    var credMeta = new V1SecretStore.SecretMeta(
-                                        res.getCandidateCredSecretName(), p, "cred", caller.ownerKey(),
-                                        opId, res.getSlotDeadline(), true, "binding-cred");
-                                    Mono<String> writeCred = secretStore.createImmutable(credMeta, confirmed.credentialFields());
-                                    Mono<Void> writeDev = (res.getCandidateDeviceSecretName() != null
-                                        && !confirmed.deviceFields().isEmpty())
-                                        ? secretStore.createImmutable(new V1SecretStore.SecretMeta(
-                                            res.getCandidateDeviceSecretName(), p, "device", caller.ownerKey(),
-                                            opId, res.getSlotDeadline(), true, "binding-device"), confirmed.deviceFields()).then()
-                                        : Mono.empty();
-                                    return writeCred.flatMap(writeKeyId -> writeDev.then(Mono.defer(() -> {
-                                        ProfileSummary ps = new ProfileSummary();
-                                        ps.setNickname(confirmed.profile().nickname());
-                                        ps.setAvatarUrl(confirmed.profile().avatarUrl());
-                                        // Step 3: 提升 CAS
-                                        return poolService.commit(new CommitRequest(
-                                            p, caller.ownerKey(), opId, attemptId, writeKeyId,
-                                            caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
-                                            confirmed.accountId(), ps));
-                                    })));
-                                })
-                                .flatMap(b -> HttpSupport.okJson(Map.of(
-                                    "bindingId", b.getBindingId(),
-                                    "provider", p,
-                                    "accountId", b.getAccountId(),
-                                    "serverId", b.getServerId() == null ? "" : b.getServerId(),
-                                    "status", b.getStatus().name(),
-                                    "profile", b.getProfile(),
-                                    "boundAt", b.getBoundAt()),
-                                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-                        }));
+                            // 基于服务端可信预留判定是否必须携带已签名的外站托管风控确认令牌
+                            return poolService.getOrCreatePool(p).flatMap(pool -> {
+                                Reservation trustedRes = pool.getSpec().getReservations().get(caller.ownerKey());
+                                if (trustedRes == null || !opId.equals(trustedRes.getOpId())) {
+                                    return Mono.error(new MusicException(MusicErrorCode.GONE, "Reservation not found or expired"));
+                                }
+                                boolean requireRisk = provider.descriptor().authFlows().stream()
+                                    .filter(f -> f.id().equalsIgnoreCase(trustedRes.getFlowId()))
+                                    .findFirst()
+                                    .map(MusicProvider.AuthFlowDescriptor::requiresUpstreamServer)
+                                    .orElse(trustedRes.getServerId() != null && !trustedRes.getServerId().isBlank());
+                                if (requireRisk && (riskToken == null || riskToken.isBlank())) {
+                                    return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN,
+                                        "Risk acknowledgement token is required for external server binding"));
+                                }
+                                VerifiedRiskToken verified = (riskToken != null && !riskToken.isBlank())
+                                    ? verifyRiskToken(riskToken, p, caller.ownerKey())
+                                    : null;
+                                // 以已验签 nonce 作为一次性风控令牌去重键（避免原始文本编码变体绕过）
+                                String riskHash = verified == null
+                                    ? null
+                                    : sha256Hex("risk:" + p + ":" + caller.ownerKey() + ":" + verified.nonce());
+                                Instant finalRiskExp = verified != null
+                                    ? verified.expiresAt()
+                                    : clock.now().plus(Duration.ofMinutes(15));
+
+                                // Step 1: 外调前先 CAS 认领 DISPATCHED + attemptId（与一次性风控令牌 nonce 同次认领）
+                                return poolService.claimConfirmDispatch(new ClaimConfirmRequest(
+                                    p, caller.ownerKey(), opId, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
+                                    p, riskHash, finalRiskExp, Duration.ofSeconds(45)))
+                                    .flatMap(attemptId -> poolService.getOrCreatePool(p).flatMap(freshPool -> {
+                                        Reservation res = freshPool.getSpec().getReservations().get(caller.ownerKey());
+                                        if (res == null || !opId.equals(res.getOpId())) {
+                                            return Mono.error(new MusicException(MusicErrorCode.GONE, "Reservation disappeared"));
+                                        }
+                                        return secretStore.read(res.getSessionSecretName(), p, "session", caller.ownerKey())
+                                            .map(V1SecretStore.DecryptedSecret::fields)
+                                            .defaultIfEmpty(Map.of())
+                                            .flatMap(sessFields -> loadExistingDevice(p, caller.ownerKey(), res.getReusedDeviceSecretName())
+                                                .flatMap(devFields -> resolveServerBaseUrl(provider, res.getServerId())
+                                                    .flatMap(baseUrl -> auth.confirmAuth(res.getFlowId(), res.getServerId(),
+                                                        baseUrl.isEmpty() ? null : baseUrl, input, sessFields, devFields))))
+                                            .flatMap(confirmed -> {
+                                                // Step 2: 写入已登记名称的不可变加密 Secret（含 cred 与首次 device）
+                                                var credMeta = new V1SecretStore.SecretMeta(
+                                                    res.getCandidateCredSecretName(), p, "cred", caller.ownerKey(),
+                                                    opId, res.getSlotDeadline(), true, "binding-cred");
+                                                Mono<String> writeCred = secretStore.createImmutable(credMeta, confirmed.credentialFields());
+                                                Mono<Void> writeDev = (res.getCandidateDeviceSecretName() != null
+                                                    && !confirmed.deviceFields().isEmpty())
+                                                    ? secretStore.createImmutable(new V1SecretStore.SecretMeta(
+                                                        res.getCandidateDeviceSecretName(), p, "device", caller.ownerKey(),
+                                                        opId, res.getSlotDeadline(), true, "binding-device"), confirmed.deviceFields()).then()
+                                                    : Mono.empty();
+                                                return writeCred.flatMap(writeKeyId -> writeDev
+                                                    // Step 3 前实时重读用户状态与角色，禁止复用外调前的过期权限快照
+                                                    .then(guard.requireAuthenticated(req))
+                                                    .flatMap(liveCaller -> {
+                                                        if (!caller.ownerKey().equals(liveCaller.ownerKey())) {
+                                                            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Caller identity changed"));
+                                                        }
+                                                        ProfileSummary ps = new ProfileSummary();
+                                                        ps.setNickname(confirmed.profile().nickname());
+                                                        ps.setAvatarUrl(confirmed.profile().avatarUrl());
+                                                        return poolService.commit(new CommitRequest(
+                                                            p, liveCaller.ownerKey(), opId, attemptId, writeKeyId,
+                                                            liveCaller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
+                                                            confirmed.accountId(), ps));
+                                                    }));
+                                            })
+                                            .flatMap(b -> bindingJsonResponse(p, b));
+                                    }));
+                            });
+                        });
                 });
         }).onErrorResume(HttpSupport::handleError);
     }
@@ -599,6 +630,21 @@ public class MusicUcEndpoint implements CustomEndpoint {
         });
     }
 
+    private static Mono<ServerResponse> bindingJsonResponse(String providerId, Binding b) {
+        return HttpSupport.okJson(Map.of(
+            "bindingId", b.getBindingId(),
+            "provider", providerId,
+            "accountId", b.getAccountId(),
+            "serverId", b.getServerId() == null ? "" : b.getServerId(),
+            "status", b.getStatus().name(),
+            "profile", b.getProfile(),
+            "boundAt", b.getBoundAt()),
+            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+    }
+
+    private record VerifiedRiskToken(String nonce, Instant expiresAt) {
+    }
+
     private String issueRiskToken(String providerId, String ownerKey, Instant expiresAt) {
         String nonce = UUID.randomUUID().toString().replace("-", "");
         String body = providerId + "|" + ownerKey + "|" + expiresAt.getEpochSecond() + "|" + nonce;
@@ -607,7 +653,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return payloadB64 + "." + sigB64;
     }
 
-    private Instant verifyRiskToken(String token, String expectedProvider, String expectedOwnerKey) {
+    private VerifiedRiskToken verifyRiskToken(String token, String expectedProvider, String expectedOwnerKey) {
         int dot = token.indexOf('.');
         if (dot <= 0 || dot != token.lastIndexOf('.') || dot == token.length() - 1) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid risk acknowledgement token");
@@ -626,7 +672,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
         }
         String body = new String(Base64.getUrlDecoder().decode(payloadB64), StandardCharsets.UTF_8);
         String[] parts = body.split("\\|", 4);
-        if (parts.length != 4 || !expectedProvider.equals(parts[0]) || !expectedOwnerKey.equals(parts[1])) {
+        if (parts.length != 4 || !expectedProvider.equals(parts[0]) || !expectedOwnerKey.equals(parts[1])
+            || !parts[3].matches("^[0-9a-f]{32}$")) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Risk token scope mismatch");
         }
         long expSec;
@@ -639,7 +686,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         if (!clock.now().isBefore(exp)) {
             throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "Risk token expired; please confirm again");
         }
-        return exp;
+        return new VerifiedRiskToken(parts[3], exp);
     }
 
     private byte[] hmacSha256(String data) {

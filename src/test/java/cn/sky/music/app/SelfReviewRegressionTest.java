@@ -244,7 +244,7 @@ class SelfReviewRegressionTest {
         var poolAfterFail = poolService.getOrCreatePool("subsonic").block();
         assertThat(poolAfterFail.getSpec().getReservations()).doesNotContainKey(bobOwnerKey);
 
-        // 2. 伪造的 riskToken 必须被 HMAC 校验拒绝
+        // 2. NAS 外站绑定省略 riskToken 必须被后端强制拒绝 403；伪造 riskToken 同样拒绝 403
         failStart.set(false);
         @SuppressWarnings("unchecked")
         Map<String, Object> started = web.post().uri("/providers/subsonic/binding/start")
@@ -257,6 +257,12 @@ class SelfReviewRegressionTest {
 
         web.post().uri("/providers/subsonic/binding/confirm")
             .header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("opId", opId, "input", Map.of("apiKey", "k")))
+            .exchange()
+            .expectStatus().isForbidden();
+
+        web.post().uri("/providers/subsonic/binding/confirm")
+            .header(RequestGuard.WRITE_HEADER, "1")
             .bodyValue(Map.of("opId", opId, "riskToken", "forged-random-uuid", "input", Map.of("apiKey", "k")))
             .exchange()
             .expectStatus().isForbidden();
@@ -266,6 +272,96 @@ class SelfReviewRegressionTest {
             .exchange()
             .expectStatus().isBadRequest()
             .expectBody().jsonPath("$.error").isEqualTo("invalid_argument");
+    }
+
+    @Test
+    void gptAuditRegressionsSessionUpsertCidrEqualityIpLiteralRedirectAnd416Closer() {
+        // 1. V1SecretStore.upsertMutableSession 更新已有 Secret 时不得重复 create 抛冲突
+        var meta = new V1SecretStore.SecretMeta("music-v1-sess-test1", "qq", "session", "u1", "op1",
+            NOW.plusSeconds(300), true, "qr");
+        secretStore.upsertMutableSession(meta, Map.of("step", "1")).block();
+        secretStore.upsertMutableSession(meta, Map.of("step", "2")).block();
+        var readBack = secretStore.read("music-v1-sess-test1", "qq", "session", "u1").block();
+        assertThat(readBack).isNotNull();
+        assertThat(readBack.fields()).containsEntry("step", "2");
+
+        // 2. SafeNetworkGuard.Cidr 按字节内容相等（避免 Netty 连接池反复重建驱逐）
+        var c1 = cn.sky.music.core.security.SafeNetworkGuard.Cidr.parse("192.168.1.0/24");
+        var c2 = cn.sky.music.core.security.SafeNetworkGuard.Cidr.parse("192.168.1.0/24");
+        assertThat(c1).isEqualTo(c2).hasSameHashCodeAs(c2);
+
+        // 3. IP 字面量与编码路径穿越被拦截
+        var pubPolicy = new cn.sky.music.core.security.SafeNetworkGuard.ServerTrustPolicy(
+            java.net.URI.create("https://nas.example.com/music"), false, List.of(), Set.of());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            cn.sky.music.core.security.SafeNetworkGuard.assertHostLiteralAllowed(
+                java.net.URI.create("http://127.0.0.1:8080/x"), pubPolicy))
+            .isInstanceOf(MusicException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            cn.sky.music.core.security.SafeNetworkGuard.validateSameOriginRedirect(
+                java.net.URI.create("https://nas.example.com/music/a"),
+                "https://nas.example.com/music/%2e%2e/admin", pubPolicy))
+            .isInstanceOf(MusicException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            cn.sky.music.core.security.SafeNetworkGuard.validateSameOriginRedirect(
+                java.net.URI.create("https://nas.example.com/music/a"),
+                "https://nas.example.com/music/../admin", pubPolicy))
+            .isInstanceOf(MusicException.class);
+
+        // 4. 受角色限制的公开源目录必须输出 private, no-store（严禁 public s-maxage）
+        var restrictedSpec = new cn.sky.music.core.pool.ProviderAccountPool.Spec();
+        restrictedSpec.setPublicReadMode(cn.sky.music.core.security.AudiencePolicy.Mode.ROLE_ALLOWLIST);
+        var authCtx = new MusicAccessService.AuthorizedContext(
+            null, restrictedSpec, cn.sky.music.spi.model.CallerContext.guest(Map.of()), 1L, 0L, false);
+        assertThat(authCtx.cacheControl(120)).isEqualTo("private, no-store");
+
+        // 5. MediaProxyHandler 在上游 416 时必须显式调用 StreamResponse.close() 释放底层连接
+        AtomicBoolean closedOn416 = new AtomicBoolean(false);
+        SafeHttpClient http416 = new SafeHttpClient() {
+            @Override public Mono<Response> execute(Request r) { return Mono.error(new AssertionError()); }
+            @Override
+            public <T> Mono<T> executeStream(Request r, Function<StreamResponse, Mono<T>> h) {
+                return h.apply(new StreamResponse(416, Map.of("Content-Range", List.of("bytes */100")),
+                    Flux.never(), () -> closedOn416.set(true)));
+            }
+        };
+        var sub = new SubsonicProvider(http416, clock);
+        var reg = new ProviderRegistry(List.of(sub));
+        var tks = new MediaTicketService(secretBox.deriveSubKeyOrNull("media-ticket-hmac-v1"), clock);
+        var acc = new MusicAccessService(reg, poolService, secretStore, fake.client(), tks, clock);
+        String srv = UUID.randomUUID().toString();
+        ServerDefinition.Spec sds = new ServerDefinition.Spec();
+        sds.setDisplayName("S"); sds.setBaseUrl("https://nas.example.com");
+        fake.client().create(ServerDefinition.create("subsonic", srv, sds)).block();
+        poolService.registerServer("subsonic", srv).block();
+        String op = UUID.randomUUID().toString();
+        String scSec = poolService.prepareShowcaseSecret("subsonic", srv, op).block();
+        secretStore.createImmutable(new V1SecretStore.SecretMeta(scSec, "subsonic", "showcase", srv, op, NOW.plusSeconds(3600), true, "sc"),
+            Map.of("authType", "apiKey", "apiKey", "k")).block();
+        poolService.commitShowcase("subsonic", srv, op, "ro", "k1").block();
+        ResourceRef ref = new ResourceRef("subsonic", srv, ResourceKind.TRACK, "t416");
+        acc.recordShowcasePublishedItems(srv, Set.of("track:t416"));
+        var resCtx = acc.resolvePlaybackOrRead("subsonic", srv, RequestGuard.ResolvedCaller.anonymous(), false, true, ref).block();
+        String tk = acc.issueMediaTicket(resCtx, ref);
+        var prx = new MediaProxyHandler(acc, guard, settings, http416, fake.client());
+        var frt = new MusicFrontstageRouter(reg, poolService, acc, prx, guard, settings, new RateLimiter(1024, clock), fake.client());
+        WebTestClient.bindToRouterFunction(frt.musicV1Routes()).build()
+            .get().uri("/music/v1/media/" + ResourceRefCodec.encode(ref) + "?ticket=" + tk)
+            .header(HttpHeaders.RANGE, "bytes=200-300")
+            .exchange()
+            .expectStatus().isEqualTo(416);
+        assertThat(closedOn416.get()).isTrue();
+
+        // 6. 策略推进 pool authzEpoch 后，旧 Showcase 媒体票据立即失效（403）
+        var pool = poolService.getOrCreatePool("subsonic").block();
+        poolService.updatePolicy("subsonic", new AccountPoolService.PolicyUpdate(
+            true, cn.sky.music.core.security.AudiencePolicy.Mode.ALL, Set.of(),
+            cn.sky.music.core.security.AudiencePolicy.Mode.ADMIN_ONLY, Set.of(),
+            cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode.INHERIT_BIND,
+            pool.getMetadata().getVersion())).block();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            acc.revalidateMediaTicket(tk, ref, RequestGuard.ResolvedCaller.anonymous()).block())
+            .isInstanceOf(MusicException.class);
     }
 
     @Test

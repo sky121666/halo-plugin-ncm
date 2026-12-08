@@ -19,7 +19,7 @@ import {
 const AUDIENCE_OPTIONS: Array<{ value: AudienceMode; label: string }> = [
   { value: 'ALL', label: '所有人（含游客）' },
   { value: 'AUTHENTICATED', label: '仅已登录用户' },
-  { value: 'ROLES', label: '指定角色' },
+  { value: 'ROLE_ALLOWLIST', label: '指定角色' },
   { value: 'ADMIN_ONLY', label: '仅管理员' },
   { value: 'DISABLED', label: '关闭' },
 ]
@@ -349,7 +349,7 @@ onMounted(() => {
               <option v-for="o in AUDIENCE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
             </select>
           </label>
-          <label v-if="policyForm.publicReadMode === 'ROLES'" class="hm-field">
+          <label v-if="policyForm.publicReadMode === 'ROLE_ALLOWLIST'" class="hm-field">
             <span>允许公开读取的角色（逗号分隔）</span>
             <input v-model="policyForm.publicReadRolesText" type="text" placeholder="role-a, role-b" />
           </label>
@@ -360,7 +360,7 @@ onMounted(() => {
               <option v-for="o in AUDIENCE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
             </select>
           </label>
-          <label v-if="policyForm.bindMode === 'ROLES'" class="hm-field">
+          <label v-if="policyForm.bindMode === 'ROLE_ALLOWLIST'" class="hm-field">
             <span>允许绑定的角色（逗号分隔）</span>
             <input v-model="policyForm.bindRolesText" type="text" placeholder="editor, member" />
           </label>

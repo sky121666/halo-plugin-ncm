@@ -27,7 +27,7 @@
   "configPolicy": "frontstage/folia/adapter/foliaConfigPolicy.json",
   "archive": {
     "filename": "halo-folia-source.tar.gz",
-    "includeUpstreamTarball": false,
-    "offlineNote": "Extract the pinned upstream archive (verified by sha256) and apply upstream.patch, copy adapter into src/halo, supply npm dependencies via npm ci (or a local npm cache mirror for air-gapped builds), then run build.mjs."
+    "includeUpstreamTarball": true,
+    "offlineNote": "Extract into an empty directory (`tar -xzf halo-folia-source.tar.gz`) and run `node frontstage/folia/build.mjs` (or `--check`). The pinned upstream tarball (verified by sha256) is included under `build/folia/downloads/` and its locked `package-lock.json` is exported at `upstream-package-lock.json`. Supply npm packages via network `npm ci` or a local npm cache mirror (`NPM_CONFIG_CACHE=/path/to/cache npm ci --offline`)."
   }
 }

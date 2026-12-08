@@ -757,7 +757,10 @@ public class NeteaseProvider implements
     }
 
     private static String requireLoginOkCookie(RawResp resp) {
-        int code = resp.json().path("code").asInt(200);
+        if (resp.json() == null || !resp.json().has("code")) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "NetEase login response missing code");
+        }
+        int code = resp.json().path("code").asInt(-1);
         if (code != 200) {
             String msg = resp.json().path("message").asText(resp.json().path("msg").asText("NetEase login failed"));
             throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "NetEase login rejected (" + code + "): " + msg);

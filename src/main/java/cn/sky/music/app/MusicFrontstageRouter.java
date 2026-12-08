@@ -249,15 +249,7 @@ public class MusicFrontstageRouter {
                         case PLAYLIST -> cap.getPlaylist(auth.callerContext(), ref.itemId(), offset, limit)
                             .doOnNext(detail -> {
                                 if (auth.callerContext().identityKind() == IdentityKind.SHOWCASE && ref.serverId() != null) {
-                                    Set<String> ids = new LinkedHashSet<>();
-                                    if (detail.summary().coverProxyRef() != null) {
-                                        ids.add(detail.summary().coverProxyRef().itemId());
-                                    }
-                                    detail.tracks().forEach(t -> {
-                                        ids.add(t.ref().itemId());
-                                        if (t.coverProxyRef() != null) ids.add(t.coverProxyRef().itemId());
-                                    });
-                                    access.recordShowcasePublishedItems(ref.serverId(), ids);
+                                    access.recordShowcasePlaylistItems(ref.serverId(), ref.itemId(), detail);
                                 }
                             })
                             .map(pl -> access.withCoverUrls(auth, pl))
@@ -353,6 +345,9 @@ public class MusicFrontstageRouter {
                         });
                     case PLAYLIST -> cap.getPlaylist(auth.callerContext(), ref.itemId(), 0, 20)
                         .flatMap(pl -> {
+                            if (auth.callerContext().identityKind() == IdentityKind.SHOWCASE && ref.serverId() != null) {
+                                access.recordShowcasePlaylistItems(ref.serverId(), ref.itemId(), pl);
+                            }
                             Map<String, Object> out = new LinkedHashMap<>();
                             out.put("ref", encodedRef);
                             out.put("provider", ref.provider());
@@ -386,7 +381,7 @@ public class MusicFrontstageRouter {
             if (!cfg.pageEnabled()) {
                 return ServerResponse.status(404).contentType(MediaType.TEXT_PLAIN).bodyValue("Music page disabled");
             }
-            ClassPathResource index = new ClassPathResource("folia/index.html");
+            ClassPathResource index = new ClassPathResource("folia/index.html", getClass().getClassLoader());
             String configJson;
             try {
                 configJson = MAPPER.writeValueAsString(Map.of(
@@ -401,9 +396,15 @@ public class MusicFrontstageRouter {
             String html;
             if (index.exists()) {
                 try (var in = index.getInputStream()) {
-                    html = new String(in.readAllBytes(), StandardCharsets.UTF_8)
-                        .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "<title>" + escapeHtml(cfg.pageTitle()) + "</title>")
-                        .replace("__MUSIC_FOLIA_CONFIG__", configJson);
+                    String safeTitle = escapeHtml(cfg.pageTitle());
+                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    if (raw.contains("<title>Folia</title>")) {
+                        raw = raw.replace("<title>Folia</title>", "<title>" + safeTitle + "</title>")
+                            .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "");
+                    } else {
+                        raw = raw.replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "<title>" + safeTitle + "</title>");
+                    }
+                    html = raw.replace("__MUSIC_FOLIA_CONFIG__", configJson);
                 } catch (Exception e) {
                     return HttpSupport.handleError(e);
                 }

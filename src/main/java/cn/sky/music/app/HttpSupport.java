@@ -71,9 +71,7 @@ public final class HttpSupport {
             return errorResponse(me);
         }
         String errType = err == null ? "null" : err.getClass().getSimpleName();
-        String msg = err == null ? "" : String.valueOf(err.getMessage());
-        if (msg.length() > 240) msg = msg.substring(0, 240) + "...";
-        LOG.warn("[music-v1] Unhandled request error ({}): {}", errType, msg);
+        LOG.warn("[music-v1] Unhandled request error ({})", errType);
         return errorResponse(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Internal server error"));
     }
 }

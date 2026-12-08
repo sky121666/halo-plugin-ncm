@@ -622,13 +622,17 @@ public class QqProvider implements
         String qimei = sessionState.getOrDefault("qimei", deviceFields.getOrDefault("qimei", randomHex(36)));
         String guid = sessionState.getOrDefault("guid", deviceFields.getOrDefault("guid", "10000"));
 
-        String existingKey = sessionState.getOrDefault("musickey", input == null ? "" : input.getOrDefault("musickey", ""));
-        String existingUin = sessionState.getOrDefault("uin", input == null ? "" : input.getOrDefault("uin", ""));
-        if (!existingKey.isBlank() && !existingUin.isBlank()) {
-            return Mono.just(buildConfirmResult(channel, existingUin, existingKey,
-                sessionState.getOrDefault("refresh_key", input == null ? "" : input.getOrDefault("refresh_key", "")),
-                sessionState.getOrDefault("nickname", "QQ-" + existingUin),
-                sessionState.get("avatarUrl"), qimei, guid));
+        // 仅消费服务端已核验写入的 sessionState，严禁接受客户端 input 注入任意 uin/musickey
+        if ("qq".equals(channel) || "qqmusic".equals(channel)) {
+            String mqttUin = sessionState.getOrDefault("mqttUin", "").trim();
+            String mqttToken = sessionState.getOrDefault("mqttToken", "").trim();
+            String qrKey = sessionState.getOrDefault("qrKey", "").trim();
+            if (mqttUin.isBlank() || mqttToken.isBlank() || qrKey.isBlank()) {
+                return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "QQ MQTT QR login not yet confirmed"));
+            }
+            int accountLoginType = ("qqmusic".equals(channel) && "1".equals(sessionState.get("mqttLoginType"))) ? 1 : 6;
+            return exchangeMqttCredential(channel, qrKey, mqttUin, mqttToken, accountLoginType,
+                sessionState.get("nickname"), sessionState.get("avatarUrl"), qimei, guid);
         }
 
         if ("wechat".equals(channel)) {
@@ -716,29 +720,86 @@ public class QqProvider implements
             });
     }
 
+    /**
+     * 对齐 {@code qq-music-api@3.3.9} {@code qrService.ts:345} / {@code credentialWire.ts:65}：
+     * MQTT cookies 事件携带的是中间换票 token，按通道完成 {@code music.login.LoginServer.Login} 换票；
+     * {@code qqmusic} 通道用 {@link java.math.BigInteger} 保持 19 位微信账号整数字面量不失真；
+     * 若换票 RPC 失败，仅在直连 {@code getProfile} 校验通过后才回退直用，绝不落库未经上游证明的凭据。
+     */
+    private Mono<AuthConfirmResult> exchangeMqttCredential(
+        String channel, String qrcodeId, String musicid, String mqttToken, int accountLoginType,
+        String hintNick, String hintAvatar, String qimei, String guid
+    ) {
+        Object idLiteral;
+        if (musicid.matches("^\\d{1,19}$")) {
+            idLiteral = "qqmusic".equals(channel)
+                ? new java.math.BigInteger(musicid)
+                : Long.parseLong(musicid.length() > 15 ? String.valueOf((long) Double.parseDouble(musicid)) : musicid);
+        } else {
+            idLiteral = musicid;
+        }
+        Map<String, Object> comm = new LinkedHashMap<>();
+        comm.put("ct", ANDROID_CT);
+        comm.put("cv", ANDROID_CV);
+        comm.put("tmeLoginType", 6);
+        comm.put("QIMEI36", qimei);
+        comm.put("format", "json");
+        Map<String, Object> param = new LinkedHashMap<>();
+        param.put("musicid", idLiteral);
+        param.put("qrCodeID", qrcodeId);
+        param.put("token", mqttToken);
+        return musicuCustom(comm, Map.of("User-Agent", List.of("QQMusic " + ANDROID_CV + "(android 14)")),
+            "req", "music.login.LoginServer", "Login", param)
+            .map(d -> parseExchangedCredential(channel, d, accountLoginType, hintNick, hintAvatar, qimei, guid))
+            .onErrorResume(exchangeErr -> {
+                Map<String, String> candidateCreds = Map.of(
+                    "uin", musicid, "musickey", mqttToken, "loginType", String.valueOf(accountLoginType));
+                CallerContext probeCtx = CallerContext.user("pending", "pending", null, null, null,
+                    candidateCreds, Map.of("qimei", qimei, "guid", guid));
+                return getProfile(probeCtx)
+                    .map(prof -> buildConfirmResult(channel, musicid, mqttToken, "",
+                        prof.nickname() != null ? prof.nickname() : hintNick,
+                        prof.avatarUrl() != null ? prof.avatarUrl() : hintAvatar,
+                        accountLoginType, qimei, guid))
+                    .onErrorMap(verifyErr -> exchangeErr instanceof MusicException me ? me
+                        : new MusicException(MusicErrorCode.AUTH_EXPIRED, "QQ MQTT credential exchange failed", exchangeErr));
+            });
+    }
+
     private AuthConfirmResult parseExchangedCredential(String channel, JsonNode d, String qimei, String guid) {
+        int defaultLoginType = "wechat".equals(channel) ? 1 : 6;
+        return parseExchangedCredential(channel, d, defaultLoginType, null, null, qimei, guid);
+    }
+
+    private AuthConfirmResult parseExchangedCredential(
+        String channel, JsonNode d, int defaultLoginType, String hintNick, String hintAvatar, String qimei, String guid
+    ) {
         String musickey = d.path("musickey").asText("");
         String uin = d.path("str_musicid").asText(d.path("musicid").asText(d.path("uin").asText("")));
         if (musickey.isBlank() || uin.isBlank() || "0".equals(uin)) {
             throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "QQ credential exchange returned empty uin/musickey");
         }
+        int loginType = d.has("loginType") && d.get("loginType").canConvertToInt()
+            ? d.get("loginType").asInt(defaultLoginType)
+            : defaultLoginType;
         String refreshKey = d.path("refresh_key").asText("");
-        String nick = d.path("nick").asText(d.path("nickname").asText("QQ-" + uin));
-        String avatar = d.path("headimgurl").asText(d.path("avatarUrl").asText(null));
-        return buildConfirmResult(channel, uin, musickey, refreshKey, nick, avatar, qimei, guid);
+        String nick = d.path("nick").asText(d.path("nickname").asText(hintNick != null ? hintNick : "QQ-" + uin));
+        String avatar = d.path("headimgurl").asText(d.path("avatarUrl").asText(hintAvatar));
+        return buildConfirmResult(channel, uin, musickey, refreshKey, nick, avatar, loginType, qimei, guid);
     }
 
     private AuthConfirmResult buildConfirmResult(
         String channel, String uin, String musickey, String refreshKey,
-        String nickname, String avatarUrl, String qimei, String guid
+        String nickname, String avatarUrl, int loginType, String qimei, String guid
     ) {
         Map<String, String> creds = new LinkedHashMap<>();
         creds.put("uin", uin);
         creds.put("musickey", musickey);
         creds.put("channel", channel);
+        creds.put("loginType", String.valueOf(loginType));
         if (refreshKey != null && !refreshKey.isBlank()) creds.put("refresh_key", refreshKey);
         UserProfile profile = new UserProfile(uin, nickname == null || nickname.isBlank() ? "QQ-" + uin : nickname,
-            upgradeHttps(avatarUrl), false, Map.of("channel", channel));
+            upgradeHttps(avatarUrl), false, Map.of("channel", channel, "loginType", String.valueOf(loginType)));
         return new AuthConfirmResult(
             uin, profile, creds, Map.of("qimei", qimei, "guid", guid),
             true, false, clock.now().plus(Duration.ofDays(3)));

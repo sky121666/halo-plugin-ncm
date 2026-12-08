@@ -65,8 +65,10 @@ public class MusicAccessService {
     private final MediaTicketService ticketService;
     private final MusicProvider.MusicClock clock;
     private final HierarchicalCache<Object> cache;
-    /** 记录已发布 Showcase 精选歌单展开的子资源白名单（serverId -> allowed itemIds）。 */
-    private final Map<String, Set<String>> showcaseAllowedItems = new ConcurrentHashMap<>();
+    /** 记录已发布 Showcase 精选歌单展开的子资源白名单（serverId -> (playlistId -> Set<"kind:itemId">)）。 */
+    private final Map<String, Map<String, Set<String>>> showcasePlaylistItems = new ConcurrentHashMap<>();
+    /** 兼容单测或直登项（serverId -> Set<itemId or kind:itemId>）。 */
+    private final Map<String, Set<String>> showcaseDirectItems = new ConcurrentHashMap<>();
 
     public MusicAccessService(
         ProviderRegistry registry,
@@ -99,6 +101,10 @@ public class MusicAccessService {
                     ? HierarchicalCache.CACHE_CONTROL_NO_STORE
                     : HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE;
             }
+            // 受众受限（非 ALL）的公开源目录严禁进入共享 CDN/代理缓存
+            if (poolSpec == null || poolSpec.toPublicReadRule().mode() != AudiencePolicy.Mode.ALL) {
+                return HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE;
+            }
             return publicEdgeSeconds > 0
                 ? "public, max-age=0, s-maxage=" + publicEdgeSeconds
                 : HierarchicalCache.CACHE_CONTROL_NO_STORE;
@@ -109,14 +115,52 @@ public class MusicAccessService {
         return cache;
     }
 
-    /** 登记已发布 Showcase 精选歌单展开的合法子资源（曲目/封面 ID），供后续取件逐项复核。 */
+    /** 登记已发布 Showcase 精选歌单展开的合法子资源（含歌单封面、曲目、曲目封面与专辑封面，按歌单隔离）。 */
+    public void recordShowcasePlaylistItems(String serverId, String playlistId, PlaylistDetail detail) {
+        if (serverId == null || playlistId == null || detail == null) return;
+        Set<String> keys = new java.util.LinkedHashSet<>();
+        if (detail.summary() != null && detail.summary().coverProxyRef() != null) {
+            keys.add(showcaseKey(detail.summary().coverProxyRef()));
+        }
+        for (Track t : detail.tracks()) {
+            if (t.ref() != null) {
+                keys.add(showcaseKey(t.ref()));
+                if (t.ref().kind() == ResourceKind.TRACK) {
+                    keys.add(ResourceKind.MEDIA.slug() + ":" + t.ref().itemId());
+                }
+            }
+            if (t.coverProxyRef() != null) keys.add(showcaseKey(t.coverProxyRef()));
+            if (t.album() != null && t.album().coverProxyRef() != null) {
+                keys.add(showcaseKey(t.album().coverProxyRef()));
+            }
+        }
+        showcasePlaylistItems
+            .computeIfAbsent(serverId, k -> new ConcurrentHashMap<>())
+            .put(playlistId, Set.copyOf(keys));
+    }
+
+    /** 兼容辅助：直接登记允许的 Showcase 子资源 ID（仅供内部或单元测试）。 */
     public void recordShowcasePublishedItems(String serverId, Set<String> itemIds) {
         if (serverId == null || itemIds == null || itemIds.isEmpty()) return;
-        showcaseAllowedItems.computeIfAbsent(serverId, k -> ConcurrentHashMap.newKeySet()).addAll(itemIds);
+        showcaseDirectItems.computeIfAbsent(serverId, k -> ConcurrentHashMap.newKeySet()).addAll(itemIds);
+    }
+
+    /** 撤下/删除单张 Showcase 精选歌单时立即回收其子资源白名单。 */
+    public void evictShowcasePlaylist(String serverId, String playlistId) {
+        if (serverId == null || playlistId == null) return;
+        Map<String, Set<String>> byPl = showcasePlaylistItems.get(serverId);
+        if (byPl != null) byPl.remove(playlistId);
     }
 
     public void clearShowcasePublishedItems(String serverId) {
-        if (serverId != null) showcaseAllowedItems.remove(serverId);
+        if (serverId != null) {
+            showcasePlaylistItems.remove(serverId);
+            showcaseDirectItems.remove(serverId);
+        }
+    }
+
+    private static String showcaseKey(ResourceRef ref) {
+        return ref.kind().slug() + ":" + ref.itemId();
     }
 
     /** 解析公开/自动身份上下文：优先使用本人有效绑定；否则按源类型降级为纯游客或已启用的 Showcase 展示号。 */
@@ -169,7 +213,7 @@ public class MusicAccessService {
                     return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Showcase is disabled for this server"));
                 }
                 Mono<Void> scopeCheck = requirePublishedShowcaseScope && requestedRef != null
-                    ? assertPublishedInShowcase(providerId, serverId, requestedRef)
+                    ? assertPublishedInShowcase(providerId, serverId, requestedRef, provider, spec, sc)
                     : Mono.empty();
                 return scopeCheck.then(buildShowcaseContext(provider, spec, serverId, sc));
             }
@@ -237,6 +281,7 @@ public class MusicAccessService {
             auth.callerContext().bindingId(),
             auth.authzEpoch(),
             auth.showcaseEpoch(),
+            auth.poolSpec().getAuthzEpoch(),
             ref,
             clock.now().plus(TICKET_TTL)));
     }
@@ -373,52 +418,109 @@ public class MusicAccessService {
                 }
             }
             if ("showcase".equals(claims.scope())) {
+                if (!AudiencePolicy.matches(spec.toPublicReadRule(), RuleAction.PUBLIC_READ, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS)
+                    || spec.getAuthzEpoch() != claims.poolAuthzEpoch()) {
+                    return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Showcase public read policy revoked"));
+                }
                 ShowcaseEntry sc = ref.serverId() == null ? null : spec.getShowcaseBindings().get(ref.serverId());
                 if (sc == null || !sc.isActive() || sc.getShowcaseEpoch() != claims.showcaseEpoch()
                     || sc.getSecretName() == null) {
                     return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Showcase revoked or epoch mismatch"));
                 }
-                return assertPublishedInShowcase(ref.provider(), ref.serverId(), ref)
+                return assertPublishedInShowcase(ref.provider(), ref.serverId(), ref, provider, spec, sc)
                     .then(buildShowcaseContext(provider, spec, ref.serverId(), sc));
             }
             if ("guest".equals(claims.scope())) {
-                if (!AudiencePolicy.matches(spec.toPublicReadRule(), RuleAction.PUBLIC_READ, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS)) {
+                if (!AudiencePolicy.matches(spec.toPublicReadRule(), RuleAction.PUBLIC_READ, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS)
+                    || spec.getAuthzEpoch() != claims.poolAuthzEpoch()) {
                     return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Public read revoked"));
                 }
                 return Mono.just(new AuthorizedContext(
                     provider, spec, CallerContext.guest(Map.of()), spec.getAuthzEpoch(), 0L, false));
             }
-            // 个人票据：必须仍是同一有效未删除 Halo 用户 + 同一 bindingId + 未撤权
+            // 个人票据：必须仍是同一有效未删除 Halo 用户 + 同一 bindingId + 绑定/池 epoch 均未推进 + 未撤权 + 仍满足读资格
             if (!caller.authenticated() || !claims.scope().equals(caller.ownerKey())) {
                 return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Media ticket owner mismatch"));
             }
             Binding b = spec.getBindings().get(caller.ownerKey());
             if (b == null || !Objects.equals(claims.bindingId(), b.getBindingId())
                 || b.getAuthzEpoch() != claims.authzEpoch()
+                || spec.getAuthzEpoch() != claims.poolAuthzEpoch()
                 || b.getStatus() == BindingStatus.REBIND_REQUIRED
-                || spec.getDeniedOwners().containsKey(caller.ownerKey())) {
-                return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Binding revoked or rotated"));
+                || spec.getDeniedOwners().containsKey(caller.ownerKey())
+                || !AudiencePolicy.matches(spec.toBindRule(), RuleAction.LIBRARY_READ, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS)) {
+                return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Binding or policy revoked or rotated"));
             }
             return buildUserContext(provider, spec, caller.ownerKey(), b);
         });
     }
 
     private Mono<Void> assertPublishedInShowcase(String providerId, String serverId, ResourceRef ref) {
-        if (ref.kind() == ResourceKind.PLAYLIST) {
-            return client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
-                .filter(fp -> fp.getSpec() != null && fp.getSpec().isPublished() && fp.getSpec().isUsesShowcase()
-                    && providerId.equals(fp.getSpec().getProviderId())
-                    && serverId.equals(fp.getSpec().getServerId())
-                    && ref.itemId().equals(fp.getSpec().getPlaylistId()))
-                .hasElements()
-                .flatMap(ok -> ok ? Mono.empty()
-                    : Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Playlist is not published in Showcase")));
-        }
-        Set<String> allowed = showcaseAllowedItems.get(serverId);
-        if (allowed != null && allowed.contains(ref.itemId())) {
-            return Mono.empty();
-        }
-        return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Resource is outside published Showcase scope"));
+        return assertPublishedInShowcase(providerId, serverId, ref, null, null, null);
+    }
+
+    private Mono<Void> assertPublishedInShowcase(
+        String providerId,
+        String serverId,
+        ResourceRef ref,
+        MusicProvider provider,
+        Spec spec,
+        ShowcaseEntry sc
+    ) {
+        return client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
+            .filter(fp -> fp.getSpec() != null && fp.getSpec().isPublished() && fp.getSpec().isUsesShowcase()
+                && providerId.equals(fp.getSpec().getProviderId())
+                && serverId.equals(fp.getSpec().getServerId()))
+            .map(fp -> fp.getSpec().getPlaylistId())
+            .collectList()
+            .flatMap(publishedPlIds -> {
+                if (ref.kind() == ResourceKind.PLAYLIST) {
+                    return publishedPlIds.contains(ref.itemId())
+                        ? Mono.empty()
+                        : Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Playlist is not published in Showcase"));
+                }
+                String fullKey = showcaseKey(ref);
+                Set<String> direct = showcaseDirectItems.get(serverId);
+                if (direct != null && (direct.contains(fullKey) || direct.contains(ref.itemId()))) {
+                    return Mono.empty();
+                }
+                Map<String, Set<String>> cachedByPl = showcasePlaylistItems.get(serverId);
+                if (cachedByPl != null) {
+                    // 仅承认当前仍在 Halo DB 处于 published 状态的歌单子项（已撤下歌单立即失效）
+                    cachedByPl.keySet().retainAll(publishedPlIds);
+                    for (String plId : publishedPlIds) {
+                        Set<String> items = cachedByPl.get(plId);
+                        if (items != null && items.contains(fullKey)) {
+                            return Mono.empty();
+                        }
+                    }
+                }
+                // 冷节点 / 多副本首次访问：按需展开尚未缓存的已发布歌单以复核归属
+                if (provider != null && spec != null && sc != null && !publishedPlIds.isEmpty()) {
+                    var capOpt = provider.capability(MusicProvider.CatalogCapability.class);
+                    if (capOpt.isPresent()) {
+                        return buildShowcaseContext(provider, spec, serverId, sc)
+                            .flatMapMany(ctx -> reactor.core.publisher.Flux.fromIterable(publishedPlIds)
+                                .filter(plId -> cachedByPl == null || !cachedByPl.containsKey(plId))
+                                .concatMap(plId -> capOpt.get().getPlaylist(ctx.callerContext(), plId, 0, 500)
+                                    .doOnNext(detail -> recordShowcasePlaylistItems(serverId, plId, detail))
+                                    .onErrorResume(err -> Mono.empty())))
+                            .then(Mono.defer(() -> {
+                                Map<String, Set<String>> refreshed = showcasePlaylistItems.get(serverId);
+                                if (refreshed != null) {
+                                    for (String plId : publishedPlIds) {
+                                        Set<String> items = refreshed.get(plId);
+                                        if (items != null && items.contains(fullKey)) {
+                                            return Mono.empty();
+                                        }
+                                    }
+                                }
+                                return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Resource is outside published Showcase scope"));
+                            }));
+                    }
+                }
+                return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Resource is outside published Showcase scope"));
+            });
     }
 
     private Mono<AuthorizedContext> buildUserContext(MusicProvider provider, Spec spec, String ownerKey, Binding b) {

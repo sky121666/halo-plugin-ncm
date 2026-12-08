@@ -98,7 +98,10 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
 
     public void evictServer(String serverId) {
         if (serverId == null) return;
-        CachedClient removed = serverClients.remove(serverId);
+        CachedClient removed;
+        synchronized (serverClients) {
+            removed = serverClients.remove(serverId);
+        }
         if (removed != null) removed.disposeLater();
     }
 
@@ -106,6 +109,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
     public Mono<Response> execute(Request request) {
         URI uri = SafeNetworkGuard.validateBaseUri(request.url());
         if (request.serverId() == null || request.serverId().isEmpty()) {
+            SafeNetworkGuard.assertHostLiteralAllowed(uri, PUBLIC_ONLY);
             return resolvePublicClient().flatMap(client -> executeWithClient(client, request, uri, null, 0));
         }
         return serverPolicyLookup.apply(request.serverId())
@@ -114,8 +118,9 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
                 return Mono.error(new MusicException(MusicErrorCode.GONE, "Unknown or retired serverId"));
             }))
             .flatMap(policy -> {
-                SafeNetworkGuard.validateSameOriginRedirect(policy.baseUri(), uri.toString(), policy);
-                return executeWithClient(resolveServerClient(request.serverId(), policy), request, uri, policy, 0);
+                URI checked = SafeNetworkGuard.validateSameOriginRedirect(policy.baseUri(), uri.toString(), policy);
+                SafeNetworkGuard.assertHostLiteralAllowed(checked, policy);
+                return executeWithClient(resolveServerClient(request.serverId(), policy), request, checked, policy, 0);
             });
     }
 
@@ -123,6 +128,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
     public <T> Mono<T> executeStream(Request request, Function<StreamResponse, Mono<T>> handler) {
         URI uri = SafeNetworkGuard.validateBaseUri(request.url());
         if (request.serverId() == null || request.serverId().isEmpty()) {
+            SafeNetworkGuard.assertHostLiteralAllowed(uri, PUBLIC_ONLY);
             return resolvePublicClient().flatMap(client -> executeStreamWithClient(client, request, uri, null, 0, handler));
         }
         return serverPolicyLookup.apply(request.serverId())
@@ -131,8 +137,9 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
                 return Mono.error(new MusicException(MusicErrorCode.GONE, "Unknown or retired serverId"));
             }))
             .flatMap(policy -> {
-                SafeNetworkGuard.validateSameOriginRedirect(policy.baseUri(), uri.toString(), policy);
-                return executeStreamWithClient(resolveServerClient(request.serverId(), policy), request, uri, policy, 0, handler);
+                URI checked = SafeNetworkGuard.validateSameOriginRedirect(policy.baseUri(), uri.toString(), policy);
+                SafeNetworkGuard.assertHostLiteralAllowed(checked, policy);
+                return executeStreamWithClient(resolveServerClient(request.serverId(), policy), request, checked, policy, 0, handler);
             });
     }
 
@@ -164,17 +171,27 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         if (existing != null && existing.policy().equals(policy)) {
             return existing.client();
         }
-        if (serverClients.size() >= MAX_CACHED_SERVER_CLIENTS && !serverClients.containsKey(serverId)) {
-            String firstKey = serverClients.keySet().iterator().next();
-            evictServer(firstKey);
+        CachedClient evicted = null;
+        CachedClient prev;
+        CachedClient created;
+        synchronized (serverClients) {
+            existing = serverClients.get(serverId);
+            if (existing != null && existing.policy().equals(policy)) {
+                return existing.client();
+            }
+            if (serverClients.size() >= MAX_CACHED_SERVER_CLIENTS && !serverClients.containsKey(serverId)) {
+                String firstKey = serverClients.keySet().iterator().next();
+                evicted = serverClients.remove(firstKey);
+            }
+            ConnectionProvider pool = ConnectionProvider.builder("music-nas-" + serverId.substring(0, Math.min(8, serverId.length())))
+                .maxConnections(64)
+                .maxIdleTime(Duration.ofSeconds(60))
+                .maxLifeTime(Duration.ofMinutes(5))
+                .build();
+            created = new CachedClient(policy, pool, buildClient(pool, policy, null));
+            prev = serverClients.put(serverId, created);
         }
-        ConnectionProvider pool = ConnectionProvider.builder("music-nas-" + serverId.substring(0, Math.min(8, serverId.length())))
-            .maxConnections(64)
-            .maxIdleTime(Duration.ofSeconds(60))
-            .maxLifeTime(Duration.ofMinutes(5))
-            .build();
-        CachedClient created = new CachedClient(policy, pool, buildClient(pool, policy, null));
-        CachedClient prev = serverClients.put(serverId, created);
+        if (evicted != null) evicted.disposeLater();
         if (prev != null) prev.disposeLater();
         return created.client();
     }
@@ -196,23 +213,42 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         int hop
     ) {
         var receiver = prepareSender(client, request, currentUri);
-        return receiver.responseSingle((resp, bufMono) -> {
+        return receiver.responseConnection((resp, conn) -> {
             int status = resp.status().code();
             Map<String, List<String>> respHeaders = copyHeaders(resp.responseHeaders());
             if (status >= 300 && status < 400 && request.followSameOriginRedirects() && policy != null && hop < MAX_REDIRECT_HOPS) {
                 String loc = resp.responseHeaders().get("Location");
                 URI next = SafeNetworkGuard.validateSameOriginRedirect(currentUri, loc, policy);
-                return bufMono.then(executeWithClient(client, request, next, policy, hop + 1));
+                SafeNetworkGuard.assertHostLiteralAllowed(next, policy);
+                if (!conn.isDisposed()) conn.dispose();
+                return executeWithClient(client, request, next, policy, hop + 1);
             }
-            return bufMono.asByteArray()
-                .defaultIfEmpty(new byte[0])
-                .map(bytes -> {
-                    if (bytes.length > MAX_RESPONSE_BYTES) {
+            String cl = resp.responseHeaders().get("Content-Length");
+            if (cl != null) {
+                try {
+                    if (Long.parseLong(cl.trim()) > MAX_RESPONSE_BYTES) {
+                        if (!conn.isDisposed()) conn.dispose();
+                        return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Upstream response exceeds size cap"));
+                    }
+                } catch (NumberFormatException ignored) {
+                    // fall back to incremental chunk cap
+                }
+            }
+            var out = new java.io.ByteArrayOutputStream();
+            return conn.inbound().receive().asByteArray()
+                .reduce(out, (buf, chunk) -> {
+                    if (buf.size() + chunk.length > MAX_RESPONSE_BYTES) {
                         throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Upstream response exceeds size cap");
                     }
-                    return new Response(status, respHeaders, bytes);
+                    buf.writeBytes(chunk);
+                    return buf;
+                })
+                .map(buf -> new Response(status, respHeaders, buf.toByteArray()))
+                .doFinally(sig -> {
+                    if (!conn.isDisposed()) conn.dispose();
                 });
-        }).timeout(DEFAULT_TIMEOUT)
+        }).singleOrEmpty()
+            .timeout(DEFAULT_TIMEOUT)
             .onErrorMap(java.util.concurrent.TimeoutException.class,
                 e -> new MusicException(MusicErrorCode.TIMEOUT, "Upstream HTTP request timed out", e));
     }
@@ -232,27 +268,25 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
             if (status >= 300 && status < 400 && request.followSameOriginRedirects() && policy != null && hop < MAX_REDIRECT_HOPS) {
                 String loc = resp.responseHeaders().get("Location");
                 URI next = SafeNetworkGuard.validateSameOriginRedirect(currentUri, loc, policy);
-                conn.disposeNow();
+                SafeNetworkGuard.assertHostLiteralAllowed(next, policy);
+                if (!conn.isDisposed()) conn.dispose();
                 return executeStreamWithClient(client, request, next, policy, hop + 1, handler);
             }
+            Runnable closer = () -> {
+                if (!conn.isDisposed()) conn.dispose();
+            };
             Flux<byte[]> chunks = conn.inbound().receive().asByteArray()
-                .doFinally(sig -> {
-                    if (!conn.isDisposed()) conn.dispose();
-                });
+                .doFinally(sig -> closer.run());
             final Mono<T> handled;
             try {
-                handled = handler.apply(new StreamResponse(status, respHeaders, chunks));
+                handled = handler.apply(new StreamResponse(status, respHeaders, chunks, closer));
             } catch (Throwable ex) {
-                if (!conn.isDisposed()) conn.dispose();
+                closer.run();
                 return Mono.error(ex);
             }
             return handled
-                .doOnError(err -> {
-                    if (!conn.isDisposed()) conn.dispose();
-                })
-                .doOnCancel(() -> {
-                    if (!conn.isDisposed()) conn.dispose();
-                });
+                .doOnError(err -> closer.run())
+                .doOnCancel(closer);
         }).singleOrEmpty()
             .onErrorMap(java.util.concurrent.TimeoutException.class,
                 e -> new MusicException(MusicErrorCode.TIMEOUT, "Upstream media stream timed out", e));
@@ -335,7 +369,14 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         if (proxySpec != null && !proxySpec.isBlank()) {
             base = applyOutboundProxy(base, proxySpec);
         } else {
-            base = base.resolver(pinnedResolver);
+            base = base.resolver(pinnedResolver)
+                .doOnConnect(cfg -> {
+                    var supplier = cfg.remoteAddress();
+                    java.net.SocketAddress sa = supplier == null ? null : supplier.get();
+                    if (sa instanceof InetSocketAddress isa && isa.getAddress() != null) {
+                        SafeNetworkGuard.assertConnectAddressAllowed(isa.getAddress(), policy);
+                    }
+                });
         }
 
         if (policy.spkiSha256Pins() != null && !policy.spkiSha256Pins().isEmpty()) {
@@ -358,32 +399,40 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
     }
 
     private static HttpClient applyOutboundProxy(HttpClient base, String proxySpec) {
+        final URI p;
         try {
-            URI p = URI.create(proxySpec.trim());
-            String scheme = p.getScheme() == null ? "http" : p.getScheme().toLowerCase(Locale.ROOT);
-            String host = p.getHost();
-            if (host == null || host.isBlank()) return base;
-            int port = p.getPort() > 0 ? p.getPort() : (scheme.startsWith("socks") ? 1080 : 8080);
-            ProxyProvider.Proxy type = switch (scheme) {
-                case "socks5" -> ProxyProvider.Proxy.SOCKS5;
-                case "socks4" -> ProxyProvider.Proxy.SOCKS4;
-                default -> ProxyProvider.Proxy.HTTP;
-            };
-            String userInfo = p.getRawUserInfo();
-            return base.proxy(spec -> {
-                var b = spec.type(type).host(host).port(port);
-                if (userInfo != null && !userInfo.isEmpty()) {
-                    int colon = userInfo.indexOf(':');
-                    if (colon >= 0) {
-                        b.username(userInfo.substring(0, colon))
-                            .password(u -> userInfo.substring(colon + 1));
-                    } else {
-                        b.username(userInfo);
-                    }
-                }
-            });
-        } catch (RuntimeException ignored) {
-            return base;
+            p = URI.create(proxySpec.trim());
+        } catch (RuntimeException e) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid outbound proxy URL", e);
         }
+        String scheme = p.getScheme() == null ? "" : p.getScheme().toLowerCase(Locale.ROOT);
+        String host = p.getHost();
+        if (host == null || host.isBlank()) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Outbound proxy URL must include host");
+        }
+        int port = p.getPort() > 0 ? p.getPort() : (scheme.startsWith("socks") ? 1080 : 8080);
+        if (port <= 0 || port > 65535) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid outbound proxy port");
+        }
+        ProxyProvider.Proxy type = switch (scheme) {
+            case "http", "https" -> ProxyProvider.Proxy.HTTP;
+            case "socks5" -> ProxyProvider.Proxy.SOCKS5;
+            case "socks4" -> ProxyProvider.Proxy.SOCKS4;
+            default -> throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                "Unsupported outbound proxy scheme: " + scheme);
+        };
+        String userInfo = p.getRawUserInfo();
+        return base.proxy(spec -> {
+            var b = spec.type(type).host(host).port(port);
+            if (userInfo != null && !userInfo.isEmpty()) {
+                int colon = userInfo.indexOf(':');
+                if (colon >= 0) {
+                    b.username(userInfo.substring(0, colon))
+                        .password(u -> userInfo.substring(colon + 1));
+                } else {
+                    b.username(userInfo);
+                }
+            }
+        });
     }
 }

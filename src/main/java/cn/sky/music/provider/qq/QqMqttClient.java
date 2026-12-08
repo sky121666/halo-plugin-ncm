@@ -345,19 +345,46 @@ public final class QqMqttClient {
                 "请在手机端完成安全验证", "Verification required", null, null, false, Map.of(), Map.of());
             case "cookies", "confirmed" -> {
                 Map<String, String> sessionPatch = new LinkedHashMap<>();
-                Map<String, String> creds = new LinkedHashMap<>();
                 if (payload != null) {
-                    putIfPresent(sessionPatch, creds, "uin", firstText(payload, "uin", "musicid", "str_musicid"));
-                    putIfPresent(sessionPatch, creds, "musickey", firstText(payload, "musickey", "qm_keyst", "musicKey"));
-                    putIfPresent(sessionPatch, creds, "refresh_key", firstText(payload, "refresh_key", "refreshKey"));
+                    // 对齐 qq-music-api@3.3.9 qrService.ts:348：MQTT cookies 事件携带嵌套中间换票凭据
+                    JsonNode nestedCookies = payload.path("cookies");
+                    if (nestedCookies.isObject()) {
+                        String musicid = cookieVal(nestedCookies, "qqmusic_uin");
+                        String mqttToken = cookieVal(nestedCookies, "qqmusic_key");
+                        String loginType = cookieVal(nestedCookies, "tmeLoginType");
+                        if (musicid != null && !musicid.isBlank() && mqttToken != null && !mqttToken.isBlank()) {
+                            sessionPatch.put("mqttUin", musicid);
+                            sessionPatch.put("mqttToken", mqttToken);
+                            if (loginType != null && !loginType.isBlank()) {
+                                sessionPatch.put("mqttLoginType", loginType);
+                            }
+                        }
+                    }
+                    // 兼容扁平测试/直出载荷，但仍标记为待服务端核验/换票
+                    if (!sessionPatch.containsKey("mqttToken")) {
+                        String flatUin = firstText(payload, "uin", "musicid", "str_musicid");
+                        String flatKey = firstText(payload, "musickey", "qm_keyst", "musicKey");
+                        if (flatUin != null && !flatUin.isBlank() && flatKey != null && !flatKey.isBlank()) {
+                            sessionPatch.put("mqttUin", flatUin);
+                            sessionPatch.put("mqttToken", flatKey);
+                            String lt = firstText(payload, "tmeLoginType", "loginType");
+                            if (lt != null && !lt.isBlank()) sessionPatch.put("mqttLoginType", lt);
+                        }
+                    }
                     String nick = textOrNull(payload, "nickname");
                     if (nick != null) sessionPatch.put("nickname", nick);
                     String avatar = QqProvider.upgradeHttps(textOrNull(payload, "avatarUrl"));
                     if (avatar != null) sessionPatch.put("avatarUrl", avatar);
                 }
-                yield new AuthPollResult(PollState.CONFIRMED, norm, null, null, "扫码确认成功",
+                if (!sessionPatch.containsKey("mqttUin") || !sessionPatch.containsKey("mqttToken")) {
+                    yield new AuthPollResult(PollState.REJECTED, norm, "missing_credential",
+                        "QQ MQTT 扫码回包缺少有效凭据，请刷新二维码重试",
+                        "MQTT cookies payload missing login credential",
+                        null, null, false, Map.of(), Map.of());
+                }
+                yield new AuthPollResult(PollState.CONFIRMED, norm, null, null, "扫码确认成功，正在换取凭据",
                     sessionPatch.get("nickname"), sessionPatch.get("avatarUrl"),
-                    false, Map.copyOf(sessionPatch), Map.copyOf(creds));
+                    false, Map.copyOf(sessionPatch), Map.of());
             }
             case "timeout" -> new AuthPollResult(PollState.EXPIRED, "timeout", "qr_expired",
                 "二维码已过期，请刷新重试", "QR timeout", null, null, false, Map.of(), Map.of());
@@ -368,11 +395,14 @@ public final class QqMqttClient {
         };
     }
 
-    private static void putIfPresent(Map<String, String> patch, Map<String, String> creds, String key, String val) {
-        if (val != null && !val.isBlank()) {
-            patch.put(key, val);
-            creds.put(key, val);
+    private static String cookieVal(JsonNode cookiesObj, String key) {
+        JsonNode entry = cookiesObj.get(key);
+        if (entry == null || entry.isNull()) return null;
+        if (entry.isObject()) {
+            JsonNode v = entry.get("value");
+            return (v == null || v.isNull()) ? null : v.asText();
         }
+        return entry.asText();
     }
 
     private static String firstText(JsonNode node, String... keys) {

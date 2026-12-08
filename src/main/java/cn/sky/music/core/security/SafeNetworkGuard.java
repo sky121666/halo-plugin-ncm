@@ -159,8 +159,13 @@ public final class SafeNetworkGuard {
         if (locationHeader == null || locationHeader.isBlank()) {
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Empty redirect location");
         }
-        URI next = current.resolve(locationHeader.trim());
-        URI base = policy.baseUri();
+        URI next = current.resolve(locationHeader.trim()).normalize();
+        String rawPath = next.getRawPath() == null ? "/" : next.getRawPath();
+        String rawLower = rawPath.toLowerCase(Locale.ROOT);
+        if (rawLower.contains("%2e") || rawLower.contains("%2f") || rawLower.contains("%5c") || rawPath.contains("\\")) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Encoded path traversal in redirect blocked");
+        }
+        URI base = policy.baseUri().normalize();
         if (!eqIgnoreCase(base.getScheme(), next.getScheme())
             || !eqIgnoreCase(base.getHost(), next.getHost())
             || effectivePort(base) != effectivePort(next)) {
@@ -220,18 +225,23 @@ public final class SafeNetworkGuard {
             @Override
             public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket)
                 throws CertificateException {
-                verifyPinnedLeaf(chain, normalized);
+                String peerHost = null;
+                if (socket instanceof javax.net.ssl.SSLSocket sslSocket && sslSocket.getHandshakeSession() != null) {
+                    peerHost = sslSocket.getHandshakeSession().getPeerHost();
+                }
+                verifyPinnedLeaf(chain, normalized, peerHost);
             }
 
             @Override
             public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
                 throws CertificateException {
-                verifyPinnedLeaf(chain, normalized);
+                String peerHost = engine == null ? null : engine.getPeerHost();
+                verifyPinnedLeaf(chain, normalized, peerHost);
             }
 
             @Override
             public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-                verifyPinnedLeaf(chain, normalized);
+                verifyPinnedLeaf(chain, normalized, null);
             }
 
             @Override
@@ -241,7 +251,44 @@ public final class SafeNetworkGuard {
         };
     }
 
+    /** 若 URI 主机为 IPv4/IPv6 字面量（绕过 DNS 解析），立即按信任策略校验。 */
+    public static void assertHostLiteralAllowed(URI uri, ServerTrustPolicy policy) {
+        if (uri == null || uri.getHost() == null) return;
+        String host = uri.getHost();
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        int zone = host.indexOf('%');
+        if (zone > 0) host = host.substring(0, zone);
+        if (isIpLiteral(host)) {
+            try {
+                assertConnectAddressAllowed(InetAddress.getByName(host), policy);
+            } catch (UnknownHostException e) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid IP literal host", e);
+            }
+        }
+    }
+
+    private static boolean isIpLiteral(String host) {
+        if (host == null || host.isEmpty()) return false;
+        if (host.indexOf(':') >= 0) return true; // IPv6 literal
+        // IPv4 dotted quad or decimal/hex numeric shorthand
+        boolean allDigitsAndDots = true;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!((c >= '0' && c <= '9') || c == '.')) {
+                allDigitsAndDots = false;
+                break;
+            }
+        }
+        return allDigitsAndDots;
+    }
+
     static void verifyPinnedLeaf(X509Certificate[] chain, Set<String> pins) throws CertificateException {
+        verifyPinnedLeaf(chain, pins, null);
+    }
+
+    static void verifyPinnedLeaf(X509Certificate[] chain, Set<String> pins, String peerHost) throws CertificateException {
         if (chain == null || chain.length == 0) {
             throw new CertificateException("Empty certificate chain");
         }
@@ -251,6 +298,57 @@ public final class SafeNetworkGuard {
         if (!pins.contains(actual)) {
             throw new CertificateException("Server SPKI pin mismatch: " + actual);
         }
+        if (peerHost != null && !peerHost.isBlank()) {
+            verifyPeerHostMatchesSan(leaf, peerHost.trim());
+        }
+    }
+
+    private static void verifyPeerHostMatchesSan(X509Certificate leaf, String rawHost) throws CertificateException {
+        String host = (rawHost.startsWith("[") && rawHost.endsWith("]"))
+            ? rawHost.substring(1, rawHost.length() - 1)
+            : rawHost;
+        var sans = leaf.getSubjectAlternativeNames();
+        if (sans == null || sans.isEmpty()) {
+            throw new CertificateException("Pinned server certificate missing Subject Alternative Name (SAN) for " + host);
+        }
+        boolean ipPeer = isIpLiteral(host);
+        InetAddress peerIp = null;
+        if (ipPeer) {
+            try {
+                peerIp = normalize(InetAddress.getByName(host));
+            } catch (UnknownHostException e) {
+                throw new CertificateException("Invalid peer IP host", e);
+            }
+        }
+        String hostLower = host.toLowerCase(Locale.ROOT);
+        for (List<?> entry : sans) {
+            if (entry == null || entry.size() < 2 || !(entry.get(0) instanceof Integer type)) continue;
+            if (!ipPeer && type == 2 && entry.get(1) instanceof String dnsName) {
+                if (matchesDnsSan(hostLower, dnsName.toLowerCase(Locale.ROOT))) return;
+            } else if (ipPeer && type == 7 && entry.get(1) instanceof String ipStr) {
+                try {
+                    if (Arrays.equals(peerIp.getAddress(), normalize(InetAddress.getByName(ipStr)).getAddress())) {
+                        return;
+                    }
+                } catch (UnknownHostException ignored) {
+                    // ignore malformed SAN entry
+                }
+            }
+        }
+        throw new CertificateException("Pinned server certificate SAN does not match host: " + host);
+    }
+
+    private static boolean matchesDnsSan(String host, String pattern) {
+        if (host.equals(pattern)) return true;
+        if (pattern.startsWith("*.") && pattern.indexOf('*', 1) < 0) {
+            String suffix = pattern.substring(1); // ".example.com"
+            if (suffix.indexOf('.', 1) < 0) return false; // reject "*.com"
+            if (host.endsWith(suffix)) {
+                String label = host.substring(0, host.length() - suffix.length());
+                return !label.isEmpty() && label.indexOf('.') < 0;
+            }
+        }
+        return false;
     }
 
     private static X509ExtendedTrustManager loadSystemTrustManager() {
@@ -282,8 +380,30 @@ public final class SafeNetworkGuard {
         return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 
-    /** 不可变 CIDR 匹配器（支持 IPv4 与 IPv6）。 */
+    /** 不可变 CIDR 匹配器（支持 IPv4 与 IPv6；按字节内容实现值相等，避免策略缓存失效）。 */
     public record Cidr(byte[] network, int prefixBits) {
+        public Cidr {
+            network = network == null ? new byte[0] : network.clone();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Cidr other && prefixBits == other.prefixBits && Arrays.equals(network, other.network);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Arrays.hashCode(network) + prefixBits;
+        }
+
+        @Override
+        public String toString() {
+            try {
+                return InetAddress.getByAddress(network).getHostAddress() + "/" + prefixBits;
+            } catch (UnknownHostException e) {
+                return Arrays.toString(network) + "/" + prefixBits;
+            }
+        }
         public static Cidr parse(String text) {
             String trimmed = text.trim();
             int slash = trimmed.indexOf('/');

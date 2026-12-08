@@ -9,6 +9,8 @@ import cn.sky.music.spi.MusicException;
 import java.net.URI;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -19,6 +21,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.User;
+import run.halo.app.core.user.service.RoleService;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.infra.ExternalUrlSupplier;
 
@@ -33,10 +36,25 @@ public class RequestGuard {
 
     private final ReactiveExtensionClient client;
     private final ExternalUrlSupplier externalUrl;
+    private final RoleService roleService;
 
     public RequestGuard(ReactiveExtensionClient client, ExternalUrlSupplier externalUrl) {
+        this(client, externalUrl, (RoleService) null);
+    }
+
+    @Autowired
+    public RequestGuard(
+        ReactiveExtensionClient client,
+        ExternalUrlSupplier externalUrl,
+        ObjectProvider<RoleService> roleServiceProvider
+    ) {
+        this(client, externalUrl, roleServiceProvider == null ? null : roleServiceProvider.getIfAvailable());
+    }
+
+    public RequestGuard(ReactiveExtensionClient client, ExternalUrlSupplier externalUrl, RoleService roleService) {
         this.client = client;
         this.externalUrl = externalUrl;
+        this.roleService = roleService;
     }
 
     public record ResolvedCaller(
@@ -95,16 +113,21 @@ public class RequestGuard {
                 Set<String> authRoles = extractRoles(auth);
                 return client.fetch(User.class, username)
                     .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.AUTH_REQUIRED, "Halo user no longer exists")))
-                    .map(user -> {
+                    .flatMap(user -> {
                         String ownerKey = AccountPoolService.deriveOwnerKey(user);
                         if (Boolean.TRUE.equals(user.getSpec().getDisabled())) {
-                            throw new MusicException(MusicErrorCode.FORBIDDEN, "Halo user is disabled");
+                            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Halo user is disabled"));
                         }
-                        Set<String> liveRoles = readLiveUserRoles(user, authRoles);
-                        CallerRoles cr = isPat
-                            ? CallerRoles.pat(liveRoles, authRoles)
-                            : CallerRoles.session(liveRoles);
-                        return new ResolvedCaller(true, username, ownerKey, cr);
+                        Mono<Set<String>> liveRolesMono = resolveAuthoritativeRoles(username, user, authRoles);
+                        Mono<Set<String>> tokenRolesMono = isPat
+                            ? expandRoleDependencies(authRoles)
+                            : Mono.just(Set.of());
+                        return Mono.zip(liveRolesMono, tokenRolesMono).map(tuple -> {
+                            CallerRoles cr = isPat
+                                ? CallerRoles.pat(tuple.getT1(), tuple.getT2())
+                                : CallerRoles.session(tuple.getT1());
+                            return new ResolvedCaller(true, username, ownerKey, cr);
+                        });
                     });
             })
             .defaultIfEmpty(ResolvedCaller.anonymous());
@@ -160,6 +183,35 @@ public class RequestGuard {
             }
         }
         return out;
+    }
+
+    /** 生产环境优先通过 Halo {@link RoleService} 查询实时 RoleBinding 并展开角色依赖闭包。 */
+    private Mono<Set<String>> resolveAuthoritativeRoles(String username, User user, Set<String> fallbackAuthRoles) {
+        if (roleService == null) {
+            return Mono.just(readLiveUserRoles(user, fallbackAuthRoles));
+        }
+        return roleService.getRolesByUsername(username)
+            .collectList()
+            .flatMap(direct -> {
+                Set<String> seed = new LinkedHashSet<>(direct);
+                seed.add(AudiencePolicy.ROLE_AUTHENTICATED);
+                return expandRoleDependencies(seed);
+            });
+    }
+
+    private Mono<Set<String>> expandRoleDependencies(Set<String> directRoles) {
+        Set<String> base = new LinkedHashSet<>(directRoles == null ? Set.of() : directRoles);
+        if (roleService == null || base.isEmpty()) {
+            return Mono.just(base);
+        }
+        return roleService.listDependenciesFlux(Set.copyOf(base))
+            .mapNotNull(role -> role.getMetadata() == null ? null : role.getMetadata().getName())
+            .collectList()
+            .map(deps -> {
+                base.addAll(deps);
+                return base;
+            })
+            .onErrorReturn(base);
     }
 
     private static Set<String> readLiveUserRoles(User user, Set<String> fallbackAuthRoles) {

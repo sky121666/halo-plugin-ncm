@@ -3,7 +3,7 @@
  * Zero hardcoded provider switches: all UI state derives directly from backend descriptors.
  */
 
-export type AudienceMode = 'ALL' | 'AUTHENTICATED' | 'ROLES' | 'ADMIN_ONLY' | 'DISABLED'
+export type AudienceMode = 'ALL' | 'AUTHENTICATED' | 'ROLE_ALLOWLIST' | 'ADMIN_ONLY' | 'DISABLED'
 export type LibraryWriteMode = 'INHERIT_BIND' | 'ADMIN_ONLY' | 'DISABLED'
 export type AccessModel = 'PUBLIC_GUEST_AND_ACCOUNT' | 'ACCOUNT_ONLY' | 'ACCOUNT_ONLY_WITH_SHOWCASE'
 export type ServerModel = 'FIXED_UPSTREAM' | 'ADMIN_MANAGED_SERVER'

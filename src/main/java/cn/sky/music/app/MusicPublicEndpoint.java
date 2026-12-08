@@ -277,7 +277,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private void loadBundledPolicy(String clientId) {
-        ClassPathResource res = new ClassPathResource("config-clients/" + clientId + ".json");
+        ClassPathResource res = new ClassPathResource("config-clients/" + clientId + ".json", getClass().getClassLoader());
         if (!res.exists()) {
             policies.put(clientId, new ClientConfigPolicy(clientId, 1, ClientConfigPolicy.DEFAULT_MAX_BYTES,
                 ClientConfigPolicy.DEFAULT_MAX_DEPTH, Map.of()));

@@ -105,6 +105,21 @@ class KugouCryptoAndProviderTest {
         assertThat(smsConfirm.accountId()).isEqualTo("7788");
         assertThat(smsConfirm.credentialFields()).containsEntry("token", "sms-tok").containsEntry("userid", "7788");
         assertThat(seenUrls).hasSize(4);
+
+        // QR confirm 严禁接受客户端 input 注入任意 token/userid
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+            provider.confirmAuth("qr", null, null,
+                Map.of("token", "forged-tok", "userid", "9999"),
+                Map.of("mid", "m1", "dfid", "-"), Map.of()).block())
+            .isInstanceOf(cn.sky.music.spi.MusicException.class);
+
+        // 首次绑定无有效 dfid 时，r_register_dev 失败绝不把占位符 "-" 持久化到 deviceFields
+        SafeHttpClient failRegHttp = req -> Mono.error(new RuntimeException("offline"));
+        KugouProvider noDfidProvider = new KugouProvider(failRegHttp, () -> Instant.parse("2026-12-08T00:00:00Z"));
+        var qrConfirmed = noDfidProvider.confirmAuth("qr", null, null, Map.of(),
+            Map.of("token", "srv-tok", "userid", "5511", "mid", "m-fresh", "dfid", "-"), Map.of()).block();
+        assertThat(qrConfirmed).isNotNull();
+        assertThat(qrConfirmed.deviceFields()).containsEntry("mid", "m-fresh").doesNotContainKey("dfid");
     }
 
     @Test

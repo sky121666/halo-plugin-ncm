@@ -32,9 +32,20 @@ public class MediaTicketService {
         String bindingId,     // "" when non-personal
         long authzEpoch,
         long showcaseEpoch,
+        long poolAuthzEpoch,
         ResourceRef ref,
         Instant expiresAt
     ) {
+        public TicketClaims(
+            String scope,
+            String bindingId,
+            long authzEpoch,
+            long showcaseEpoch,
+            ResourceRef ref,
+            Instant expiresAt
+        ) {
+            this(scope, bindingId, authzEpoch, showcaseEpoch, authzEpoch, ref, expiresAt);
+        }
     }
 
     public MediaTicketService(byte[] hmacKey, MusicProvider.MusicClock clock) {
@@ -54,11 +65,12 @@ public class MediaTicketService {
     public String issue(TicketClaims claims) {
         String encodedRef = ResourceRefCodec.encode(claims.ref());
         String payload = String.join("|",
-            "v1",
+            "v2",
             b64(claims.scope()),
             b64(claims.bindingId() == null ? "" : claims.bindingId()),
             Long.toString(claims.authzEpoch()),
             Long.toString(claims.showcaseEpoch()),
+            Long.toString(claims.poolAuthzEpoch()),
             encodedRef,
             Long.toString(claims.expiresAt().getEpochSecond()));
         String sig = sign(payload);
@@ -85,22 +97,23 @@ public class MediaTicketService {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid media ticket signature");
         }
         String[] parts = payload.split("\\|", -1);
-        if (parts.length != 7 || !"v1".equals(parts[0])) {
+        if (parts.length != 8 || !"v2".equals(parts[0])) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Unsupported media ticket payload");
         }
         String scope = unb64(parts[1]);
         String bindingId = unb64(parts[2]);
         long authzEpoch = Long.parseLong(parts[3]);
         long showcaseEpoch = Long.parseLong(parts[4]);
-        ResourceRef ref = ResourceRefCodec.decode(parts[5]);
-        Instant expiresAt = Instant.ofEpochSecond(Long.parseLong(parts[6]));
+        long poolAuthzEpoch = Long.parseLong(parts[5]);
+        ResourceRef ref = ResourceRefCodec.decode(parts[6]);
+        Instant expiresAt = Instant.ofEpochSecond(Long.parseLong(parts[7]));
         if (!ref.equals(expectedRef)) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Media ticket resource mismatch");
         }
         if (!clock.now().isBefore(expiresAt)) {
             throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "Media ticket expired");
         }
-        return new TicketClaims(scope, bindingId.isEmpty() ? null : bindingId, authzEpoch, showcaseEpoch, ref, expiresAt);
+        return new TicketClaims(scope, bindingId.isEmpty() ? null : bindingId, authzEpoch, showcaseEpoch, poolAuthzEpoch, ref, expiresAt);
     }
 
     private String sign(String payload) {

@@ -339,14 +339,39 @@ public class SecretBox {
             byte[] generated = new byte[32];
             RANDOM.nextBytes(generated);
             String encoded = "base64:" + Base64.getEncoder().encodeToString(generated) + "\n";
-            Files.writeString(path, encoded, StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            Path tmp = null;
             try {
-                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
-            } catch (UnsupportedOperationException | IOException ignored) {
-                // Non-POSIX filesystems
+                try {
+                    var perms = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
+                    tmp = Files.createTempFile(path.getParent(), ".secret-v1-", ".tmp", perms);
+                } catch (UnsupportedOperationException ex) {
+                    tmp = Files.createTempFile(path.getParent(), ".secret-v1-", ".tmp");
+                }
+                Files.writeString(tmp, encoded, StandardCharsets.UTF_8, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                try {
+                    Files.createLink(path, tmp);
+                } catch (UnsupportedOperationException | SecurityException ex) {
+                    Files.move(tmp, path);
+                }
+                return new LoadedKeys("file-v1", Map.of("file-v1", deriveAes256Key(generated, "file-v1")), true);
+            } catch (java.nio.file.FileAlreadyExistsException race) {
+                // 另一副本已原子发布完整密钥文件：回读同一份密钥，保持多副本一致
+                String content = Files.readString(path, StandardCharsets.UTF_8).trim();
+                byte[] raw = decodeKeyMaterial(content);
+                if (raw.length < MIN_MASTER_KEY_BYTES) {
+                    log.error("[music-v1] 竞争回读密钥文件 {} 长度不足 32 字节，进入 fail-closed 状态", path);
+                    return new LoadedKeys(null, Map.of(), false);
+                }
+                return new LoadedKeys("file-v1", Map.of("file-v1", deriveAes256Key(raw, "file-v1")), true);
+            } finally {
+                if (tmp != null) {
+                    try {
+                        Files.deleteIfExists(tmp);
+                    } catch (IOException ignored) {
+                        // best-effort cleanup
+                    }
+                }
             }
-            return new LoadedKeys("file-v1", Map.of("file-v1", deriveAes256Key(generated, "file-v1")), true);
         } catch (IOException | RuntimeException e) {
             log.error("[music-v1] 无法读取或初始化持久密钥文件，进入 fail-closed 状态: {}", e.getMessage());
             return new LoadedKeys(null, Map.of(), false);

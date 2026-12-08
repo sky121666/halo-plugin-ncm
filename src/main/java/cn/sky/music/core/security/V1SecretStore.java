@@ -151,9 +151,10 @@ public class V1SecretStore {
                     encrypted.put(entry.getKey(), box.encrypt(entry.getValue(), aad));
                 }
                 existing.setStringData(encrypted);
-                return client.update(existing).then();
+                return client.update(existing);
             })
-            .switchIfEmpty(Mono.defer(() -> createImmutable(meta, plaintextFields).then()));
+            .switchIfEmpty(Mono.defer(() -> createImmutable(meta, plaintextFields).then(Mono.empty())))
+            .then();
     }
 
     /**

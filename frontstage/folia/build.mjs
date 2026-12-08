@@ -90,33 +90,55 @@ function buildSourceNotice(targetDir, upstreamLicensePath) {
     ].join('\n'));
 }
 
-function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath) {
+function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath, projectDir) {
     mkdirSync(sourceOutDir, { recursive: true });
-    const noticesDir = join(workDir, 'source-notices');
-    buildSourceNotice(noticesDir, upstreamLicensePath);
+    const bundleStage = join(workDir, 'source-bundle-root');
+    mkdirSync(join(bundleStage, 'frontstage/folia'), { recursive: true });
 
-    const tarArgs = ['-czf', join(sourceOutDir, manifest.archive.filename)];
-    tarArgs.push('-C', resolve(directory, '..'), 'build-manifest.json');
-    tarArgs.push('-C', directory, 'build.mjs');
-    if (existsSync(patchFile)) tarArgs.push('-C', directory, 'upstream.patch');
-    if (existsSync(adapterDir)) tarArgs.push('-C', directory, 'adapter');
+    // 保留脚本实际依赖的相对目录结构，解压到空目录后可直接 `node frontstage/folia/build.mjs`
+    cpSync(manifestPath, join(bundleStage, 'frontstage/build-manifest.json'));
+    cpSync(join(directory, 'build.mjs'), join(bundleStage, 'frontstage/folia/build.mjs'));
+    if (existsSync(patchFile)) cpSync(patchFile, join(bundleStage, 'frontstage/folia/upstream.patch'));
+    if (existsSync(adapterDir)) cpSync(adapterDir, join(bundleStage, 'frontstage/folia/adapter'), { recursive: true });
+    const testsDir = join(directory, 'tests');
+    if (existsSync(testsDir)) cpSync(testsDir, join(bundleStage, 'frontstage/folia/tests'), { recursive: true });
 
     for (const rel of manifest.inputs.sharedMiniPlayerFiles ?? []) {
         const abs = resolve(pluginRoot, rel);
-        if (existsSync(abs)) tarArgs.push('-C', dirname(abs), basename(abs));
+        if (existsSync(abs)) {
+            const target = join(bundleStage, rel);
+            mkdirSync(dirname(target), { recursive: true });
+            cpSync(abs, target);
+        }
     }
     const brandMark = resolve(pluginRoot, manifest.inputs.brandMark);
     if (existsSync(brandMark)) {
-        tarArgs.push('-C', dirname(brandMark), basename(brandMark));
+        const target = join(bundleStage, manifest.inputs.brandMark);
+        mkdirSync(dirname(target), { recursive: true });
+        cpSync(brandMark, target);
     }
-    tarArgs.push('-C', workDir, basename(modelsDir));
-    tarArgs.push('-C', noticesDir, 'LICENSE', 'SOURCE.txt');
+    const modelsTarget = join(bundleStage, manifest.inputs.generatedModelsDir);
+    mkdirSync(modelsTarget, { recursive: true });
+    cpSync(modelsDir, modelsTarget, { recursive: true });
+
+    if (projectDir) {
+        const lockFile = join(projectDir, 'package-lock.json');
+        if (existsSync(lockFile)) {
+            cpSync(lockFile, join(bundleStage, 'upstream-package-lock.json'));
+        }
+    }
     if (manifest.archive.includeUpstreamTarball && existsSync(archivePath)) {
-        tarArgs.push('-C', cacheDir, basename(archivePath));
+        const dlTarget = join(bundleStage, 'build/folia/downloads');
+        mkdirSync(dlTarget, { recursive: true });
+        cpSync(archivePath, join(dlTarget, basename(archivePath)));
     }
-    run('tar', tarArgs, workDir, { ...cleanEnv, COPYFILE_DISABLE: '1' });
-    cpSync(join(noticesDir, 'LICENSE'), join(sourceOutDir, 'LICENSE.txt'));
-    cpSync(join(noticesDir, 'SOURCE.txt'), join(sourceOutDir, 'SOURCE.txt'));
+
+    buildSourceNotice(bundleStage, upstreamLicensePath);
+
+    run('tar', ['-czf', join(sourceOutDir, manifest.archive.filename), '-C', bundleStage, '.'],
+        workDir, { ...cleanEnv, COPYFILE_DISABLE: '1' });
+    cpSync(join(bundleStage, 'LICENSE'), join(sourceOutDir, 'LICENSE.txt'));
+    cpSync(join(bundleStage, 'SOURCE.txt'), join(sourceOutDir, 'SOURCE.txt'));
 }
 
 function ensureUpstreamArchive(workDir) {
@@ -173,7 +195,7 @@ try {
     if (modeArchiveOnly) {
         const out = join(outputDir, 'static/folia/source');
         rmSync(out, { recursive: true, force: true });
-        writeSourceBundle(out, workDir, modelsDir, upstreamLicense);
+        writeSourceBundle(out, workDir, modelsDir, upstreamLicense, project);
         console.log(`AGPL source archive verified and written to ${out}`);
         process.exit(0);
     }
@@ -218,7 +240,7 @@ try {
         mkdirSync(privateEntry, { recursive: true });
         writeFileSync(join(privateEntry, 'index.html'), index);
 
-        writeSourceBundle(join(assets, 'source'), workDir, modelsDir, upstreamLicense);
+        writeSourceBundle(join(assets, 'source'), workDir, modelsDir, upstreamLicense, project);
         rmSync(outputDir, { recursive: true, force: true });
         renameSync(staging, outputDir);
         console.log(`folia-major packaged at ${revision.slice(0, 12)}`);

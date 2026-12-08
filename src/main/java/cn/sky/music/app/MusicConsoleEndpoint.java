@@ -252,28 +252,33 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                 .flatMap(body -> {
                     String rawUrl = String.valueOf(body.getOrDefault("baseUrl", "")).trim();
                     String fnId = body.get("fnId") == null ? "" : String.valueOf(body.get("fnId")).trim();
+                    Mono<String> resolvedUrlMono;
                     if (rawUrl.isEmpty() && !fnId.isEmpty() && !provider.descriptor().allowedRelaySuffixes().isEmpty()) {
-                        rawUrl = SafeNetworkGuard.expandFnConnectCandidates(fnId).get(0).toString();
+                        resolvedUrlMono = discoverFnRelayEndpoint(fnId);
+                    } else {
+                        resolvedUrlMono = Mono.just(rawUrl);
                     }
-                    SafeNetworkGuard.validateBaseUri(rawUrl);
-                    List<String> cidrs = toStringList(body.get("allowedLanCidrs"));
-                    cidrs.forEach(SafeNetworkGuard.Cidr::parse);
-                    boolean allowLan = Boolean.TRUE.equals(body.get("allowLan"));
-                    if (allowLan && cidrs.isEmpty()) {
-                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
-                            "allowLan requires explicit allowedLanCidrs"));
-                    }
-                    String serverId = UUID.randomUUID().toString();
-                    ServerDefinition.Spec spec = new ServerDefinition.Spec();
-                    spec.setDisplayName(String.valueOf(body.getOrDefault("displayName", rawUrl)).trim());
-                    spec.setBaseUrl(rawUrl);
-                    spec.setAllowLan(allowLan);
-                    spec.setAllowedLanCidrs(cidrs);
-                    spec.setSpkiSha256Pins(new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins"))));
-                    spec.setCreatedAt(clock.now());
-                    return poolService.registerServer(p, serverId)
-                        .then(client.create(ServerDefinition.create(p, serverId, spec)))
-                        .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                    return resolvedUrlMono.flatMap(resolvedUrl -> {
+                        SafeNetworkGuard.validateBaseUri(resolvedUrl);
+                        List<String> cidrs = toStringList(body.get("allowedLanCidrs"));
+                        cidrs.forEach(SafeNetworkGuard.Cidr::parse);
+                        boolean allowLan = Boolean.TRUE.equals(body.get("allowLan"));
+                        if (allowLan && cidrs.isEmpty()) {
+                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                "allowLan requires explicit allowedLanCidrs"));
+                        }
+                        String serverId = UUID.randomUUID().toString();
+                        ServerDefinition.Spec spec = new ServerDefinition.Spec();
+                        spec.setDisplayName(String.valueOf(body.getOrDefault("displayName", resolvedUrl)).trim());
+                        spec.setBaseUrl(resolvedUrl);
+                        spec.setAllowLan(allowLan);
+                        spec.setAllowedLanCidrs(cidrs);
+                        spec.setSpkiSha256Pins(new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins"))));
+                        spec.setCreatedAt(clock.now());
+                        return poolService.registerServer(p, serverId)
+                            .then(client.create(ServerDefinition.create(p, serverId, spec)))
+                            .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                    });
                 });
         }).onErrorResume(HttpSupport::handleError);
     }
@@ -335,12 +340,39 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                                 if (safeHttpClient != null) safeHttpClient.evictServer(serverId);
                             });
                     }).then())
-                // 第二步：首批异步分批撤销关联绑定/预留/Showcase
-                .then(poolService.drainRetiredServerBatch(p, serverId, 50))
+                // 第二步：持续分批撤销关联绑定/预留/Showcase（单次请求最多 20 批，剩余由后台维护定时器继续排空）
+                .then(drainRetiredUpTo(p, serverId, 50, 20))
                 .flatMap(drained -> HttpSupport.okJson(Map.of(
                     "retired", true, "serverId", serverId, "drainedBatch", drained),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    /** 无凭据探测 FN Connect 白名单中继候选域名，仅持久化经确认可达的 HTTPS 端点。 */
+    private Mono<String> discoverFnRelayEndpoint(String fnId) {
+        List<java.net.URI> candidates = SafeNetworkGuard.expandFnConnectCandidates(fnId);
+        if (safeHttpClient == null) {
+            return Mono.error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE,
+                "FN Connect endpoint discovery unavailable; please supply explicit HTTPS baseUrl"));
+        }
+        return Flux.fromIterable(candidates)
+            .concatMap(uri -> safeHttpClient.execute(
+                    new MusicProvider.SafeHttpClient.Request("HEAD", uri.toString(), Map.of(), null, null, false))
+                .timeout(java.time.Duration.ofSeconds(5))
+                .filter(resp -> resp.status() > 0 && resp.status() < 500)
+                .map(resp -> uri.toString())
+                .onErrorResume(err -> Mono.empty()))
+            .next()
+            .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE,
+                "No reachable FN Connect relay endpoint discovered for fnId; please specify explicit HTTPS baseUrl")));
+    }
+
+    private Mono<Integer> drainRetiredUpTo(String providerId, String serverId, int batchSize, int maxRounds) {
+        if (maxRounds <= 0) return Mono.just(0);
+        return poolService.drainRetiredServerBatch(providerId, serverId, batchSize)
+            .flatMap(n -> n < batchSize
+                ? Mono.just(n)
+                : drainRetiredUpTo(providerId, serverId, batchSize, maxRounds - 1).map(rest -> n + rest));
     }
 
     private Mono<ServerResponse> getShowcase(ServerRequest req) {
@@ -602,7 +634,12 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         if (body.containsKey("published")) fp.getSpec().setPublished(Boolean.TRUE.equals(body.get("published")));
                         if (body.containsKey("guestDefaultPlayer")) fp.getSpec().setGuestDefaultPlayer(Boolean.TRUE.equals(body.get("guestDefaultPlayer")));
                         fp.getSpec().setUpdatedAt(clock.now());
-                        return client.update(fp);
+                        return client.update(fp).doOnSuccess(updated -> {
+                            if (updated.getSpec() != null && updated.getSpec().isUsesShowcase()
+                                && !updated.getSpec().isPublished()) {
+                                access.evictShowcasePlaylist(updated.getSpec().getServerId(), updated.getSpec().getPlaylistId());
+                            }
+                        });
                     }))
                 .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
@@ -614,7 +651,11 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             String id = req.pathVariable("id");
             return guard.requireAuthenticated(req)
                 .then(client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id)))
-                .flatMap(client::delete)
+                .flatMap(fp -> client.delete(fp).doOnSuccess(ignored -> {
+                    if (fp.getSpec() != null && fp.getSpec().isUsesShowcase()) {
+                        access.evictShowcasePlaylist(fp.getSpec().getServerId(), fp.getSpec().getPlaylistId());
+                    }
+                }))
                 .then(HttpSupport.okJson(Map.of("deleted", true, "id", id),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);

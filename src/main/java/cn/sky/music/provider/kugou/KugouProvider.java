@@ -433,11 +433,11 @@ public class KugouProvider implements
                     "User-Agent", List.of("Android16-1070-11440-130-0-LOGIN-wifi"));
                 return androidPost(SMS_LOGIN_GATEWAY, CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
                     "/v7/login_by_verifycode", Map.of(), body, extraHeaders)
-                    .map(r -> {
+                    .flatMap(r -> {
                         if (r.path("status").asInt(0) != 1) {
-                            throw new MusicException(MusicErrorCode.AUTH_EXPIRED,
+                            return Mono.error(new MusicException(MusicErrorCode.AUTH_EXPIRED,
                                 "KuGou SMS login rejected (" + r.path("error_code").asInt(-1) + "): "
-                                    + r.path("data").asText(r.path("error_msg").asText("failed")));
+                                    + r.path("data").asText(r.path("error_msg").asText("failed"))));
                         }
                         JsonNode d = r.path("data");
                         String token = d.path("token").asText("");
@@ -459,7 +459,7 @@ public class KugouProvider implements
                         }
                         String userid = d.path("userid").asText("");
                         if (token.isBlank() || userid.isBlank() || "0".equals(userid)) {
-                            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "KuGou SMS response missing token/userid");
+                            return Mono.error(new MusicException(MusicErrorCode.AUTH_EXPIRED, "KuGou SMS response missing token/userid"));
                         }
                         String nickname = d.path("nickname").asText("KG-" + userid);
                         String avatar = fixCover(d.path("pic").asText(null));
@@ -468,23 +468,86 @@ public class KugouProvider implements
                         creds.put("userid", userid);
                         if (!t1.isBlank()) creds.put("t1", t1);
                         UserProfile profile = new UserProfile(userid, nickname, avatar, d.path("vip_type").asInt(0) > 0, Map.of());
-                        return new AuthConfirmResult(userid, profile, creds,
-                            Map.of("mid", mid, "dfid", dfid), false, false, clock.now().plus(Duration.ofDays(14)));
+                        final String finalToken = token;
+                        return resolvePerUserDeviceFields(mid, dfid, userid, finalToken)
+                            .map(dev -> new AuthConfirmResult(userid, profile, creds,
+                                dev, false, false, clock.now().plus(Duration.ofDays(14))));
                     });
             } catch (Exception e) {
                 return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Failed to encode KuGou SMS login", e));
             }
         }
-        String token = sessionState.getOrDefault("token", input == null ? "" : input.getOrDefault("token", ""));
-        String userid = sessionState.getOrDefault("userid", input == null ? "" : input.getOrDefault("userid", ""));
-        if (token.isBlank() || userid.isBlank()) {
-            return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "KuGou login not yet confirmed"));
+        // QR 确认：严禁消费客户端 input 注入的 token/userid，仅信任服务端 pollAuth 核验写入的 sessionState
+        String token = sessionState.getOrDefault("token", "");
+        String userid = sessionState.getOrDefault("userid", "");
+        if (token.isBlank() || userid.isBlank() || "0".equals(userid)) {
+            return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "KuGou QR login not yet confirmed"));
         }
         UserProfile profile = new UserProfile(userid, sessionState.getOrDefault("nickname", "KG-" + userid), null, false, Map.of());
-        return Mono.just(new AuthConfirmResult(userid, profile,
-            Map.of("token", token, "userid", userid),
-            Map.of("mid", mid, "dfid", dfid),
-            false, false, clock.now().plus(Duration.ofDays(14))));
+        return resolvePerUserDeviceFields(mid, dfid, userid, token)
+            .map(dev -> new AuthConfirmResult(userid, profile,
+                Map.of("token", token, "userid", userid),
+                dev, false, false, clock.now().plus(Duration.ofDays(14))));
+    }
+
+    /** 首次绑定时尽力调用 {@code /risk/v3/r_register_dev} 取得每用户独立 {@code dfid}，绝不把占位符 {@code "-"} 写入持久设备 Secret。 */
+    private Mono<Map<String, String>> resolvePerUserDeviceFields(String mid, String existingDfid, String userid, String token) {
+        if (existingDfid != null && !existingDfid.isBlank() && !"-".equals(existingDfid)) {
+            return Mono.just(Map.of("mid", mid, "dfid", existingDfid));
+        }
+        final KugouCrypto.AesResult aes;
+        final String pParam;
+        try {
+            Map<String, Object> devPayload = new LinkedHashMap<>();
+            devPayload.put("brand", "Redmi");
+            devPayload.put("device", "marble");
+            devPayload.put("manufacturer", "Xiaomi");
+            devPayload.put("imei", mid);
+            devPayload.put("uuid", mid);
+            devPayload.put("batteryLevel", 100);
+            devPayload.put("batteryStatus", 3);
+            aes = KugouCrypto.playlistAesEncrypt(MAPPER.writeValueAsString(devPayload), null);
+            pParam = KugouCrypto.rsaEncryptPkcs1(MAPPER.writeValueAsString(
+                Map.of("aes", aes.tempKey(), "uid", userid, "token", token)));
+        } catch (Exception e) {
+            return Mono.just(Map.of("mid", mid));
+        }
+        long ts = clock.now().getEpochSecond();
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("appid", APP_ID);
+        params.put("clientver", CLIENT_VER);
+        params.put("clienttime", String.valueOf(ts));
+        params.put("mid", mid);
+        params.put("dfid", "-");
+        params.put("part", "1");
+        params.put("platid", "1");
+        params.put("p", pParam);
+        params.put("signature", KugouCrypto.signatureAndroidParams(params, aes.cipherHex(), false));
+        String url = "https://userservice.kugou.com/risk/v3/r_register_dev?" + params.entrySet().stream()
+            .map(e -> enc(e.getKey()) + "=" + enc(e.getValue()))
+            .collect(Collectors.joining("&"));
+        Map<String, List<String>> headers = Map.of(
+            "Content-Type", List.of("text/plain; charset=utf-8"),
+            "mid", List.of(mid),
+            "dfid", List.of("-"),
+            "userid", List.of(userid));
+        return http.execute(SafeHttpClient.Request.post(url, headers, aes.cipherHex().getBytes(StandardCharsets.UTF_8), null))
+            .map(resp -> {
+                if (resp.status() == 200 && resp.body() != null && resp.body().length > 0) {
+                    String plain = KugouCrypto.playlistAesDecryptBytes(resp.body(), aes.tempKey());
+                    try {
+                        JsonNode root = MAPPER.readTree(plain);
+                        String registered = root.path("data").path("dfid").asText(root.path("dfid").asText("")).trim();
+                        if (!registered.isBlank() && !"-".equals(registered)) {
+                            return Map.of("mid", mid, "dfid", registered);
+                        }
+                    } catch (Exception ignored) {
+                        // ignore malformed register_dev response
+                    }
+                }
+                return Map.of("mid", mid);
+            })
+            .onErrorReturn(Map.of("mid", mid));
     }
 
     @Override

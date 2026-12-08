@@ -135,6 +135,47 @@ public final class KugouCrypto {
         return hex.length() >= targetLen ? hex : "0".repeat(targetLen - hex.length()) + hex;
     }
 
+    /** 设备注册 {@code r_register_dev} 的 PKCS1 v1.5 RSA 加密（输出小写 hex）。 */
+    public static String rsaEncryptPkcs1(String plaintext) {
+        try {
+            Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+            c.init(Cipher.ENCRYPT_MODE, STD_RSA_KEY);
+            return HEX.formatHex(c.doFinal(plaintext.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException("KuGou RSA PKCS1 encrypt failed", e);
+        }
+    }
+
+    /** 设备注册 / 歌单 AES-128-CBC/PKCS5 加密（6 位随机 key，输出 Base64）。 */
+    public static AesResult playlistAesEncrypt(String plaintext, String fixedKey) {
+        String key = (fixedKey != null && !fixedKey.isEmpty()) ? fixedKey : randomLowerString(6);
+        String md5 = md5Hex(key);
+        try {
+            Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec(md5.substring(0, 16).getBytes(StandardCharsets.UTF_8), "AES"),
+                new IvParameterSpec(md5.substring(16, 32).getBytes(StandardCharsets.UTF_8)));
+            byte[] ct = c.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+            return new AesResult(Base64.getEncoder().encodeToString(ct), key);
+        } catch (Exception e) {
+            throw new IllegalStateException("KuGou playlist AES encrypt failed", e);
+        }
+    }
+
+    /** 设备注册回包 AES-128-CBC/PKCS5 解密（输入原始字节）。 */
+    public static String playlistAesDecryptBytes(byte[] cipherBytes, String key) {
+        String md5 = md5Hex(key);
+        try {
+            Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(Cipher.DECRYPT_MODE,
+                new SecretKeySpec(md5.substring(0, 16).getBytes(StandardCharsets.UTF_8), "AES"),
+                new IvParameterSpec(md5.substring(16, 32).getBytes(StandardCharsets.UTF_8)));
+            return new String(c.doFinal(cipherBytes), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("KuGou playlist AES decrypt failed", e);
+        }
+    }
+
     public static String randomMid() {
         byte[] b = new byte[16];
         RANDOM.nextBytes(b);

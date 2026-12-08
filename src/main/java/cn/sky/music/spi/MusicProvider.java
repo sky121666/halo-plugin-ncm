@@ -133,8 +133,23 @@ public interface MusicProvider {
         record StreamResponse(
             int status,
             Map<String, List<String>> headers,
-            reactor.core.publisher.Flux<byte[]> bodyChunks
+            reactor.core.publisher.Flux<byte[]> bodyChunks,
+            Runnable closer
         ) {
+            public StreamResponse(
+                int status,
+                Map<String, List<String>> headers,
+                reactor.core.publisher.Flux<byte[]> bodyChunks
+            ) {
+                this(status, headers, bodyChunks, () -> {});
+            }
+
+            public void close() {
+                if (closer != null) {
+                    closer.run();
+                }
+            }
+
             public List<String> headerValues(String name) {
                 if (headers == null) return List.of();
                 for (var e : headers.entrySet()) {

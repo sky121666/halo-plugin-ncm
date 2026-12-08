@@ -179,6 +179,11 @@ class QqMqttAndChannelTest {
                     + fakePngB64 + "\",\"expiresIn\":120}}}";
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }
+            if (body.contains("music.login.LoginServer") && body.contains("\"Login\"")) {
+                assertThat(body).contains("\"qrCodeID\":\"qr-live-001\"", "\"token\":\"mqtt-exchange-tok\"");
+                String json = "{\"req\":{\"code\":0,\"data\":{\"str_musicid\":\"123456\",\"musickey\":\"final-mk-secret\",\"refresh_key\":\"rk-1\",\"nick\":\"Alice\",\"loginType\":6}}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
             return Mono.error(new AssertionError("Unexpected HTTP call: " + req.url()));
         };
         QqProvider provider = new QqProvider(qrHttp, Instant::now, fakeTransport);
@@ -192,13 +197,13 @@ class QqMqttAndChannelTest {
                 "wss://mu.y.qq.com/ws/handshake",
                 "wss://mu.y.qq.com/ws/handshake/edge2:443");
 
-            // 推送 QoS 1 cookies PUBLISH（拆成两片模拟 TCP/WS 分片）
+            // 推送嵌套结构 QoS 1 cookies PUBLISH（对齐 qq-music-api@3.3.9 qrService.ts，拆成两片模拟分片）
             ByteArrayOutputStream pubBody = new ByteArrayOutputStream();
             pubBody.writeBytes(QqMqttCodec.encodeUtf8("management.qrcode_login/" + started.qrKey()));
             pubBody.write(0x00);
             pubBody.write(0x07); // packetId = 7
             pubBody.writeBytes(QqMqttCodec.encodeProperties(null, List.of(new QqMqttCodec.PropertyEntry("type", "cookies"))));
-            pubBody.writeBytes("{\"uin\":\"123456\",\"musickey\":\"mk-secret\",\"nickname\":\"Alice\"}".getBytes(StandardCharsets.UTF_8));
+            pubBody.writeBytes("{\"cookies\":{\"qqmusic_uin\":{\"value\":\"123456\"},\"qqmusic_key\":{\"value\":\"mqtt-exchange-tok\"},\"tmeLoginType\":{\"value\":\"6\"}},\"nickname\":\"Alice\"}".getBytes(StandardCharsets.UTF_8));
             byte[] pubFrame = QqMqttCodec.wrapPacket(0x32, pubBody.toByteArray()); // QoS 1
             activeListener.get().onBinary(java.util.Arrays.copyOfRange(pubFrame, 0, 10));
             activeListener.get().onBinary(java.util.Arrays.copyOfRange(pubFrame, 10, pubFrame.length));
@@ -213,8 +218,29 @@ class QqMqttAndChannelTest {
             assertThat(poll).isNotNull();
             assertThat(poll.state()).isEqualTo(PollState.CONFIRMED);
             assertThat(poll.nickname()).isEqualTo("Alice");
-            assertThat(poll.credentialFields()).containsEntry("uin", "123456").containsEntry("musickey", "mk-secret");
+            assertThat(poll.updatedSessionState())
+                .containsEntry("mqttUin", "123456")
+                .containsEntry("mqttToken", "mqtt-exchange-tok");
             assertThat(pubAckSent.get()).isTrue();
+
+            // 空 MQTT cookies 载荷不得误报 CONFIRMED
+            var emptyEvt = QqMqttClient.mapEvent("cookies", null);
+            assertThat(emptyEvt.state()).isEqualTo(PollState.REJECTED);
+
+            // 客户端 input 注入的未核验 uin/musickey 必须被拒绝
+            assertThatThrownBy(() -> provider.confirmAuth("qq", null, null,
+                Map.of("uin", "999", "musickey", "forged"), started.sessionState(), Map.of()).block())
+                .isInstanceOf(MusicException.class);
+
+            // 使用服务端写入的 sessionState 完成真实 Login 换票
+            var sess = new java.util.LinkedHashMap<>(started.sessionState());
+            sess.putAll(poll.updatedSessionState());
+            var confirmed = provider.confirmAuth("qq", null, null, Map.of(), sess, Map.of()).block();
+            assertThat(confirmed).isNotNull();
+            assertThat(confirmed.accountId()).isEqualTo("123456");
+            assertThat(confirmed.credentialFields())
+                .containsEntry("musickey", "final-mk-secret")
+                .containsEntry("loginType", "6");
         } finally {
             provider.shutdown();
         }
@@ -411,5 +437,22 @@ class QqMqttAndChannelTest {
         assertThat(body).contains("\"tmeAppID\":\"qqmusiclight\"", "\"ct\":11");
         assertThat(captured.get().headers()).containsEntry("Cookie", List.of("tmeLoginType=-1"));
         assertThat(captured.get().headers()).containsEntry("User-Agent", List.of("okhttp/3.14.9"));
+    }
+
+    @Test
+    void qqmusicChannelPreserves19DigitWechatAccountIdAndLoginType1() {
+        AtomicReference<String> seenBody = new AtomicReference<>();
+        SafeHttpClient stubHttp = req -> {
+            seenBody.set(new String(req.body(), StandardCharsets.UTF_8));
+            String json = "{\"req\":{\"code\":0,\"data\":{\"str_musicid\":\"1152921504606846977\",\"musickey\":\"wx-app-mk\",\"nick\":\"WxApp\"}}}";
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+        };
+        QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"), null);
+        var confirmed = provider.confirmAuth("qqmusic", null, null, Map.of(),
+            Map.of("qrKey", "q-19", "mqttUin", "1152921504606846977", "mqttToken", "t-19", "mqttLoginType", "1"),
+            Map.of()).block();
+        assertThat(seenBody.get()).contains("\"musicid\":1152921504606846977");
+        assertThat(confirmed).isNotNull();
+        assertThat(confirmed.credentialFields()).containsEntry("loginType", "1");
     }
 }

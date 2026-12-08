@@ -8,6 +8,8 @@ import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
+import java.io.ByteArrayOutputStream;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,10 +20,14 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -41,6 +47,8 @@ import run.halo.app.extension.ReactiveExtensionClient;
 public class MediaProxyHandler {
 
     private static final int DEFAULT_MAX_SERVER_STREAMS = 16;
+    private static final Duration MAX_AUDIO_STREAM_LIFETIME = Duration.ofMinutes(30);
+    private static final Duration REVOCATION_POLL_INTERVAL = Duration.ofSeconds(15);
 
     private final MusicAccessService access;
     private final RequestGuard guard;
@@ -99,23 +107,23 @@ public class MediaProxyHandler {
                     }
                 };
                 return guard.resolveCaller(req)
-                    .flatMap(caller -> access.revalidateMediaTicket(ticket, ref, caller))
-                    .flatMap(auth -> {
-                        var cap = auth.provider().capability(MusicProvider.MediaProxyCapability.class)
-                            .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no media proxy"));
-                        return cap.buildMediaRequest(auth.callerContext(), ref, rangeHeader, ifRange, size)
-                            .flatMap(up -> {
-                                var httpReq = new MusicProvider.SafeHttpClient.Request(
-                                    up.method(), up.url(), up.headers(), null, serverId, true);
-                                if (up.expectImage()) {
-                                    return http.execute(httpReq)
-                                        .flatMap(resp -> buildBufferedImageResponse(up.maxBytes(), resp))
-                                        .doFinally(sig -> releaseOnce.run());
-                                }
-                                return http.executeStream(httpReq, streamResp ->
-                                    buildStreamingAudioResponse(up.maxBytes(), streamResp, releaseOnce));
-                            });
-                    })
+                    .flatMap(caller -> access.revalidateMediaTicket(ticket, ref, caller)
+                        .flatMap(auth -> {
+                            var cap = auth.provider().capability(MusicProvider.MediaProxyCapability.class)
+                                .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no media proxy"));
+                            return cap.buildMediaRequest(auth.callerContext(), ref, rangeHeader, ifRange, size)
+                                .flatMap(up -> {
+                                    var httpReq = new MusicProvider.SafeHttpClient.Request(
+                                        up.method(), up.url(), up.headers(), null, serverId, true);
+                                    if (up.expectImage()) {
+                                        return http.executeStream(httpReq, streamResp ->
+                                            buildBoundedImageResponse(up.maxBytes(), streamResp))
+                                            .doFinally(sig -> releaseOnce.run());
+                                    }
+                                    return http.executeStream(httpReq, streamResp ->
+                                        buildStreamingAudioResponse(up.maxBytes(), streamResp, ticket, ref, caller, releaseOnce));
+                                });
+                        }))
                     .doOnError(err -> releaseOnce.run())
                     .doOnCancel(releaseOnce);
             });
@@ -133,37 +141,65 @@ public class MediaProxyHandler {
             .onErrorReturn(DEFAULT_MAX_SERVER_STREAMS);
     }
 
-    private Mono<ServerResponse> buildBufferedImageResponse(long maxBytes, MusicProvider.SafeHttpClient.Response resp) {
+    private Mono<ServerResponse> buildBoundedImageResponse(long maxBytes, MusicProvider.SafeHttpClient.StreamResponse resp) {
         int status = resp.status();
         Mono<ServerResponse> err = mapErrorStatus(status, firstHeader(resp.headerValues(HttpHeaders.CONTENT_RANGE)));
-        if (err != null) return err;
-
-        byte[] body = resp.body() == null ? new byte[0] : resp.body();
-        long limit = Math.min(maxBytes, MediaProxyValidator.MAX_COVER_BYTES);
-        if (body.length > limit) {
-            return Mono.error(new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Cover exceeds 5 MiB limit"));
+        if (err != null) {
+            resp.close();
+            return err;
         }
-        String safeType = MediaProxyValidator.verifyRasterImage(firstHeader(resp.headerValues(HttpHeaders.CONTENT_TYPE)), body);
-        return ServerResponse.status(status)
-            .header(HttpHeaders.CONTENT_TYPE, safeType)
-            .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(body.length))
-            .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_NO_STORE)
-            .header("X-Content-Type-Options", "nosniff")
-            .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
-            .header("Content-Security-Policy", MediaProxyValidator.COVER_CSP)
-            .bodyValue(body);
+        long limit = Math.min(maxBytes, MediaProxyValidator.MAX_COVER_BYTES);
+        String cl = firstHeader(resp.headerValues(HttpHeaders.CONTENT_LENGTH));
+        if (cl != null) {
+            try {
+                if (Long.parseLong(cl.trim()) > limit) {
+                    resp.close();
+                    return Mono.error(new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Cover exceeds 5 MiB limit"));
+                }
+            } catch (NumberFormatException ignored) {
+                // fall back to chunk counting
+            }
+        }
+        return resp.bodyChunks()
+            .reduce(new ByteArrayOutputStream(), (buf, chunk) -> {
+                if (buf.size() + chunk.length > limit) {
+                    throw new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Cover exceeds 5 MiB limit");
+                }
+                buf.writeBytes(chunk);
+                return buf;
+            })
+            .doFinally(sig -> resp.close())
+            .flatMap(buf -> {
+                byte[] body = buf.toByteArray();
+                String safeType = MediaProxyValidator.verifyRasterImage(firstHeader(resp.headerValues(HttpHeaders.CONTENT_TYPE)), body);
+                return ServerResponse.status(status)
+                    .header(HttpHeaders.CONTENT_TYPE, safeType)
+                    .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(body.length))
+                    .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_NO_STORE)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                    .header("Content-Security-Policy", MediaProxyValidator.COVER_CSP)
+                    .bodyValue(body);
+            });
     }
 
     private Mono<ServerResponse> buildStreamingAudioResponse(
         long maxBytes,
         MusicProvider.SafeHttpClient.StreamResponse resp,
+        String ticket,
+        ResourceRef ref,
+        RequestGuard.ResolvedCaller caller,
         Runnable releaseOnce
     ) {
+        Runnable closeAndRelease = () -> {
+            resp.close();
+            releaseOnce.run();
+        };
         int status = resp.status();
         Mono<ServerResponse> err = mapErrorStatus(status, firstHeader(resp.headerValues(HttpHeaders.CONTENT_RANGE)));
         if (err != null) {
-            releaseOnce.run();
-            return resp.bodyChunks().take(0).then(err);
+            closeAndRelease.run();
+            return err;
         }
         String safeType = MediaProxyValidator.validateAudioContentType(firstHeader(resp.headerValues(HttpHeaders.CONTENT_TYPE)));
         if (status == 206) {
@@ -179,8 +215,17 @@ public class MediaProxyHandler {
         copyIfPresent(resp.headerValues(HttpHeaders.ETAG), out, HttpHeaders.ETAG);
         copyIfPresent(resp.headerValues(HttpHeaders.LAST_MODIFIED), out, HttpHeaders.LAST_MODIFIED);
 
+        // 在途流周期性复核撤权/到期 + 最大总时长硬顶，确保撤权后中断长流
+        Flux<Boolean> revocationWatcher = Flux.interval(REVOCATION_POLL_INTERVAL, REVOCATION_POLL_INTERVAL)
+            .concatMap(tick -> access.revalidateMediaTicket(ticket, ref, caller)
+                .thenReturn(false)
+                .onErrorReturn(true))
+            .filter(Boolean::booleanValue);
+        Mono<Long> maxLifetime = Mono.delay(MAX_AUDIO_STREAM_LIFETIME);
+
         AtomicLong transferred = new AtomicLong();
         Flux<DataBuffer> bodyFlux = resp.bodyChunks()
+            .takeUntilOther(Flux.merge(revocationWatcher, maxLifetime))
             .<DataBuffer>handle((bytes, sink) -> {
                 if (transferred.addAndGet(bytes.length) > maxBytes) {
                     sink.error(new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Upstream media exceeds max bytes"));
@@ -188,8 +233,21 @@ public class MediaProxyHandler {
                 }
                 sink.next(DefaultDataBufferFactory.sharedInstance.wrap(bytes));
             })
-            .doFinally(sig -> releaseOnce.run());
-        return out.body(BodyInserters.fromDataBuffers(bodyFlux));
+            .doFinally(sig -> closeAndRelease.run());
+
+        // 包装 writeTo：即便 WebFlux 因条件 304 / HEAD / 早期取消跳过正文订阅，也必定释放上游连接与并发槽位
+        return out.body(BodyInserters.fromDataBuffers(bodyFlux))
+            .map(delegate -> new ReleasingServerResponse(delegate, closeAndRelease));
+    }
+
+    private record ReleasingServerResponse(ServerResponse delegate, Runnable onComplete) implements ServerResponse {
+        @Override public HttpStatusCode statusCode() { return delegate.statusCode(); }
+        @Override public HttpHeaders headers() { return delegate.headers(); }
+        @Override public MultiValueMap<String, ResponseCookie> cookies() { return delegate.cookies(); }
+        @Override
+        public Mono<Void> writeTo(ServerWebExchange exchange, Context context) {
+            return delegate.writeTo(exchange, context).doFinally(sig -> onComplete.run());
+        }
     }
 
     private static Mono<ServerResponse> mapErrorStatus(int status, String contentRange) {
