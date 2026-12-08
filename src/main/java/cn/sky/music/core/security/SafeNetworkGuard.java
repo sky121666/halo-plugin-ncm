@@ -1,0 +1,325 @@
+package cn.sky.music.core.security;
+
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509ExtendedTrustManager;
+
+/**
+ * 私有 NAS / 媒体代理出站网络安全守卫。
+ * <ul>
+ *   <li>规范化 IPv4、IPv6 与 <b>IPv4-mapped IPv6（{@code ::ffff:0:0/96}）</b>；</li>
+ *   <li><b>始终永久拦截</b>回环、链路本地、未指定、多播与云元数据 IP（即使开启 {@code allowLan}）；</li>
+ *   <li>{@code allowLan} 仅放行该服务器显式批准的 CIDR / 目标；</li>
+ *   <li>逐跳校验同站重定向（协议/主机/端口/基础路径/目标 IP）；</li>
+ *   <li>FN Connect 纯 ID 仅允许白名单后缀发现；</li>
+ *   <li>LAN 自签名 HTTPS 仅支持 <b>SHA-256 SPKI 双 pin</b>（保留有效期与主机名/SAN 校验，绝不全局禁校）。</li>
+ * </ul>
+ */
+public final class SafeNetworkGuard {
+
+    private static final Pattern FN_ID_PATTERN = Pattern.compile("^[A-Za-z0-9-]{1,63}$");
+    private static final List<String> FN_ALLOWED_SUFFIXES = List.of("5ddd.com", "fnos.net");
+
+    private static final List<Cidr> ALWAYS_BLOCKED = List.of(
+        Cidr.parse("0.0.0.0/8"),         // unspecified / current network
+        Cidr.parse("127.0.0.0/8"),       // IPv4 loopback
+        Cidr.parse("169.254.0.0/16"),    // IPv4 link-local & cloud metadata (169.254.169.254)
+        Cidr.parse("224.0.0.0/4"),       // multicast
+        Cidr.parse("240.0.0.0/4"),       // reserved / broadcast
+        Cidr.parse("100.64.0.0/10"),     // CGNAT (includes Alibaba Cloud metadata 100.100.100.200)
+        Cidr.parse("::/128"),            // IPv6 unspecified
+        Cidr.parse("::1/128"),           // IPv6 loopback
+        Cidr.parse("fe80::/10"),         // IPv6 link-local
+        Cidr.parse("ff00::/8"),          // IPv6 multicast
+        Cidr.parse("fd00:ec2::/32")      // AWS IPv6 IMDS
+    );
+
+    private static final List<Cidr> PRIVATE_LAN_RANGES = List.of(
+        Cidr.parse("10.0.0.0/8"),
+        Cidr.parse("172.16.0.0/12"),
+        Cidr.parse("192.168.0.0/16"),
+        Cidr.parse("fc00::/7")           // IPv6 ULA
+    );
+
+    private SafeNetworkGuard() {
+    }
+
+    public record ServerTrustPolicy(
+        URI baseUri,
+        boolean allowLan,
+        List<Cidr> allowedLanCidrs,
+        Set<String> spkiSha256Pins
+    ) {
+        public ServerTrustPolicy {
+            allowedLanCidrs = allowedLanCidrs == null ? List.of() : List.copyOf(allowedLanCidrs);
+            spkiSha256Pins = spkiSha256Pins == null ? Set.of() : Set.copyOf(spkiSha256Pins);
+        }
+    }
+
+    /** 校验基础 URI 格式（仅允许 http/https，拒绝内嵌 userinfo）。 */
+    public static URI validateBaseUri(String rawUrl) {
+        final URI uri;
+        try {
+            uri = URI.create(rawUrl.trim());
+        } catch (Exception e) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Malformed server URL");
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https")) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Only http/https schemes are allowed");
+        }
+        if (uri.getHost() == null || uri.getHost().isEmpty()) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Server URL must include a host");
+        }
+        if (uri.getUserInfo() != null) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Embedded credentials in URL are forbidden");
+        }
+        return uri;
+    }
+
+    /** 将纯 FN ID 展开为白名单中继发现候选 URL（仅用于初始端点发现）。 */
+    public static List<URI> expandFnConnectCandidates(String fnId) {
+        if (fnId == null || !FN_ID_PATTERN.matcher(fnId).matches()
+            || fnId.startsWith("-") || fnId.endsWith("-")) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid FN Connect ID");
+        }
+        String lower = fnId.toLowerCase(Locale.ROOT);
+        return FN_ALLOWED_SUFFIXES.stream()
+            .map(suffix -> URI.create("https://" + lower + "." + suffix))
+            .toList();
+    }
+
+    /** 规范化 IPv4-mapped IPv6（{@code ::ffff:a.b.c.d}）为真实 IPv4 字节。 */
+    public static InetAddress normalize(InetAddress address) {
+        if (address instanceof Inet6Address) {
+            byte[] b = address.getAddress();
+            boolean mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (b[i] != 0) {
+                    mapped = false;
+                    break;
+                }
+            }
+            if (mapped && b[10] == (byte) 0xFF && b[11] == (byte) 0xFF) {
+                try {
+                    return InetAddress.getByAddress(Arrays.copyOfRange(b, 12, 16));
+                } catch (UnknownHostException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
+        return address;
+    }
+
+    /** 对实际连接 IP 执行 SSRF 策略校验（调用方应在连接建立时使用校验通过的 IP，同时保留原主机名作 SNI）。 */
+    public static void assertConnectAddressAllowed(InetAddress rawAddress, ServerTrustPolicy policy) {
+        InetAddress addr = normalize(rawAddress);
+        for (Cidr blocked : ALWAYS_BLOCKED) {
+            if (blocked.matches(addr)) {
+                throw new MusicException(MusicErrorCode.FORBIDDEN,
+                    "Blocked reserved/loopback/metadata IP address");
+            }
+        }
+        boolean isPrivate = PRIVATE_LAN_RANGES.stream().anyMatch(c -> c.matches(addr));
+        if (isPrivate) {
+            if (!policy.allowLan()) {
+                throw new MusicException(MusicErrorCode.FORBIDDEN,
+                    "Private LAN address rejected (allowLan is disabled)");
+            }
+            if (policy.allowedLanCidrs().isEmpty()
+                || policy.allowedLanCidrs().stream().noneMatch(c -> c.matches(addr))) {
+                throw new MusicException(MusicErrorCode.FORBIDDEN,
+                    "Private LAN address outside server's approved CIDR allowlist");
+            }
+        }
+    }
+
+    /** 逐跳校验重定向目标是否仍在同一服务器信任边界（协议、主机、端口、基础路径）。 */
+    public static URI validateSameOriginRedirect(URI current, String locationHeader, ServerTrustPolicy policy) {
+        if (locationHeader == null || locationHeader.isBlank()) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Empty redirect location");
+        }
+        URI next = current.resolve(locationHeader.trim());
+        URI base = policy.baseUri();
+        if (!eqIgnoreCase(base.getScheme(), next.getScheme())
+            || !eqIgnoreCase(base.getHost(), next.getHost())
+            || effectivePort(base) != effectivePort(next)) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Cross-origin redirect blocked");
+        }
+        String basePath = normalizeBasePath(base.getPath());
+        String nextPath = next.getPath() == null ? "/" : next.getPath();
+        if (!basePath.equals("/") && !nextPath.equals(basePath) && !nextPath.startsWith(basePath + "/")) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Redirect escaped server base path");
+        }
+        return next;
+    }
+
+    /** 计算 X.509 证书公钥 SPKI 的 Base64 编码 SHA-256 指纹（支持 {@code sha256/<b64>} 格式）。 */
+    public static String spkiSha256Pin(X509Certificate cert) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(cert.getPublicKey().getEncoded());
+            return "sha256/" + Base64.getEncoder().encodeToString(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * 构造支持 SHA-256 SPKI 双 pin 的 {@link X509ExtendedTrustManager}：
+     * <ul>
+     *   <li>若配置了 {@code spkiSha256Pins}（主 pin + 下一把预置公钥），仍严格校验叶证书有效期 {@code checkValidity()}，
+     *       并要求叶证书 SPKI 指纹命中白名单（由 TLS 层继续执行 SAN/主机名校验）；</li>
+     *   <li>若未配置 pin，委托系统默认 CA {@link TrustManager} 严格校验。</li>
+     * </ul>
+     */
+    public static X509ExtendedTrustManager createTrustManager(Set<String> spkiSha256Pins) {
+        X509ExtendedTrustManager system = loadSystemTrustManager();
+        if (spkiSha256Pins == null || spkiSha256Pins.isEmpty()) {
+            return system;
+        }
+        Set<String> normalized = Set.copyOf(spkiSha256Pins);
+        return new X509ExtendedTrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket)
+                throws CertificateException {
+                system.checkClientTrusted(chain, authType, socket);
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
+                throws CertificateException {
+                system.checkClientTrusted(chain, authType, engine);
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                system.checkClientTrusted(chain, authType);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket)
+                throws CertificateException {
+                verifyPinnedLeaf(chain, normalized);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
+                throws CertificateException {
+                verifyPinnedLeaf(chain, normalized);
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                verifyPinnedLeaf(chain, normalized);
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return system.getAcceptedIssuers();
+            }
+        };
+    }
+
+    static void verifyPinnedLeaf(X509Certificate[] chain, Set<String> pins) throws CertificateException {
+        if (chain == null || chain.length == 0) {
+            throw new CertificateException("Empty certificate chain");
+        }
+        X509Certificate leaf = chain[0];
+        leaf.checkValidity();
+        String actual = spkiSha256Pin(leaf);
+        if (!pins.contains(actual)) {
+            throw new CertificateException("Server SPKI pin mismatch: " + actual);
+        }
+    }
+
+    private static X509ExtendedTrustManager loadSystemTrustManager() {
+        try {
+            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init((KeyStore) null);
+            for (TrustManager tm : tmf.getTrustManagers()) {
+                if (tm instanceof X509ExtendedTrustManager ext) {
+                    return ext;
+                }
+            }
+            throw new IllegalStateException("No system X509ExtendedTrustManager found");
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to initialize system TrustManager", e);
+        }
+    }
+
+    private static boolean eqIgnoreCase(String a, String b) {
+        return a != null && a.equalsIgnoreCase(b);
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() > 0) return uri.getPort();
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
+    private static String normalizeBasePath(String path) {
+        if (path == null || path.isEmpty() || path.equals("/")) return "/";
+        return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+    }
+
+    /** 不可变 CIDR 匹配器（支持 IPv4 与 IPv6）。 */
+    public record Cidr(byte[] network, int prefixBits) {
+        public static Cidr parse(String text) {
+            String trimmed = text.trim();
+            int slash = trimmed.indexOf('/');
+            String host = slash >= 0 ? trimmed.substring(0, slash) : trimmed;
+            final InetAddress parsed;
+            try {
+                parsed = normalize(InetAddress.getByName(host));
+            } catch (UnknownHostException e) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR IP: " + text, e);
+            }
+            byte[] bytes = parsed.getAddress();
+            int maxBits = bytes.length * 8;
+            int prefix = slash >= 0 ? Integer.parseInt(trimmed.substring(slash + 1)) : maxBits;
+            if (prefix < 0 || prefix > maxBits) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR prefix: " + text);
+            }
+            return new Cidr(bytes, prefix);
+        }
+
+        public boolean matches(InetAddress raw) {
+            InetAddress addr = normalize(raw);
+            if ((network.length == 4 && !(addr instanceof Inet4Address))
+                || (network.length == 16 && !(addr instanceof Inet6Address))) {
+                return false;
+            }
+            byte[] target = addr.getAddress();
+            int fullBytes = prefixBits / 8;
+            for (int i = 0; i < fullBytes; i++) {
+                if (network[i] != target[i]) return false;
+            }
+            int rem = prefixBits % 8;
+            if (rem > 0) {
+                int mask = (0xFF << (8 - rem)) & 0xFF;
+                return (network[fullBytes] & mask) == (target[fullBytes] & mask);
+            }
+            return true;
+        }
+    }
+}

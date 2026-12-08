@@ -1,0 +1,349 @@
+package cn.sky.music.core.security;
+
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+import run.halo.app.plugin.PluginsRootGetter;
+
+/**
+ * {@code SecretBox v2} 应用层认证加密（AES-256-GCM + HKDF-SHA256 + 长度前缀 AAD + 密钥环轮换）。
+ * <p>
+ * 密文格式：{@code enc:v2:<keyId>:<base64(12B iv | ciphertext | 16B GCM tag)>}。
+ * <p>
+ * 密钥来源优先级（多副本部署须配置共享密钥源）：
+ * <ol>
+ *   <li>环境变量 {@code MUSIC_SECRET_KEYRING}（格式 {@code k2:<b64>,k1:<b64>}，首个为主写密钥，其余只读解密）</li>
+ *   <li>环境变量 {@code MUSIC_SECRET_KEY}（单键 {@code k1}，至少 32 字节 UTF-8 或 {@code base64:} 前缀）</li>
+ *   <li>密钥文件 {@code MUSIC_SECRET_FILE}，默认 {@code {pluginsRoot}/plugin-ncm/secret-v1.key}（不存在时生成 32 字节随机高熵密钥）</li>
+ *   <li>以上均不可用时进入 <b>fail-closed</b> 状态，拒绝写入任何持久凭据</li>
+ * </ol>
+ */
+@Slf4j
+@Component
+public class SecretBox {
+
+    public static final String PREFIX = "enc:v2:";
+    public static final int IV_BYTES = 12;
+    public static final int TAG_BITS = 128;
+    public static final int MIN_MASTER_KEY_BYTES = 32;
+    private static final Pattern KEY_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,32}$");
+    private static final byte[] HKDF_SALT = "cn.sky.music.secretbox.v2.salt".getBytes(StandardCharsets.UTF_8);
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final String primaryKeyId;
+    private final Map<String, SecretKey> keyring;
+    private final boolean persistent;
+
+    /**
+     * 长度前缀 AAD 上下文：纳入 {@code fieldName} 防止同一 Secret 内字段互换，
+     * 纳入 {@code secretName/provider/purpose/scope} 防止密文跨对象/跨用户移植。
+     */
+    public record Aad(
+        String secretName,
+        String fieldName,
+        String provider,
+        String purpose,
+        String scope
+    ) {
+        public Aad {
+            requireNonEmpty(secretName, "secretName");
+            requireNonEmpty(fieldName, "fieldName");
+            requireNonEmpty(provider, "provider");
+            requireNonEmpty(purpose, "purpose");
+            requireNonEmpty(scope, "scope");
+        }
+
+        public byte[] encode() {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(128);
+            writeField(out, secretName);
+            writeField(out, fieldName);
+            writeField(out, provider);
+            writeField(out, purpose);
+            writeField(out, scope);
+            return out.toByteArray();
+        }
+
+        private static void writeField(ByteArrayOutputStream out, String value) {
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > 0xFFFF) {
+                throw new IllegalArgumentException("AAD field exceeds 65535 UTF-8 bytes");
+            }
+            out.write((bytes.length >>> 8) & 0xFF);
+            out.write(bytes.length & 0xFF);
+            out.writeBytes(bytes);
+        }
+
+        private static void requireNonEmpty(String v, String name) {
+            if (v == null || v.isEmpty()) {
+                throw new IllegalArgumentException("AAD " + name + " must not be empty");
+            }
+        }
+    }
+
+    @Autowired
+    public SecretBox(PluginsRootGetter pluginsRootGetter) {
+        this(loadFromEnvironment(pluginsRootGetter));
+    }
+
+    private record LoadedKeys(String primaryKeyId, Map<String, SecretKey> keyring, boolean persistent) {
+    }
+
+    private SecretBox(LoadedKeys loaded) {
+        this.primaryKeyId = loaded.primaryKeyId();
+        this.keyring = Collections.unmodifiableMap(new LinkedHashMap<>(loaded.keyring()));
+        this.persistent = loaded.persistent();
+    }
+
+    /** 构造用于测试或显式密钥环的持久化 {@link SecretBox}。 */
+    public static SecretBox fromMasterKeys(String primaryKeyId, Map<String, byte[]> masterKeys) {
+        validateKeyId(primaryKeyId);
+        if (masterKeys == null || !masterKeys.containsKey(primaryKeyId)) {
+            throw new IllegalArgumentException("primaryKeyId must be present in masterKeys");
+        }
+        Map<String, SecretKey> derived = new LinkedHashMap<>();
+        for (var entry : masterKeys.entrySet()) {
+            validateKeyId(entry.getKey());
+            byte[] raw = entry.getValue();
+            if (raw == null || raw.length < MIN_MASTER_KEY_BYTES) {
+                throw new IllegalArgumentException("Master key '" + entry.getKey()
+                    + "' must be at least " + MIN_MASTER_KEY_BYTES + " bytes");
+            }
+            derived.put(entry.getKey(), deriveAes256Key(raw, entry.getKey()));
+        }
+        return new SecretBox(new LoadedKeys(primaryKeyId, derived, true));
+    }
+
+    /** 构造 fail-closed 实例（无可用持久密钥源）。 */
+    public static SecretBox unavailable() {
+        return new SecretBox(new LoadedKeys(null, Map.of(), false));
+    }
+
+    public boolean isPersistentAvailable() {
+        return persistent && primaryKeyId != null && keyring.containsKey(primaryKeyId);
+    }
+
+    public String primaryKeyId() {
+        ensureWritable();
+        return primaryKeyId;
+    }
+
+    public Set<String> readableKeyIds() {
+        return keyring.keySet();
+    }
+
+    public String encrypt(String plaintext, Aad aad) {
+        Objects.requireNonNull(plaintext, "plaintext must not be null");
+        Objects.requireNonNull(aad, "aad must not be null");
+        ensureWritable();
+        SecretKey key = keyring.get(primaryKeyId);
+        byte[] iv = new byte[IV_BYTES];
+        RANDOM.nextBytes(iv);
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+            cipher.updateAAD(aad.encode());
+            byte[] ct = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+            byte[] combined = new byte[IV_BYTES + ct.length];
+            System.arraycopy(iv, 0, combined, 0, IV_BYTES);
+            System.arraycopy(ct, 0, combined, IV_BYTES, ct.length);
+            return PREFIX + primaryKeyId + ":" + Base64.getEncoder().encodeToString(combined);
+        } catch (GeneralSecurityException e) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Failed to encrypt secret", e);
+        }
+    }
+
+    public String decrypt(String ciphertext, Aad aad) {
+        Objects.requireNonNull(aad, "aad must not be null");
+        ParsedCiphertext parsed = parseCiphertext(ciphertext);
+        SecretKey key = keyring.get(parsed.keyId());
+        if (key == null) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE,
+                "Unknown decryption keyId: " + parsed.keyId());
+        }
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, parsed.iv()));
+            cipher.updateAAD(aad.encode());
+            byte[] pt = cipher.doFinal(parsed.body());
+            return new String(pt, StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException e) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE,
+                "Failed to decrypt secret (key mismatch or AAD violation)", e);
+        }
+    }
+
+    /** 提取密文使用的 {@code keyId}（不解密），用于轮换期清点与在途写入拦截。 */
+    public static String extractKeyId(String ciphertext) {
+        return parseCiphertext(ciphertext).keyId();
+    }
+
+    /** 判断密文是否需要按当前主写密钥重封。 */
+    public boolean needsReseal(String ciphertext) {
+        ensureWritable();
+        return !primaryKeyId.equals(extractKeyId(ciphertext));
+    }
+
+    private record ParsedCiphertext(String keyId, byte[] iv, byte[] body) {
+    }
+
+    private static ParsedCiphertext parseCiphertext(String ciphertext) {
+        if (ciphertext == null || !ciphertext.startsWith(PREFIX)) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Invalid ciphertext prefix");
+        }
+        String rest = ciphertext.substring(PREFIX.length());
+        int sep = rest.indexOf(':');
+        if (sep <= 0 || sep == rest.length() - 1) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Malformed ciphertext header");
+        }
+        String keyId = rest.substring(0, sep);
+        validateKeyId(keyId);
+        final byte[] combined;
+        try {
+            combined = Base64.getDecoder().decode(rest.substring(sep + 1));
+        } catch (IllegalArgumentException e) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Malformed base64 ciphertext", e);
+        }
+        if (combined.length < IV_BYTES + (TAG_BITS / 8)) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Truncated ciphertext");
+        }
+        byte[] iv = Arrays.copyOfRange(combined, 0, IV_BYTES);
+        byte[] body = Arrays.copyOfRange(combined, IV_BYTES, combined.length);
+        return new ParsedCiphertext(keyId, iv, body);
+    }
+
+    private void ensureWritable() {
+        if (!isPersistentAvailable()) {
+            throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE,
+                "No persistent encryption key configured; refusing to persist secrets (fail-closed)");
+        }
+    }
+
+    private static void validateKeyId(String keyId) {
+        if (keyId == null || !KEY_ID_PATTERN.matcher(keyId).matches()) {
+            throw new IllegalArgumentException("Invalid keyId: " + keyId);
+        }
+    }
+
+    /** RFC 5869 HKDF-SHA256 派生 256-bit AES 密钥。 */
+    static SecretKey deriveAes256Key(byte[] ikm, String keyId) {
+        try {
+            // HKDF-Extract(salt, IKM)
+            Mac extract = Mac.getInstance("HmacSHA256");
+            extract.init(new SecretKeySpec(HKDF_SALT, "HmacSHA256"));
+            byte[] prk = extract.doFinal(ikm);
+
+            // HKDF-Expand(PRK, info, 32) -> single iteration T(1) = HMAC(PRK, info || 0x01)
+            byte[] info = ("halo-music-secretbox-v2|" + keyId).getBytes(StandardCharsets.UTF_8);
+            Mac expand = Mac.getInstance("HmacSHA256");
+            expand.init(new SecretKeySpec(prk, "HmacSHA256"));
+            expand.update(info);
+            expand.update((byte) 0x01);
+            byte[] okm = expand.doFinal();
+            return new SecretKeySpec(okm, "AES");
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HKDF-SHA256 unavailable", e);
+        }
+    }
+
+    private static LoadedKeys loadFromEnvironment(PluginsRootGetter rootGetter) {
+        String ringEnv = System.getenv("MUSIC_SECRET_KEYRING");
+        if (ringEnv != null && !ringEnv.isBlank()) {
+            try {
+                Map<String, SecretKey> map = new LinkedHashMap<>();
+                String primary = null;
+                for (String entry : ringEnv.split(",")) {
+                    String trimmed = entry.trim();
+                    if (trimmed.isEmpty()) continue;
+                    int idx = trimmed.indexOf(':');
+                    if (idx <= 0) throw new IllegalArgumentException("Invalid keyring entry");
+                    String id = trimmed.substring(0, idx).trim();
+                    byte[] raw = Base64.getDecoder().decode(trimmed.substring(idx + 1).trim());
+                    validateKeyId(id);
+                    if (raw.length < MIN_MASTER_KEY_BYTES) {
+                        throw new IllegalArgumentException("Key " + id + " shorter than 32 bytes");
+                    }
+                    if (primary == null) primary = id;
+                    map.put(id, deriveAes256Key(raw, id));
+                }
+                if (primary != null) {
+                    return new LoadedKeys(primary, map, true);
+                }
+            } catch (RuntimeException e) {
+                log.error("[music-v1] MUSIC_SECRET_KEYRING 配置无效，进入 fail-closed 状态: {}", e.getMessage());
+                return new LoadedKeys(null, Map.of(), false);
+            }
+        }
+
+        String singleEnv = System.getenv("MUSIC_SECRET_KEY");
+        if (singleEnv != null && !singleEnv.isBlank()) {
+            byte[] raw = decodeKeyMaterial(singleEnv.trim());
+            if (raw.length < MIN_MASTER_KEY_BYTES) {
+                log.error("[music-v1] MUSIC_SECRET_KEY 长度不足 32 字节，进入 fail-closed 状态");
+                return new LoadedKeys(null, Map.of(), false);
+            }
+            return new LoadedKeys("k1", Map.of("k1", deriveAes256Key(raw, "k1")), true);
+        }
+
+        try {
+            String fileEnv = System.getenv("MUSIC_SECRET_FILE");
+            Path path = (fileEnv != null && !fileEnv.isBlank())
+                ? Path.of(fileEnv.trim())
+                : rootGetter.get().resolve("plugin-ncm").resolve("secret-v1.key");
+            if (Files.exists(path)) {
+                String content = Files.readString(path, StandardCharsets.UTF_8).trim();
+                byte[] raw = decodeKeyMaterial(content);
+                if (raw.length < MIN_MASTER_KEY_BYTES) {
+                    log.error("[music-v1] 密钥文件 {} 长度不足 32 字节，进入 fail-closed 状态", path);
+                    return new LoadedKeys(null, Map.of(), false);
+                }
+                return new LoadedKeys("file-v1", Map.of("file-v1", deriveAes256Key(raw, "file-v1")), true);
+            }
+            Files.createDirectories(path.getParent());
+            byte[] generated = new byte[32];
+            RANDOM.nextBytes(generated);
+            String encoded = "base64:" + Base64.getEncoder().encodeToString(generated) + "\n";
+            Files.writeString(path, encoded, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            try {
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+            } catch (UnsupportedOperationException | IOException ignored) {
+                // Non-POSIX filesystems
+            }
+            return new LoadedKeys("file-v1", Map.of("file-v1", deriveAes256Key(generated, "file-v1")), true);
+        } catch (IOException | RuntimeException e) {
+            log.error("[music-v1] 无法读取或初始化持久密钥文件，进入 fail-closed 状态: {}", e.getMessage());
+            return new LoadedKeys(null, Map.of(), false);
+        }
+    }
+
+    private static byte[] decodeKeyMaterial(String raw) {
+        if (raw.startsWith("base64:")) {
+            return Base64.getDecoder().decode(raw.substring("base64:".length()).trim());
+        }
+        return raw.getBytes(StandardCharsets.UTF_8);
+    }
+}

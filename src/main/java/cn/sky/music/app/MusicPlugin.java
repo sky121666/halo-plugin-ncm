@@ -1,5 +1,6 @@
 package cn.sky.music.app;
 
+import cn.sky.music.core.pool.ProviderAccountPool;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -16,7 +17,9 @@ import run.halo.app.plugin.PluginContext;
 @Slf4j
 public class MusicPlugin extends BasePlugin {
 
-    private static final List<Class<? extends Extension>> V1_MODELS = List.of();
+    private static final List<Class<? extends Extension>> V1_MODELS = List.of(
+        ProviderAccountPool.class
+    );
 
     private final SchemeManager schemeManager;
 
