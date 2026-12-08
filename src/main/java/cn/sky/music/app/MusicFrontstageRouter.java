@@ -112,6 +112,8 @@ public class MusicFrontstageRouter {
     @Bean
     public RouterFunction<ServerResponse> musicSpaRoutes() {
         return route(GET("/music"), this::renderSpa)
+            .andRoute(GET("/music/"), this::renderSpa)
+            .andRoute(GET("/music/{section:library|search|explore|settings}"), this::renderSpa)
             .andRoute(GET("/music/r/{ref}"), this::renderSpa)
             .andRoute(GET("/music/{provider}/{kind:track|album|artist|playlist}/{itemId}"), this::renderSpa);
     }
@@ -196,6 +198,7 @@ public class MusicFrontstageRouter {
                                     "Arbitrary search disabled in Showcase mode (published playlists only)"));
                             }
                             return cap.search(auth.callerContext(), q.trim(), scope, offset, limit)
+                                .map(res -> access.withCoverUrls(auth, res))
                                 .flatMap(res -> HttpSupport.okJson(res, auth.cacheControl(cfg.getT2().publicCacheSeconds())));
                         });
                 });
@@ -236,10 +239,12 @@ public class MusicFrontstageRouter {
                         case TRACK -> cap.getTracks(auth.callerContext(), List.of(ref.itemId()))
                             .flatMap(list -> list.isEmpty()
                                 ? Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Track not found"))
-                                : HttpSupport.okJson(list.get(0), auth.cacheControl(net.publicCacheSeconds())));
+                                : HttpSupport.okJson(access.withCoverUrl(auth, list.get(0)), auth.cacheControl(net.publicCacheSeconds())));
                         case ALBUM -> cap.getAlbum(auth.callerContext(), ref.itemId())
+                            .map(al -> access.withCoverUrls(auth, al))
                             .flatMap(al -> HttpSupport.okJson(al, auth.cacheControl(net.publicCacheSeconds())));
                         case ARTIST -> cap.getArtist(auth.callerContext(), ref.itemId())
+                            .map(ar -> access.withCoverUrls(auth, ar))
                             .flatMap(ar -> HttpSupport.okJson(ar, auth.cacheControl(net.publicCacheSeconds())));
                         case PLAYLIST -> cap.getPlaylist(auth.callerContext(), ref.itemId(), offset, limit)
                             .doOnNext(detail -> {
@@ -255,6 +260,7 @@ public class MusicFrontstageRouter {
                                     access.recordShowcasePublishedItems(ref.serverId(), ids);
                                 }
                             })
+                            .map(pl -> access.withCoverUrls(auth, pl))
                             .flatMap(pl -> HttpSupport.okJson(pl, auth.cacheControl(net.publicCacheSeconds())));
                         default -> Mono.error(new MusicException(MusicErrorCode.INVALID_REF,
                             "Unsupported catalog kind: " + ref.kind()));
@@ -327,7 +333,7 @@ public class MusicFrontstageRouter {
                             out.put("id", ref.itemId());
                             out.put("title", t.title());
                             out.put("artists", t.artists().stream().map(a -> a.name()).toList());
-                            out.put("coverUrl", t.coverUrl());
+                            out.put("coverUrl", access.resolveCoverUrl(auth, t.coverUrl(), t.coverProxyRef()));
                             out.put("durationMs", t.durationMs());
                             out.put("path", pagePath);
                             return HttpSupport.okJson(out, auth.cacheControl(net.siteContentCacheSeconds()));
@@ -340,7 +346,7 @@ public class MusicFrontstageRouter {
                             out.put("type", "album");
                             out.put("id", ref.itemId());
                             out.put("title", al.summary().title());
-                            out.put("coverUrl", al.summary().coverUrl());
+                            out.put("coverUrl", access.resolveCoverUrl(auth, al.summary().coverUrl(), al.summary().coverProxyRef()));
                             out.put("trackCount", al.tracks().size());
                             out.put("path", pagePath);
                             return HttpSupport.okJson(out, auth.cacheControl(net.siteContentCacheSeconds()));
@@ -353,7 +359,7 @@ public class MusicFrontstageRouter {
                             out.put("type", "playlist");
                             out.put("id", ref.itemId());
                             out.put("title", pl.summary().title());
-                            out.put("coverUrl", pl.summary().coverUrl());
+                            out.put("coverUrl", access.resolveCoverUrl(auth, pl.summary().coverUrl(), pl.summary().coverProxyRef()));
                             out.put("trackCount", pl.total());
                             out.put("tracks", pl.tracks().stream().map(t -> Map.of(
                                 "ref", ResourceRefCodec.encode(t.ref()),

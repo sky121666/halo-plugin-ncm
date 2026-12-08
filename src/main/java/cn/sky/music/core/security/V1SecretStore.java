@@ -102,6 +102,7 @@ public class V1SecretStore {
 
         Map<String, String> encrypted = new LinkedHashMap<>();
         for (var entry : plaintextFields.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) continue;
             var aad = new SecretBox.Aad(meta.secretName(), entry.getKey(), meta.provider(), meta.purpose(), meta.scope());
             encrypted.put(entry.getKey(), box.encrypt(entry.getValue(), aad));
         }
@@ -145,6 +146,7 @@ public class V1SecretStore {
                 }
                 Map<String, String> encrypted = new LinkedHashMap<>();
                 for (var entry : plaintextFields.entrySet()) {
+                    if (entry.getKey() == null || entry.getValue() == null) continue;
                     var aad = new SecretBox.Aad(meta.secretName(), entry.getKey(), meta.provider(), meta.purpose(), meta.scope());
                     encrypted.put(entry.getKey(), box.encrypt(entry.getValue(), aad));
                 }

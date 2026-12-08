@@ -12,6 +12,7 @@ import cn.sky.music.core.pool.AccountPoolService.ReserveRequest;
 import cn.sky.music.core.pool.ProviderAccountPool.Binding;
 import cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary;
 import cn.sky.music.core.pool.ProviderAccountPool.Reservation;
+import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.core.security.V1SecretStore;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
@@ -24,12 +25,17 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
@@ -61,7 +67,11 @@ public class MusicUcEndpoint implements CustomEndpoint {
     private final RequestGuard guard;
     private final MusicProvider.MusicClock clock;
     private final String musicNodeId;
+    private final MusicSettings settings;
+    private final RateLimiter limiter;
+    private final byte[] riskTokenHmacKey;
 
+    @Autowired
     public MusicUcEndpoint(
         ProviderRegistry registry,
         AccountPoolService poolService,
@@ -70,7 +80,10 @@ public class MusicUcEndpoint implements CustomEndpoint {
         MusicAccessService access,
         RequestGuard guard,
         MusicProvider.MusicClock clock,
-        String musicNodeId
+        @Qualifier("musicNodeId") String musicNodeId,
+        MusicSettings settings,
+        RateLimiter limiter,
+        @Qualifier("riskTokenHmacKey") byte[] riskTokenHmacKey
     ) {
         this.registry = registry;
         this.poolService = poolService;
@@ -80,6 +93,9 @@ public class MusicUcEndpoint implements CustomEndpoint {
         this.guard = guard;
         this.clock = clock;
         this.musicNodeId = musicNodeId;
+        this.settings = settings;
+        this.limiter = limiter;
+        this.riskTokenHmacKey = riskTokenHmacKey == null ? new byte[32] : riskTokenHmacKey.clone();
     }
 
     @Override
@@ -171,7 +187,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     }
                     String serverId = str(body, "serverId");
                     Map<String, String> input = toStringMap(body.get("input"));
-                    return resolveServerBaseUrl(provider, serverId)
+                    return enforceUserRateLimit(caller, "bind-start:" + p)
+                        .then(resolveServerBaseUrl(provider, serverId))
                         .flatMap(baseUrl -> poolService.reserve(new ReserveRequest(
                                 p, caller.ownerKey(), caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
                                 flowId, serverId, AccountPoolService.DEFAULT_RESERVATION_TTL))
@@ -179,7 +196,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                 .flatMap(devFields -> auth.startAuth(flowId, serverId, baseUrl.isEmpty() ? null : baseUrl, input, devFields)
                                     .flatMap(started -> {
                                         Map<String, String> sessData = new LinkedHashMap<>(started.sessionState());
-                                        sessData.put("_flowId", flowId);
+                                        // 写入归一化后的 canonical flowId（如 mobile -> qq），防止多副本误判无状态流
+                                        sessData.put("_flowId", started.flowId() == null ? flowId : started.flowId());
                                         sessData.put("_ownerNodeId", musicNodeId);
                                         sessData.put("_pollState", PollState.WAITING.name());
                                         var meta = new V1SecretStore.SecretMeta(
@@ -198,82 +216,89 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                                 "slotDeadline", res.slotDeadline(),
                                                 "message", started.message() == null ? "" : started.message()),
                                                 HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-                                    }))));
+                                    }))
+                                // startAuth 失败时自动回滚刚刚申请的占位，避免用户被卡在 activeReservation
+                                .onErrorResume(err -> poolService.cancelReservation(p, caller.ownerKey(), res.opId())
+                                    .onErrorReturn(false)
+                                    .then(Mono.error(err)))));
                 });
         }).onErrorResume(HttpSupport::handleError);
     }
 
     /** 只读轮询（绝不写 Pool；多副本非持有节点仅读共享临时会话进度，不误切流）。 */
     private Mono<ServerResponse> bindingPoll(ServerRequest req) {
-        String p = req.pathVariable("p");
-        MusicProvider provider = registry.require(p);
-        AuthCapability auth = provider.capability(AuthCapability.class)
-            .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider does not support binding"));
-        String opId = HttpSupport.singleQueryParam(req, "opId");
-        if (opId == null || opId.isBlank()) {
-            return HttpSupport.errorResponse(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "opId is required"));
-        }
-        return guard.requireAuthenticated(req)
-            .flatMap(caller -> poolService.getOrCreatePool(p).flatMap(pool -> {
-                Reservation r = pool.getSpec().getReservations().get(caller.ownerKey());
-                if (r == null || !opId.equals(r.getOpId())) {
-                    return Mono.error(new MusicException(MusicErrorCode.GONE, "Reservation not found or expired"));
-                }
-                if (!clock.now().isBefore(r.getSlotDeadline())) {
-                    return HttpSupport.okJson(Map.of("opId", opId, "state", PollState.EXPIRED.name(),
-                        "message", "登录会话已过期，请重新发起"), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-                }
-                boolean isStatelessFlow = provider.descriptor().authFlows().stream()
-                    .filter(f -> f.id().equals(r.getFlowId()))
-                    .findFirst().map(MusicProvider.AuthFlowDescriptor::multiReplicaStateless).orElse(true);
+        return Mono.defer(() -> {
+            String p = req.pathVariable("p");
+            MusicProvider provider = registry.require(p);
+            AuthCapability auth = provider.capability(AuthCapability.class)
+                .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider does not support binding"));
+            String opId = HttpSupport.singleQueryParam(req, "opId");
+            if (opId == null || opId.isBlank()) {
+                return HttpSupport.errorResponse(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "opId is required"));
+            }
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceUserRateLimit(caller, "bind-poll:" + p).thenReturn(caller))
+                .flatMap(caller -> poolService.getOrCreatePool(p).flatMap(pool -> {
+                    Reservation r = pool.getSpec().getReservations().get(caller.ownerKey());
+                    if (r == null || !opId.equals(r.getOpId())) {
+                        return Mono.error(new MusicException(MusicErrorCode.GONE, "Reservation not found or expired"));
+                    }
+                    if (!clock.now().isBefore(r.getSlotDeadline())) {
+                        return HttpSupport.okJson(Map.of("opId", opId, "state", PollState.EXPIRED.name(),
+                            "message", "登录会话已过期，请重新发起"), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                    }
 
-                return secretStore.read(r.getSessionSecretName(), p, "session", caller.ownerKey())
-                    .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.GONE, "Session secret unavailable")))
-                    .flatMap(sec -> {
-                        // 非无状态流（如 QQ MQTT-over-WS）若请求落在非持有副本，仅只读共享进度，绝不中止或切流！
-                        if (!isStatelessFlow && r.getOwnerNodeId() != null && !r.getOwnerNodeId().equals(musicNodeId)) {
-                            String sharedState = sec.fields().getOrDefault("_pollState", PollState.WAITING.name());
-                            return HttpSupport.okJson(Map.of(
-                                "opId", opId,
-                                "flowId", r.getFlowId(),
-                                "state", sharedState,
-                                "sharedReplicaRead", true,
-                                "slotDeadline", r.getSlotDeadline()),
-                                HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-                        }
-                        return resolveServerBaseUrl(provider, r.getServerId())
-                            .flatMap(baseUrl -> loadExistingDevice(p, caller.ownerKey(), r.getReusedDeviceSecretName())
-                                .flatMap(dev -> auth.pollAuth(r.getFlowId(), r.getServerId(),
-                                    baseUrl.isEmpty() ? null : baseUrl, sec.fields(), dev))
-                                .flatMap(polled -> {
-                                    Map<String, String> merged = new LinkedHashMap<>(sec.fields());
-                                    merged.put("_pollState", polled.state().name());
-                                    merged.putAll(polled.updatedSessionState());
-                                    merged.putAll(polled.credentialFields());
-                                    Mono<Void> save = (!polled.updatedSessionState().isEmpty()
-                                        || !polled.credentialFields().isEmpty()
-                                        || !polled.state().name().equals(sec.fields().get("_pollState")))
-                                        ? secretStore.upsertMutableSession(new V1SecretStore.SecretMeta(
-                                            r.getSessionSecretName(), p, "session", caller.ownerKey(),
-                                            r.getOpId(), r.getSlotDeadline(), true, "login-session"), merged)
-                                        : Mono.empty();
-                                    Map<String, Object> dto = new LinkedHashMap<>();
-                                    dto.put("opId", opId);
-                                    dto.put("flowId", r.getFlowId());
-                                    dto.put("state", polled.state().name());
-                                    dto.put("upstreamCode", polled.upstreamCode());
-                                    dto.put("upstreamErrorKey", polled.upstreamErrorKey());
-                                    dto.put("failureHint", polled.failureHint());
-                                    dto.put("message", polled.message());
-                                    dto.put("nickname", polled.nickname());
-                                    dto.put("avatarUrl", polled.avatarUrl());
-                                    dto.put("switchChannelSuggested", polled.switchChannelSuggested());
-                                    dto.put("slotDeadline", r.getSlotDeadline());
-                                    return save.then(HttpSupport.okJson(dto, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-                                }));
-                    });
-            }))
-            .onErrorResume(HttpSupport::handleError);
+                    return secretStore.read(r.getSessionSecretName(), p, "session", caller.ownerKey())
+                        .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.GONE, "Session secret unavailable")))
+                        .flatMap(sec -> {
+                            String canonicalFlow = sec.fields().getOrDefault("_flowId", r.getFlowId());
+                            boolean isStatelessFlow = provider.descriptor().authFlows().stream()
+                                .filter(f -> f.id().equals(canonicalFlow))
+                                .findFirst().map(MusicProvider.AuthFlowDescriptor::multiReplicaStateless).orElse(false);
+                            // 非无状态流（如 QQ MQTT-over-WS）若请求落在非持有副本，仅只读共享进度，绝不中止或切流！
+                            if (!isStatelessFlow && r.getOwnerNodeId() != null && !r.getOwnerNodeId().equals(musicNodeId)) {
+                                String sharedState = sec.fields().getOrDefault("_pollState", PollState.WAITING.name());
+                                return HttpSupport.okJson(Map.of(
+                                    "opId", opId,
+                                    "flowId", canonicalFlow,
+                                    "state", sharedState,
+                                    "sharedReplicaRead", true,
+                                    "slotDeadline", r.getSlotDeadline()),
+                                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                            }
+                            return resolveServerBaseUrl(provider, r.getServerId())
+                                .flatMap(baseUrl -> loadExistingDevice(p, caller.ownerKey(), r.getReusedDeviceSecretName())
+                                    .flatMap(dev -> auth.pollAuth(canonicalFlow, r.getServerId(),
+                                        baseUrl.isEmpty() ? null : baseUrl, sec.fields(), dev))
+                                    .flatMap(polled -> {
+                                        Map<String, String> merged = new LinkedHashMap<>(sec.fields());
+                                        merged.put("_pollState", polled.state().name());
+                                        merged.putAll(polled.updatedSessionState());
+                                        merged.putAll(polled.credentialFields());
+                                        Mono<Void> save = (!polled.updatedSessionState().isEmpty()
+                                            || !polled.credentialFields().isEmpty()
+                                            || !polled.state().name().equals(sec.fields().get("_pollState")))
+                                            ? secretStore.upsertMutableSession(new V1SecretStore.SecretMeta(
+                                                r.getSessionSecretName(), p, "session", caller.ownerKey(),
+                                                r.getOpId(), r.getSlotDeadline(), true, "login-session"), merged)
+                                            : Mono.empty();
+                                        Map<String, Object> dto = new LinkedHashMap<>();
+                                        dto.put("opId", opId);
+                                        dto.put("flowId", canonicalFlow);
+                                        dto.put("state", polled.state().name());
+                                        dto.put("upstreamCode", polled.upstreamCode());
+                                        dto.put("upstreamErrorKey", polled.upstreamErrorKey());
+                                        dto.put("failureHint", polled.failureHint());
+                                        dto.put("message", polled.message());
+                                        dto.put("nickname", polled.nickname());
+                                        dto.put("avatarUrl", polled.avatarUrl());
+                                        dto.put("switchChannelSuggested", polled.switchChannelSuggested());
+                                        dto.put("slotDeadline", r.getSlotDeadline());
+                                        return save.then(HttpSupport.okJson(dto, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                                    }));
+                        });
+                }));
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> bindingConfirm(ServerRequest req) {
@@ -294,12 +319,18 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     }
                     Map<String, String> input = toStringMap(body.get("input"));
                     String riskToken = str(body, "riskToken");
+                    Instant riskExp = null;
+                    if (riskToken != null && !riskToken.isBlank()) {
+                        riskExp = verifyRiskToken(riskToken, p, caller.ownerKey());
+                    }
                     String riskHash = (riskToken == null || riskToken.isBlank()) ? null : sha256Hex(riskToken);
+                    final Instant finalRiskExp = riskExp != null ? riskExp : clock.now().plus(Duration.ofMinutes(15));
 
                     // Step 1: 外调前先 CAS 认领 DISPATCHED + attemptId（与一次性风控令牌同次认领）
-                    return poolService.claimConfirmDispatch(new ClaimConfirmRequest(
+                    return enforceUserRateLimit(caller, "bind-confirm:" + p)
+                        .then(poolService.claimConfirmDispatch(new ClaimConfirmRequest(
                             p, caller.ownerKey(), opId, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
-                            p, riskHash, clock.now().plus(Duration.ofMinutes(15)), Duration.ofSeconds(45)))
+                            p, riskHash, finalRiskExp, Duration.ofSeconds(45))))
                         .flatMap(attemptId -> poolService.getOrCreatePool(p).flatMap(pool -> {
                             Reservation res = pool.getSpec().getReservations().get(caller.ownerKey());
                             if (res == null || !opId.equals(res.getOpId())) {
@@ -383,7 +414,16 @@ public class MusicUcEndpoint implements CustomEndpoint {
                             "expectedBindingId is required"));
                     }
                     boolean retainDevice = !Boolean.FALSE.equals(t.getT2().get("retainDevice"));
-                    return poolService.unbindSelf(p, t.getT1().ownerKey(), expectedBindingId, retainDevice)
+                    var caller = t.getT1();
+                    // 解绑前尽力通知上游登出（如 fnOS /user/logout），失败不阻断本地撤权销毁
+                    Mono<Void> bestEffortLogout = access.resolvePersonal(p, caller, false)
+                        .filter(auth -> expectedBindingId.equals(auth.callerContext().bindingId()))
+                        .flatMap(auth -> auth.provider().capability(AuthCapability.class)
+                            .map(cap -> cap.logoutUpstream(auth.callerContext()).timeout(Duration.ofSeconds(3)))
+                            .orElseGet(Mono::empty))
+                        .onErrorComplete();
+                    return bestEffortLogout
+                        .then(poolService.unbindSelf(p, caller.ownerKey(), expectedBindingId, retainDevice))
                         .flatMap(ok -> ok
                             ? HttpSupport.okJson(Map.of("unbound", true, "bindingId", expectedBindingId),
                                 HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)
@@ -399,11 +439,15 @@ public class MusicUcEndpoint implements CustomEndpoint {
             String p = req.pathVariable("p");
             registry.require(p);
             return guard.requireAuthenticated(req)
-                .flatMap(c -> HttpSupport.okJson(Map.of(
-                    "provider", p,
-                    "riskToken", UUID.randomUUID().toString(),
-                    "expiresAt", clock.now().plus(Duration.ofMinutes(10))),
-                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                .flatMap(c -> {
+                    Instant exp = clock.now().plus(Duration.ofMinutes(10));
+                    String signedToken = issueRiskToken(p, c.ownerKey(), exp);
+                    return HttpSupport.okJson(Map.of(
+                        "provider", p,
+                        "riskToken", signedToken,
+                        "expiresAt", exp),
+                        HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                });
         }).onErrorResume(HttpSupport::handleError);
     }
 
@@ -420,27 +464,33 @@ public class MusicUcEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> meRead(ServerRequest req) {
-        String p = req.pathVariable("p");
-        String view = req.pathVariable("view");
-        return guard.requireAuthenticated(req)
-            .flatMap(caller -> access.resolvePersonal(p, caller, false))
-            .flatMap(auth -> {
-                LibraryReadCapability cap = auth.provider().capability(LibraryReadCapability.class)
-                    .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no library read"));
-                int offset = HttpSupport.intQueryParam(req, "offset", 0, 0, 10_000);
-                int limit = HttpSupport.intQueryParam(req, "limit", 50, 1, 200);
-                Mono<?> data = switch (view) {
-                    case "profile" -> cap.getProfile(auth.callerContext());
-                    case "playlists" -> cap.getUserPlaylists(auth.callerContext()).map(items -> Map.of("items", items));
-                    case "likes" -> cap.getLikedTrackIds(auth.callerContext()).map(ids -> Map.of("ids", ids));
-                    case "albums" -> cap.getSavedAlbums(auth.callerContext(), offset, limit).map(items -> Map.of("items", items));
-                    case "recent" -> cap.getRecentTracks(auth.callerContext(), limit).map(items -> Map.of("items", items));
-                    case "recommendations" -> cap.getRecommendedTracks(auth.callerContext()).map(items -> Map.of("items", items));
-                    default -> Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Unknown library view: " + view));
-                };
-                return data.flatMap(d -> HttpSupport.okJson(d, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-            })
-            .onErrorResume(HttpSupport::handleError);
+        return Mono.defer(() -> {
+            String p = req.pathVariable("p");
+            String view = req.pathVariable("view");
+            int offset = HttpSupport.intQueryParam(req, "offset", 0, 0, 10_000);
+            int limit = HttpSupport.intQueryParam(req, "limit", 50, 1, 200);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceUserRateLimit(caller, "me:" + p).thenReturn(caller))
+                .flatMap(caller -> access.resolvePersonal(p, caller, false))
+                .flatMap(auth -> {
+                    LibraryReadCapability cap = auth.provider().capability(LibraryReadCapability.class)
+                        .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no library read"));
+                    Mono<?> data = switch (view) {
+                        case "profile" -> cap.getProfile(auth.callerContext());
+                        case "playlists" -> cap.getUserPlaylists(auth.callerContext())
+                            .map(items -> Map.of("items", items.stream().map(pl -> access.withCoverUrl(auth, pl)).toList()));
+                        case "likes" -> cap.getLikedTrackIds(auth.callerContext()).map(ids -> Map.of("ids", ids));
+                        case "albums" -> cap.getSavedAlbums(auth.callerContext(), offset, limit)
+                            .map(items -> Map.of("items", items.stream().map(al -> access.withCoverUrl(auth, al)).toList()));
+                        case "recent" -> cap.getRecentTracks(auth.callerContext(), limit)
+                            .map(items -> Map.of("items", items.stream().map(tr -> access.withCoverUrl(auth, tr)).toList()));
+                        case "recommendations" -> cap.getRecommendedTracks(auth.callerContext())
+                            .map(items -> Map.of("items", items.stream().map(tr -> access.withCoverUrl(auth, tr)).toList()));
+                        default -> Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Unknown library view: " + view));
+                    };
+                    return data.flatMap(d -> HttpSupport.okJson(d, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> meWrite(ServerRequest req) {
@@ -450,6 +500,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             String action = req.pathVariable("action");
             String method = req.method().name();
             return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceUserRateLimit(caller, "me-write:" + p).thenReturn(caller))
                 .flatMap(caller -> access.resolvePersonal(p, caller, true))
                 .zipWith(readMapBody(req))
                 .flatMap(t -> {
@@ -536,6 +587,69 @@ public class MusicUcEndpoint implements CustomEndpoint {
     private static List<Integer> toIntList(Object o) {
         if (!(o instanceof List<?> raw)) return List.of();
         return raw.stream().filter(Number.class::isInstance).map(n -> ((Number) n).intValue()).toList();
+    }
+
+    private Mono<Void> enforceUserRateLimit(RequestGuard.ResolvedCaller caller, String bucket) {
+        if (settings == null || limiter == null) return Mono.empty();
+        return settings.network().flatMap(net -> {
+            if (!limiter.tryAcquire("uc:" + bucket + ":" + caller.ownerKey(), net.rateLimitUserPerMinute())) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
+            }
+            return Mono.empty();
+        });
+    }
+
+    private String issueRiskToken(String providerId, String ownerKey, Instant expiresAt) {
+        String nonce = UUID.randomUUID().toString().replace("-", "");
+        String body = providerId + "|" + ownerKey + "|" + expiresAt.getEpochSecond() + "|" + nonce;
+        String payloadB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(body.getBytes(StandardCharsets.UTF_8));
+        String sigB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(hmacSha256(payloadB64));
+        return payloadB64 + "." + sigB64;
+    }
+
+    private Instant verifyRiskToken(String token, String expectedProvider, String expectedOwnerKey) {
+        int dot = token.indexOf('.');
+        if (dot <= 0 || dot != token.lastIndexOf('.') || dot == token.length() - 1) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid risk acknowledgement token");
+        }
+        String payloadB64 = token.substring(0, dot);
+        String sigB64 = token.substring(dot + 1);
+        byte[] expectedSig = hmacSha256(payloadB64);
+        final byte[] actualSig;
+        try {
+            actualSig = Base64.getUrlDecoder().decode(sigB64);
+        } catch (IllegalArgumentException e) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Malformed risk token signature", e);
+        }
+        if (!MessageDigest.isEqual(expectedSig, actualSig)) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Risk token signature mismatch");
+        }
+        String body = new String(Base64.getUrlDecoder().decode(payloadB64), StandardCharsets.UTF_8);
+        String[] parts = body.split("\\|", 4);
+        if (parts.length != 4 || !expectedProvider.equals(parts[0]) || !expectedOwnerKey.equals(parts[1])) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Risk token scope mismatch");
+        }
+        long expSec;
+        try {
+            expSec = Long.parseLong(parts[2]);
+        } catch (NumberFormatException e) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid risk token expiry", e);
+        }
+        Instant exp = Instant.ofEpochSecond(expSec);
+        if (!clock.now().isBefore(exp)) {
+            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "Risk token expired; please confirm again");
+        }
+        return exp;
+    }
+
+    private byte[] hmacSha256(String data) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(riskTokenHmacKey, "HmacSHA256"));
+            return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String sha256Hex(String text) {

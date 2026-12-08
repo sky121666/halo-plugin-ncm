@@ -3,16 +3,20 @@ package cn.sky.music.provider.qq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import cn.sky.music.spi.model.AuthModels.AuthPollResult;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MusicModels.SearchScope;
 import cn.sky.music.spi.model.MediaModels.DirectHttpsUrl;
 import cn.sky.music.spi.model.MediaModels.PlayStatus;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -163,12 +167,27 @@ class QqMqttAndChannelTest {
             });
         };
 
-        SafeHttpClient noopHttp = req -> Mono.error(new AssertionError("Unexpected HTTP call"));
-        QqProvider provider = new QqProvider(noopHttp, Instant::now, fakeTransport);
+        byte[] fakePng = new byte[] {
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x01, 0x02
+        };
+        String fakePngB64 = Base64.getEncoder().encodeToString(fakePng);
+        SafeHttpClient qrHttp = req -> {
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            if (body.contains("CreateQRCode")) {
+                String json = "{\"req\":{\"code\":0,\"data\":{\"qrcodeID\":\"qr-live-001\",\"qrcode\":\""
+                    + fakePngB64 + "\",\"expiresIn\":120}}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected HTTP call: " + req.url()));
+        };
+        QqProvider provider = new QqProvider(qrHttp, Instant::now, fakeTransport);
         try {
             var started = provider.startAuth("mobile", null, null, Map.of(), Map.of()).block();
             assertThat(started).isNotNull();
             assertThat(started.flowId()).isEqualTo("qq");
+            assertThat(started.qrKey()).isEqualTo("qr-live-001");
+            assertThat(started.qrImageDataUrl()).startsWith("data:image/png;base64,");
             assertThat(urls).containsExactly(
                 "wss://mu.y.qq.com/ws/handshake",
                 "wss://mu.y.qq.com/ws/handshake/edge2:443");
@@ -250,5 +269,147 @@ class QqMqttAndChannelTest {
         assertThat(missing).isNotNull();
         assertThat(missing.state()).isEqualTo(PollState.CHANNEL_UNAVAILABLE);
         assertThat(missing.switchChannelSuggested()).isTrue();
+    }
+
+    @Test
+    void wechatQrAuthFollowsRealQrconnectPollAndMusicuExchange() {
+        byte[] fakePng = new byte[] {
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        };
+        AtomicInteger pollStep = new AtomicInteger();
+        SafeHttpClient stubHttp = req -> {
+            if (req.url().startsWith("https://open.weixin.qq.com/connect/qrconnect")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "<script>var u=\"https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid=081wxUuidXYZ\";</script>".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().equals("https://open.weixin.qq.com/connect/qrcode/081wxUuidXYZ")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of("Content-Type", List.of("image/png")), fakePng));
+            }
+            if (req.url().startsWith("https://lp.open.weixin.qq.com/connect/l/qrconnect")) {
+                int step = pollStep.incrementAndGet();
+                String script = switch (step) {
+                    case 1 -> "window.wx_errcode=408;window.wx_code='';";
+                    case 2 -> "window.wx_errcode=404;window.wx_code='';";
+                    default -> "window.wx_errcode=405;window.wx_code='WX_AUTH_CODE_99';";
+                };
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), script.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().equals("https://u.y.qq.com/cgi-bin/musicu.fcg")) {
+                String body = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(body).contains("music.login.LoginServer", "\"Login\"", "WX_AUTH_CODE_99", "\"tmeLoginType\":1");
+                String resp = "{\"req\":{\"code\":0,\"data\":{\"str_musicid\":\"888001\",\"musickey\":\"wx-mk-1\",\"refresh_key\":\"wx-rk-1\",\"nick\":\"WxUser\"}}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), resp.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+
+        QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"), null);
+        var started = provider.startAuth("wechat", null, null, Map.of(), Map.of()).block();
+        assertThat(started).isNotNull();
+        assertThat(started.qrKey()).isEqualTo("081wxUuidXYZ");
+        assertThat(started.qrImageDataUrl()).startsWith("data:image/png;base64,");
+
+        var p1 = provider.pollAuth("wechat", null, null, started.sessionState(), Map.of()).block();
+        assertThat(p1.state()).isEqualTo(PollState.WAITING);
+        var p2 = provider.pollAuth("wechat", null, null, started.sessionState(), Map.of()).block();
+        assertThat(p2.state()).isEqualTo(PollState.SCANNED);
+        assertThat(p2.updatedSessionState()).containsEntry("lastCode", "404");
+        var p3 = provider.pollAuth("wechat", null, null, started.sessionState(), Map.of()).block();
+        assertThat(p3.state()).isEqualTo(PollState.CONFIRMED);
+        assertThat(p3.updatedSessionState()).containsEntry("wxCode", "WX_AUTH_CODE_99");
+
+        var sess = new java.util.LinkedHashMap<>(started.sessionState());
+        sess.putAll(p3.updatedSessionState());
+        var confirmed = provider.confirmAuth("wechat", null, null, Map.of(), sess, Map.of()).block();
+        assertThat(confirmed).isNotNull();
+        assertThat(confirmed.accountId()).isEqualTo("888001");
+        assertThat(confirmed.credentialFields()).containsEntry("musickey", "wx-mk-1");
+        assertThat(confirmed.profile().nickname()).isEqualTo("WxUser");
+    }
+
+    @Test
+    void ptloginQrExchangesCodeStrictlyAndRejectsUntrustedRedirectHost() {
+        byte[] fakePng = new byte[] {
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        };
+        String qrsig = "TestQrSigValue_123456";
+        AtomicReference<String> ptPollBody = new AtomicReference<>(
+            "ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?pttype=1&uin=10086','0','登录成功！','PtUser')");
+        SafeHttpClient stubHttp = req -> {
+            if (req.url().startsWith("https://xui.ptlogin2.qq.com/ssl/ptqrshow")) {
+                return Mono.just(new SafeHttpClient.Response(200,
+                    Map.of("Set-Cookie", List.of("qrsig=" + qrsig + "; Path=/; HttpOnly")), fakePng));
+            }
+            if (req.url().startsWith("https://xui.ptlogin2.qq.com/ssl/ptqrlogin")) {
+                assertThat(req.url()).contains("ptqrtoken=" + QqProvider.hash33(qrsig, 0));
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), ptPollBody.get().getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().startsWith("https://ssl.ptlogin2.graph.qq.com/check_sig")) {
+                return Mono.just(new SafeHttpClient.Response(302, Map.of(
+                    "Location", List.of("https://graph.qq.com/oauth2.0/login_jump"),
+                    "Set-Cookie", List.of("p_uin=o10086; Path=/", "p_skey=skey_abc; Path=/", "pt_oauth_token=oat_xyz; Path=/")
+                ), new byte[0]));
+            }
+            if (req.url().equals("https://graph.qq.com/oauth2.0/login_jump")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), "ok".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().equals("https://graph.qq.com/oauth2.0/authorize")) {
+                String form = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(form).contains("g_tk=" + QqProvider.hash33("skey_abc", 5381));
+                String state = form.replaceAll(".*state=([0-9a-f]{32}).*", "$1");
+                String code = "0123456789ABCDEF0123456789ABCDEF";
+                return Mono.just(new SafeHttpClient.Response(302,
+                    Map.of("Location", List.of("https://y.qq.com/portal/wx_redirect.html?code=" + code + "&state=" + state)),
+                    new byte[0]));
+            }
+            if (req.url().equals("https://u.y.qq.com/cgi-bin/musicu.fcg")) {
+                String body = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(body).contains("QQConnectLogin.LoginServer", "QQLogin", "0123456789ABCDEF0123456789ABCDEF");
+                String resp = "{\"req\":{\"code\":0,\"data\":{\"str_musicid\":\"10086\",\"musickey\":\"pt-mk-9\",\"nick\":\"PtUser\"}}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), resp.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+
+        QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"), null);
+        var started = provider.startAuth("ptlogin", null, null, Map.of(), Map.of()).block();
+        assertThat(started).isNotNull();
+        assertThat(started.flowId()).isEqualTo("ptlogin");
+
+        var poll = provider.pollAuth("ptlogin", null, null, started.sessionState(), Map.of()).block();
+        assertThat(poll.state()).isEqualTo(PollState.CONFIRMED);
+        var sess = new java.util.LinkedHashMap<>(started.sessionState());
+        sess.putAll(poll.updatedSessionState());
+        var confirmed = provider.confirmAuth("ptlogin", null, null, Map.of(), sess, Map.of()).block();
+        assertThat(confirmed.accountId()).isEqualTo("10086");
+        assertThat(confirmed.credentialFields()).containsEntry("musickey", "pt-mk-9");
+        // 绝不持久化中间 QQ 全局 Cookie
+        assertThat(confirmed.credentialFields()).doesNotContainKeys("p_skey", "pt_oauth_token", "p_uin");
+
+        // 恶意跨站 check_sig URL 必须被白名单拒绝
+        ptPollBody.set("ptuiCB('0','0','https://evil.example.com/check_sig?uin=1','0','ok','x')");
+        assertThatThrownBy(() -> provider.pollAuth("ptlogin", null, null, started.sessionState(), Map.of()).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode())
+            .isEqualTo(MusicErrorCode.FORBIDDEN);
+    }
+
+    @Test
+    void anonymousSearchUsesLiteAnonymousCommHeaders() {
+        AtomicReference<SafeHttpClient.Request> captured = new AtomicReference<>();
+        SafeHttpClient stubHttp = req -> {
+            captured.set(req);
+            String json = "{\"req\":{\"code\":0,\"data\":{\"meta\":{\"sum\":0},\"body\":{\"song\":{\"list\":[]}}}}}";
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+        };
+        QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"), null);
+        provider.search(CallerContext.guest(Map.of()), "晴天", SearchScope.TRACK, 0, 10).block();
+        assertThat(captured.get()).isNotNull();
+        String body = new String(captured.get().body(), StandardCharsets.UTF_8);
+        assertThat(body).contains("\"tmeAppID\":\"qqmusiclight\"", "\"ct\":11");
+        assertThat(captured.get().headers()).containsEntry("Cookie", List.of("tmeLoginType=-1"));
+        assertThat(captured.get().headers()).containsEntry("User-Agent", List.of("okhttp/3.14.9"));
     }
 }

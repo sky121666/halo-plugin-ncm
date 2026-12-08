@@ -130,7 +130,37 @@ public interface MusicProvider {
             }
         }
 
+        record StreamResponse(
+            int status,
+            Map<String, List<String>> headers,
+            reactor.core.publisher.Flux<byte[]> bodyChunks
+        ) {
+            public List<String> headerValues(String name) {
+                if (headers == null) return List.of();
+                for (var e : headers.entrySet()) {
+                    if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) {
+                        return e.getValue() == null ? List.of() : e.getValue();
+                    }
+                }
+                return List.of();
+            }
+        }
+
         Mono<Response> execute(Request request);
+
+        /**
+         * 流式出站请求（供受控音频代理逐块透传大体积 FLAC/MP3，避免整文件缓冲入堆）。
+         * 默认回退到 {@link #execute(Request)}，确保轻量测试桩无需额外实现。
+         */
+        default <T> Mono<T> executeStream(Request request, java.util.function.Function<StreamResponse, Mono<T>> handler) {
+            return execute(request).flatMap(resp -> {
+                byte[] bytes = resp.body() == null ? new byte[0] : resp.body();
+                var flux = bytes.length == 0
+                    ? reactor.core.publisher.Flux.<byte[]>empty()
+                    : reactor.core.publisher.Flux.just(bytes);
+                return handler.apply(new StreamResponse(resp.status(), resp.headers(), flux));
+            });
+        }
     }
 
     /** 可测试时钟接口（SPI 定义，core 注入实现）。 */
@@ -197,6 +227,11 @@ public interface MusicProvider {
 
         default Mono<Void> logoutUpstream(CallerContext ctx) {
             return Mono.empty();
+        }
+
+        /** 周期性清理本节点过期临时登录会话（如实时 WebSocket 扫码句柄）。 */
+        default int purgeExpiredSessions() {
+            return 0;
         }
     }
 

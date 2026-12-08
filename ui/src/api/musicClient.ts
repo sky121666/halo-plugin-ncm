@@ -9,12 +9,12 @@ export type AccessModel = 'PUBLIC_GUEST_AND_ACCOUNT' | 'ACCOUNT_ONLY' | 'ACCOUNT
 export type ServerModel = 'FIXED_UPSTREAM' | 'ADMIN_MANAGED_SERVER'
 
 export interface AuthFlowDescriptor {
-  flowId: string
-  kind: 'QR' | 'SMS' | 'PASSWORD' | 'API_KEY' | string
+  id: string
+  kind: 'QR' | 'SMS' | 'PASSWORD' | 'SERVER_FORM' | string
   label: string
-  stateless: boolean
-  requiresRiskAck: boolean
-  inputFields: string[]
+  multiReplicaStateless: boolean
+  requiresUpstreamServer: boolean
+  fields: string[]
 }
 
 export interface ProviderDescriptor {
@@ -241,7 +241,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     const obj = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
     throw new ApiError(
       resp.status,
-      typeof obj.code === 'string' ? obj.code : `HTTP_${resp.status}`,
+      typeof obj.error === 'string' ? obj.error : (typeof obj.code === 'string' ? obj.code : `HTTP_${resp.status}`),
       typeof obj.message === 'string' ? obj.message : `请求失败 (${resp.status})`,
     )
   }

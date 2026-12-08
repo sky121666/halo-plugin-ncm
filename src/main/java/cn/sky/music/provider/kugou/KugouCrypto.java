@@ -1,20 +1,23 @@
 package cn.sky.music.provider.kugou;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
- * 酷狗音乐 3 类请求签名算法（MIT，参考 {@code MakcRe/KuGouMusicApi@v1.6.3} {@code util/helper.js}）：
- * <ul>
- *   <li>{@link #signatureAndroidParams}（标准版 / 概念版 lite）；</li>
- *   <li>{@link #signatureWebParams}；</li>
- *   <li>{@link #signatureRegisterParams}（设备注册）。</li>
- * </ul>
+ * 酷狗音乐请求签名与登录加解密工具（MIT，参考 {@code MakcRe/KuGouMusicApi@v1.6.3} {@code util/helper.js} / {@code util/crypto.js}）。
  */
 public final class KugouCrypto {
 
@@ -24,10 +27,20 @@ public final class KugouCrypto {
     public static final String SALT_REGISTER = "1014";
     public static final String SALT_SIGN_PARAMS = "R6snCXJgbCaj9WFRJKefTMIFp0ey6Gza";
 
+    private static final String RSA_PUB_STD_B64 =
+        "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HX"
+            + "qTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOGOqp94TJtQ1EPnWGWXngpeIW5G"
+            + "xoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WLFxwAtRQIDAQAB";
+    private static final String ALPHANUM = "abcdefghijklmnopqrstuvwxyz0123456789";
+
     private static final HexFormat HEX = HexFormat.of();
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final RSAPublicKey STD_RSA_KEY = parseRsaPublicKey(RSA_PUB_STD_B64);
 
     private KugouCrypto() {
+    }
+
+    public record AesResult(String cipherHex, String tempKey) {
     }
 
     /** Web 版签名：{@code md5(salt + sort(k=v).join('') + data + salt)}。 */
@@ -67,10 +80,73 @@ public final class KugouCrypto {
         return md5Hex(joined + (data == null ? "" : data) + SALT_SIGN_PARAMS);
     }
 
+    /** 参数密钥签名 {@code signParamsKey}：{@code md5(appid + salt + clientver + data)}。 */
+    public static String signParamsKey(String data, String appId, String clientVer, boolean lite) {
+        String salt = lite ? SALT_ANDROID_LITE : SALT_ANDROID_STD;
+        return md5Hex(appId + salt + clientVer + data);
+    }
+
+    /** 短信登录 AES-256-CBC/PKCS5 加密（{@code key = md5(tempKey)}, {@code iv = key.substring(16)}，输出小写 hex）。 */
+    public static AesResult aesEncryptLogin(String plaintext, String fixedTempKey) {
+        String tempKey = (fixedTempKey != null && !fixedTempKey.isEmpty()) ? fixedTempKey : randomLowerString(16);
+        String keyStr = md5Hex(tempKey); // 32 ASCII hex bytes = 256-bit key
+        String ivStr = keyStr.substring(16); // 16 ASCII hex bytes
+        try {
+            Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec(keyStr.getBytes(StandardCharsets.UTF_8), "AES"),
+                new IvParameterSpec(ivStr.getBytes(StandardCharsets.UTF_8)));
+            byte[] ct = c.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+            return new AesResult(HEX.formatHex(ct), tempKey);
+        } catch (Exception e) {
+            throw new IllegalStateException("KuGou AES encrypt failed", e);
+        }
+    }
+
+    /** 短信登录回包 {@code secu_params} 解密。 */
+    public static String aesDecryptLogin(String cipherHex, String tempKey) {
+        String keyStr = md5Hex(tempKey);
+        String ivStr = keyStr.substring(16);
+        try {
+            Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(Cipher.DECRYPT_MODE,
+                new SecretKeySpec(keyStr.getBytes(StandardCharsets.UTF_8), "AES"),
+                new IvParameterSpec(ivStr.getBytes(StandardCharsets.UTF_8)));
+            byte[] pt = c.doFinal(HEX.parseHex(cipherHex.trim()));
+            return new String(pt, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("KuGou AES decrypt failed", e);
+        }
+    }
+
+    /** 短信登录 {@code pk} 字段：右补零至模长后的裸 RSA {@code m^e mod n}（小写 hex）。 */
+    public static String rsaEncryptLogin(String plaintext) {
+        byte[] raw = plaintext.getBytes(StandardCharsets.UTF_8);
+        int keyLen = (STD_RSA_KEY.getModulus().bitLength() + 7) / 8;
+        if (raw.length > keyLen) {
+            throw new IllegalArgumentException("RSA input exceeds key size");
+        }
+        byte[] padded = new byte[keyLen];
+        System.arraycopy(raw, 0, padded, 0, raw.length);
+        BigInteger m = new BigInteger(1, padded);
+        BigInteger enc = m.modPow(STD_RSA_KEY.getPublicExponent(), STD_RSA_KEY.getModulus());
+        String hex = enc.toString(16);
+        int targetLen = keyLen * 2;
+        return hex.length() >= targetLen ? hex : "0".repeat(targetLen - hex.length()) + hex;
+    }
+
     public static String randomMid() {
         byte[] b = new byte[16];
         RANDOM.nextBytes(b);
         return HEX.formatHex(b);
+    }
+
+    public static String randomLowerString(int len) {
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            sb.append(ALPHANUM.charAt(RANDOM.nextInt(ALPHANUM.length())));
+        }
+        return sb.toString();
     }
 
     public static String md5Hex(String text) {
@@ -78,6 +154,15 @@ public final class KugouCrypto {
             return HEX.formatHex(MessageDigest.getInstance("MD5").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private static RSAPublicKey parseRsaPublicKey(String b64) {
+        try {
+            byte[] der = Base64.getDecoder().decode(b64);
+            return (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(der));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to load KuGou RSA public key", e);
         }
     }
 }

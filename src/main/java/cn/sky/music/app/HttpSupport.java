@@ -6,6 +6,8 @@ import cn.sky.music.spi.MusicException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -14,6 +16,8 @@ import reactor.core.publisher.Mono;
 
 /** HTTP 边缘工具：严格单值查询参数校验（拒绝重复单值参数）、统一错误信封与缓存头。 */
 public final class HttpSupport {
+
+    private static final Logger LOG = LoggerFactory.getLogger(HttpSupport.class);
 
     private HttpSupport() {
     }
@@ -66,6 +70,10 @@ public final class HttpSupport {
         if (err instanceof MusicException me) {
             return errorResponse(me);
         }
+        String errType = err == null ? "null" : err.getClass().getSimpleName();
+        String msg = err == null ? "" : String.valueOf(err.getMessage());
+        if (msg.length() > 240) msg = msg.substring(0, 240) + "...";
+        LOG.warn("[music-v1] Unhandled request error ({}): {}", errType, msg);
         return errorResponse(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Internal server error"));
     }
 }

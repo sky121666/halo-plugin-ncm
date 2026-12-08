@@ -128,17 +128,18 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> configDefaults(ServerRequest req) {
-        String clientId = HttpSupport.singleQueryParam(req, "client");
-        String target = (clientId == null || clientId.isBlank()) ? "folia" : clientId.trim();
-        ClientConfigPolicy policy = requirePolicy(target);
-        return client.fetch(ClientConfigExtension.class, ClientConfigExtension.siteDefaultsName(target))
-            .map(ext -> policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true))
-            .defaultIfEmpty(MAPPER.createObjectNode())
-            .flatMap(node -> HttpSupport.okJson(Map.of(
-                "client", policy.client(),
-                "schemaVersion", policy.schemaVersion(),
-                "config", node), "public, max-age=0, s-maxage=60"))
-            .onErrorResume(HttpSupport::handleError);
+        return Mono.defer(() -> {
+            String clientId = HttpSupport.singleQueryParam(req, "client");
+            String target = (clientId == null || clientId.isBlank()) ? "folia" : clientId.trim();
+            ClientConfigPolicy policy = requirePolicy(target);
+            return client.fetch(ClientConfigExtension.class, ClientConfigExtension.siteDefaultsName(target))
+                .map(ext -> policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true))
+                .defaultIfEmpty(MAPPER.createObjectNode())
+                .flatMap(node -> HttpSupport.okJson(Map.of(
+                    "client", policy.client(),
+                    "schemaVersion", policy.schemaVersion(),
+                    "config", node), "public, max-age=0, s-maxage=60"));
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> getMyConfig(ServerRequest req) {

@@ -317,7 +317,7 @@ public class NeteaseProvider implements
     public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
         String level = (requestedQuality != null && VALID_LEVELS.contains(requestedQuality)) ? requestedQuality : "standard";
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("ids", "[" + trackId + "]");
+        payload.put("ids", toJson(List.of(trackId)));
         payload.put("level", level);
         payload.put("encodeType", "flac");
         return eapi(ctx, "/api/song/enhance/player/url/v1", payload)
@@ -463,7 +463,7 @@ public class NeteaseProvider implements
                 yield rawWeapi("/weapi/login/cellphone",
                     Map.of("phone", phone, "countrycode", ctcode, "captcha", captcha, "rememberLogin", "true"),
                     "os=pc; deviceId=" + devId)
-                    .map(RawResp::cookieHeader);
+                    .map(NeteaseProvider::requireLoginOkCookie);
             }
             case "password" -> {
                 String phone = requireField(input, "phone");
@@ -472,7 +472,7 @@ public class NeteaseProvider implements
                 yield rawWeapi("/weapi/login/cellphone",
                     Map.of("phone", phone, "countrycode", ctcode, "password", NeteaseCrypto.md5Hex(pwd), "rememberLogin", "true"),
                     "os=pc; deviceId=" + devId)
-                    .map(RawResp::cookieHeader);
+                    .map(NeteaseProvider::requireLoginOkCookie);
             }
             default -> Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
         };
@@ -549,7 +549,7 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<Void> deletePlaylist(CallerContext ctx, String playlistId) {
-        return weapi(ctx, "/weapi/playlist/remove", Map.of("ids", "[" + playlistId + "]")).then();
+        return weapi(ctx, "/weapi/playlist/remove", Map.of("ids", toJson(List.of(playlistId)))).then();
     }
 
     @Override
@@ -754,6 +754,15 @@ public class NeteaseProvider implements
             String plain = content.replaceAll("\\[[^\\]]*\\]", "").trim();
             target.add(new LyricTrack(lang, role, fmt, "1", timeBase, content, plain));
         }
+    }
+
+    private static String requireLoginOkCookie(RawResp resp) {
+        int code = resp.json().path("code").asInt(200);
+        if (code != 200) {
+            String msg = resp.json().path("message").asText(resp.json().path("msg").asText("NetEase login failed"));
+            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "NetEase login rejected (" + code + "): " + msg);
+        }
+        return resp.cookieHeader();
     }
 
     private static String extractCsrf(String cookie) {

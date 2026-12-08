@@ -5,6 +5,7 @@ import static org.springdoc.core.fn.builders.apiresponse.Builder.responseBuilder
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
 import cn.sky.music.core.featured.PreflightJobService;
+import cn.sky.music.core.http.SafeHttpClientImpl;
 import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
@@ -61,7 +62,9 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
     private final PreflightJobService preflight;
     private final RequestGuard guard;
     private final MusicProvider.MusicClock clock;
+    private final SafeHttpClientImpl safeHttpClient;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public MusicConsoleEndpoint(
         ProviderRegistry registry,
         AccountPoolService poolService,
@@ -70,7 +73,8 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         MusicAccessService access,
         PreflightJobService preflight,
         RequestGuard guard,
-        MusicProvider.MusicClock clock
+        MusicProvider.MusicClock clock,
+        org.springframework.beans.factory.ObjectProvider<SafeHttpClientImpl> safeHttpClientProvider
     ) {
         this.registry = registry;
         this.poolService = poolService;
@@ -80,6 +84,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         this.preflight = preflight;
         this.guard = guard;
         this.clock = clock;
+        this.safeHttpClient = safeHttpClientProvider == null ? null : safeHttpClientProvider.getIfAvailable();
     }
 
     @Override
@@ -299,7 +304,10 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         if (body.get("maxConcurrentStreams") instanceof Number n) {
                             def.getSpec().setMaxConcurrentStreams(Math.max(1, Math.min(n.intValue(), 64)));
                         }
-                        return client.update(def);
+                        return client.update(def)
+                            .doOnSuccess(ignored -> {
+                                if (safeHttpClient != null) safeHttpClient.evictServer(serverId);
+                            });
                     }))
                 .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
@@ -314,12 +322,18 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             return guard.requireAuthenticated(req)
                 // 第一步：单次 Pool CAS 标记 RETIRED + authzEpoch++（瞬时阻断全量请求与在途续期）
                 .then(poolService.retireServer(p, serverId))
-                .doOnSuccess(ignored -> access.clearShowcasePublishedItems(serverId))
+                .doOnSuccess(ignored -> {
+                    access.clearShowcasePublishedItems(serverId);
+                    if (safeHttpClient != null) safeHttpClient.evictServer(serverId);
+                })
                 .then(client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
                     .flatMap(def -> {
                         def.getSpec().setRetired(true);
                         def.getSpec().setRetiredAt(clock.now());
-                        return client.update(def);
+                        return client.update(def)
+                            .doOnSuccess(ignored -> {
+                                if (safeHttpClient != null) safeHttpClient.evictServer(serverId);
+                            });
                     }).then())
                 // 第二步：首批异步分批撤销关联绑定/预留/Showcase
                 .then(poolService.drainRetiredServerBatch(p, serverId, 50))
@@ -408,7 +422,10 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             registry.require(p);
             return guard.requireAuthenticated(req)
                 .then(poolService.disableShowcase(p, serverId))
-                .doOnSuccess(ignored -> access.clearShowcasePublishedItems(serverId))
+                .doOnSuccess(ignored -> {
+                    access.clearShowcasePublishedItems(serverId);
+                    if (safeHttpClient != null) safeHttpClient.evictServer(serverId);
+                })
                 .then(HttpSupport.okJson(Map.of("disabled", true, "serverId", serverId),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);

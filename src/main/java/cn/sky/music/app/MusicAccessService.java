@@ -27,6 +27,15 @@ import cn.sky.music.spi.model.MediaModels.Delivery;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import cn.sky.music.spi.model.MediaModels.PlayResolution;
 import cn.sky.music.spi.model.MediaModels.SameOriginMediaRef;
+import cn.sky.music.spi.model.MusicModels.AlbumDetail;
+import cn.sky.music.spi.model.MusicModels.AlbumSummary;
+import cn.sky.music.spi.model.MusicModels.ArtistDetail;
+import cn.sky.music.spi.model.MusicModels.ArtistSummary;
+import cn.sky.music.spi.model.MusicModels.PageResult;
+import cn.sky.music.spi.model.MusicModels.PlaylistDetail;
+import cn.sky.music.spi.model.MusicModels.PlaylistSummary;
+import cn.sky.music.spi.model.MusicModels.SearchResult;
+import cn.sky.music.spi.model.MusicModels.Track;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -131,8 +140,8 @@ public class MusicAccessService {
                     return Mono.error(new MusicException(MusicErrorCode.GONE, "NAS server retired or unavailable"));
                 }
             }
-            // 1. 若调用者已登录且偏好个人态，尝试使用本人绑定（绝不借用他人账号！）
-            if (preferPersonal && caller.authenticated()) {
+            // 1. 若调用者已登录且偏好个人态，尝试使用本人绑定（绝不借用他人账号，且防御性检查黑名单！）
+            if (preferPersonal && caller.authenticated() && !spec.getDeniedOwners().containsKey(caller.ownerKey())) {
                 Binding b = spec.getBindings().get(caller.ownerKey());
                 if (b != null && (serverId == null || Objects.equals(serverId, b.getServerId()))) {
                     if (b.getStatus() == BindingStatus.REBIND_REQUIRED) {
@@ -266,6 +275,82 @@ public class MusicAccessService {
             dto.put("revocable", proxy.revocable());
         }
         return dto;
+    }
+
+    /** 为 NAS 私有源的 {@code coverProxyRef} 自动签发短票据同源代理 URL（避免浏览器封面空白）。 */
+    public String resolveCoverUrl(AuthorizedContext auth, String existingUrl, ResourceRef coverProxyRef) {
+        if (existingUrl != null && !existingUrl.isBlank()) return existingUrl;
+        if (coverProxyRef == null) return null;
+        String encoded = cn.sky.music.spi.ResourceRefCodec.encode(coverProxyRef);
+        String ticket = issueMediaTicket(auth, coverProxyRef);
+        return "/music/v1/media/" + encoded + "?ticket=" + ticket;
+    }
+
+    public Track withCoverUrl(AuthorizedContext auth, Track t) {
+        if (t == null) return null;
+        String cover = resolveCoverUrl(auth, t.coverUrl(), t.coverProxyRef());
+        AlbumSummary al = t.album() == null ? null : withCoverUrl(auth, t.album());
+        if (Objects.equals(cover, t.coverUrl()) && al == t.album()) return t;
+        return new Track(t.ref(), t.title(), t.artists(), al, t.durationMs(),
+            cover, t.coverProxyRef(), t.explicit(), t.availabilityHint(), t.opaqueIds());
+    }
+
+    public AlbumSummary withCoverUrl(AuthorizedContext auth, AlbumSummary a) {
+        if (a == null) return null;
+        String cover = resolveCoverUrl(auth, a.coverUrl(), a.coverProxyRef());
+        if (Objects.equals(cover, a.coverUrl())) return a;
+        return new AlbumSummary(a.ref(), a.title(), cover, a.coverProxyRef(), a.publishTimeMs());
+    }
+
+    public ArtistSummary withCoverUrl(AuthorizedContext auth, ArtistSummary a) {
+        if (a == null) return null;
+        String avatar = resolveCoverUrl(auth, a.avatarUrl(), a.avatarProxyRef());
+        if (Objects.equals(avatar, a.avatarUrl())) return a;
+        return new ArtistSummary(a.ref(), a.name(), avatar, a.avatarProxyRef());
+    }
+
+    public PlaylistSummary withCoverUrl(AuthorizedContext auth, PlaylistSummary p) {
+        if (p == null) return null;
+        String cover = resolveCoverUrl(auth, p.coverUrl(), p.coverProxyRef());
+        if (Objects.equals(cover, p.coverUrl())) return p;
+        return new PlaylistSummary(p.ref(), p.title(), p.description(), cover, p.coverProxyRef(),
+            p.creatorName(), p.creatorId(), p.trackCount(), p.ownedByCaller(), p.isPrivate(), p.revision());
+    }
+
+    public AlbumDetail withCoverUrls(AuthorizedContext auth, AlbumDetail al) {
+        return new AlbumDetail(withCoverUrl(auth, al.summary()),
+            al.artists().stream().map(a -> withCoverUrl(auth, a)).toList(),
+            al.description(),
+            al.tracks().stream().map(t -> withCoverUrl(auth, t)).toList());
+    }
+
+    public ArtistDetail withCoverUrls(AuthorizedContext auth, ArtistDetail ar) {
+        return new ArtistDetail(withCoverUrl(auth, ar.summary()), ar.bio(),
+            ar.hotTracks().stream().map(t -> withCoverUrl(auth, t)).toList(),
+            ar.albums().stream().map(a -> withCoverUrl(auth, a)).toList());
+    }
+
+    public PlaylistDetail withCoverUrls(AuthorizedContext auth, PlaylistDetail pl) {
+        return new PlaylistDetail(withCoverUrl(auth, pl.summary()),
+            pl.tracks().stream().map(t -> withCoverUrl(auth, t)).toList(),
+            pl.hasMore(), pl.total());
+    }
+
+    public SearchResult withCoverUrls(AuthorizedContext auth, SearchResult sr) {
+        return new SearchResult(
+            sr.scope(),
+            sr.tracks() == null ? null : new PageResult<>(
+                sr.tracks().items().stream().map(t -> withCoverUrl(auth, t)).toList(),
+                sr.tracks().offset(), sr.tracks().limit(), sr.tracks().total(), sr.tracks().hasMore()),
+            sr.albums() == null ? null : new PageResult<>(
+                sr.albums().items().stream().map(a -> withCoverUrl(auth, a)).toList(),
+                sr.albums().offset(), sr.albums().limit(), sr.albums().total(), sr.albums().hasMore()),
+            sr.artists() == null ? null : new PageResult<>(
+                sr.artists().items().stream().map(a -> withCoverUrl(auth, a)).toList(),
+                sr.artists().offset(), sr.artists().limit(), sr.artists().total(), sr.artists().hasMore()),
+            sr.playlists() == null ? null : new PageResult<>(
+                sr.playlists().items().stream().map(p -> withCoverUrl(auth, p)).toList(),
+                sr.playlists().offset(), sr.playlists().limit(), sr.playlists().total(), sr.playlists().hasMore()));
     }
 
     /** 每次代理取件时，核验票据并实时复核最新 Pool / Server / Showcase / User 状态。 */

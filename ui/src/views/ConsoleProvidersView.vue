@@ -264,7 +264,7 @@ async function saveShowcase() {
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const credentials: Record<string, string> = {}
-    if (showcaseForm.flowId === 'apiKey') {
+    if (showcaseForm.flowId === 'apikey') {
       credentials.apiKey = showcaseForm.apiKey.trim()
     } else {
       credentials.username = showcaseForm.username.trim()
@@ -504,14 +504,14 @@ onMounted(() => {
               <span>认证方式</span>
               <select v-model="showcaseForm.flowId">
                 <option value="password">只读用户名/密码</option>
-                <option value="apiKey">API Key</option>
+                <option value="apikey">API Key</option>
               </select>
             </label>
-            <label v-if="showcaseForm.flowId !== 'apiKey'" class="hm-field">
+            <label v-if="showcaseForm.flowId !== 'apikey'" class="hm-field">
               <span>只读用户名</span>
               <input v-model="showcaseForm.username" type="text" />
             </label>
-            <label v-if="showcaseForm.flowId !== 'apiKey'" class="hm-field">
+            <label v-if="showcaseForm.flowId !== 'apikey'" class="hm-field">
               <span>密码</span>
               <input v-model="showcaseForm.password" type="password" />
             </label>

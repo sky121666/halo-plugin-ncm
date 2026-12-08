@@ -3,6 +3,7 @@ package cn.sky.music.provider.kugou;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
+import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import java.nio.charset.StandardCharsets;
@@ -40,6 +41,70 @@ class KugouCryptoAndProviderTest {
             .isEqualTo("ad0bcb628f83d189170e9f422c4b22f0");
         assertThat(KugouCrypto.signParams(params, body))
             .isEqualTo("6de3d38e58d703bec5d43a52ef73e530");
+        assertThat(KugouCrypto.signParamsKey("1700000000", "1005", "20489", false))
+            .isEqualTo("a1f65b6a8fe7e191521406ce8661ae02");
+        assertThat(KugouCrypto.signParamsKey("1700000000", "3116", "10518", true))
+            .isEqualTo("3d112325e4d84aaf58a21cb9cda51234");
+
+        String plain = "{\"mobile\":\"13800138000\",\"code\":\"123456\"}";
+        var aes = KugouCrypto.aesEncryptLogin(plain, "fixedkey12345678");
+        assertThat(aes.cipherHex())
+            .isEqualTo("3d991330d89ac1e611da70d64d07bd054faf3df5af29a2a9f2232d48b99e32349cb9093d8c5b196a2642217865c15aa7");
+        assertThat(KugouCrypto.aesDecryptLogin(aes.cipherHex(), "fixedkey12345678"))
+            .isEqualTo(plain);
+
+        String pkJson = "{\"clienttime_ms\":1700000000000,\"key\":\"fixedkey12345678\"}";
+        assertThat(KugouCrypto.rsaEncryptLogin(pkJson))
+            .isEqualTo("7488878944c9c3a4083d596e9d6b8d1e5f343991acc553999d7f85a7b605ad0744c38bf08a0797c8ebaa5fc3661c1c6b1be5de59b2c5544eccc36d963433e9ddbb6d9eff7c2a40f4418e9e0da050888e1bb548c97d7976d8d09bb567b0c5f8d5960577cf1918ca82f422a187820ff0ff1c2834d1419205afe96cfa8b7324b180");
+    }
+
+    @Test
+    void qrAndSmsAuthUseDedicatedKugouHostsAndDecryptSecuParams() {
+        List<String> seenUrls = new ArrayList<>();
+        SafeHttpClient stubHttp = req -> {
+            seenUrls.add(req.url());
+            if (req.url().startsWith("https://login-user.kugou.com/v2/qrcode")) {
+                assertThat(req.url()).contains("signature=");
+                String json = "{\"status\":1,\"data\":{\"qrcode\":\"kg-qr-99\",\"qrcode_img\":\"data:image/png;base64,AA==\"}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().startsWith("https://login-user.kugou.com/v2/get_userinfo_qrcode")) {
+                assertThat(req.url()).contains("qrcode=kg-qr-99", "signature=");
+                String json = "{\"status\":1,\"data\":{\"status\":4,\"token\":\"kg-tok-qr\",\"userid\":\"5511\",\"nickname\":\"KgQr\"}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().startsWith("https://login.user.kugou.com/v7/send_mobile_code")) {
+                String body = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(body).contains("13800138000", "\"businessid\":5", "\"plat\":3");
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), "{\"status\":1,\"data\":{}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().startsWith("https://loginserviceretry.kugou.com/v7/login_by_verifycode")) {
+                String body = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(body).contains("\"mobile\":\"13*****0\"", "\"pk\":\"", "\"params\":\"", "\"key\":\"");
+                assertThat(req.headers()).containsEntry("support-calm", List.of("1"));
+                String json = "{\"status\":1,\"data\":{\"userid\":\"7788\",\"token\":\"sms-tok\",\"nickname\":\"KgSms\",\"t1\":\"t1-val\"}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+
+        KugouProvider provider = new KugouProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"));
+        var qrStart = provider.startAuth("qr", null, null, Map.of(), Map.of("mid", "m1", "dfid", "d1")).block();
+        assertThat(qrStart).isNotNull();
+        assertThat(qrStart.qrKey()).isEqualTo("kg-qr-99");
+        var qrPoll = provider.pollAuth("qr", null, null, qrStart.sessionState(), Map.of()).block();
+        assertThat(qrPoll.state()).isEqualTo(PollState.CONFIRMED);
+        assertThat(qrPoll.credentialFields()).containsEntry("token", "kg-tok-qr").containsEntry("userid", "5511");
+
+        var smsStart = provider.startAuth("sms", null, null, Map.of("phone", "13800138000"), Map.of("mid", "m1", "dfid", "d1")).block();
+        assertThat(smsStart).isNotNull();
+        assertThat(smsStart.smsSent()).isTrue();
+        assertThat(smsStart.immediateConfirmReady()).isTrue();
+        var smsConfirm = provider.confirmAuth("sms", null, null, Map.of("code", "123456"), smsStart.sessionState(), Map.of()).block();
+        assertThat(smsConfirm).isNotNull();
+        assertThat(smsConfirm.accountId()).isEqualTo("7788");
+        assertThat(smsConfirm.credentialFields()).containsEntry("token", "sms-tok").containsEntry("userid", "7788");
+        assertThat(seenUrls).hasSize(4);
     }
 
     @Test

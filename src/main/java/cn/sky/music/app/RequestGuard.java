@@ -163,17 +163,21 @@ public class RequestGuard {
     }
 
     private static Set<String> readLiveUserRoles(User user, Set<String> fallbackAuthRoles) {
-        Set<String> roles = new LinkedHashSet<>(fallbackAuthRoles);
-        if (user.getMetadata() != null && user.getMetadata().getAnnotations() != null) {
+        if (user.getMetadata() != null && user.getMetadata().getAnnotations() != null
+            && user.getMetadata().getAnnotations().containsKey("rbac.authorization.halo.run/role-names")) {
             String raw = user.getMetadata().getAnnotations().get("rbac.authorization.halo.run/role-names");
+            // 权威注解存在时严格以实时角色为准，绝不并入旧 session/PAT 中可能已被撤销的角色
+            Set<String> live = new LinkedHashSet<>();
+            live.add("authenticated");
             if (raw != null && !raw.isBlank()) {
                 String cleaned = raw.replace("[", "").replace("]", "").replace("\"", "");
                 for (String r : cleaned.split(",")) {
                     String t = r.trim();
-                    if (!t.isEmpty()) roles.add(t);
+                    if (!t.isEmpty()) live.add(t);
                 }
             }
+            return live;
         }
-        return roles;
+        return new LinkedHashSet<>(fallbackAuthRoles);
     }
 }

@@ -68,8 +68,13 @@ public class KugouProvider implements
     public static final String ID = "kugou";
     private static final String GATEWAY = "https://gateway.kugou.com";
     private static final String LYRICS_GATEWAY = "https://lyrics.kugou.com";
+    private static final String QR_LOGIN_GATEWAY = "https://login-user.kugou.com";
+    private static final String SMS_SEND_GATEWAY = "https://login.user.kugou.com";
+    private static final String SMS_LOGIN_GATEWAY = "https://loginserviceretry.kugou.com";
     private static final String APP_ID = "1005";
-    private static final String CLIENT_VER = "12569";
+    private static final String SRC_APP_ID = "2919";
+    private static final String QR_APP_ID = "1001";
+    private static final String CLIENT_VER = "20489";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final ProviderDescriptor DESCRIPTOR = new ProviderDescriptor(
@@ -316,25 +321,43 @@ public class KugouProvider implements
     ) {
         String mid = deviceFields.getOrDefault("mid", KugouCrypto.randomMid());
         String dfid = deviceFields.getOrDefault("dfid", "-");
+        CallerContext guest = CallerContext.guest(Map.of("mid", mid, "dfid", dfid));
         if ("qr".equals(flowId)) {
-            return androidGet(CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
-                "/v2/qrcode", Map.of("plat", "4", "appid", APP_ID, "type", "1"))
+            Map<String, String> q = new LinkedHashMap<>();
+            q.put("appid", QR_APP_ID);
+            q.put("type", "1");
+            q.put("plat", "4");
+            q.put("qrcode_txt", "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=" + APP_ID + "&");
+            q.put("srcappid", SRC_APP_ID);
+            return webGet(QR_LOGIN_GATEWAY, guest, "/v2/qrcode", q)
                 .map(r -> {
                     String qrKey = r.path("data").path("qrcode").asText("");
-                    return new AuthStartResult("qr", qrKey, "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=" + enc(qrKey),
-                        r.path("data").path("qrcode_img").asText(null), false, false,
+                    if (qrKey.isEmpty()) {
+                        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR,
+                            "KuGou QR init failed: " + r.path("errmsg").asText("empty qrcode"));
+                    }
+                    String qrUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=" + APP_ID + "&qrcode=" + enc(qrKey);
+                    String img = r.path("data").path("qrcode_img").asText(null);
+                    return new AuthStartResult("qr", qrKey, qrUrl,
+                        (img != null && img.startsWith("data:image/")) ? img : null, false, false,
                         clock.now().plus(Duration.ofMinutes(3)),
                         Map.of("qrcode", qrKey, "mid", mid, "dfid", dfid), "请使用酷狗 App 扫码");
                 });
         }
         if ("sms".equals(flowId)) {
-            String phone = input == null ? "" : input.getOrDefault("phone", "");
+            String phone = input == null ? "" : input.getOrDefault("phone", "").trim();
             if (phone.isBlank()) return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "phone is required"));
-            return androidPost(CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
-                "/v7/send_mobile_code", Map.of(), Map.of("mobile", phone, "businessid", 5))
-                .map(r -> new AuthStartResult("sms", null, null, null, true, true,
-                    clock.now().plus(Duration.ofMinutes(5)),
-                    Map.of("phone", phone, "mid", mid, "dfid", dfid), "验证码已发送"));
+            return androidPost(SMS_SEND_GATEWAY, guest, "/v7/send_mobile_code", Map.of(),
+                Map.of("mobile", phone, "businessid", 5, "plat", 3), Map.of())
+                .map(r -> {
+                    if (r.has("status") && r.path("status").asInt(1) != 1) {
+                        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR,
+                            "KuGou SMS send failed: " + r.path("data").asText(r.path("error_code").asText("error")));
+                    }
+                    return new AuthStartResult("sms", null, null, null, true, true,
+                        clock.now().plus(Duration.ofMinutes(5)),
+                        Map.of("phone", phone, "mid", mid, "dfid", dfid), "验证码已发送，请输入短信验证码并点击确认绑定");
+                });
         }
         return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported KuGou flow: " + flowId));
     }
@@ -346,8 +369,13 @@ public class KugouProvider implements
         String qrcode = sessionState.getOrDefault("qrcode", "");
         String mid = sessionState.getOrDefault("mid", deviceFields.getOrDefault("mid", KugouCrypto.randomMid()));
         String dfid = sessionState.getOrDefault("dfid", deviceFields.getOrDefault("dfid", "-"));
-        return androidGet(CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
-            "/v2/get_userinfo_qrcode", Map.of("plat", "4", "appid", APP_ID, "qrcode", qrcode))
+        Map<String, String> q = new LinkedHashMap<>();
+        q.put("plat", "4");
+        q.put("appid", APP_ID);
+        q.put("srcappid", SRC_APP_ID);
+        q.put("qrcode", qrcode);
+        return webGet(QR_LOGIN_GATEWAY, CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
+            "/v2/get_userinfo_qrcode", q)
             .map(r -> {
                 JsonNode d = r.path("data");
                 int status = d.path("status").asInt(0);
@@ -371,8 +399,84 @@ public class KugouProvider implements
     ) {
         String mid = sessionState.getOrDefault("mid", deviceFields.getOrDefault("mid", KugouCrypto.randomMid()));
         String dfid = sessionState.getOrDefault("dfid", deviceFields.getOrDefault("dfid", "-"));
-        String token = sessionState.getOrDefault("token", input.getOrDefault("token", ""));
-        String userid = sessionState.getOrDefault("userid", input.getOrDefault("userid", ""));
+        if ("sms".equals(flowId)) {
+            String phone = (input != null && !input.getOrDefault("phone", "").isBlank())
+                ? input.get("phone").trim()
+                : sessionState.getOrDefault("phone", "").trim();
+            String code = input == null ? "" : input.getOrDefault("code", "").trim();
+            if (phone.isBlank() || code.isBlank()) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "phone and code are required"));
+            }
+            long nowMs = clock.now().toEpochMilli();
+            final String plainJson;
+            final String pkJson;
+            try {
+                plainJson = MAPPER.writeValueAsString(Map.of("mobile", phone, "code", code));
+                KugouCrypto.AesResult aes = KugouCrypto.aesEncryptLogin(plainJson, null);
+                pkJson = MAPPER.writeValueAsString(Map.of("clienttime_ms", nowMs, "key", aes.tempKey()));
+                String masked = phone.length() >= 11
+                    ? phone.substring(0, 2) + "*****" + phone.substring(10, 11)
+                    : phone;
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("plat", 1);
+                body.put("support_multi", 1);
+                body.put("t1", 0);
+                body.put("t2", 0);
+                body.put("t3", "MCwwLDAsMCwwLDAsMCwwLDA=");
+                body.put("clienttime_ms", nowMs);
+                body.put("mobile", masked);
+                body.put("key", KugouCrypto.signParamsKey(String.valueOf(nowMs), APP_ID, CLIENT_VER, false));
+                body.put("pk", KugouCrypto.rsaEncryptLogin(pkJson).toUpperCase());
+                body.put("params", aes.cipherHex());
+                Map<String, List<String>> extraHeaders = Map.of(
+                    "support-calm", List.of("1"),
+                    "User-Agent", List.of("Android16-1070-11440-130-0-LOGIN-wifi"));
+                return androidPost(SMS_LOGIN_GATEWAY, CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
+                    "/v7/login_by_verifycode", Map.of(), body, extraHeaders)
+                    .map(r -> {
+                        if (r.path("status").asInt(0) != 1) {
+                            throw new MusicException(MusicErrorCode.AUTH_EXPIRED,
+                                "KuGou SMS login rejected (" + r.path("error_code").asInt(-1) + "): "
+                                    + r.path("data").asText(r.path("error_msg").asText("failed")));
+                        }
+                        JsonNode d = r.path("data");
+                        String token = d.path("token").asText("");
+                        String t1 = d.path("t1").asText("");
+                        String secu = d.path("secu_params").asText("");
+                        if (!secu.isBlank()) {
+                            String decrypted = KugouCrypto.aesDecryptLogin(secu, aes.tempKey());
+                            try {
+                                JsonNode secNode = MAPPER.readTree(decrypted);
+                                if (secNode.isObject()) {
+                                    token = secNode.path("token").asText(token);
+                                    t1 = secNode.path("t1").asText(t1);
+                                } else {
+                                    token = decrypted;
+                                }
+                            } catch (Exception notJson) {
+                                token = decrypted;
+                            }
+                        }
+                        String userid = d.path("userid").asText("");
+                        if (token.isBlank() || userid.isBlank() || "0".equals(userid)) {
+                            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "KuGou SMS response missing token/userid");
+                        }
+                        String nickname = d.path("nickname").asText("KG-" + userid);
+                        String avatar = fixCover(d.path("pic").asText(null));
+                        Map<String, String> creds = new LinkedHashMap<>();
+                        creds.put("token", token);
+                        creds.put("userid", userid);
+                        if (!t1.isBlank()) creds.put("t1", t1);
+                        UserProfile profile = new UserProfile(userid, nickname, avatar, d.path("vip_type").asInt(0) > 0, Map.of());
+                        return new AuthConfirmResult(userid, profile, creds,
+                            Map.of("mid", mid, "dfid", dfid), false, false, clock.now().plus(Duration.ofDays(14)));
+                    });
+            } catch (Exception e) {
+                return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Failed to encode KuGou SMS login", e));
+            }
+        }
+        String token = sessionState.getOrDefault("token", input == null ? "" : input.getOrDefault("token", ""));
+        String userid = sessionState.getOrDefault("userid", input == null ? "" : input.getOrDefault("userid", ""));
         if (token.isBlank() || userid.isBlank()) {
             return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "KuGou login not yet confirmed"));
         }
@@ -428,7 +532,25 @@ public class KugouProvider implements
         return http.execute(SafeHttpClient.Request.get(url, baseHeaders(ctx), null)).map(KugouProvider::parseJson);
     }
 
+    private Mono<JsonNode> webGet(String baseUrl, CallerContext ctx, String path, Map<String, String> extra) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("dfid", ctx.deviceCredentials().getOrDefault("dfid", "-"));
+        params.put("mid", ctx.deviceCredentials().getOrDefault("mid", "0"));
+        params.put("clienttime", String.valueOf(clock.now().toEpochMilli()));
+        if (extra != null) params.putAll(extra);
+        params.put("signature", KugouCrypto.signatureWebParams(params, ""));
+        String url = baseUrl + path + "?" + encodeParams(params);
+        return http.execute(SafeHttpClient.Request.get(url, baseHeaders(ctx), null)).map(KugouProvider::parseJson);
+    }
+
     private Mono<JsonNode> androidPost(CallerContext ctx, String path, Map<String, String> extra, Map<String, Object> body) {
+        return androidPost(GATEWAY, ctx, path, extra, body, Map.of());
+    }
+
+    private Mono<JsonNode> androidPost(
+        String baseUrl, CallerContext ctx, String path, Map<String, String> extra,
+        Map<String, Object> body, Map<String, List<String>> extraHeaders
+    ) {
         final String bodyJson;
         try {
             bodyJson = MAPPER.writeValueAsString(body);
@@ -437,9 +559,10 @@ public class KugouProvider implements
         }
         Map<String, String> params = baseParams(ctx, extra);
         params.put("signature", KugouCrypto.signatureAndroidParams(params, bodyJson, false));
-        String url = GATEWAY + path + "?" + encodeParams(params);
+        String url = baseUrl + path + "?" + encodeParams(params);
         Map<String, List<String>> headers = new LinkedHashMap<>(baseHeaders(ctx));
         headers.put("Content-Type", List.of("application/json"));
+        if (extraHeaders != null) headers.putAll(extraHeaders);
         return http.execute(SafeHttpClient.Request.post(url, headers, bodyJson.getBytes(StandardCharsets.UTF_8), null))
             .map(KugouProvider::parseJson);
     }

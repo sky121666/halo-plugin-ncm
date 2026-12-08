@@ -155,6 +155,19 @@ public class SecretBox {
         return keyring.keySet();
     }
 
+    /**
+     * 使用 HKDF-SHA256 从当前主写密钥派生独立用途的 32 字节子密钥（如媒体票据与风控令牌 HMAC），
+     * 保证多副本共享密钥源时票据可跨节点校验；fail-closed 时返回 {@code null}。
+     */
+    public byte[] deriveSubKeyOrNull(String purpose) {
+        if (!isPersistentAvailable() || purpose == null || purpose.isBlank()) {
+            return null;
+        }
+        SecretKey primary = keyring.get(primaryKeyId);
+        if (primary == null) return null;
+        return deriveAes256Key(primary.getEncoded(), "subkey|" + purpose).getEncoded();
+    }
+
     public String encrypt(String plaintext, Aad aad) {
         Objects.requireNonNull(plaintext, "plaintext must not be null");
         Objects.requireNonNull(aad, "aad must not be null");

@@ -31,9 +31,11 @@ let pollTimer: number | null = null
 const currentProvider = computed(() => providers.value.find(p => p.id === selectedId.value) ?? null)
 const currentFlow = computed<AuthFlowDescriptor | null>(() => {
   const list = currentProvider.value?.authFlows ?? []
-  return list.find(f => f.flowId === selectedFlowId.value) ?? list[0] ?? null
+  return list.find(f => f.id === selectedFlowId.value) ?? list[0] ?? null
 })
-const needsServerId = computed(() => currentProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER')
+const needsServerId = computed(
+  () => currentProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER' || Boolean(currentFlow.value?.requiresUpstreamServer),
+)
 
 function stopPolling() {
   if (pollTimer !== null) {
@@ -73,7 +75,7 @@ async function loadStatus() {
   try {
     status.value = await musicApi.ucBindingStatus(selectedId.value)
     const flows = currentProvider.value?.authFlows ?? []
-    selectedFlowId.value = flows[0]?.flowId ?? ''
+    selectedFlowId.value = flows[0]?.id ?? ''
     Object.keys(inputFields).forEach(k => delete inputFields[k])
     riskAckAccepted.value = false
   } catch (e) {
@@ -109,8 +111,8 @@ async function startBinding() {
     error.value = '请填写管理员分配的服务器 ID (serverId)'
     return
   }
-  if (currentFlow.value.requiresRiskAck && !riskAckAccepted.value) {
-    error.value = '该登录通道需要您先勾选风险确认'
+  if (needsServerId.value && !riskAckAccepted.value) {
+    error.value = '绑定托管 NAS 账号前请先勾选凭据安全确认'
     return
   }
   busy.value = true
@@ -118,16 +120,16 @@ async function startBinding() {
   notice.value = ''
   clearFlowSession()
   try {
-    if (currentFlow.value.requiresRiskAck) {
+    if (needsServerId.value) {
       const ack = await musicApi.ucRiskAck(currentProvider.value.id)
       riskToken.value = ack.riskToken
     }
     const payloadInput: Record<string, string> = {}
-    for (const k of currentFlow.value.inputFields ?? []) {
+    for (const k of currentFlow.value.fields ?? []) {
       if (inputFields[k]) payloadInput[k] = inputFields[k]!.trim()
     }
     const res = await musicApi.ucStartBinding(currentProvider.value.id, {
-      flowId: currentFlow.value.flowId,
+      flowId: currentFlow.value.id,
       serverId: needsServerId.value ? serverId.value.trim() : null,
       input: payloadInput,
     })
@@ -172,7 +174,7 @@ async function confirmBinding() {
   error.value = ''
   try {
     const payloadInput: Record<string, string> = {}
-    for (const k of currentFlow.value?.inputFields ?? []) {
+    for (const k of currentFlow.value?.fields ?? []) {
       if (inputFields[k]) payloadInput[k] = inputFields[k]!.trim()
     }
     await musicApi.ucConfirmBinding(currentProvider.value.id, {
@@ -319,8 +321,8 @@ onBeforeUnmount(() => {
             <label class="hm-field">
               <span>登录通道</span>
               <select v-model="selectedFlowId">
-                <option v-for="f in currentProvider.authFlows" :key="f.flowId" :value="f.flowId">
-                  {{ f.label }} ({{ f.flowId }}{{ f.stateless ? '' : ' · 实时通道' }})
+                <option v-for="f in currentProvider.authFlows" :key="f.id" :value="f.id">
+                  {{ f.label }} ({{ f.id }}{{ f.multiReplicaStateless ? '' : ' · 实时通道' }})
                 </option>
               </select>
             </label>
@@ -330,7 +332,7 @@ onBeforeUnmount(() => {
               <input v-model="serverId" type="text" placeholder="填写管理员注册的 UUIDv4 serverId" />
             </label>
 
-            <label v-for="field in currentFlow?.inputFields ?? []" :key="field" class="hm-field">
+            <label v-for="field in currentFlow?.fields ?? []" :key="field" class="hm-field">
               <span>{{ field }}</span>
               <input
                 v-model="inputFields[field]"
@@ -340,9 +342,9 @@ onBeforeUnmount(() => {
             </label>
           </div>
 
-          <label v-if="currentFlow?.requiresRiskAck" class="hm-row" style="font-size: 13px">
+          <label v-if="needsServerId" class="hm-row" style="font-size: 13px">
             <input v-model="riskAckAccepted" type="checkbox" />
-            <span>我已知晓并确认该通道的风险提示，凭据仅用于本人访问。</span>
+            <span>我已知晓并确认该托管服务器的凭据加密保存提示，凭据仅用于本人访问。</span>
           </label>
 
           <div class="hm-row">

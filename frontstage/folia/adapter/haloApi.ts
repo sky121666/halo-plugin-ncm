@@ -18,12 +18,12 @@ export interface HaloProviderDescriptorDto {
     serverModel: string;
     capabilities: string[];
     authFlows: Array<{
-        flowId: string;
+        id: string;
         kind: string;
         label: string;
-        stateless: boolean;
-        requiresRiskAck: boolean;
-        inputFields: string[];
+        multiReplicaStateless: boolean;
+        requiresUpstreamServer: boolean;
+        fields: string[];
     }>;
     lyricFormats: string[];
     supportsGuestPreflight: boolean;
@@ -110,7 +110,7 @@ export async function haloFetchJson<T>(url: string, init: RequestInit = {}): Pro
         const obj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
         throw new HaloApiError(
             resp.status,
-            typeof obj.code === 'string' ? obj.code : `HTTP_${resp.status}`,
+            typeof obj.error === 'string' ? obj.error : (typeof obj.code === 'string' ? obj.code : `HTTP_${resp.status}`),
             typeof obj.message === 'string' ? obj.message : `Request failed (${resp.status})`,
         );
     }
