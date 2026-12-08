@@ -1,70 +1,105 @@
-# 网抑云 · Halo 音乐插件
+# 多音源音乐 · Halo 音乐插件 (`plugin-ncm` v1.0.0)
 
-为 Halo 站点提供独立音乐页、网易云个人曲库和可选的博客播放器。访客可在 `/music` 搜歌、试听、浏览精选歌单和查看动态歌词。文章支持插入歌曲、专辑和歌单卡片。
+为 **Halo 2.27.0+** 提供**后端优先、能力自描述、统一 OpenAPI** 的多音源音乐插件，单 JAR 一体交付：
 
-**适用 Halo 2.27.0 及以上** · [应用市场](https://www.halo.run/store/apps/app-lsaaxitg) · [正式版下载](https://github.com/sky121666/halo-plugin-ncm/releases) · [问题反馈](https://github.com/sky121666/halo-plugin-ncm/issues)
+- **5 个纯 `<audio>` 原生音源**：网易云音乐（`netease`）、OpenSubsonic / Navidrome（`subsonic`）、飞牛音乐（`fnmusic`，MIT 洁净室实现）、QQ 音乐（`qq`，`musicu.fcg` + 零依赖 JDK 21 MQTT 5.0-over-WS）、酷狗音乐（`kugou`）。
+- **独立音乐页 `/music`**：基于钉死版本的 `folia-major`（Folium 2.0，AGPL-3.0）**6 文件薄接缝适配**，动态发现已启用音源，内置按 Halo 用户 + `bindingId` + `authzEpoch` 分区的离线缓存/队列/歌词批量导出隔离与跨标签页独占音频锁。
+- **任意 Halo 主题直接复用（不依赖 Folia）**：
+  - 统一前台 API：`/music/v1/**`（纳入 OpenAPI `musicApis` 分组）
+  - Thymeleaf Finder：`musicFinder`（只读、6s 超时优雅降级）
+  - 主题无关悬浮播放器：`window.MusicPlayer`（纯 `<audio>`、同标签页跨页续播、与 `/music` 共享跨标签页独占锁）
+  - 双格式文章插歌卡片：新版多源 `data-music-card`（`data-ref` 规范二进制无填充 Base64URL）+ 旧版 `v0.1.1` `data-ncm-card`（固定 `netease` 只读兼容）
+- **可选 AI 能力**：支持可选依赖 `ai-foundation`（`>=1.4.0 & <2.0.0`），未安装或未开启时静默降级为 HTTP 503。
 
-![独立音乐页中的动态歌词与播放控件](docs/screenshots/music-lyrics.webp)
+[应用市场 (`app-lsaaxitg`)](https://www.halo.run/store/apps/app-lsaaxitg) · [正式版下载](https://github.com/sky121666/halo-plugin-ncm/releases) · [问题反馈](https://github.com/sky121666/halo-plugin-ncm/issues)
 
-## 安装与快速开始
+---
 
-1. 在 Halo 控制台的应用市场搜索「网抑云」，安装并启用。手动安装可下载正式版 JAR，在「插件 → 安装」中本地上传。
-2. 打开站点的 `/music`，搜索一首歌并试听。音乐页默认开启，插件会自动建立游客会话。
-3. 如需个人曲库，登录 Halo，在音乐页或「个人中心 → 网抑云」绑定自己的网易云账号，再打开 `/music/library`。支持扫码、短信验证码和手机号密码登录。
+## ⚠️ v1.0.0 破坏性升级须知（从 v0.1.x 升级必读）
 
-从旧版升级前，请备份 Halo 数据和插件加密密钥。[升级与回退](docs/构建与发布.md#升级与回退)
+1. **升级前请先备份 Halo 数据库与插件加密密钥。**
+2. **不做 `v0.1.1` 账号与设置自动迁移**：`v1.0.0` 使用完全隔离的配置与对象代际（`plugin-ncm-v1-settings` / `plugin-ncm-v1-configmap` / `music.5ee.net/generation: v1`），绝不覆盖或删除旧版对象。升级后请在「插件详情 → 设置」与「工具 → 多音源音乐」重新配置策略并重新绑定个人账号。
+3. **旧文章卡片与分享链接保持只读兼容**：
+   - 历史文章中的 `<div data-ncm-card data-type="song|playlist|album" data-id="数字ID">` 继续由 `/music/card/{type}/{id}`（固定 `netease`）渲染；
+   - 历史分享链接 `/music/{song|playlist|album}/{numericId}` 自动 `301` 跳转至 `/music/netease/{kind}/{numericId}`；
+   - 新插入的卡片统一使用 `<div data-music-card data-ref="..." data-provider="...">`。
+4. **移除 970 项原始透传网关**：`v1.0.0` 采用统一产品级 SPI 与规范化 DTO，不再暴露 `/public/{name}`、`/personal/{name}` 原始透传接口。
 
-## 主题播放器
+---
 
-保持音乐页开启，在「插件 → 网抑云 → 主题播放器」启用播放器。要为游客播放音乐，在「工具 → 网抑云 → 精选歌单」发布任意作者的公开歌单，再将它选为「游客默认歌单」。已绑定网易云的用户优先听本人上次播放的个人歌单，首次优先选择「我喜欢的音乐」。
+## 安全与合规红线
 
-| 设置 | 默认 | 作用 |
+- **绝不跨用户借用登录态**：游客浏览、搜索、精选歌单预检严格以匿名游客身份执行；不存在共享 VIP Cookie 池，不提供跨源 Unblock / 灰歌代播。
+- **按源独立加密账号池**：个人凭据采用 AES-256-GCM + HKDF-SHA256 + 长度前缀 AAD 加密落库，支持密钥轮换与双边 PAT 权限交集校验。
+- **受控 NAS 托管与 SSRF 防护**：`subsonic` 与 `fnmusic` 仅允许管理员注册不可变 `baseUrl`（支持双 SHA-256 SPKI pin 轮换），永久禁止回环/链路本地/云元数据/CGNAT 网段，私网访问必须显式配置 CIDR 白名单。
+- **独立只读 Showcase 展柜（默认关闭）**：仅 `subsonic` 支持可选的独立只读 Showcase 账号，与个人绑定互斥、禁止任意搜索、必须显式勾选版权与带宽风险确认；停用后下一次 `Range` 请求立即返回 `403`。
+- **同源短票据媒体代理**：NAS 音频与封面全部经 `/music/v1/media/{ref}?ticket=...` 代理，严格单 Range（RFC 9110 §14.4）+ 封面栅格魔数校验（拒绝 SVG XSS）。
+
+---
+
+## 管理入口与默认权限
+
+| 入口 | 路径 | 职责 |
 | --- | --- | --- |
-| 启用主题播放器 | 关 | 为博客页面加载播放器和共享播放接口。 |
-| 显示悬浮黑胶 | 开 | 显示可拖动的黑胶入口。关闭后，主题和其他插件仍可控制播放。 |
-| 进站自动播放 | 关 | 首次进站按身份尝试播放。同站已有页面在播时保持安静。浏览器要求交互时，点播放键即可。 |
-| 跨页自动续播 | 开 | 刷新或整页跳转时仅续播本标签页刚才在听的音乐。手动暂停后保持暂停。 |
+| 常规设置（Halo 原生 FormKit） | 插件详情 → 设置 | 音乐页开关与标题、游客搜索受众（`ALL`/`AUTHENTICATED`）、悬浮播放器位置与行为、出站代理/可信反代/限流/缓存、可选 AI 开关与日额度 |
+| 后台管理 | 工具 → 多音源音乐 (`/console/tools/music`) | 音源开关与受众策略、账号池名额与字节/槽位预算、脱敏账号审计/强退/黑名单、NAS 服务器注册与退役、Showcase 展柜、多源精选歌单排序与纯游客可播率预检 |
+| 个人中心 | 个人中心 → 音乐账号 (`/uc/music`) | 扫码（浏览器本地生成二维码）/短信/密码/NAS 绑定、非等价通道显式切换、解绑（`expectedBindingId` 防误删）、设备标识重置 |
 
-### 前台 JavaScript API
+默认策略：精选卡片与公开搜索 `ALL`（可一键收紧为 `AUTHENTICATED`）；个人绑号 `ADMIN_ONLY`（默认 `effectiveMaxBindings = 1`）；个人曲库写入 `INHERIT_BIND`（可收紧为 `ADMIN_ONLY` 或 `DISABLED`）。
 
-网抑云在启用播放器的主题页面公开 `window.NcmThemePlayer`。主题和第三方插件的前端脚本可以在同一页面读取状态、控制当前标签页的播放。
+---
 
-| 用途 | 公开方法 |
-| --- | --- |
-| 读取与订阅状态 | `getSnapshot()`、`subscribe(listener)` |
-| 准备与控制播放 | `prepare()`、`play()`、`toggle()`、`step(-1)`、`step(1)`、`seek(seconds)` |
-| 读取队列与选曲 | `getQueue()`、`playAt(index)` |
-| 音量、循环与红心 | `setVolume(value)`、`setLoopMode(mode)`、`setLiked(boolean)` |
+## 主题独立接入（无需 Folia）
 
-自 `0.1.1` 起提供上表接口。兼容旧版插件时，可按方法名检测支持情况。[接口说明与接入示例](docs/开发与接口.md#共享播放接口)
+### 1. Thymeleaf `musicFinder`
 
-<p>
-  <img src="docs/screenshots/mini-player-light.webp" width="316" alt="浅色主题下的悬浮黑胶与播放面板">
-  <img src="docs/screenshots/mini-player-dark.webp" width="316" alt="深色主题下的悬浮黑胶与播放面板">
-</p>
+```html
+<ul>
+  <li th:each="pl : ${musicFinder.featuredPlaylists()}">
+    <a th:href="@{'/music/r/' + ${pl.encodedRef}}" th:text="${pl.title}"></a>
+  </li>
+</ul>
+```
 
-## 账号与流量
+### 2. 前台 JavaScript `window.MusicPlayer`
 
-- **播放权限**　游客可试听，已绑定用户按本人网易云账号权限播放。完整播放、音质和试听时长以网易云返回为准。红心、收藏和歌单编辑会同步到本人账号。
-- **音频流量**　Halo 查询播放地址，访客浏览器直接从网易云加载音频。搜索、歌单和歌词请求经过 Halo。
-- **文件上传**　音乐页不提供歌曲上传入口，经 Halo 中转的上传接口已停用。云盘直传接口仅供已绑定本人网易云账号的 Halo 超级管理员使用，歌曲由客户端直接上传至网易云。
-- **账号与版权**　非官方接入可能触发平台风控或封禁，请仅在信任的站点绑定账号。公开播放音乐、展示歌词或封面前，请确认具备相应授权或适用法定例外。[网易云音乐服务条款](https://y.music.163.com/g/yida/36a81250504747a19283b29e4e9ff38c) · [信息网络传播权保护条例](https://xzfg.moj.gov.cn/front/law/detail?LawID=167)
+在设置中开启「主题播放器」后，站点页面暴露 `window.MusicPlayer`：
 
-## 文档与开发
+- `playTrack(ref, meta?)` / `playQueue(items, startIndex?)` / `playPlaylist(playlistRef, startIndex?)`
+- `toggle()` / `pause()` / `next()` / `prev()` / `seek(seconds)` / `setVolume(0..1)`
+- `setExpanded(boolean)` / `clear()` / `getState()` / `subscribe(listener)`
 
-| 我想做什么 | 参考文档 |
-| --- | --- |
-| 管理精选歌单、游客身份、网络与限流 | [站点管理与排障](docs/站点管理.md) |
-| 启用默认关闭的音乐 AI，设置歌词分词与配色的模型额度 | [音乐 AI](docs/站点管理.md#音乐-ai)（需 AI Foundation。每日上限默认 100 次，填 `0` 表示不限） |
-| 调整黑胶位置，接入 Swup 4 跨页播放 | [站点小播放器接入](docs/站点小播放器接入.md) |
-| 在主题中读取公开数据，使用文章卡片或 HTTP API | [开发与接口](docs/开发与接口.md) |
-| 接入个人偏好与站点默认配置 | [配置同步](docs/配置同步快速接入.md) |
-| 从源码构建、测试或升级 | [构建与发布](docs/构建与发布.md) |
+### 3. 前台统一 HTTP API（`/music/v1/**`）
 
-本地构建使用 JDK 21、Node.js 24 和 pnpm 10.33.0。在仓库根目录运行 `./gradlew build`（Windows 使用 `gradlew.bat build`），安装包生成在 `build/libs/`。
+- `GET /music/v1/providers` — 列出音源描述符与当前访问者运行时有效能力
+- `GET /music/v1/featured` — 已发布多源精选歌单
+- `GET /music/v1/explore/{provider}` / `search/{provider}` / `suggest/{provider}`
+- `GET /music/v1/catalog/{ref}` / `play/{ref}` / `lyrics/{ref}` / `media/{ref}` / `cards/{ref}`
 
-## 开源许可
+---
 
-插件自有后端和管理端采用 MIT，基于 Folia Web 的音乐前端采用 AGPL-3.0。对应版本的前端适配源码可在音乐页「设置 → 帮助 → 开源项目」获取。[插件许可证](LICENSE) · [第三方许可证](licenses)
+## 本地构建与测试
 
-上游项目分别提供音乐前端、网易云请求协议参考和扫码登录的二维码渲染。[Folia Web](https://github.com/folia-ce/folia-web/tree/095e7f84738e1a366be2dc0fec3960cbac1793dd) · [NeteaseCloudMusicApiEnhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/tree/v4.41.1) · [node-qrcode](https://github.com/soldair/node-qrcode)
+环境要求：**JDK 21**、**Node.js >= 24**、**pnpm 10.33.0**。
+
+```bash
+# 完整构建（含 Java 单测、ArchUnit 边界校验、Vue UI、mini-player、folia-major 适配构建与 AGPL 源码归档）
+./gradlew check build
+
+# 仅跑后端快速迭代
+./gradlew test jar -PskipUi -PskipFolia
+
+# 单独校验/生成 folia-major AGPL 源码归档
+node frontstage/folia/build.mjs --check
+node frontstage/folia/build.mjs --archive
+```
+
+最终单文件插件包输出至 `build/libs/plugin-ncm-<version>.jar`。
+
+---
+
+## 开源许可与源码隔离
+
+- **MIT**：全部 Java 后端（含 `netease`/`subsonic`/`fnmusic`/`qq`/`kugou` 实现与 `LegacyNcmCardAdapter`）、Console/UC/编辑器 Vue UI、`mini-player` 与 `card.js`。见 [LICENSE](LICENSE)。
+- **AGPL-3.0**：`/music` 独立音乐页前端，基于钉死版本的 `chthollyphile/folia-major` 构建，全部适配隔离于 `frontstage/folia/`。随插件包同路径分发独立源码归档：`/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz`（含 `LICENSE.txt`、`SOURCE.txt`、`build-manifest.json`、`build.mjs`、`upstream.patch` 与 `adapter/`）。
+- 第三方 MIT 协议参考与许可证全文见 [licenses/](licenses/)。
