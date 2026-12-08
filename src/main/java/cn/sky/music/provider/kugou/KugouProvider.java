@@ -1,0 +1,530 @@
+package cn.sky.music.provider.kugou;
+
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
+import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.model.AuthModels.AuthConfirmResult;
+import cn.sky.music.spi.model.AuthModels.AuthPollResult;
+import cn.sky.music.spi.model.AuthModels.AuthStartResult;
+import cn.sky.music.spi.model.AuthModels.PollState;
+import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels.DirectHttpsUrl;
+import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import cn.sky.music.spi.model.MediaModels.PlayResolution;
+import cn.sky.music.spi.model.MediaModels.PlayStatus;
+import cn.sky.music.spi.model.MediaModels.TrialWindow;
+import cn.sky.music.spi.model.MusicModels.AlbumDetail;
+import cn.sky.music.spi.model.MusicModels.AlbumSummary;
+import cn.sky.music.spi.model.MusicModels.ArtistDetail;
+import cn.sky.music.spi.model.MusicModels.ArtistSummary;
+import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
+import cn.sky.music.spi.model.MusicModels.ExploreBlock;
+import cn.sky.music.spi.model.MusicModels.LyricDocument;
+import cn.sky.music.spi.model.MusicModels.LyricTrack;
+import cn.sky.music.spi.model.MusicModels.PageResult;
+import cn.sky.music.spi.model.MusicModels.PlaylistDetail;
+import cn.sky.music.spi.model.MusicModels.PlaylistSummary;
+import cn.sky.music.spi.model.MusicModels.SearchResult;
+import cn.sky.music.spi.model.MusicModels.SearchScope;
+import cn.sky.music.spi.model.MusicModels.Track;
+import cn.sky.music.spi.model.MusicModels.UserProfile;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
+
+/**
+ * 酷狗音乐产品级音源实现（MIT，仅依赖 {@code cn.sky.music.spi}，参考 {@code MakcRe/KuGouMusicApi@v1.6.3}）。
+ * <ul>
+ *   <li>仅实现核心产品能力（不移植 234 项全量网关与文件中转上传）；</li>
+ *   <li>每用户独立持久化 {@code dfid} / {@code mid}（存入独立加密 device Secret，绝不跨用户共享）；</li>
+ *   <li>完整保留 {@code hash} / {@code mixSongId} / {@code emixsongid} 原始大小写于 {@code opaqueIds}。</li>
+ * </ul>
+ */
+@Component
+public class KugouProvider implements
+    MusicProvider,
+    MusicProvider.CatalogCapability,
+    MusicProvider.SearchCapability,
+    MusicProvider.ExploreCapability,
+    MusicProvider.PlaybackCapability,
+    MusicProvider.LyricsCapability,
+    MusicProvider.AuthCapability,
+    MusicProvider.LibraryReadCapability,
+    MusicProvider.LibraryWriteCapability {
+
+    public static final String ID = "kugou";
+    private static final String GATEWAY = "https://gateway.kugou.com";
+    private static final String LYRICS_GATEWAY = "https://lyrics.kugou.com";
+    private static final String APP_ID = "1005";
+    private static final String CLIENT_VER = "12569";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private static final ProviderDescriptor DESCRIPTOR = new ProviderDescriptor(
+        ID,
+        "酷狗音乐",
+        new Badge("酷", "#0284C7"),
+        50,
+        ProviderDescriptor.SURFACE_AUDIO,
+        AccessModel.PUBLIC_GUEST_AND_ACCOUNT,
+        ServerModel.FIXED_UPSTREAM,
+        Set.of(
+            CapabilityFamily.CATALOG,
+            CapabilityFamily.SEARCH,
+            CapabilityFamily.EXPLORE,
+            CapabilityFamily.PLAYBACK,
+            CapabilityFamily.LYRICS,
+            CapabilityFamily.AUTH,
+            CapabilityFamily.LIBRARY_READ,
+            CapabilityFamily.LIBRARY_WRITE
+        ),
+        List.of(
+            new AuthFlowDescriptor("qr", AuthFlowKind.QR, "酷狗 App 扫码", true, false, List.of()),
+            new AuthFlowDescriptor("sms", AuthFlowKind.SMS, "手机验证码登录", true, false, List.of("phone", "code"))
+        ),
+        Set.of("lrc", "krc"),
+        true,
+        List.of()
+    );
+
+    private final SafeHttpClient http;
+    private final MusicClock clock;
+
+    public KugouProvider(SafeHttpClient http, MusicClock clock) {
+        this.http = http;
+        this.clock = clock;
+    }
+
+    @Override
+    public ProviderDescriptor descriptor() {
+        return DESCRIPTOR;
+    }
+
+    @Override
+    public Mono<List<Track>> getTracks(CallerContext ctx, List<String> trackIds) {
+        if (trackIds == null || trackIds.isEmpty()) return Mono.just(List.of());
+        List<Map<String, String>> data = trackIds.stream().map(h -> Map.of("hash", h)).toList();
+        return androidPost(ctx, "/v3/album_audio/audio", Map.of(), Map.of("data", data))
+            .map(root -> {
+                List<Track> out = new ArrayList<>();
+                for (JsonNode item : root.path("data")) {
+                    JsonNode base = item.isArray() && !item.isEmpty() ? item.get(0) : item;
+                    out.add(mapTrack(base));
+                }
+                return out;
+            });
+    }
+
+    @Override
+    public Mono<AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
+        return androidPost(ctx, "/v1/album_audio/lite", Map.of(), Map.of("album_id", albumId, "page", 1, "pagesize", 200))
+            .map(root -> {
+                JsonNode songs = root.path("data").path("songs");
+                List<Track> tracks = new ArrayList<>();
+                for (JsonNode s : songs) tracks.add(mapTrack(s));
+                AlbumSummary summary = new AlbumSummary(
+                    new ResourceRef(ID, null, ResourceKind.ALBUM, albumId),
+                    root.path("data").path("album_name").asText(""), null, null, null);
+                return new AlbumDetail(summary, List.of(), "", tracks);
+            });
+    }
+
+    @Override
+    public Mono<ArtistDetail> getArtist(CallerContext ctx, String artistId) {
+        return androidGet(ctx, "/openapi/kmr/v1/author", Map.of("author_id", artistId))
+            .map(root -> {
+                JsonNode d = root.path("data");
+                ArtistSummary summary = new ArtistSummary(
+                    new ResourceRef(ID, null, ResourceKind.ARTIST, artistId),
+                    d.path("author_name").asText(""), fixCover(d.path("sizable_avatar").asText(null)), null);
+                return new ArtistDetail(summary, d.path("intro").asText(""), List.of(), List.of());
+            });
+    }
+
+    @Override
+    public Mono<PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        int page = (Math.max(0, offset) / safeLimit) + 1;
+        return androidPost(ctx, "/pubsongs/v2/get_other_list_file_nofilt", Map.of(), Map.of(
+            "global_collection_id", playlistId, "page", page, "pagesize", safeLimit))
+            .map(root -> {
+                JsonNode d = root.path("data");
+                int total = d.path("count").asInt(0);
+                List<Track> tracks = new ArrayList<>();
+                for (JsonNode s : d.path("songs")) tracks.add(mapTrack(s));
+                PlaylistSummary summary = new PlaylistSummary(
+                    new ResourceRef(ID, null, ResourceKind.PLAYLIST, playlistId),
+                    d.path("name").asText(playlistId), "", fixCover(d.path("pic").asText(null)), null,
+                    "", "", total, false, false, String.valueOf(d.path("list_ver").asLong(0L)));
+                return new PlaylistDetail(summary, tracks, offset + tracks.size() < total, total);
+            });
+    }
+
+    @Override
+    public boolean requiresAccountForSearch() {
+        return false;
+    }
+
+    @Override
+    public Mono<SearchResult> search(CallerContext ctx, String query, SearchScope scope, int offset, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        int page = (Math.max(0, offset) / safeLimit) + 1;
+        String path = switch (scope) {
+            case TRACK -> "/v3/search/song";
+            case ALBUM -> "/v1/search/album";
+            case ARTIST -> "/v1/search/author";
+            case PLAYLIST -> "/v1/search/special";
+        };
+        return androidGet(ctx, path, Map.of("keyword", query, "page", String.valueOf(page), "pagesize", String.valueOf(safeLimit)))
+            .map(root -> {
+                JsonNode d = root.path("data");
+                int total = d.path("total").asInt(0);
+                JsonNode arr = d.has("lists") ? d.path("lists") : d.path("info");
+                return switch (scope) {
+                    case TRACK -> {
+                        List<Track> items = new ArrayList<>();
+                        for (JsonNode s : arr) items.add(mapTrack(s));
+                        yield new SearchResult(scope, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null, null, null);
+                    }
+                    case ALBUM -> {
+                        List<AlbumSummary> items = new ArrayList<>();
+                        for (JsonNode a : arr) {
+                            items.add(new AlbumSummary(new ResourceRef(ID, null, ResourceKind.ALBUM, a.path("albumid").asText()),
+                                a.path("albumname").asText(""), fixCover(a.path("img").asText(null)), null, null));
+                        }
+                        yield new SearchResult(scope, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null, null);
+                    }
+                    case ARTIST -> {
+                        List<ArtistSummary> items = new ArrayList<>();
+                        for (JsonNode ar : arr) {
+                            items.add(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, ar.path("AuthorId").asText()),
+                                ar.path("AuthorName").asText(""), fixCover(ar.path("Avatar").asText(null)), null));
+                        }
+                        yield new SearchResult(scope, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null);
+                    }
+                    case PLAYLIST -> {
+                        List<PlaylistSummary> items = new ArrayList<>();
+                        for (JsonNode p : arr) {
+                            items.add(new PlaylistSummary(
+                                new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("gid").asText(p.path("specialid").asText())),
+                                p.path("specialname").asText(""), p.path("intro").asText(""),
+                                fixCover(p.path("img").asText(null)), null, p.path("nickname").asText(""), "",
+                                p.path("song_count").asInt(0), false, false, ""));
+                        }
+                        yield new SearchResult(scope, null, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total));
+                    }
+                };
+            });
+    }
+
+    @Override
+    public Mono<List<ExploreBlock>> homeBlocks(CallerContext ctx, int limit) {
+        return charts(ctx).map(list -> List.of(
+            new ExploreBlock("kg-charts", "酷狗排行榜", "charts",
+                list.subList(0, Math.min(list.size(), Math.max(1, limit))), List.of(), List.of())));
+    }
+
+    @Override
+    public Mono<List<PlaylistSummary>> charts(CallerContext ctx) {
+        return androidGet(ctx, "/api/v3/rank/list", Map.of("withsong", "0", "plat", "0"))
+            .map(root -> {
+                List<PlaylistSummary> out = new ArrayList<>();
+                for (JsonNode r : root.path("data").path("info")) {
+                    out.add(new PlaylistSummary(
+                        new ResourceRef(ID, null, ResourceKind.PLAYLIST, r.path("rankid").asText()),
+                        r.path("rankname").asText(""), r.path("intro").asText(""),
+                        fixCover(r.path("imgurl").asText(null)), null, "酷狗音乐", "", 0, false, false, ""));
+                }
+                return out;
+            });
+    }
+
+    @Override
+    public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
+        String quality = (requestedQuality == null || requestedQuality.isBlank()) ? "128" : requestedQuality;
+        String mid = ctx.deviceCredentials().getOrDefault("mid", KugouCrypto.randomMid());
+        String uid = ctx.identityKind() == IdentityKind.USER ? ctx.credentials().getOrDefault("userid", "0") : "0";
+        String key = KugouCrypto.md5Hex(trackId.toLowerCase() + "57ae12eb6890223e355ccfcb74edf70d" + APP_ID + mid + uid);
+        return androidGet(ctx, "/v5/url", Map.of(
+            "hash", trackId, "key", key, "quality", quality, "free_part", "1", "pid", "2", "behavior", "play"))
+            .map(root -> {
+                JsonNode urls = root.path("url");
+                String raw = urls.isArray() && !urls.isEmpty() ? urls.get(0).asText("") : root.path("backupUrl").path(0).asText("");
+                if (raw.isBlank()) {
+                    return PlayResolution.unavailable(quality, ctx.identityKind(), "KuGou stream unavailable");
+                }
+                String url = raw.startsWith("http://") ? "https://" + raw.substring("http://".length()) : raw;
+                boolean isTrial = root.path("priv_status").asInt(0) == 1 || root.path("auth_type").asInt(0) == 1;
+                Long startMs = root.has("try_begin") ? root.get("try_begin").asLong() : null;
+                Long endMs = root.has("try_end") ? root.get("try_end").asLong() : null;
+                TrialWindow trial = isTrial ? new TrialWindow(startMs, endMs, root.path("timeLength").asLong(60_000L)) : null;
+                String ext = root.path("extName").asText("mp3").toLowerCase();
+                return new PlayResolution(
+                    isTrial ? PlayStatus.TRIAL : PlayStatus.FULL,
+                    new DirectHttpsUrl(url, false),
+                    trial,
+                    quality,
+                    quality,
+                    ext,
+                    ext,
+                    root.path("bitRate").asLong(128_000L),
+                    null,
+                    clock.now().plus(Duration.ofMinutes(15)),
+                    ctx.identityKind(),
+                    isTrial ? "仅支持试听片段" : null);
+            });
+    }
+
+    @Override
+    public Mono<LyricDocument> getLyrics(CallerContext ctx, String trackId) {
+        return androidGet(LYRICS_GATEWAY, ctx, "/v1/search", Map.of("ver", "1", "man", "yes", "client", "mobi", "hash", trackId))
+            .flatMap(searchRoot -> {
+                JsonNode cand = searchRoot.path("candidates").path(0);
+                String id = cand.path("id").asText("");
+                String accessKey = cand.path("accesskey").asText("");
+                if (id.isEmpty() || accessKey.isEmpty()) {
+                    return Mono.just(new LyricDocument(new ResourceRef(ID, null, ResourceKind.TRACK, trackId), false, false, List.of()));
+                }
+                return androidGet(LYRICS_GATEWAY, ctx, "/download", Map.of("ver", "1", "client", "pc", "id", id, "accesskey", accessKey, "fmt", "lrc", "charset", "utf8"))
+                    .map(dl -> {
+                        String b64 = dl.path("content").asText("");
+                        List<LyricTrack> tracks = new ArrayList<>();
+                        if (!b64.isBlank()) {
+                            String text = new String(Base64.getDecoder().decode(b64), StandardCharsets.UTF_8);
+                            tracks.add(new LyricTrack("orig", "main", "lrc", "1", "ms", text, text.replaceAll("\\[[^\\]]*\\]", "").trim()));
+                        }
+                        return new LyricDocument(new ResourceRef(ID, null, ResourceKind.TRACK, trackId), false, false, tracks);
+                    });
+            });
+    }
+
+    @Override
+    public Mono<AuthStartResult> startAuth(
+        String flowId, String serverId, String serverBaseUrl, Map<String, String> input, Map<String, String> deviceFields
+    ) {
+        String mid = deviceFields.getOrDefault("mid", KugouCrypto.randomMid());
+        String dfid = deviceFields.getOrDefault("dfid", "-");
+        if ("qr".equals(flowId)) {
+            return androidGet(CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
+                "/v2/qrcode", Map.of("plat", "4", "appid", APP_ID, "type", "1"))
+                .map(r -> {
+                    String qrKey = r.path("data").path("qrcode").asText("");
+                    return new AuthStartResult("qr", qrKey, "https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=" + enc(qrKey),
+                        r.path("data").path("qrcode_img").asText(null), false, false,
+                        clock.now().plus(Duration.ofMinutes(3)),
+                        Map.of("qrcode", qrKey, "mid", mid, "dfid", dfid), "请使用酷狗 App 扫码");
+                });
+        }
+        if ("sms".equals(flowId)) {
+            String phone = input == null ? "" : input.getOrDefault("phone", "");
+            if (phone.isBlank()) return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "phone is required"));
+            return androidPost(CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
+                "/v7/send_mobile_code", Map.of(), Map.of("mobile", phone, "businessid", 5))
+                .map(r -> new AuthStartResult("sms", null, null, null, true, true,
+                    clock.now().plus(Duration.ofMinutes(5)),
+                    Map.of("phone", phone, "mid", mid, "dfid", dfid), "验证码已发送"));
+        }
+        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported KuGou flow: " + flowId));
+    }
+
+    @Override
+    public Mono<AuthPollResult> pollAuth(
+        String flowId, String serverId, String serverBaseUrl, Map<String, String> sessionState, Map<String, String> deviceFields
+    ) {
+        String qrcode = sessionState.getOrDefault("qrcode", "");
+        String mid = sessionState.getOrDefault("mid", deviceFields.getOrDefault("mid", KugouCrypto.randomMid()));
+        String dfid = sessionState.getOrDefault("dfid", deviceFields.getOrDefault("dfid", "-"));
+        return androidGet(CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
+            "/v2/get_userinfo_qrcode", Map.of("plat", "4", "appid", APP_ID, "qrcode", qrcode))
+            .map(r -> {
+                JsonNode d = r.path("data");
+                int status = d.path("status").asInt(0);
+                return switch (status) {
+                    case 0 -> new AuthPollResult(PollState.EXPIRED, "0", "qr_expired", "二维码已过期", "", null, null, false, Map.of(), Map.of());
+                    case 1 -> new AuthPollResult(PollState.WAITING, "1", null, null, "等待扫码", null, null, false, Map.of(), Map.of());
+                    case 2 -> new AuthPollResult(PollState.SCANNED, "2", null, null, "已扫码待确认", d.path("nickname").asText(null), fixCover(d.path("pic").asText(null)), false, Map.of(), Map.of());
+                    case 4 -> new AuthPollResult(PollState.CONFIRMED, "4", null, null, "已确认",
+                        d.path("nickname").asText(null), fixCover(d.path("pic").asText(null)), false,
+                        Map.of("token", d.path("token").asText(""), "userid", d.path("userid").asText(""), "nickname", d.path("nickname").asText("")),
+                        Map.of("token", d.path("token").asText(""), "userid", d.path("userid").asText("")));
+                    default -> new AuthPollResult(PollState.REJECTED, String.valueOf(status), "rejected", "扫码被拒", "", null, null, false, Map.of(), Map.of());
+                };
+            });
+    }
+
+    @Override
+    public Mono<AuthConfirmResult> confirmAuth(
+        String flowId, String serverId, String serverBaseUrl,
+        Map<String, String> input, Map<String, String> sessionState, Map<String, String> deviceFields
+    ) {
+        String mid = sessionState.getOrDefault("mid", deviceFields.getOrDefault("mid", KugouCrypto.randomMid()));
+        String dfid = sessionState.getOrDefault("dfid", deviceFields.getOrDefault("dfid", "-"));
+        String token = sessionState.getOrDefault("token", input.getOrDefault("token", ""));
+        String userid = sessionState.getOrDefault("userid", input.getOrDefault("userid", ""));
+        if (token.isBlank() || userid.isBlank()) {
+            return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "KuGou login not yet confirmed"));
+        }
+        UserProfile profile = new UserProfile(userid, sessionState.getOrDefault("nickname", "KG-" + userid), null, false, Map.of());
+        return Mono.just(new AuthConfirmResult(userid, profile,
+            Map.of("token", token, "userid", userid),
+            Map.of("mid", mid, "dfid", dfid),
+            false, false, clock.now().plus(Duration.ofDays(14))));
+    }
+
+    @Override
+    public Mono<UserProfile> getProfile(CallerContext ctx) {
+        String uid = ctx.credentials().getOrDefault("userid", "");
+        if (uid.isBlank()) return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing KuGou userid"));
+        return androidPost(ctx, "/v3/get_my_info", Map.of(), Map.of("userid", uid))
+            .map(r -> {
+                JsonNode d = r.path("data");
+                return new UserProfile(uid, d.path("nickname").asText("KG-" + uid), fixCover(d.path("pic").asText(null)),
+                    d.path("is_vip").asInt(0) > 0, Map.of());
+            });
+    }
+
+    @Override
+    public Mono<List<PlaylistSummary>> getUserPlaylists(CallerContext ctx) {
+        return androidPost(ctx, "/v7/get_all_list", Map.of(), Map.of("page", 1, "pagesize", 200))
+            .map(r -> {
+                List<PlaylistSummary> out = new ArrayList<>();
+                for (JsonNode p : r.path("data").path("info")) {
+                    out.add(new PlaylistSummary(
+                        new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("global_collection_id").asText(p.path("listid").asText())),
+                        p.path("name").asText(""), p.path("intro").asText(""), fixCover(p.path("pic").asText(null)), null,
+                        "", ctx.credentials().getOrDefault("userid", ""), p.path("count").asInt(0),
+                        true, p.path("is_pri").asInt(0) == 1, String.valueOf(p.path("list_ver").asLong(0L))));
+                }
+                return out;
+            });
+    }
+
+    @Override
+    public Mono<Void> setTrackLiked(CallerContext ctx, String trackId, boolean liked) {
+        String path = liked ? "/v4/add_song" : "/v4/del_song";
+        return androidPost(ctx, path, Map.of(), Map.of("listid", 2, "data", List.of(Map.of("hash", trackId)))).then();
+    }
+
+    private Mono<JsonNode> androidGet(CallerContext ctx, String path, Map<String, String> extra) {
+        return androidGet(GATEWAY, ctx, path, extra);
+    }
+
+    private Mono<JsonNode> androidGet(String baseUrl, CallerContext ctx, String path, Map<String, String> extra) {
+        Map<String, String> params = baseParams(ctx, extra);
+        params.put("signature", KugouCrypto.signatureAndroidParams(params, "", false));
+        String url = baseUrl + path + "?" + encodeParams(params);
+        return http.execute(SafeHttpClient.Request.get(url, baseHeaders(ctx), null)).map(KugouProvider::parseJson);
+    }
+
+    private Mono<JsonNode> androidPost(CallerContext ctx, String path, Map<String, String> extra, Map<String, Object> body) {
+        final String bodyJson;
+        try {
+            bodyJson = MAPPER.writeValueAsString(body);
+        } catch (Exception e) {
+            return Mono.error(e);
+        }
+        Map<String, String> params = baseParams(ctx, extra);
+        params.put("signature", KugouCrypto.signatureAndroidParams(params, bodyJson, false));
+        String url = GATEWAY + path + "?" + encodeParams(params);
+        Map<String, List<String>> headers = new LinkedHashMap<>(baseHeaders(ctx));
+        headers.put("Content-Type", List.of("application/json"));
+        return http.execute(SafeHttpClient.Request.post(url, headers, bodyJson.getBytes(StandardCharsets.UTF_8), null))
+            .map(KugouProvider::parseJson);
+    }
+
+    private Map<String, String> baseParams(CallerContext ctx, Map<String, String> extra) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("appid", APP_ID);
+        p.put("clientver", CLIENT_VER);
+        p.put("clienttime", String.valueOf(clock.now().getEpochSecond()));
+        p.put("mid", ctx.deviceCredentials().getOrDefault("mid", "0"));
+        p.put("dfid", ctx.deviceCredentials().getOrDefault("dfid", "-"));
+        if (ctx.identityKind() == IdentityKind.USER) {
+            p.put("userid", ctx.credentials().getOrDefault("userid", "0"));
+            p.put("token", ctx.credentials().getOrDefault("token", ""));
+        }
+        if (extra != null) p.putAll(extra);
+        return p;
+    }
+
+    private static Map<String, List<String>> baseHeaders(CallerContext ctx) {
+        return Map.of(
+            "dfid", List.of(ctx.deviceCredentials().getOrDefault("dfid", "-")),
+            "mid", List.of(ctx.deviceCredentials().getOrDefault("mid", "0")),
+            "Accept", List.of("application/json")
+        );
+    }
+
+    private static JsonNode parseJson(SafeHttpClient.Response resp) {
+        if (resp.status() == 429) throw new MusicException(MusicErrorCode.RATE_LIMITED, "KuGou rate limited");
+        if (resp.status() >= 500) throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "KuGou HTTP " + resp.status());
+        try {
+            JsonNode root = MAPPER.readTree(resp.bodyUtf8());
+            int err = root.path("errcode").asInt(root.path("error_code").asInt(0));
+            if (err == 20010 || err == 20012) {
+                throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "KuGou token expired (" + err + ")");
+            }
+            return root;
+        } catch (MusicException me) {
+            throw me;
+        } catch (Exception e) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid KuGou JSON", e);
+        }
+    }
+
+    private static Track mapTrack(JsonNode s) {
+        String hash = s.path("FileHash").asText(s.path("hash").asText(""));
+        String mixSongId = s.path("MixSongID").asText(s.path("album_audio_id").asText(""));
+        String emix = s.path("EMixSongID").asText("");
+        String title = s.path("SongName").asText(s.path("name").asText(s.path("filename").asText("")));
+        String singer = s.path("SingerName").asText(s.path("author_name").asText(""));
+        String cover = fixCover(s.path("Image").asText(s.path("sizable_cover").asText(null)));
+        long durSec = s.path("Duration").asLong(s.path("duration").asLong(0L));
+        long durMs = durSec > 10_000L ? durSec : durSec * 1000L;
+        int priv = s.path("Privilege").asInt(s.path("privilege").asInt(0));
+        AvailabilityHint hint = priv >= 10 ? AvailabilityHint.VIP_OR_PAID : AvailabilityHint.FREE_FULL;
+        Map<String, String> opaque = new LinkedHashMap<>();
+        opaque.put("hash", hash);
+        if (!mixSongId.isEmpty()) opaque.put("mixSongId", mixSongId);
+        if (!emix.isEmpty()) opaque.put("emixsongid", emix);
+        return new Track(
+            new ResourceRef(ID, null, ResourceKind.TRACK, hash.isEmpty() ? mixSongId : hash),
+            title,
+            singer.isEmpty() ? List.of() : List.of(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, "0"), singer, null, null)),
+            null,
+            durMs,
+            cover,
+            null,
+            false,
+            hint,
+            opaque);
+    }
+
+    private static String fixCover(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String sized = raw.replace("{size}", "480");
+        return sized.startsWith("http://") ? "https://" + sized.substring("http://".length()) : sized;
+    }
+
+    private static String encodeParams(Map<String, String> params) {
+        return params.entrySet().stream()
+            .map(e -> enc(e.getKey()) + "=" + enc(e.getValue()))
+            .collect(Collectors.joining("&"));
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8);
+    }
+}

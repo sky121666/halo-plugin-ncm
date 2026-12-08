@@ -1,0 +1,683 @@
+package cn.sky.music.provider.qq;
+
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
+import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.model.AuthModels.AuthConfirmResult;
+import cn.sky.music.spi.model.AuthModels.AuthPollResult;
+import cn.sky.music.spi.model.AuthModels.AuthStartResult;
+import cn.sky.music.spi.model.AuthModels.PollState;
+import cn.sky.music.spi.model.AuthModels.RefreshResult;
+import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels.DirectHttpsUrl;
+import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import cn.sky.music.spi.model.MediaModels.PlayResolution;
+import cn.sky.music.spi.model.MediaModels.PlayStatus;
+import cn.sky.music.spi.model.MediaModels.TrialWindow;
+import cn.sky.music.spi.model.MusicModels.AlbumDetail;
+import cn.sky.music.spi.model.MusicModels.AlbumSummary;
+import cn.sky.music.spi.model.MusicModels.ArtistDetail;
+import cn.sky.music.spi.model.MusicModels.ArtistSummary;
+import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
+import cn.sky.music.spi.model.MusicModels.ExploreBlock;
+import cn.sky.music.spi.model.MusicModels.LyricDocument;
+import cn.sky.music.spi.model.MusicModels.LyricTrack;
+import cn.sky.music.spi.model.MusicModels.PageResult;
+import cn.sky.music.spi.model.MusicModels.PlaylistDetail;
+import cn.sky.music.spi.model.MusicModels.PlaylistSummary;
+import cn.sky.music.spi.model.MusicModels.SearchResult;
+import cn.sky.music.spi.model.MusicModels.SearchScope;
+import cn.sky.music.spi.model.MusicModels.Track;
+import cn.sky.music.spi.model.MusicModels.UserProfile;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
+
+/**
+ * QQ 音乐产品级音源实现（MIT，仅依赖 {@code cn.sky.music.spi}，参考 {@code qq-music-api@v3.3.9}）。
+ * <ul>
+ *   <li>底层统一走 {@code https://u.y.qq.com/cgi-bin/musicu.fcg} RPC；</li>
+ *   <li>{@code mobile -> qq} 通道别名归一化；区分非等价通道：{@code wechat}（HTTP）、{@code ptlogin}（HTTP 手机 QQ）、
+ *       {@code qq}（MQTT-over-WS 含二次验证）与 {@code qqmusic}（MQTT-over-WS QQ 音乐 App 扫码）；</li>
+ *   <li>保留 {@code opaqueIds(songmid, songid, mediaMid)}；试听起点未知时严格填 {@code null}（绝不伪造 {@code 0}）；</li>
+ *   <li>已知默认 HTTP 流域名按配置升级或标记待实测验证。</li>
+ * </ul>
+ */
+@Component
+public class QqProvider implements
+    MusicProvider,
+    MusicProvider.CatalogCapability,
+    MusicProvider.SearchCapability,
+    MusicProvider.ExploreCapability,
+    MusicProvider.PlaybackCapability,
+    MusicProvider.LyricsCapability,
+    MusicProvider.AuthCapability,
+    MusicProvider.LibraryReadCapability,
+    MusicProvider.LibraryWriteCapability {
+
+    public static final String ID = "qq";
+    private static final String MUSICU_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+    private static final String DEFAULT_STREAM_HOST = "https://ws.stream.qqmusic.qq.com/";
+    private static final String COVER_TEMPLATE = "https://y.gtimg.cn/music/photo_new/T002R500x500M000%s.jpg";
+    private static final String USER_AGENT =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final HexFormat HEX = HexFormat.of();
+
+    private static final ProviderDescriptor DESCRIPTOR = new ProviderDescriptor(
+        ID,
+        "QQ 音乐",
+        new Badge("Q", "#16A34A"),
+        40,
+        ProviderDescriptor.SURFACE_AUDIO,
+        AccessModel.PUBLIC_GUEST_AND_ACCOUNT,
+        ServerModel.FIXED_UPSTREAM,
+        Set.of(
+            CapabilityFamily.CATALOG,
+            CapabilityFamily.SEARCH,
+            CapabilityFamily.EXPLORE,
+            CapabilityFamily.PLAYBACK,
+            CapabilityFamily.LYRICS,
+            CapabilityFamily.AUTH,
+            CapabilityFamily.LIBRARY_READ,
+            CapabilityFamily.LIBRARY_WRITE
+        ),
+        List.of(
+            new AuthFlowDescriptor("wechat", AuthFlowKind.QR, "微信扫码（纯 HTTP 无状态）", true, false, List.of()),
+            new AuthFlowDescriptor("ptlogin", AuthFlowKind.QR, "手机 QQ 网页扫码（纯 HTTP 无状态）", true, false, List.of()),
+            new AuthFlowDescriptor("qq", AuthFlowKind.QR, "手机 QQ 扫码（MQTT 5.0，支持二次验证）", false, false, List.of()),
+            new AuthFlowDescriptor("qqmusic", AuthFlowKind.QR, "QQ 音乐 App 扫码（MQTT 5.0）", false, false, List.of())
+        ),
+        Set.of("lrc", "qrc"),
+        true,
+        List.of()
+    );
+
+    private final SafeHttpClient http;
+    private final MusicClock clock;
+    private final QqMqttSessionManager mqttSessions;
+    private final QqMqttClient mqttClient;
+
+    @Autowired
+    public QqProvider(SafeHttpClient http, MusicClock clock) {
+        this(http, clock, QqMqttClient.jdkTransport());
+    }
+
+    /** 测试专用构造函数，可注入内存级 MQTT-over-WS 传输桩（{@code null} 表示仅本地注册状态机）。 */
+    public QqProvider(SafeHttpClient http, MusicClock clock, QqMqttClient.MqttTransport mqttTransport) {
+        this.http = http;
+        this.clock = clock;
+        this.mqttSessions = new QqMqttSessionManager(clock);
+        this.mqttClient = mqttTransport == null ? null : new QqMqttClient(mqttTransport);
+    }
+
+    @PreDestroy
+    void shutdown() {
+        mqttSessions.closeAll();
+        if (mqttClient != null) {
+            mqttClient.shutdown();
+        }
+    }
+
+    public QqMqttSessionManager mqttSessions() {
+        return mqttSessions;
+    }
+
+    /** 归一化历史别名 {@code mobile -> qq}。 */
+    public static String normalizeChannel(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "QQ auth flowId is required");
+        }
+        String c = raw.trim().toLowerCase(Locale.ROOT);
+        return "mobile".equals(c) ? "qq" : c;
+    }
+
+    @Override
+    public ProviderDescriptor descriptor() {
+        return DESCRIPTOR;
+    }
+
+    @Override
+    public Mono<List<Track>> getTracks(CallerContext ctx, List<String> trackIds) {
+        if (trackIds == null || trackIds.isEmpty()) return Mono.just(List.of());
+        return musicu(ctx, "req", "music.pf_song_detail_svr", "get_song_detail_yqq",
+            Map.of("song_mid", trackIds.get(0)))
+            .map(data -> {
+                JsonNode info = data.path("track_info");
+                return info.isObject() && !info.isEmpty() ? List.of(mapTrack(info)) : List.<Track>of();
+            });
+    }
+
+    @Override
+    public Mono<AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
+        return musicu(ctx, "req", "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail",
+            Map.of("albumMid", albumId))
+            .map(data -> {
+                JsonNode basic = data.path("basicInfo");
+                String mid = basic.path("albumMid").asText(albumId);
+                AlbumSummary summary = new AlbumSummary(
+                    new ResourceRef(ID, null, ResourceKind.ALBUM, mid),
+                    basic.path("albumName").asText(""),
+                    String.format(COVER_TEMPLATE, mid), null, null);
+                List<Track> tracks = new ArrayList<>();
+                for (JsonNode s : data.path("songList")) {
+                    tracks.add(mapTrack(s.has("songInfo") ? s.path("songInfo") : s));
+                }
+                return new AlbumDetail(summary, List.of(), basic.path("desc").asText(""), tracks);
+            });
+    }
+
+    @Override
+    public Mono<ArtistDetail> getArtist(CallerContext ctx, String artistId) {
+        return musicu(ctx, "req", "music.musichallSinger.SingerInfoInter", "GetSingerDetail",
+            Map.of("singer_mids", List.of(artistId), "ex_singer", 1))
+            .map(data -> {
+                JsonNode s = data.path("singer_list").path(0).path("basic_info");
+                ArtistSummary summary = new ArtistSummary(
+                    new ResourceRef(ID, null, ResourceKind.ARTIST, artistId),
+                    s.path("name").asText(""), null, null);
+                return new ArtistDetail(summary, "", List.of(), List.of());
+            });
+    }
+
+    @Override
+    public Mono<PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.max(1, Math.min(limit, 500));
+        long disstid;
+        try {
+            disstid = Long.parseLong(playlistId);
+        } catch (NumberFormatException e) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "QQ playlist disstid must be numeric"));
+        }
+        return musicu(ctx, "req", "music.srfDissInfo.aiDissInfo", "uniform_get_Dissinfo", Map.of(
+            "disstid", disstid,
+            "userinfo", 1,
+            "tag", 1,
+            "song_begin", safeOffset,
+            "song_num", safeLimit))
+            .map(data -> {
+                JsonNode dir = data.path("dirinfo");
+                if (dir.isMissingNode() || dir.isNull()) {
+                    throw new MusicException(MusicErrorCode.NOT_FOUND, "QQ playlist not found");
+                }
+                int total = dir.path("songnum").asInt(0);
+                PlaylistSummary summary = new PlaylistSummary(
+                    new ResourceRef(ID, null, ResourceKind.PLAYLIST, playlistId),
+                    dir.path("title").asText(""),
+                    dir.path("desc").asText(""),
+                    upgradeHttps(dir.path("picurl").asText(null)),
+                    null,
+                    dir.path("creator").path("nick").asText(""),
+                    dir.path("creator").path("uin").asText(""),
+                    total,
+                    false,
+                    dir.path("dir_show").asInt(1) == 0,
+                    String.valueOf(dir.path("mtime").asLong(0L)));
+                List<Track> tracks = new ArrayList<>();
+                for (JsonNode s : data.path("songlist")) tracks.add(mapTrack(s));
+                return new PlaylistDetail(summary, tracks, safeOffset + tracks.size() < total, total);
+            });
+    }
+
+    @Override
+    public boolean requiresAccountForSearch() {
+        return false;
+    }
+
+    @Override
+    public Mono<SearchResult> search(CallerContext ctx, String query, SearchScope scope, int offset, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 60));
+        int pageNum = (Math.max(0, offset) / safeLimit) + 1;
+        int searchType = switch (scope) {
+            case TRACK -> 0;
+            case ALBUM -> 2;
+            case PLAYLIST -> 3;
+            case ARTIST -> 9;
+        };
+        return musicu(ctx, "req", "music.search.SearchCgiService", "DoSearchForQQMusicDesktop", Map.of(
+            "query", query, "page_num", pageNum, "num_per_page", safeLimit, "search_type", searchType))
+            .map(data -> {
+                JsonNode body = data.path("body");
+                int total = data.path("meta").path("sum").asInt(0);
+                return switch (scope) {
+                    case TRACK -> {
+                        List<Track> items = new ArrayList<>();
+                        for (JsonNode s : body.path("song").path("list")) items.add(mapTrack(s));
+                        yield new SearchResult(scope, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null, null, null);
+                    }
+                    case ALBUM -> {
+                        List<AlbumSummary> items = new ArrayList<>();
+                        for (JsonNode a : body.path("album").path("list")) {
+                            String mid = a.path("albumMID").asText();
+                            items.add(new AlbumSummary(new ResourceRef(ID, null, ResourceKind.ALBUM, mid),
+                                a.path("albumName").asText(""), String.format(COVER_TEMPLATE, mid), null, null));
+                        }
+                        yield new SearchResult(scope, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null, null);
+                    }
+                    case ARTIST -> {
+                        List<ArtistSummary> items = new ArrayList<>();
+                        for (JsonNode ar : body.path("singer").path("list")) {
+                            items.add(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, ar.path("singerMID").asText()),
+                                ar.path("singerName").asText(""), upgradeHttps(ar.path("singerPic").asText(null)), null));
+                        }
+                        yield new SearchResult(scope, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null);
+                    }
+                    case PLAYLIST -> {
+                        List<PlaylistSummary> items = new ArrayList<>();
+                        for (JsonNode p : body.path("songlist").path("list")) {
+                            items.add(new PlaylistSummary(
+                                new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("dissid").asText()),
+                                p.path("dissname").asText(""), p.path("introduction").asText(""),
+                                upgradeHttps(p.path("imgurl").asText(null)), null,
+                                p.path("creator").path("name").asText(""), "", p.path("song_count").asInt(0),
+                                false, false, ""));
+                        }
+                        yield new SearchResult(scope, null, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total));
+                    }
+                };
+            });
+    }
+
+    @Override
+    public Mono<List<ExploreBlock>> homeBlocks(CallerContext ctx, int limit) {
+        return charts(ctx).map(list -> List.of(
+            new ExploreBlock("qq-charts", "QQ 音乐排行榜", "charts",
+                list.subList(0, Math.min(list.size(), Math.max(1, limit))), List.of(), List.of())));
+    }
+
+    @Override
+    public Mono<List<PlaylistSummary>> charts(CallerContext ctx) {
+        return musicu(ctx, "req", "musicToplist.ToplistInfoServer", "GetAll", Map.of())
+            .map(data -> {
+                List<PlaylistSummary> out = new ArrayList<>();
+                for (JsonNode group : data.path("group")) {
+                    for (JsonNode top : group.path("toplist")) {
+                        out.add(new PlaylistSummary(
+                            new ResourceRef(ID, null, ResourceKind.PLAYLIST, top.path("topId").asText()),
+                            top.path("title").asText(""), top.path("intro").asText(""),
+                            upgradeHttps(top.path("frontPicUrl").asText(null)), null, "QQ 音乐", "",
+                            top.path("totalNum").asInt(0), false, false, top.path("period").asText("")));
+                    }
+                }
+                return out;
+            });
+    }
+
+    @Override
+    public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
+        String quality = (requestedQuality == null || requestedQuality.isBlank()) ? "standard" : requestedQuality;
+        String prefix = switch (quality) {
+            case "lossless" -> "F000";
+            case "exhigh", "higher" -> "M800";
+            default -> "M500";
+        };
+        String ext = "F000".equals(prefix) ? ".flac" : ".mp3";
+        String filename = prefix + trackId + trackId + ext;
+        String uin = ctx.identityKind() == IdentityKind.USER ? ctx.credentials().getOrDefault("uin", "0") : "0";
+        return musicu(ctx, "req", "music.vkey.GetVkey", "UrlGetVkey", Map.of(
+            "guid", ctx.deviceCredentials().getOrDefault("guid", "10000"),
+            "songmid", List.of(trackId),
+            "filename", List.of(filename),
+            "songtype", List.of(0),
+            "uin", uin,
+            "loginflag", ctx.identityKind() == IdentityKind.USER ? 1 : 0,
+            "platform", "20"))
+            .map(data -> {
+                JsonNode midInfo = data.path("midurlinfo").path(0);
+                String purl = midInfo.path("purl").asText("");
+                if (purl.isBlank()) {
+                    return PlayResolution.unavailable(quality, ctx.identityKind(), "QQ track unavailable or requires VIP");
+                }
+                String sip = data.path("sip").isArray() && !data.path("sip").isEmpty()
+                    ? upgradeHttps(data.path("sip").get(0).asText(DEFAULT_STREAM_HOST))
+                    : DEFAULT_STREAM_HOST;
+                String fullUrl = purl.startsWith("http") ? upgradeHttps(purl) : (sip.endsWith("/") ? sip + purl : sip + "/" + purl);
+                boolean isTrial = midInfo.path("wififromtag").asText("").contains("try")
+                    || purl.contains("RS02") || midInfo.path("auth_switch").asInt(0) == 16842753;
+                // 试听原曲起点未知时严格填 null，绝不伪造成 0
+                TrialWindow trial = isTrial
+                    ? new TrialWindow(null, null, midInfo.has("try_duration") ? midInfo.get("try_duration").asLong() * 1000L : 60_000L)
+                    : null;
+                String codec = "F000".equals(prefix) ? "flac" : "mp3";
+                return new PlayResolution(
+                    isTrial ? PlayStatus.TRIAL : PlayStatus.FULL,
+                    new DirectHttpsUrl(fullUrl, false),
+                    trial,
+                    quality,
+                    quality,
+                    codec,
+                    codec,
+                    "F000".equals(prefix) ? 900_000L : ("M800".equals(prefix) ? 320_000L : 128_000L),
+                    null,
+                    clock.now().plus(Duration.ofMinutes(15)),
+                    ctx.identityKind(),
+                    isTrial ? "仅支持试听片段" : null);
+            });
+    }
+
+    @Override
+    public Mono<LyricDocument> getLyrics(CallerContext ctx, String trackId) {
+        return musicu(ctx, "req", "music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", Map.of(
+            "songMID", trackId, "crypt", 0, "lrc_t", 0, "trans", 1, "roma", 1))
+            .map(data -> {
+                List<LyricTrack> tracks = new ArrayList<>();
+                decodeBase64Lyric(tracks, data.path("lyric").asText(""), "orig", "main");
+                decodeBase64Lyric(tracks, data.path("trans").asText(""), "zh-CN", "translation");
+                decodeBase64Lyric(tracks, data.path("roma").asText(""), "und", "romanization");
+                return new LyricDocument(new ResourceRef(ID, null, ResourceKind.TRACK, trackId), false, false, tracks);
+            });
+    }
+
+    @Override
+    public Mono<AuthStartResult> startAuth(
+        String flowId, String serverId, String serverBaseUrl, Map<String, String> input, Map<String, String> deviceFields
+    ) {
+        String channel = normalizeChannel(flowId);
+        String qimei = deviceFields.getOrDefault("qimei", randomHex(36));
+        String guid = deviceFields.getOrDefault("guid", String.valueOf(100_000_000L + RANDOM.nextInt(800_000_000)));
+        String qrKey = UUID.randomUUID().toString().replace("-", "");
+        var deadline = clock.now().plus(Duration.ofSeconds(120));
+        if ("qq".equals(channel) || "qqmusic".equals(channel)) {
+            AtomicReference<Runnable> stopperRef = new AtomicReference<>();
+            var session = mqttSessions.register(qrKey, channel, deadline, () -> {
+                Runnable s = stopperRef.get();
+                if (s != null) s.run();
+            });
+            AuthStartResult startResult = new AuthStartResult(
+                channel,
+                qrKey,
+                "https://y.qq.com/portal/login.html?channel=" + channel + "&qrsig=" + qrKey,
+                null,
+                false,
+                false,
+                deadline,
+                Map.of("channel", channel, "qrKey", qrKey, "qimei", qimei, "guid", guid),
+                "qqmusic".equals(channel) ? "请使用 QQ 音乐 App 扫码（MQTT 5.0）" : "请使用手机 QQ 扫码（MQTT 5.0）");
+            if (mqttClient == null) {
+                return Mono.just(startResult);
+            }
+            String clientId = clock.now().toEpochMilli() + String.format("%04d", RANDOM.nextInt(10_000));
+            return Mono.fromFuture(mqttClient.startListener(qrKey, clientId, session, deadline))
+                .doOnNext(stopperRef::set)
+                .thenReturn(startResult)
+                .onErrorMap(err -> {
+                    mqttSessions.closeSession(qrKey);
+                    return new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE,
+                        "QQ MQTT 扫码通道握手失败，请改选其他通道重试（不会自动跨通道切换非等价身份）: " + err.getMessage(), err);
+                });
+        }
+        return switch (channel) {
+            case "wechat", "ptlogin" -> Mono.just(new AuthStartResult(
+                channel,
+                qrKey,
+                "https://y.qq.com/portal/login.html?channel=" + channel + "&qrsig=" + qrKey,
+                null,
+                false,
+                false,
+                deadline,
+                Map.of("channel", channel, "qrKey", qrKey, "qimei", qimei, "guid", guid),
+                "wechat".equals(channel) ? "请使用微信扫码" : "请使用手机 QQ 扫码"));
+            default -> Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported QQ auth flow: " + flowId));
+        };
+    }
+
+    @Override
+    public Mono<AuthPollResult> pollAuth(
+        String flowId, String serverId, String serverBaseUrl, Map<String, String> sessionState, Map<String, String> deviceFields
+    ) {
+        String channel = normalizeChannel(flowId);
+        String qrKey = sessionState.getOrDefault("qrKey", "");
+        if ("qq".equals(channel) || "qqmusic".equals(channel)) {
+            return Mono.just(mqttSessions.find(qrKey)
+                .map(s -> s.snapshot(clock.now()))
+                .orElseGet(() -> new AuthPollResult(PollState.CHANNEL_UNAVAILABLE, "no_live_socket", "mqtt_session_missing",
+                    "MQTT 扫码会话已结束，请重新选择通道并刷新二维码（qqmusic 与 ptlogin/wechat 非等价通道，不会自动切换）",
+                    "Missing local MQTT session", null, null, true, Map.of(), Map.of())));
+        }
+        return Mono.just(new AuthPollResult(PollState.WAITING, "66", null, null,
+            "等待扫码确认（HTTP " + channel + "）", null, null, false, Map.of(), Map.of()));
+    }
+
+    @Override
+    public Mono<AuthConfirmResult> confirmAuth(
+        String flowId, String serverId, String serverBaseUrl,
+        Map<String, String> input, Map<String, String> sessionState, Map<String, String> deviceFields
+    ) {
+        String musickey = sessionState.getOrDefault("musickey", input.getOrDefault("musickey", ""));
+        String uin = sessionState.getOrDefault("uin", input.getOrDefault("uin", ""));
+        if (musickey.isBlank() || uin.isBlank()) {
+            return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "QQ login not yet confirmed"));
+        }
+        String qimei = sessionState.getOrDefault("qimei", deviceFields.getOrDefault("qimei", randomHex(36)));
+        String guid = sessionState.getOrDefault("guid", deviceFields.getOrDefault("guid", "10000"));
+        String refreshKey = sessionState.getOrDefault("refresh_key", input.getOrDefault("refresh_key", ""));
+        Map<String, String> creds = new LinkedHashMap<>();
+        creds.put("uin", uin);
+        creds.put("musickey", musickey);
+        creds.put("channel", normalizeChannel(flowId));
+        if (!refreshKey.isBlank()) creds.put("refresh_key", refreshKey);
+        UserProfile profile = new UserProfile(uin, sessionState.getOrDefault("nickname", "QQ-" + uin),
+            upgradeHttps(sessionState.get("avatarUrl")), false, Map.of("channel", normalizeChannel(flowId)));
+        return Mono.just(new AuthConfirmResult(
+            uin, profile, creds, Map.of("qimei", qimei, "guid", guid),
+            true, false, clock.now().plus(Duration.ofDays(3))));
+    }
+
+    @Override
+    public Mono<RefreshResult> refreshCredentials(CallerContext ctx) {
+        String refreshKey = ctx.credentials().getOrDefault("refresh_key", "");
+        String uin = ctx.credentials().getOrDefault("uin", "");
+        if (refreshKey.isBlank() || uin.isBlank()) {
+            return Mono.just(new RefreshResult(false, true, Map.of(), null, "Missing refresh_key; rebind required"));
+        }
+        return musicu(ctx, "req", "music.login.LoginServer", "Login", Map.of(
+            "str_musicid", uin, "refresh_key", refreshKey, "musickey", ctx.credentials().getOrDefault("musickey", "")))
+            .map(data -> {
+                String nextKey = data.path("musickey").asText("");
+                if (nextKey.isBlank()) {
+                    return new RefreshResult(false, true, Map.of(), null, "Refresh rejected by QQ upstream");
+                }
+                Map<String, String> updated = new LinkedHashMap<>(ctx.credentials());
+                updated.put("musickey", nextKey);
+                if (data.has("refresh_key") && !data.path("refresh_key").asText().isBlank()) {
+                    updated.put("refresh_key", data.path("refresh_key").asText());
+                }
+                return new RefreshResult(true, false, updated, clock.now().plus(Duration.ofDays(3)), "Refreshed");
+            });
+    }
+
+    @Override
+    public Mono<UserProfile> getProfile(CallerContext ctx) {
+        String uin = ctx.credentials().getOrDefault("uin", "");
+        if (uin.isBlank()) return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing QQ uin"));
+        return musicu(ctx, "req", "music.UserInfo.userInfoServer", "GetLoginUserInfo", Map.of("uin", uin))
+            .map(d -> new UserProfile(uin, d.path("nick").asText("QQ-" + uin),
+                upgradeHttps(d.path("headurl").asText(null)), d.path("vip").asInt(0) > 0, Map.of()));
+    }
+
+    @Override
+    public Mono<List<PlaylistSummary>> getUserPlaylists(CallerContext ctx) {
+        String uin = ctx.credentials().getOrDefault("uin", "0");
+        return musicu(ctx, "req", "music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", Map.of("uin", uin))
+            .map(d -> {
+                List<PlaylistSummary> out = new ArrayList<>();
+                for (JsonNode p : d.path("v_playlist")) {
+                    out.add(new PlaylistSummary(
+                        new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("tid").asText(p.path("dirId").asText())),
+                        p.path("dirName").asText(""), p.path("desc").asText(""),
+                        upgradeHttps(p.path("picUrl").asText(null)), null, "", uin,
+                        p.path("songNum").asInt(0), true, p.path("dirShow").asInt(1) == 0,
+                        String.valueOf(p.path("updateTime").asLong(0L))));
+                }
+                return out;
+            });
+    }
+
+    @Override
+    public Mono<Void> setTrackLiked(CallerContext ctx, String trackId, boolean liked) {
+        String method = liked ? "AddSongToPlaylist" : "DelSongFromPlaylist";
+        return musicu(ctx, "req", "music.musicasset.PlaylistDetailWrite", method,
+            Map.of("dirId", 201, "v_songInfo", List.of(Map.of("songMid", trackId)))).then();
+    }
+
+    @Override
+    public Mono<PlaylistSummary> createPlaylist(CallerContext ctx, String title, boolean isPrivate) {
+        return musicu(ctx, "req", "music.musicasset.PlaylistBaseWrite", "AddPlaylist",
+            Map.of("dirName", title, "dirShow", isPrivate ? 0 : 1))
+            .map(d -> new PlaylistSummary(
+                new ResourceRef(ID, null, ResourceKind.PLAYLIST, d.path("tid").asText(d.path("dirId").asText("0"))),
+                title, "", null, null, "", ctx.credentials().getOrDefault("uin", ""), 0, true, isPrivate, ""));
+    }
+
+    @Override
+    public Mono<Void> deletePlaylist(CallerContext ctx, String playlistId) {
+        return musicu(ctx, "req", "music.musicasset.PlaylistBaseWrite", "DelPlaylist",
+            Map.of("dirId", playlistId)).then();
+    }
+
+    @Override
+    public Mono<Void> addTracksToPlaylist(CallerContext ctx, String playlistId, List<String> trackIds) {
+        List<Map<String, String>> list = trackIds.stream().map(m -> Map.of("songMid", m)).toList();
+        return musicu(ctx, "req", "music.musicasset.PlaylistDetailWrite", "AddSongToPlaylist",
+            Map.of("dirId", playlistId, "v_songInfo", list)).then();
+    }
+
+    @Override
+    public Mono<Void> removeTracksFromPlaylist(CallerContext ctx, String playlistId, List<String> trackIds, List<Integer> indices) {
+        List<Map<String, String>> list = trackIds.stream().map(m -> Map.of("songMid", m)).toList();
+        return musicu(ctx, "req", "music.musicasset.PlaylistDetailWrite", "DelSongFromPlaylist",
+            Map.of("dirId", playlistId, "v_songInfo", list)).then();
+    }
+
+    private Mono<JsonNode> musicu(CallerContext ctx, String key, String module, String method, Map<String, Object> param) {
+        Map<String, Object> comm = new LinkedHashMap<>();
+        comm.put("cv", 4747474);
+        comm.put("ct", 24);
+        comm.put("format", "json");
+        comm.put("inCharset", "utf-8");
+        comm.put("outCharset", "utf-8");
+        comm.put("platform", "yqq.json");
+        comm.put("uin", ctx.identityKind() == IdentityKind.USER ? ctx.credentials().getOrDefault("uin", "0") : "0");
+        if (ctx.deviceCredentials().containsKey("qimei")) {
+            comm.put("QIMEI36", ctx.deviceCredentials().get("qimei"));
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("comm", comm);
+        payload.put(key, Map.of("module", module, "method", method, "param", param));
+
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", List.of("application/json; charset=utf-8"));
+        headers.put("Referer", List.of("https://y.qq.com/"));
+        headers.put("User-Agent", List.of(USER_AGENT));
+        if (ctx.identityKind() == IdentityKind.USER) {
+            headers.put("Cookie", List.of("uin=" + ctx.credentials().getOrDefault("uin", "")
+                + "; qm_keyst=" + ctx.credentials().getOrDefault("musickey", "")));
+        }
+        final byte[] bodyBytes;
+        try {
+            bodyBytes = MAPPER.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            return Mono.error(e);
+        }
+        return http.execute(SafeHttpClient.Request.post(MUSICU_URL, headers, bodyBytes, null))
+            .map(resp -> {
+                if (resp.status() == 429) throw new MusicException(MusicErrorCode.RATE_LIMITED, "QQ Music rate limited");
+                if (resp.status() >= 500) throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "QQ HTTP " + resp.status());
+                try {
+                    JsonNode root = MAPPER.readTree(resp.bodyUtf8());
+                    JsonNode node = root.path(key);
+                    int code = node.path("code").asInt(root.path("code").asInt(0));
+                    if (code == 1000 || code == 200501) {
+                        throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "QQ credential expired (" + code + ")");
+                    }
+                    if (code != 0) {
+                        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "QQ musicu error code " + code);
+                    }
+                    return node.path("data");
+                } catch (MusicException me) {
+                    throw me;
+                } catch (Exception e) {
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid QQ musicu JSON", e);
+                }
+            });
+    }
+
+    private static Track mapTrack(JsonNode s) {
+        String mid = s.path("mid").asText(s.path("songmid").asText(""));
+        String id = s.path("id").asText(s.path("songid").asText(""));
+        String mediaMid = s.path("file").path("media_mid").asText(mid);
+        JsonNode al = s.path("album");
+        String albumMid = al.path("mid").asText(s.path("albummid").asText(""));
+        String cover = albumMid.isEmpty() ? null : String.format(COVER_TEMPLATE, albumMid);
+        List<ArtistSummary> artists = new ArrayList<>();
+        for (JsonNode sg : s.path("singer")) {
+            artists.add(new ArtistSummary(
+                new ResourceRef(ID, null, ResourceKind.ARTIST, sg.path("mid").asText(sg.path("id").asText("0"))),
+                sg.path("name").asText(""), null, null));
+        }
+        int payPlay = s.path("pay").path("pay_play").asInt(s.path("pay").path("payplay").asInt(0));
+        AvailabilityHint hint = payPlay == 1 ? AvailabilityHint.VIP_OR_PAID : AvailabilityHint.FREE_FULL;
+        Map<String, String> opaque = new LinkedHashMap<>();
+        opaque.put("songmid", mid);
+        if (!id.isEmpty()) opaque.put("songid", id);
+        if (!mediaMid.isEmpty()) opaque.put("mediaMid", mediaMid);
+        return new Track(
+            new ResourceRef(ID, null, ResourceKind.TRACK, mid.isEmpty() ? id : mid),
+            s.path("name").asText(s.path("title").asText("")),
+            artists,
+            albumMid.isEmpty() ? null : new AlbumSummary(new ResourceRef(ID, null, ResourceKind.ALBUM, albumMid),
+                al.path("name").asText(al.path("title").asText("")), cover, null, null),
+            s.path("interval").asLong(0L) * 1000L,
+            cover,
+            null,
+            false,
+            hint,
+            opaque);
+    }
+
+    private static void decodeBase64Lyric(List<LyricTrack> target, String b64, String lang, String role) {
+        if (b64 == null || b64.isBlank()) return;
+        try {
+            String decoded = new String(Base64.getDecoder().decode(b64.trim()), StandardCharsets.UTF_8);
+            if (!decoded.isBlank()) {
+                String plain = decoded.replaceAll("\\[[^\\]]*\\]", "").trim();
+                target.add(new LyricTrack(lang, role, "lrc", "1", "ms", decoded, plain));
+            }
+        } catch (IllegalArgumentException ignored) {
+            target.add(new LyricTrack(lang, role, "lrc", "1", "ms", b64, b64));
+        }
+    }
+
+    static String upgradeHttps(String url) {
+        if (url != null && url.startsWith("http://")) {
+            return "https://" + url.substring("http://".length());
+        }
+        return url;
+    }
+
+    private static String randomHex(int chars) {
+        byte[] b = new byte[(chars + 1) / 2];
+        RANDOM.nextBytes(b);
+        return HEX.formatHex(b).substring(0, chars);
+    }
+}
