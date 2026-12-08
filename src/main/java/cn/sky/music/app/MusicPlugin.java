@@ -1,5 +1,8 @@
 package cn.sky.music.app;
 
+import cn.sky.music.core.model.ClientConfigExtension;
+import cn.sky.music.core.model.FeaturedPlaylist;
+import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.ProviderAccountPool;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
@@ -18,7 +21,10 @@ import run.halo.app.plugin.PluginContext;
 public class MusicPlugin extends BasePlugin {
 
     private static final List<Class<? extends Extension>> V1_MODELS = List.of(
-        ProviderAccountPool.class
+        ProviderAccountPool.class,
+        ServerDefinition.class,
+        FeaturedPlaylist.class,
+        ClientConfigExtension.class
     );
 
     private final SchemeManager schemeManager;

@@ -1,12 +1,18 @@
 package cn.sky.music.app;
 
+import cn.sky.music.core.featured.PreflightJobService;
+import cn.sky.music.core.http.SafeHttpClientImpl;
+import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.PoolAdmission;
 import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.RateLimiter;
+import cn.sky.music.core.security.SafeNetworkGuard;
 import cn.sky.music.core.security.V1SecretStore;
 import cn.sky.music.spi.MusicProvider;
+import java.net.URI;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -41,6 +47,26 @@ public class MusicCoreConfig {
         String musicNodeId
     ) {
         return new AccountPoolService(client, secretStore, clock, admission, musicNodeId);
+    }
+
+    @Bean
+    public MusicProvider.SafeHttpClient safeHttpClient(ReactiveExtensionClient client) {
+        return new SafeHttpClientImpl(serverId ->
+            client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
+                .filter(def -> def.getSpec() != null && !def.getSpec().isRetired())
+                .map(def -> {
+                    var s = def.getSpec();
+                    List<SafeNetworkGuard.Cidr> cidrs = s.getAllowedLanCidrs() == null
+                        ? List.of()
+                        : s.getAllowedLanCidrs().stream().map(SafeNetworkGuard.Cidr::parse).toList();
+                    return new SafeNetworkGuard.ServerTrustPolicy(
+                        URI.create(s.getBaseUrl()), s.isAllowLan(), cidrs, s.getSpkiSha256Pins());
+                }));
+    }
+
+    @Bean
+    public PreflightJobService preflightJobService(MusicProvider.MusicClock clock) {
+        return new PreflightJobService(clock);
     }
 
     @Bean

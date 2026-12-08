@@ -1,5 +1,9 @@
 package cn.sky.music.spi;
 
+import cn.sky.music.spi.model.AuthModels;
+import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels;
+import cn.sky.music.spi.model.MusicModels;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -101,9 +105,29 @@ public interface MusicProvider {
             String serverId,
             boolean followSameOriginRedirects
         ) {
+            public static Request get(String url, Map<String, List<String>> headers, String serverId) {
+                return new Request("GET", url, headers, null, serverId, false);
+            }
+
+            public static Request post(String url, Map<String, List<String>> headers, byte[] body, String serverId) {
+                return new Request("POST", url, headers, body, serverId, false);
+            }
         }
 
         record Response(int status, Map<String, List<String>> headers, byte[] body) {
+            public String bodyUtf8() {
+                return body == null ? "" : new String(body, java.nio.charset.StandardCharsets.UTF_8);
+            }
+
+            public List<String> headerValues(String name) {
+                if (headers == null) return List.of();
+                for (var e : headers.entrySet()) {
+                    if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) {
+                        return e.getValue() == null ? List.of() : e.getValue();
+                    }
+                }
+                return List.of();
+            }
         }
 
         Mono<Response> execute(Request request);
@@ -115,14 +139,105 @@ public interface MusicProvider {
         Instant now();
     }
 
-    // 9 个类型化能力族占位接口（P1 填充强类型请求/响应命令）
-    non-sealed interface CatalogCapability extends ProviderCapability {}
-    non-sealed interface SearchCapability extends ProviderCapability {}
-    non-sealed interface ExploreCapability extends ProviderCapability {}
-    non-sealed interface PlaybackCapability extends ProviderCapability {}
-    non-sealed interface LyricsCapability extends ProviderCapability {}
-    non-sealed interface AuthCapability extends ProviderCapability {}
-    non-sealed interface LibraryReadCapability extends ProviderCapability {}
-    non-sealed interface LibraryWriteCapability extends ProviderCapability {}
-    non-sealed interface MediaProxyCapability extends ProviderCapability {}
+    non-sealed interface CatalogCapability extends ProviderCapability {
+        Mono<List<MusicModels.Track>> getTracks(CallerContext ctx, List<String> trackIds);
+        Mono<MusicModels.AlbumDetail> getAlbum(CallerContext ctx, String albumId);
+        Mono<MusicModels.ArtistDetail> getArtist(CallerContext ctx, String artistId);
+        Mono<MusicModels.PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit);
+    }
+
+    non-sealed interface SearchCapability extends ProviderCapability {
+        boolean requiresAccountForSearch();
+        Mono<MusicModels.SearchResult> search(CallerContext ctx, String query, MusicModels.SearchScope scope, int offset, int limit);
+        default Mono<List<MusicModels.SuggestItem>> suggest(CallerContext ctx, String query) {
+            return Mono.just(List.of());
+        }
+        default Mono<List<String>> hotKeywords(CallerContext ctx) {
+            return Mono.just(List.of());
+        }
+    }
+
+    non-sealed interface ExploreCapability extends ProviderCapability {
+        Mono<List<MusicModels.ExploreBlock>> homeBlocks(CallerContext ctx, int limit);
+        default Mono<List<MusicModels.PlaylistSummary>> charts(CallerContext ctx) {
+            return Mono.just(List.of());
+        }
+        default Mono<MusicModels.PageResult<MusicModels.PlaylistSummary>> categoryPlaylists(
+            CallerContext ctx, String category, int offset, int limit) {
+            return Mono.just(new MusicModels.PageResult<>(List.of(), offset, limit, 0, false));
+        }
+    }
+
+    non-sealed interface PlaybackCapability extends ProviderCapability {
+        Mono<MediaModels.PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality);
+    }
+
+    non-sealed interface LyricsCapability extends ProviderCapability {
+        Mono<MusicModels.LyricDocument> getLyrics(CallerContext ctx, String trackId);
+    }
+
+    non-sealed interface AuthCapability extends ProviderCapability {
+        Mono<AuthModels.AuthStartResult> startAuth(
+            String flowId, String serverId, String serverBaseUrl,
+            Map<String, String> input, Map<String, String> deviceFields);
+
+        default Mono<AuthModels.AuthPollResult> pollAuth(
+            String flowId, String serverId, String serverBaseUrl,
+            Map<String, String> sessionState, Map<String, String> deviceFields) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Flow does not support polling: " + flowId));
+        }
+
+        Mono<AuthModels.AuthConfirmResult> confirmAuth(
+            String flowId, String serverId, String serverBaseUrl,
+            Map<String, String> input, Map<String, String> sessionState, Map<String, String> deviceFields);
+
+        default Mono<AuthModels.RefreshResult> refreshCredentials(CallerContext ctx) {
+            return Mono.just(new AuthModels.RefreshResult(false, false, Map.of(), null, "Refresh not required"));
+        }
+
+        default Mono<Void> logoutUpstream(CallerContext ctx) {
+            return Mono.empty();
+        }
+    }
+
+    non-sealed interface LibraryReadCapability extends ProviderCapability {
+        Mono<MusicModels.UserProfile> getProfile(CallerContext ctx);
+        Mono<List<MusicModels.PlaylistSummary>> getUserPlaylists(CallerContext ctx);
+        default Mono<Set<String>> getLikedTrackIds(CallerContext ctx) {
+            return Mono.just(Set.of());
+        }
+        default Mono<List<MusicModels.AlbumSummary>> getSavedAlbums(CallerContext ctx, int offset, int limit) {
+            return Mono.just(List.of());
+        }
+        default Mono<List<MusicModels.Track>> getRecentTracks(CallerContext ctx, int limit) {
+            return Mono.just(List.of());
+        }
+        default Mono<List<MusicModels.Track>> getRecommendedTracks(CallerContext ctx) {
+            return Mono.just(List.of());
+        }
+    }
+
+    non-sealed interface LibraryWriteCapability extends ProviderCapability {
+        Mono<Void> setTrackLiked(CallerContext ctx, String trackId, boolean liked);
+        default Mono<MusicModels.PlaylistSummary> createPlaylist(CallerContext ctx, String title, boolean isPrivate) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "createPlaylist unsupported by provider"));
+        }
+        default Mono<Void> deletePlaylist(CallerContext ctx, String playlistId) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "deletePlaylist unsupported by provider"));
+        }
+        default Mono<Void> addTracksToPlaylist(CallerContext ctx, String playlistId, List<String> trackIds) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "addTracksToPlaylist unsupported by provider"));
+        }
+        default Mono<Void> removeTracksFromPlaylist(CallerContext ctx, String playlistId, List<String> trackIds, List<Integer> indices) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "removeTracksFromPlaylist unsupported by provider"));
+        }
+        default Mono<Void> setPlaylistSubscribed(CallerContext ctx, String playlistId, boolean subscribed) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "setPlaylistSubscribed unsupported by provider"));
+        }
+    }
+
+    non-sealed interface MediaProxyCapability extends ProviderCapability {
+        Mono<MediaModels.UpstreamMediaRequest> buildMediaRequest(
+            CallerContext ctx, ResourceRef ref, String rangeHeader, String ifRangeHeader, String sizeVariant);
+    }
 }
