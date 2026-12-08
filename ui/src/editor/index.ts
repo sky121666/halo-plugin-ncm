@@ -1,59 +1,30 @@
 /**
- * 网抑云编辑器扩展（歌曲 / 歌单 / 专辑）。
- * 通过 Halo 的 default:editor:extension:create 扩展点注册（见 ui/src/index.ts），
- * 写法参考 Halo 2.27 自带的 iframe 扩展（ui/packages/editor/src/extensions/iframe）。
- *
- * 存进文章的 HTML 不依赖插件也能看（没有 JS、RSS、插件被卸载时就是一个普通链接）：
- *   <div class="ncm-card" data-ncm-card="" data-type="song" data-id="186016">
- *     <a href="https://music.163.com/#/song?id=186016">晴天</a>
- *   </div>
- * 前台由插件的 static/card.js 渲染成卡片。
+ * Halo 默认编辑器多源插歌卡片扩展（MIT）。
+ * - 新插入卡片输出：<div class="music-card" data-music-card="" data-ref="..." data-provider="..."><a href="...">标题</a></div>
+ * - 完整兼容解析旧版 v0.1.1 文章的 <div class="ncm-card" data-ncm-card data-type="song|playlist|album" data-id="..."> 避免编辑旧文章时丢数据。
  */
 import {
-  BlockActionSeparator,
   Node,
-  PluginKey,
   ToolboxItem,
   VueNodeViewRenderer,
-  deleteNode,
-  isActive,
   type Editor,
-  type EditorState,
   type ExtensionOptions,
-  type NodeBubbleMenuType,
   type Range,
 } from '@halo-dev/richtext-editor'
 import { markRaw } from 'vue'
-import RiDeleteBinLine from '~icons/ri/delete-bin-line'
-import RiEditLine from '~icons/ri/edit-line'
-import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiMusic2Line from '~icons/ri/music-2-line'
-import { pluginDisplayName } from '@/consoleNavigation'
-import NcmCardView from './NcmCardView.vue'
-import { CARD_EDIT_EVENT, NCM_CARD_NODE } from './constants'
-import { canonicalUrl, defaultTitle, isValidId, normalizeType } from './link'
+import MusicCardNodeView from './MusicCardNodeView.vue'
 
-export const NCM_CARD_BUBBLE_MENU_KEY = new PluginKey('ncmCardBubbleMenu')
+export const MUSIC_CARD_NODE = 'musicCard'
 
-const TITLE = `${pluginDisplayName}音乐卡片`
-
-function insertCard(editor: Editor, range?: Range) {
+function insertMusicCard(editor: Editor, range?: Range) {
   const chain = editor.chain().focus()
   if (range) chain.deleteRange(range)
-  chain.insertContent({ type: NCM_CARD_NODE, attrs: { ncmType: 'song', ncmId: '', title: '' } }).run()
+  chain.insertContent({ type: MUSIC_CARD_NODE }).run()
 }
 
-/** 通知当前选中的卡片打开修改弹窗（弹窗在节点视图里）。 */
-function openEditor(editor: Editor) {
-  const dom = editor.view.nodeDOM(editor.state.selection.from) as HTMLElement | null
-  if (!dom || typeof dom.dispatchEvent !== 'function') return
-  const target =
-    dom.matches?.('[data-node-view-wrapper]') ? dom : (dom.querySelector?.('[data-node-view-wrapper]') as HTMLElement | null) || dom
-  target.dispatchEvent(new CustomEvent(CARD_EDIT_EVENT))
-}
-
-export const ExtensionNcmCard = Node.create<ExtensionOptions>({
-  name: NCM_CARD_NODE,
+export const ExtensionMusicCard = Node.create<ExtensionOptions>({
+  name: MUSIC_CARD_NODE,
   group: 'block',
   atom: true,
   selectable: true,
@@ -61,134 +32,108 @@ export const ExtensionNcmCard = Node.create<ExtensionOptions>({
 
   addAttributes() {
     return {
-      ncmType: {
-        default: 'song',
-        parseHTML: (el: HTMLElement) => normalizeType(el.getAttribute('data-type')),
-        renderHTML: () => ({}),
-      },
-      ncmId: {
-        default: '',
-        parseHTML: (el: HTMLElement) => {
-          const id = (el.getAttribute('data-id') || '').trim()
-          return isValidId(id) ? id : ''
-        },
-        renderHTML: () => ({}),
-      },
-      title: {
-        default: '',
-        parseHTML: (el: HTMLElement) => (el.querySelector('a')?.textContent || '').trim(),
-        renderHTML: () => ({}),
-      },
+      encodedRef: { default: '' },
+      provider: { default: 'netease' },
+      serverId: { default: '' },
+      kind: { default: 'TRACK' },
+      itemId: { default: '' },
+      title: { default: '' },
+      href: { default: '/music' },
+      legacyType: { default: '' },
+      legacyId: { default: '' },
     }
   },
 
   parseHTML() {
     return [
       {
+        tag: 'div[data-music-card]',
+        getAttrs: (el) => {
+          if (!(el instanceof HTMLElement)) return false
+          const a = el.querySelector('a[href]')
+          return {
+            encodedRef: el.getAttribute('data-ref') || '',
+            provider: el.getAttribute('data-provider') || 'netease',
+            title: a?.textContent?.trim() || '',
+            href: a?.getAttribute('href') || '/music',
+          }
+        },
+      },
+      {
         tag: 'div[data-ncm-card]',
-        // 比普通 div / 段落优先；data-id 不合法时不当成卡片，按普通内容解析
-        priority: 100,
-        getAttrs: (dom: HTMLElement) => (isValidId((dom.getAttribute('data-id') || '').trim()) ? {} : false),
+        getAttrs: (el) => {
+          if (!(el instanceof HTMLElement)) return false
+          const a = el.querySelector('a[href]')
+          const legacyType = el.getAttribute('data-type') || 'song'
+          const legacyId = el.getAttribute('data-id') || ''
+          return {
+            provider: 'netease',
+            kind: legacyType === 'playlist' ? 'PLAYLIST' : legacyType === 'album' ? 'ALBUM' : 'TRACK',
+            itemId: legacyId,
+            legacyType,
+            legacyId,
+            title: a?.textContent?.trim() || '',
+            href: a?.getAttribute('href') || `/music/${legacyType}/${legacyId}`,
+          }
+        },
       },
     ]
   },
 
   renderHTML({ node }) {
-    const type = normalizeType(node.attrs.ncmType)
-    const id = isValidId(node.attrs.ncmId) ? (node.attrs.ncmId as string) : ''
-    const title = String(node.attrs.title || '').trim() || (id ? defaultTitle(type, id) : pluginDisplayName)
+    const attrs = node.attrs as Record<string, string>
+    if (attrs.legacyId && !attrs.encodedRef) {
+      const t = attrs.legacyType || 'song'
+      const href = attrs.href || `/music/${t}/${attrs.legacyId}`
+      return [
+        'div',
+        { class: 'ncm-card', 'data-ncm-card': '', 'data-type': t, 'data-id': attrs.legacyId },
+        ['a', { href }, attrs.title || `网易云 ${t} ${attrs.legacyId}`],
+      ]
+    }
+    const href = attrs.href || (attrs.encodedRef ? `/music/r/${attrs.encodedRef}` : '/music')
     return [
       'div',
-      { class: 'ncm-card', 'data-ncm-card': '', 'data-type': type, 'data-id': id },
-      ['a', { href: id ? canonicalUrl(type, id) : 'https://music.163.com/' }, title],
+      {
+        class: 'music-card',
+        'data-music-card': '',
+        'data-ref': attrs.encodedRef || '',
+        'data-provider': attrs.provider || 'netease',
+      },
+      ['a', { href }, attrs.title || '音乐卡片'],
     ]
   },
 
-  renderText({ node }) {
-    const type = normalizeType(node.attrs.ncmType)
-    const id = String(node.attrs.ncmId || '')
-    return isValidId(id) ? `${node.attrs.title || defaultTitle(type, id)} ${canonicalUrl(type, id)}` : ''
-  },
-
   addNodeView() {
-    return VueNodeViewRenderer(NcmCardView)
+    return VueNodeViewRenderer(MusicCardNodeView)
   },
 
   addOptions() {
     return {
       ...this.parent?.(),
+      getToolboxItems({ editor }: { editor: Editor }) {
+        return [
+          {
+            priority: 65,
+            component: markRaw(ToolboxItem),
+            props: {
+              editor,
+              icon: markRaw(RiMusic2Line),
+              title: '多音源音乐卡片',
+              action: () => insertMusicCard(editor),
+            },
+          },
+        ]
+      },
       getCommandMenuItems() {
         return {
-          priority: 200,
+          priority: 65,
           icon: markRaw(RiMusic2Line),
-          title: TITLE,
-          keywords: ['ncm', 'music', 'netease', 'wangyiyun', 'yinyue', '网易云', '音乐', '歌曲', '歌单', '专辑'],
-          command: ({ editor, range }: { editor: Editor; range: Range }) => {
-            insertCard(editor, range)
-          },
-        }
-      },
-      getToolboxItems({ editor }: { editor: Editor }) {
-        return {
-          priority: 200,
-          component: markRaw(ToolboxItem),
-          props: {
-            editor,
-            icon: markRaw(RiMusic2Line),
-            title: TITLE,
-            description: '插入网易云的歌曲、歌单或专辑，访客可以直接播放',
-            action: () => insertCard(editor),
-          },
-        }
-      },
-      getBubbleMenu({ editor }: { editor: Editor }): NodeBubbleMenuType {
-        return {
-          pluginKey: NCM_CARD_BUBBLE_MENU_KEY,
-          shouldShow: ({ state }: { state: EditorState }) => isActive(state, NCM_CARD_NODE),
-          items: [
-            {
-              priority: 10,
-              props: {
-                icon: markRaw(RiEditLine),
-                title: '修改',
-                action: () => {
-                  openEditor(editor)
-                },
-              },
-            },
-            {
-              priority: 20,
-              props: {
-                icon: markRaw(RiExternalLinkLine),
-                title: '在网易云音乐打开',
-                action: () => {
-                  const attrs = editor.getAttributes(NCM_CARD_NODE)
-                  const id = String(attrs.ncmId || '')
-                  if (isValidId(id)) {
-                    window.open(canonicalUrl(normalizeType(attrs.ncmType), id), '_blank', 'noopener')
-                  }
-                },
-              },
-            },
-            {
-              priority: 30,
-              component: markRaw(BlockActionSeparator),
-            },
-            {
-              priority: 40,
-              props: {
-                icon: markRaw(RiDeleteBinLine),
-                title: '删除',
-                action: ({ editor: e }: { editor: Editor }) => {
-                  deleteNode(NCM_CARD_NODE, e)
-                },
-              },
-            },
-          ],
+          title: '多音源音乐卡片',
+          keywords: ['music', 'song', 'playlist', 'album', 'ncm', '音乐', '歌单', '卡片'],
+          command: ({ editor, range }: { editor: Editor; range: Range }) => insertMusicCard(editor, range),
         }
       },
     }
   },
 })
-
-export default ExtensionNcmCard

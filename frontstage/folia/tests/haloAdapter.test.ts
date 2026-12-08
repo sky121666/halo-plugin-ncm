@@ -202,7 +202,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             enabled: true,
             playbackSurface: 'audio',
             accessModel: 'ACCOUNT_ONLY',
-            serverModel: 'ADMIN_MANAGED_SERVERS',
+            serverModel: 'ADMIN_MANAGED_SERVER',
             capabilities: ['CATALOG', 'SEARCH', 'PLAYBACK', 'LYRICS', 'AUTH', 'LIBRARY_READ'],
             authFlows: [],
             lyricFormats: ['lrc'],

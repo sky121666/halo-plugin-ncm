@@ -1,47 +1,24 @@
-import { definePlugin, type PluginTab } from '@halo-dev/ui-shared'
-import { defineAsyncComponent, markRaw } from 'vue'
+import { definePlugin } from '@halo-dev/ui-shared'
+import { markRaw } from 'vue'
 import RiMusic2Line from '~icons/ri/music-2-line'
-import {
-  legacyConsoleDestination,
-  legacyDebugTabId,
-  legacySettingsTabId,
-  maintenanceTabId,
-  musicAiSettingsTabId,
-  pluginDisplayName,
-  positionSettingsTabId,
-  settingsTabId,
-  networkSettingsTabId,
-} from '@/consoleNavigation'
-import { enablePluginDetailTabbar } from './views/console-tabbar'
-import './views/console-settings.css'
 
-const musicPageTab = markRaw(defineAsyncComponent(() => import('./views/MusicPageSettings.vue')))
-const musicAiTab = markRaw(defineAsyncComponent(() => import('./views/MusicAiSettings.vue')))
-const networkTab = markRaw(defineAsyncComponent(() => import('./views/NetworkSettingsTab.vue')))
-const maintenanceTab = markRaw(defineAsyncComponent(() => import('./views/NcmMaintenanceTab.vue')))
-const positionSettingsTab = markRaw(
-  defineAsyncComponent(() => import('./views/MiniPlayerPositionSettings.vue')),
-)
-const legacySettingsTab = markRaw(
-  defineAsyncComponent(() => import('./views/NcmLegacySettingsTab.vue')),
-)
+const DISPLAY_NAME = '多音源音乐'
 
 export default definePlugin({
   components: {},
-  // Halo 系统工具下的音乐数据入口。
   routes: [
     {
       parentName: 'ToolsRoot',
       route: {
-        path: 'ncm',
-        name: 'NcmConsole',
-        component: () => import('./views/NcmConsoleView.vue'),
+        path: 'music',
+        name: 'MusicConsole',
+        component: () => import('./views/MusicConsoleShell.vue'),
         meta: {
-          title: pluginDisplayName,
+          title: DISPLAY_NAME,
           searchable: true,
-          permissions: ['plugin:ncm:manage', 'plugin:ncm:account'],
+          permissions: ['plugin:music:providers:manage', 'plugin:music:featured:manage'],
           menu: {
-            name: pluginDisplayName,
+            name: DISPLAY_NAME,
             icon: markRaw(RiMusic2Line),
             priority: 0,
           },
@@ -49,84 +26,43 @@ export default definePlugin({
       },
     },
     {
-      parentName: 'Root',
+      parentName: 'ToolsRoot',
       route: {
-        path: '/ncm',
-        redirect: ({ query }) => legacyConsoleDestination(query),
+        path: 'ncm',
+        redirect: { name: 'MusicConsole' },
       },
     },
   ],
-  // 个人中心：注册用户绑定自己的网易云账号
   ucRoutes: [
     {
       parentName: 'Root',
       route: {
-        path: '/ncm',
-        name: 'NcmUcBinding',
-        component: () => import('./views/NcmUcBindingView.vue'),
+        path: '/music',
+        name: 'MusicUcBinding',
+        component: () => import('./views/UcBindingView.vue'),
         meta: {
-          title: pluginDisplayName,
+          title: '音乐账号绑定',
           searchable: true,
           menu: {
-            name: pluginDisplayName,
+            name: '音乐账号',
             icon: markRaw(RiMusic2Line),
             priority: 10,
           },
         },
       },
     },
+    {
+      parentName: 'Root',
+      route: {
+        path: '/ncm',
+        redirect: { name: 'MusicUcBinding' },
+      },
+    },
   ],
   extensionPoints: {
-    'plugin:self:tabs:create': (): PluginTab[] => {
-      enablePluginDetailTabbar()
-      const query = new URLSearchParams(window.location.search)
-      const tabs: PluginTab[] = [
-        {
-          id: settingsTabId,
-          label: '音乐页',
-          component: musicPageTab,
-          permissions: ['system:plugins:manage'],
-        },
-        {
-          id: positionSettingsTabId,
-          label: '主题播放器',
-          component: positionSettingsTab,
-          permissions: ['system:plugins:manage'],
-        },
-        {
-          id: musicAiSettingsTabId,
-          label: '音乐 AI',
-          component: musicAiTab,
-          permissions: ['system:plugins:manage'],
-        },
-        {
-          id: networkSettingsTabId,
-          label: '网络与限流',
-          component: networkTab,
-          permissions: ['system:plugins:manage'],
-        },
-        {
-          id: maintenanceTabId,
-          label: '维护',
-          component: maintenanceTab,
-          permissions: ['system:plugins:manage'],
-        },
-      ]
-      const tab = query.get('tab')
-      if (tab === legacySettingsTabId || tab === legacyDebugTabId) {
-        tabs.push({
-          id: tab,
-          label: '设置',
-          component: legacySettingsTab,
-          permissions: ['system:plugins:manage'],
-        })
-      }
-      return tabs
-    },
-    // 默认编辑器的音乐卡片。按需加载，不进入后台首屏。
     'default:editor:extension:create': async () => {
-      const { ExtensionNcmCard } = await import('./editor')
-      return [ExtensionNcmCard]
+      const { ExtensionMusicCard } = await import('./editor')
+      return [ExtensionMusicCard]
     },
   },
 })

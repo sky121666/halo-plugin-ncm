@@ -1,60 +1,49 @@
 /*
- * 网易云音乐插件：文章插歌卡片。
+ * 多音源音乐插件（v1.0.0, MIT）：文章插歌卡片渲染脚本。
  *
- * 文章里存的是普通链接，没有 JS、在 RSS 里或插件被卸载时照样能看：
- *   <div class="ncm-card" data-ncm-card data-type="song|playlist|album" data-id="数字ID">
- *     <a href="https://music.163.com/#/song?id=...">标题</a>
- *   </div>
- * 卡片显示封面和曲目预览，播放链接进入 Folia。
- * 加载失败时保留原有链接。
+ * 同时兼容：
+ *   1. 新版多源卡片：<div class="music-card" data-music-card data-ref="Base64URL" data-provider="..."><a href="...">标题</a></div>
+ *      -> GET /music/v1/cards/{ref}
+ *   2. 旧版 v0.1.1 卡片（只读兼容，固定 netease）：<div class="ncm-card" data-ncm-card data-type="song|playlist|album" data-id="数字ID"><a href="...">标题</a></div>
+ *      -> GET /music/card/{type}/{id}
+ *
+ * 无 JS、RSS 或卸载插件时保留原始 <a> 链接；全部 DOM 仅使用 textContent / setAttribute，零 innerHTML。
  */
 ;(function () {
   'use strict'
-  if (window.__ncmCard) return
-  window.__ncmCard = true
+  if (window.__haloMusicCard) return
+  window.__haloMusicCard = true
 
-  var me = document.currentScript || document.querySelector('script[data-ncm-card-js]')
-  var ENDPOINT = (me && me.getAttribute('data-endpoint')) || '/music/card/'
-  var KIND = { song: '单曲', playlist: '歌单', album: '专辑' }
-  var ID_RE = /^\d{1,20}$/
-  var PREVIEW = 5
-  var ICON_PLAY = 'M8 5v14l11-7z'
+  var me = document.currentScript || document.querySelector('script[data-music-card-api]')
+  var NEW_API = (me && me.getAttribute('data-music-card-api')) || '/music/v1/cards/'
+  var LEGACY_API = (me && me.getAttribute('data-legacy-card-api')) || '/music/card/'
+  var KIND_LABEL = { track: '单曲', song: '单曲', playlist: '歌单', album: '专辑' }
+  var LEGACY_ID_RE = /^\d{1,20}$/
+  var REF_RE = /^[A-Za-z0-9_-]{8,683}$/
+  var PREVIEW_MAX = 5
   var SVG_NS = 'http://www.w3.org/2000/svg'
-
-  // ---------- 数据 ----------
-
   var cache = {}
 
-  function fetchCard(type, id) {
-    var key = type + ':' + id
-    if (!cache[key]) {
-      var p = fetch(ENDPOINT + type + '/' + id, {
+  function fetchJson(url) {
+    if (!cache[url]) {
+      var p = fetch(url, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       }).then(function (r) {
-        return r
-          .json()
-          .catch(function () {
-            return null
-          })
-          .then(function (body) {
-            if (r.ok && body && body.id) return body
-            var err = new Error('card ' + r.status)
-            err.status = r.status
-            err.code = body && body.error
-            throw err
-          })
+        return r.json().catch(function () { return null }).then(function (body) {
+          if (r.ok && body && (body.id || body.ref)) return body
+          var err = new Error('card ' + r.status)
+          err.status = r.status
+          throw err
+        })
       })
-      cache[key] = p
-      // 不存在的结果留在缓存里，其他失败下次重新请求
+      cache[url] = p
       p.catch(function (e) {
-        if (!e || e.status !== 404) delete cache[key]
+        if (!e || e.status !== 404) delete cache[url]
       })
     }
-    return cache[key]
+    return cache[url]
   }
-
-  // ---------- DOM 小工具（只用 textContent / setAttribute，不拼接 HTML） ----------
 
   function h(tag, cls, text) {
     var el = document.createElement(tag)
@@ -63,245 +52,190 @@
     return el
   }
 
-  function icon(d) {
+  function playIcon() {
     var svg = document.createElementNS(SVG_NS, 'svg')
     svg.setAttribute('viewBox', '0 0 24 24')
     svg.setAttribute('aria-hidden', 'true')
     var path = document.createElementNS(SVG_NS, 'path')
-    path.setAttribute('d', d)
+    path.setAttribute('d', 'M8 5v14l11-7z')
     svg.appendChild(path)
     return svg
   }
 
-  function httpUrl(u) {
-    return typeof u === 'string' && /^https?:\/\//i.test(u) ? u : ''
+  function safeHttpUrl(u) {
+    return typeof u === 'string' && (/^https?:\/\//i.test(u) || u.indexOf('/music/v1/media/') === 0) ? u : ''
   }
 
-  function sitePath(u) {
-    return typeof u === 'string' && /^\/music\/(song|album|playlist)\/\d{1,20}$/.test(u) ? u : ''
+  function safePagePath(u) {
+    return typeof u === 'string' && /^\/music\/[A-Za-z0-9_/-]{1,720}$/.test(u) ? u : ''
   }
 
   function clear(el) {
     while (el.firstChild) el.removeChild(el.firstChild)
   }
 
-  // ---------- 渲染 ----------
+  function formatDuration(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms <= 0) return ''
+    var s = Math.floor(ms / 1000)
+    var m = Math.floor(s / 60)
+    var r = s % 60
+    return m + ':' + (r < 10 ? '0' : '') + r
+  }
 
-  function process(el) {
-    if (el.__ncmCard) return
-    var type = el.getAttribute('data-type')
-    var id = (el.getAttribute('data-id') || '').trim()
-    if (!KIND.hasOwnProperty(type) || !ID_RE.test(id)) return
-    var a = el.querySelector('a[href]')
-    el.__ncmCard = {
-      type: type,
-      id: id,
-      href: a ? a.getAttribute('href') : '',
-      label: a ? (a.textContent || '').trim() : '',
-      fallback: Array.prototype.slice.call(el.childNodes),
+  function renderCard(el, d, fallback) {
+    clear(el)
+    el.classList.remove('is-loading')
+    el.classList.add('is-ready', 'ncm-card')
+    el.setAttribute('data-music-card-state', 'ready')
+
+    var header = h('div', 'ncm-card__head')
+    var cover = safeHttpUrl(d.coverUrl)
+    if (cover) {
+      var img = h('img', 'ncm-card__cover')
+      img.setAttribute('src', cover)
+      img.setAttribute('alt', d.title || '')
+      img.setAttribute('loading', 'lazy')
+      header.appendChild(img)
     }
-    el.setAttribute('data-ncm-card-state', 'loading')
+
+    var meta = h('div', 'ncm-card__meta')
+    var badgeRow = h('div', 'ncm-card__badges')
+    var kindText = KIND_LABEL[d.type] || '音乐'
+    var providerText = d.provider ? String(d.provider).toUpperCase() : 'NETEASE'
+    badgeRow.appendChild(h('span', 'ncm-card__badge', providerText + ' · ' + kindText))
+    meta.appendChild(badgeRow)
+
+    var targetPath = safePagePath(d.path) || safeHttpUrl(fallback.href) || '/music'
+    var titleLink = h('a', 'ncm-card__title', d.title || fallback.label || d.id)
+    titleLink.setAttribute('href', targetPath)
+    meta.appendChild(titleLink)
+
+    var subParts = []
+    if (Array.isArray(d.artists) && d.artists.length > 0) subParts.push(d.artists.join(' / '))
+    if (typeof d.trackCount === 'number' && d.trackCount > 0) subParts.push(d.trackCount + ' 首')
+    if (typeof d.durationMs === 'number' && d.durationMs > 0) subParts.push(formatDuration(d.durationMs))
+    if (subParts.length > 0) {
+      meta.appendChild(h('div', 'ncm-card__sub', subParts.join(' · ')))
+    }
+    header.appendChild(meta)
+
+    var action = h('button', 'ncm-card__play')
+    action.setAttribute('type', 'button')
+    action.setAttribute('aria-label', '播放 ' + (d.title || ''))
+    action.appendChild(playIcon())
+    action.addEventListener('click', function () {
+      var mp = window.MusicPlayer
+      if (mp && d.ref) {
+        if (d.type === 'track' || d.type === 'song') {
+          mp.playTrack(d.ref, {
+            provider: d.provider,
+            title: d.title,
+            artist: Array.isArray(d.artists) ? d.artists.join(' / ') : '',
+            coverUrl: cover,
+            durationMs: d.durationMs,
+            pagePath: targetPath,
+          })
+          return
+        }
+        if (Array.isArray(d.tracks) && d.tracks.length > 0) {
+          mp.playQueue(d.tracks.map(function (t) {
+            return {
+              ref: t.ref,
+              provider: d.provider,
+              title: t.title,
+              coverUrl: cover,
+              durationMs: t.durationMs,
+              pagePath: targetPath,
+            }
+          }), 0)
+          return
+        }
+      }
+      window.location.href = targetPath
+    })
+    header.appendChild(action)
+    el.appendChild(header)
+
+    if (Array.isArray(d.tracks) && d.tracks.length > 0) {
+      var list = h('ol', 'ncm-card__tracks')
+      d.tracks.slice(0, PREVIEW_MAX).forEach(function (t, i) {
+        var li = h('li', 'ncm-card__track')
+        li.appendChild(h('span', 'ncm-card__track-idx', String(i + 1)))
+        li.appendChild(h('span', 'ncm-card__track-name', t.title || t.id))
+        var dur = formatDuration(t.durationMs)
+        if (dur) li.appendChild(h('span', 'ncm-card__track-dur', dur))
+        if (t.ref) {
+          li.style.cursor = 'pointer'
+          li.addEventListener('click', function () {
+            if (window.MusicPlayer) {
+              window.MusicPlayer.playTrack(t.ref, {
+                provider: d.provider,
+                title: t.title,
+                coverUrl: cover,
+                durationMs: t.durationMs,
+                pagePath: targetPath,
+              })
+            } else {
+              window.location.href = targetPath
+            }
+          })
+        }
+        list.appendChild(li)
+      })
+      el.appendChild(list)
+    }
+  }
+
+  function restoreFallback(el, fallback) {
+    el.classList.remove('is-loading')
+    el.classList.add('is-error')
+    el.setAttribute('data-music-card-state', 'error')
+    if (el.childNodes.length === 0 && fallback.nodes.length > 0) {
+      fallback.nodes.forEach(function (n) { el.appendChild(n) })
+    }
+  }
+
+  function processElement(el) {
+    if (el.__haloMusicCardInit) return
+    var isNew = el.hasAttribute('data-music-card')
+    var url = ''
+    if (isNew) {
+      var ref = (el.getAttribute('data-ref') || '').trim()
+      if (!REF_RE.test(ref)) return
+      url = NEW_API + encodeURIComponent(ref)
+    } else if (el.hasAttribute('data-ncm-card')) {
+      var type = (el.getAttribute('data-type') || '').trim()
+      var id = (el.getAttribute('data-id') || '').trim()
+      if (!KIND_LABEL.hasOwnProperty(type) || !LEGACY_ID_RE.test(id)) return
+      url = LEGACY_API + type + '/' + id
+    } else {
+      return
+    }
+    var anchor = el.querySelector('a[href]')
+    var fallback = {
+      href: anchor ? anchor.getAttribute('href') : '',
+      label: anchor ? (anchor.textContent || '').trim() : '',
+      nodes: Array.prototype.slice.call(el.childNodes),
+    }
+    el.__haloMusicCardInit = true
     el.classList.add('is-loading')
-    fetchCard(type, id).then(
-      function (d) {
-        if (!el.__ncmCard) return
-        render(el, d)
-      },
-      function (e) {
-        if (!el.__ncmCard) return
-        fail(el, e)
-      },
+    el.setAttribute('data-music-card-state', 'loading')
+    fetchJson(url).then(
+      function (data) { renderCard(el, data, fallback) },
+      function () { restoreFallback(el, fallback) },
     )
   }
 
-  function render(el, d) {
-    var info = el.__ncmCard
-    var tracks = Array.isArray(d.tracks)
-      ? d.tracks.filter(function (t) {
-          return !!t && ID_RE.test(String(t.id))
-        })
-      : []
-    var title = d.title || info.label || KIND[info.type]
-    var link = sitePath(d.path) || httpUrl(info.href) || 'https://music.163.com/#/' + info.type + '?id=' + info.id
-
-    var box = h('div', 'ncm-pc')
-    var head = h('div', 'ncm-pc__head')
-
-    var coverWrap = h('div', 'ncm-pc__cover')
-    var cover = httpUrl(d.cover)
-    if (cover) {
-      var img = h('img')
-      img.src = cover
-      img.alt = ''
-      img.loading = 'lazy'
-      img.decoding = 'async'
-      coverWrap.appendChild(img)
-    }
-    head.appendChild(coverWrap)
-
-    var body = h('div', 'ncm-pc__body')
-    var top = h('div', 'ncm-pc__top')
-    top.appendChild(h('span', 'ncm-pc__kind', KIND[info.type]))
-    var name
-    if (link) {
-      name = h('a', 'ncm-pc__title', title)
-      name.href = link
-      if (!sitePath(link)) {
-        name.target = '_blank'
-        name.rel = 'noopener noreferrer'
-      }
-    } else {
-      name = h('span', 'ncm-pc__title', title)
-    }
-    top.appendChild(name)
-    body.appendChild(top)
-    if (d.sub) body.appendChild(h('div', 'ncm-pc__sub', d.sub))
-    head.appendChild(body)
-    var play = playLink(link, 'ncm-pc__play', title)
-    play.appendChild(icon(ICON_PLAY))
-    head.appendChild(play)
-    box.appendChild(head)
-
-    if (info.type !== 'song' && tracks.length) {
-      var list = h('ol', 'ncm-pc__list')
-      tracks.slice(0, PREVIEW).forEach(function (t, i) {
-        var li = h('li', 'ncm-pc__track')
-        li.setAttribute('data-id', String(t.id))
-        var path = sitePath(d.path) ? '/music/song/' + t.id : 'https://music.163.com/#/song?id=' + t.id
-        var btn = playLink(path, 'ncm-pc__tplay', t.title || '歌曲')
-        btn.appendChild(h('span', 'ncm-pc__no', i + 1))
-        btn.appendChild(icon(ICON_PLAY))
-        li.appendChild(btn)
-        var main = h('span', 'ncm-pc__tmain')
-        main.appendChild(h('span', 'ncm-pc__tname', t.title || ''))
-        if (t.artist) main.appendChild(h('span', 'ncm-pc__tartist', t.artist))
-        li.appendChild(main)
-        var badge = availabilityBadge(t.availability)
-        if (badge) li.appendChild(badge)
-        list.appendChild(li)
-      })
-      box.appendChild(list)
-      var total = typeof d.total === 'number' && d.total > 0 ? d.total : tracks.length
-      if (total > PREVIEW || link) {
-        var foot = h('div', 'ncm-pc__foot')
-        foot.appendChild(h('span', '', '共 ' + total + ' 首'))
-        if (link) {
-          var more = h('a', 'ncm-pc__more', sitePath(link) ? '查看全部' : '在网易云音乐查看')
-          more.href = link
-          if (!sitePath(link)) {
-            more.target = '_blank'
-            more.rel = 'noopener noreferrer'
-          }
-          foot.appendChild(more)
-        }
-        box.appendChild(foot)
-      }
-    }
-
-    clear(el)
-    el.appendChild(box)
-    el.classList.remove('is-loading', 'is-error', 'is-missing')
-    el.classList.add('is-ready', 'is-' + info.type)
-    el.setAttribute('data-ncm-card-state', 'ready')
-    var badge = info.type === 'song' && tracks[0] && availabilityBadge(tracks[0].availability)
-    if (badge) top.appendChild(badge)
-  }
-
-  function restoreFallback(el) {
-    var info = el.__ncmCard
-    clear(el)
-    info.fallback.forEach(function (n) {
-      el.appendChild(n)
-    })
-  }
-
-  function fail(el, e) {
-    var missing = e && e.status === 404
-    restoreFallback(el)
-    el.classList.remove('is-loading')
-    el.classList.add(missing ? 'is-missing' : 'is-error')
-    el.setAttribute('data-ncm-card-state', missing ? 'missing' : 'error')
-    var note = h('span', 'ncm-pc__note')
-    if (missing) {
-      note.textContent = '网易云音乐上找不到这个内容'
-    } else {
-      note.textContent = e && e.status === 429 ? '请求太频繁，卡片暂时加载不出来' : '卡片暂时加载不出来'
-      var retry = h('button', 'ncm-pc__retry', '重试')
-      retry.type = 'button'
-      retry.setAttribute('data-ncm-card-retry', '')
-      note.appendChild(document.createTextNode(' '))
-      note.appendChild(retry)
-    }
-    el.appendChild(note)
-  }
-
-  function retry(el) {
-    var info = el.__ncmCard
-    if (!info) return
-    restoreFallback(el)
-    el.classList.remove('is-error', 'is-missing')
-    el.__ncmCard = null
-    process(el)
-  }
-
-  function playLink(href, className, title) {
-    var link = h('a', className)
-    link.href = href
-    link.setAttribute('aria-label', (sitePath(href) ? '在音乐页播放 ' : '在网易云音乐打开 ') + title)
-    if (!sitePath(href)) {
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-    }
-    return link
-  }
-
-  function availabilityBadge(availability) {
-    if (availability === 'trial') return h('span', 'ncm-pc__badge is-trial is-predict', '可能仅试听')
-    if (availability === 'unavailable') return h('span', 'ncm-pc__badge is-failed is-predict', '可能不可播')
-    return null
-  }
-
-  document.addEventListener('click', function (e) {
-    var button = e.target && e.target.closest?.('[data-ncm-card-retry]')
-    var card = button && button.closest('.ncm-card[data-ncm-card]')
-    if (card) retry(card)
-  })
-
-  function scan() {
-    Array.prototype.forEach.call(document.querySelectorAll('[data-ncm-card]'), process)
-  }
-
-  var pending = false
-  function scheduleScan() {
-    if (pending) return
-    pending = true
-    var run = function () {
-      pending = false
-      scan()
-    }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
-    else setTimeout(run, 16)
-  }
-
-  function init() {
-    scan()
-    ;['swup:page:view', 'turbo:load', 'pjax:complete'].forEach(function (name) {
-      document.addEventListener(name, scheduleScan)
-    })
-    if (typeof MutationObserver === 'function' && document.body) {
-      new MutationObserver(function (records) {
-        for (var i = 0; i < records.length; i++) {
-          var r = records[i]
-          if (!r.addedNodes.length) continue
-          var t = r.target
-          if (t && t.closest && t.closest('.ncm-card')) continue
-          scheduleScan()
-          return
-        }
-      }).observe(document.body, { childList: true, subtree: true })
+  function scan(root) {
+    var nodes = (root || document).querySelectorAll('[data-music-card], [data-ncm-card]')
+    for (var i = 0; i < nodes.length; i += 1) {
+      processElement(nodes[i])
     }
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init)
-  else init()
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { scan(document) }, { once: true })
+  } else {
+    scan(document)
+  }
 })()

@@ -52,21 +52,21 @@ public class MusicSettings {
     }
 
     public Mono<Frontstage> frontstage() {
-        return fetcher.get("frontstage")
+        return fetcher.getSettingValue("frontstage")
             .map(n -> new Frontstage(
                 n.path("pageEnabled").asBoolean(true),
-                n.path("pageTitle").asText("音乐"),
-                n.path("publicSearchAudience").asText("ALL")))
+                n.path("pageTitle").asString("音乐"),
+                n.path("publicSearchAudience").asString("ALL")))
             .defaultIfEmpty(Frontstage.DEFAULT)
             .onErrorReturn(Frontstage.DEFAULT);
     }
 
     public Mono<Player> player() {
-        return fetcher.get("player")
+        return fetcher.getSettingValue("player")
             .map(n -> new Player(
                 n.path("enabled").asBoolean(false),
                 n.path("showMiniVinyl").asBoolean(true),
-                n.path("position").asText("bottom-right"),
+                n.path("position").asString("bottom-right"),
                 n.path("autoPlayOnEnter").asBoolean(false),
                 n.path("resumeAcrossPages").asBoolean(true)))
             .defaultIfEmpty(Player.DEFAULT)
@@ -74,11 +74,11 @@ public class MusicSettings {
     }
 
     public Mono<Network> network() {
-        return fetcher.get("network")
+        return fetcher.getSettingValue("network")
             .map(n -> new Network(
-                n.path("outboundProxy").asText(""),
+                n.path("outboundProxy").asString(""),
                 n.path("trustProxyHeaders").asBoolean(false),
-                parseCidrs(n.path("trustedProxies").asText("")),
+                parseCidrs(n.path("trustedProxies").asString("")),
                 clamp(n.path("proxyHops").asInt(1), 1, 10),
                 clamp(n.path("rateLimitPublicPerMinute").asInt(120), 1, 6000),
                 clamp(n.path("rateLimitUserPerMinute").asInt(120), 1, 6000),
@@ -92,7 +92,7 @@ public class MusicSettings {
     }
 
     public Mono<Ai> ai() {
-        return fetcher.get("ai")
+        return fetcher.getSettingValue("ai")
             .map(n -> new Ai(
                 n.path("enabled").asBoolean(false),
                 clamp(n.path("dailyCallLimit").asInt(100), 0, 10000)))

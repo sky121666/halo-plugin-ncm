@@ -1,0 +1,152 @@
+/* Theme-independent floating mini-player (MIT) */
+.hm-mini-player {
+  --hm-bg: rgba(24, 24, 27, 0.92);
+  --hm-fg: #f4f4f5;
+  --hm-muted: #a1a1aa;
+  --hm-accent: #38bdf8;
+  --hm-border: rgba(255, 255, 255, 0.12);
+  position: fixed;
+  z-index: 9990;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border-radius: 999px;
+  background: var(--hm-bg);
+  color: var(--hm-fg);
+  border: 1px solid var(--hm-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(14px);
+  font: 13px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.hm-pos-bottom-right { right: 20px; bottom: 20px; flex-direction: row-reverse; }
+.hm-pos-bottom-left { left: 20px; bottom: 20px; }
+.hm-pos-top-right { right: 20px; top: 20px; flex-direction: row-reverse; }
+.hm-pos-top-left { left: 20px; top: 20px; }
+
+.hm-vinyl {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  background: radial-gradient(circle at center, #27272a 0%, #09090b 62%, #18181b 100%);
+  cursor: pointer;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.hm-vinyl-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: none;
+}
+
+.hm-vinyl-spindle {
+  position: absolute;
+  inset: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: #18181b;
+  border: 2px solid rgba(255, 255, 255, 0.7);
+}
+
+.hm-mini-player.is-playing .hm-vinyl {
+  animation: hm-spin 12s linear infinite;
+}
+
+@keyframes hm-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hm-mini-player.is-playing .hm-vinyl { animation: none; }
+}
+
+.hm-panel {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 210px;
+  max-width: 260px;
+  padding: 2px 10px 2px 4px;
+}
+
+.hm-mini-player.is-expanded .hm-panel {
+  display: flex;
+}
+
+.hm-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.hm-title {
+  color: var(--hm-fg);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hm-title:hover { text-decoration: underline; }
+
+.hm-sub {
+  font-size: 11px;
+  color: var(--hm-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hm-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hm-controls button {
+  background: transparent;
+  border: 1px solid var(--hm-border);
+  color: var(--hm-fg);
+  width: 26px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.hm-controls button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.hm-controls .hm-play-btn {
+  background: var(--hm-accent);
+  color: #09090b;
+  border-color: transparent;
+  font-weight: 700;
+}
+
+.hm-time {
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--hm-muted);
+}
+
+.hm-progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--hm-accent);
+  cursor: pointer;
+}

@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
@@ -31,6 +33,7 @@ import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.plugin.extensionpoint.ExtensionGetter;
 
 /**
  * {@code /apis/api.music.5ee.net/v1alpha1/**} 公开描述符、客户端偏好白名单同步与可选 AI 端点。
@@ -48,8 +51,23 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private final RequestGuard guard;
     private final ReactiveExtensionClient client;
     private final MusicSettings settings;
+    private final ExtensionGetter extensionGetter;
     private final Map<String, ClientConfigPolicy> policies = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> dailyAiUsage = new ConcurrentHashMap<>();
+
+    @Autowired
+    public MusicPublicEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        MusicAccessService access,
+        RequestGuard guard,
+        ReactiveExtensionClient client,
+        MusicSettings settings,
+        ObjectProvider<ExtensionGetter> extensionGetterProvider
+    ) {
+        this(registry, poolService, access, guard, client, settings,
+            extensionGetterProvider == null ? null : extensionGetterProvider.getIfAvailable());
+    }
 
     public MusicPublicEndpoint(
         ProviderRegistry registry,
@@ -57,7 +75,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         MusicAccessService access,
         RequestGuard guard,
         ReactiveExtensionClient client,
-        MusicSettings settings
+        MusicSettings settings,
+        ExtensionGetter extensionGetter
     ) {
         this.registry = registry;
         this.poolService = poolService;
@@ -65,6 +84,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         this.guard = guard;
         this.client = client;
         this.settings = settings;
+        this.extensionGetter = extensionGetter;
         loadBundledPolicy("folia");
     }
 
@@ -220,8 +240,29 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     if (cfg.dailyCallLimit() > 0 && used > cfg.dailyCallLimit()) {
                         return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.RATE_LIMITED, "Daily AI budget exceeded"));
                     }
-                    return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE,
-                        "Optional ai-foundation runtime not connected for " + kind));
+                    return req.bodyToMono(String.class).defaultIfEmpty("{}")
+                        .flatMap(raw -> {
+                            final JsonNode payload;
+                            try {
+                                payload = MAPPER.readTree(raw);
+                            } catch (Exception e) {
+                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
+                            }
+                            Mono<Object> call;
+                            if ("theme".equals(kind)) {
+                                String title = payload.path("title").asText("");
+                                String snippet = payload.path("snippet").asText("");
+                                boolean pureMusic = payload.path("pureMusic").asBoolean(false);
+                                call = OptionalAiFoundationBridge.generateTheme(extensionGetter, title, snippet, pureMusic);
+                            } else {
+                                java.util.List<String> lines = new java.util.ArrayList<>();
+                                for (JsonNode n : payload.path("lines")) {
+                                    lines.add(n.asText(""));
+                                }
+                                call = OptionalAiFoundationBridge.generateSegmentation(extensionGetter, lines);
+                            }
+                            return call.flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                        });
                 });
         }).onErrorResume(HttpSupport::handleError);
     }
