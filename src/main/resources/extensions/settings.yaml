@@ -75,9 +75,9 @@ spec:
           name: outboundProxy
           label: 代理地址
           placeholder: "http://127.0.0.1:7890"
-          help: "不含账号密码"
+          help: "支持 http:// / socks5:// / socks4://，不含账号密码"
           value: ""
-          validation: "matches:/^(|(https?|socks[45]):\\/\\/[^@\\s]+)$/"
+          validation: "matches:/^(|(http|socks[45]):\\/\\/[^@\\s]+)$/"
           validation-messages:
             matches: "地址格式无效或包含账号密码"
         - $formkit: secret

@@ -84,6 +84,14 @@ function clearSensitiveInputs() {
   for (const k of Object.keys(inputFields)) delete inputFields[k]
 }
 
+function clearCredentialInputsOnly() {
+  for (const k of Object.keys(inputFields)) {
+    if (isSensitiveField(k) || ['captcha', 'code'].includes(k.toLowerCase())) {
+      delete inputFields[k]
+    }
+  }
+}
+
 function resetSession() {
   stopPolling()
   activeStart.value = null
@@ -184,6 +192,7 @@ async function startBinding() {
     if (data.smsSent) Toast.success('验证码已发送')
   } catch (e) {
     riskToken.value = ''
+    clearCredentialInputsOnly()
     Toast.error(formatApiError(e, '发起失败'))
   } finally {
     busy.value = false
@@ -249,6 +258,7 @@ async function confirmBinding() {
       activeStart.value = null
       riskToken.value = ''
     }
+    clearCredentialInputsOnly()
     Toast.error(formatApiError(e, '绑定失败'))
   } finally {
     busy.value = false

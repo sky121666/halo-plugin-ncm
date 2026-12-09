@@ -31,9 +31,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
@@ -102,6 +104,7 @@ public class UserLibraryService {
     private final MusicAccessService access;
     private final MusicSettings settings;
     private final MusicProvider.MusicClock clock;
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> ownerLocks = new ConcurrentHashMap<>();
 
     public UserLibraryService(
         ReactiveExtensionClient client,
@@ -265,7 +268,7 @@ public class UserLibraryService {
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
         long expectedRevision = requireExpectedRevision(body);
-        return requireAllowed(caller).flatMap(cfg -> {
+        return serializeForOwner(ownerKey, () -> requireAllowed(caller).flatMap(cfg -> {
             List<UserLibraryManifest.PlaylistHeader> incomingPlaylists = parseManifestPlaylists(body, cfg.maxPlaylistsPerUser());
             List<UserLibraryManifest.TagDef> incomingTags = parseManifestTags(body);
             return Mono.zip(
@@ -324,37 +327,38 @@ public class UserLibraryService {
                         e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
                     .map(saved -> toManifestView(saved.getSpec()));
             });
-        });
+        }));
     }
 
-    /** 始终允许已认证本人自助清空全量资料库（即使 {@code allowed == false}）。 */
+    /** 始终允许已认证本人自助清空全量资料库（即使 {@code allowed == false}）；任一分片删除失败立即中止并保留 Manifest 供重试。 */
     public Mono<MusicApiDtos.LibraryDeleteResponse> deleteAll(RequestGuard.ResolvedCaller caller) {
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
+        return serializeForOwner(ownerKey, () -> {
+            Mono<Void> deletePlaylists = client.listAll(UserLibraryPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
+                .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
+                .concatMap(ext -> client.delete(ext).then())
+                .then();
 
-        Mono<Void> deletePlaylists = client.listAll(UserLibraryPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
-            .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-            .concatMap(ext -> client.delete(ext).onErrorResume(err -> Mono.empty()))
-            .then();
+            Mono<Void> deleteNotes = client.listAll(UserLibraryNotes.class, ListOptions.builder().build(), Sort.unsorted())
+                .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
+                .concatMap(ext -> client.delete(ext).then())
+                .then();
 
-        Mono<Void> deleteNotes = client.listAll(UserLibraryNotes.class, ListOptions.builder().build(), Sort.unsorted())
-            .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-            .concatMap(ext -> client.delete(ext).onErrorResume(err -> Mono.empty()))
-            .then();
+            Mono<Void> deleteScratchpad = fetchOwnedScratchpad(ownerKey, ownerHash)
+                .flatMap(ext -> client.delete(ext).then())
+                .then();
 
-        Mono<Void> deleteScratchpad = fetchOwnedScratchpad(ownerKey, ownerHash)
-            .flatMap(ext -> client.delete(ext).onErrorResume(err -> Mono.empty()))
-            .then();
+            Mono<Void> deleteManifest = fetchOwnedManifest(ownerKey, ownerHash)
+                .flatMap(ext -> client.delete(ext).then())
+                .then();
 
-        Mono<Void> deleteManifest = fetchOwnedManifest(ownerKey, ownerHash)
-            .flatMap(ext -> client.delete(ext).onErrorResume(err -> Mono.empty()))
-            .then();
-
-        return deletePlaylists
-            .then(deleteNotes)
-            .then(deleteScratchpad)
-            .then(deleteManifest)
-            .thenReturn(new MusicApiDtos.LibraryDeleteResponse(true, null));
+            return deletePlaylists
+                .then(deleteNotes)
+                .then(deleteScratchpad)
+                .then(deleteManifest)
+                .thenReturn(new MusicApiDtos.LibraryDeleteResponse(true, null));
+        });
     }
 
     // ---------- 4) Playlists ----------
@@ -389,7 +393,7 @@ public class UserLibraryService {
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
         boolean isFavoritesId = "favorites".equals(playlistId);
 
-        return requireAllowed(caller).flatMap(cfg -> {
+        return serializeForOwner(ownerKey, () -> requireAllowed(caller).flatMap(cfg -> {
             String name = clampClean(body.path("name").asText(""), 128);
             boolean bodyFavorite = body.has("isFavorite") && !body.get("isFavorite").isNull()
                 && readStrictBoolean(body.get("isFavorite"), "isFavorite");
@@ -454,10 +458,11 @@ public class UserLibraryService {
                 String shardKey = "pl:" + playlistId;
                 String fallbackCover = entries.isEmpty() ? null : entries.get(0).getTrack().getCoverUrl();
                 Consumer<UserLibraryManifest.Spec> applyHeader = mSpec -> {
-                    upsertPlaylistHeader(mSpec, playlistId, name, favorite, rank,
+                    if (upsertPlaylistHeader(mSpec, playlistId, name, favorite, rank,
                         entries.size(), spec.getRevision(), optionalCreatedAt, updatedAt,
-                        hasBodyCover, bodyCoverUrl, fallbackCover, origin);
-                    mSpec.getShardBytes().put(shardKey, shardSize);
+                        hasBodyCover, bodyCoverUrl, fallbackCover, origin)) {
+                        mSpec.getShardBytes().put(shardKey, shardSize);
+                    }
                 };
 
                 long projectedBytes = estimateTotalBytesAfterManifestMutation(
@@ -476,7 +481,7 @@ public class UserLibraryService {
                     .flatMap(saved -> syncManifestWithRetry(ownerKey, ownerHash, true, applyHeader)
                         .flatMap(manifestRev -> toPlaylistView(saved.getSpec(), manifestRev, caller, false)));
             });
-        });
+        }));
     }
 
     /** 始终允许已认证本人自助删除单个歌单分片。 */
@@ -487,7 +492,7 @@ public class UserLibraryService {
         validatePlaylistId(playlistId);
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return fetchOwnedPlaylist(ownerKey, ownerHash, playlistId)
+        return serializeForOwner(ownerKey, () -> fetchOwnedPlaylist(ownerKey, ownerHash, playlistId)
             .flatMap(ext -> client.delete(ext).thenReturn(true))
             .defaultIfEmpty(false)
             .flatMap(deletedShard -> syncManifestIfChangedWithRetry(ownerKey, ownerHash, mSpec -> {
@@ -496,7 +501,7 @@ public class UserLibraryService {
                 boolean removedBytes = mSpec.getShardBytes().remove("pl:" + playlistId) != null;
                 return deletedShard || removedHeader || removedBytes;
             }))
-            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev));
+            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev)));
     }
 
     // ---------- 5) Scratchpad ----------
@@ -517,7 +522,7 @@ public class UserLibraryService {
         long expectedRevision = requireExpectedRevision(body);
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return requireAllowed(caller).flatMap(cfg -> {
+        return serializeForOwner(ownerKey, () -> requireAllowed(caller).flatMap(cfg -> {
             long updatedAt = readNonNegativeLong(body.get("updatedAt"), clock.now().toEpochMilli(), "updatedAt");
             List<UserLibraryScratchpad.Entry> entries = parseScratchpadEntries(body.get("entries"));
 
@@ -543,6 +548,9 @@ public class UserLibraryService {
 
                 long shardSize = measureJsonBytes(spec);
                 Consumer<UserLibraryManifest.Spec> applySync = mSpec -> {
+                    if (spec.getRevision() < mSpec.getScratchpadRevision()) {
+                        return;
+                    }
                     mSpec.setScratchpadRevision(spec.getRevision());
                     mSpec.getShardBytes().put("scratchpad", shardSize);
                 };
@@ -562,14 +570,14 @@ public class UserLibraryService {
                     .flatMap(saved -> syncManifestWithRetry(ownerKey, ownerHash, true, applySync)
                         .flatMap(manifestRev -> toScratchpadView(saved.getSpec(), manifestRev, caller, false)));
             });
-        });
+        }));
     }
 
     /** 始终允许已认证本人自助清空暂存列表。 */
     public Mono<MusicApiDtos.LibraryDeleteResponse> deleteScratchpad(RequestGuard.ResolvedCaller caller) {
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return fetchOwnedScratchpad(ownerKey, ownerHash)
+        return serializeForOwner(ownerKey, () -> fetchOwnedScratchpad(ownerKey, ownerHash)
             .flatMap(ext -> client.delete(ext).thenReturn(true))
             .defaultIfEmpty(false)
             .flatMap(deletedShard -> syncManifestIfChangedWithRetry(ownerKey, ownerHash, mSpec -> {
@@ -578,7 +586,7 @@ public class UserLibraryService {
                 boolean hadBytes = mSpec.getShardBytes().remove("scratchpad") != null;
                 return deletedShard || hadRev || hadBytes;
             }))
-            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev));
+            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev)));
     }
 
     // ---------- 6) Song Notes Shards (0..3) ----------
@@ -602,7 +610,7 @@ public class UserLibraryService {
         long expectedRevision = requireExpectedRevision(body);
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return requireAllowed(caller).flatMap(cfg -> {
+        return serializeForOwner(ownerKey, () -> requireAllowed(caller).flatMap(cfg -> {
             long updatedAt = readNonNegativeLong(body.get("updatedAt"), clock.now().toEpochMilli(), "updatedAt");
             List<UserLibraryNotes.SongNote> songs = parseSongNotes(body.get("songs"), shard);
 
@@ -631,6 +639,9 @@ public class UserLibraryService {
                 String shardStr = String.valueOf(shard);
                 Consumer<UserLibraryManifest.Spec> applySync = mSpec -> {
                     Map<String, Long> revs = normalizeNotesRevisions(mSpec.getNotesRevisions());
+                    if (spec.getRevision() < revs.getOrDefault(shardStr, 0L)) {
+                        return;
+                    }
                     revs.put(shardStr, spec.getRevision());
                     mSpec.setNotesRevisions(revs);
                     mSpec.getShardBytes().put("notes:" + shardStr, shardSize);
@@ -651,7 +662,7 @@ public class UserLibraryService {
                     .flatMap(saved -> syncManifestWithRetry(ownerKey, ownerHash, true, applySync)
                         .flatMap(manifestRev -> toNotesView(saved.getSpec(), manifestRev, caller, false)));
             });
-        });
+        }));
     }
 
     /** 始终允许已认证本人自助删除单个笔记分片。 */
@@ -663,7 +674,7 @@ public class UserLibraryService {
         String ownerKey = caller.ownerKey();
         String ownerHash = UserLibraryData.ownerHash(ownerKey);
         String shardStr = String.valueOf(shard);
-        return fetchOwnedNotes(ownerKey, ownerHash, shard)
+        return serializeForOwner(ownerKey, () -> fetchOwnedNotes(ownerKey, ownerHash, shard)
             .flatMap(ext -> client.delete(ext).thenReturn(true))
             .defaultIfEmpty(false)
             .flatMap(deletedShard -> syncManifestIfChangedWithRetry(ownerKey, ownerHash, mSpec -> {
@@ -674,10 +685,34 @@ public class UserLibraryService {
                 boolean hadBytes = mSpec.getShardBytes().remove("notes:" + shardStr) != null;
                 return deletedShard || hadRev || hadBytes;
             }))
-            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev));
+            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev)));
     }
 
     // ---------- Internal Storage & CAS Helpers ----------
+
+    /** 按 {@code ownerKey} 非阻塞严格串行化全部资料库读写突变，保证多端并发写入时配额核算与 Manifest 一致性。 */
+    private <T> Mono<T> serializeForOwner(String ownerKey, Supplier<Mono<T>> action) {
+        return Mono.defer(() -> {
+            CompletableFuture<Void> mine = new CompletableFuture<>();
+            CompletableFuture<Void> prev = ownerLocks.put(ownerKey, mine);
+            Mono<Void> waitPrev = prev == null
+                ? Mono.empty()
+                : Mono.<Void>create(sink -> prev.whenComplete((v, e) -> sink.success()));
+            return waitPrev
+                .then(Mono.defer(action))
+                .doFinally(sig -> {
+                    if (prev == null || prev.isDone()) {
+                        mine.complete(null);
+                        ownerLocks.remove(ownerKey, mine);
+                    } else {
+                        prev.whenComplete((v, e) -> {
+                            mine.complete(null);
+                            ownerLocks.remove(ownerKey, mine);
+                        });
+                    }
+                });
+        });
+    }
 
     private Mono<MusicSettings.LibrarySync> requireAllowed(RequestGuard.ResolvedCaller caller) {
         return settings.librarySync().flatMap(cfg -> isAllowed(cfg, caller)
@@ -876,7 +911,7 @@ public class UserLibraryService {
         if (spec.getShardBytes() == null) spec.setShardBytes(new LinkedHashMap<>());
     }
 
-    private static void upsertPlaylistHeader(
+    private static boolean upsertPlaylistHeader(
         UserLibraryManifest.Spec mSpec,
         String playlistId,
         String name,
@@ -898,6 +933,9 @@ public class UserLibraryService {
                 target = h;
                 break;
             }
+        }
+        if (target != null && target.getRevision() > revision) {
+            return false;
         }
         if (target == null) {
             target = new UserLibraryManifest.PlaylistHeader();
@@ -922,6 +960,7 @@ public class UserLibraryService {
         target.setRevision(revision);
         target.setUpdatedAt(updatedAt);
         target.setOrigin(origin);
+        return true;
     }
 
     private static long computeAndApplyUsedBytes(UserLibraryManifest.Spec spec) {
@@ -1469,8 +1508,16 @@ public class UserLibraryService {
             lowerHost = lowerHost.substring(0, lowerHost.length() - 1);
         }
         if (lowerHost.isEmpty()
+            || (!lowerHost.contains(".") && lowerHost.indexOf(':') < 0)
             || lowerHost.endsWith(".local")
             || lowerHost.endsWith(".internal")
+            || lowerHost.endsWith(".lan")
+            || lowerHost.endsWith(".home")
+            || lowerHost.endsWith(".home.arpa")
+            || lowerHost.endsWith(".corp")
+            || lowerHost.endsWith(".localdomain")
+            || lowerHost.endsWith(".intranet")
+            || lowerHost.endsWith(".private")
             || HEX_IP_HOST_PATTERN.matcher(lowerHost).matches()) {
             return null;
         }

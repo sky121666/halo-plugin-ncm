@@ -291,7 +291,11 @@ function filterActiveAudioProviders(items: ProviderDto[]): ProviderDto[] {
     .sort((a, b) => (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)))
 }
 
-function resolveScopeOwner(items: ProviderDto[]): { owner: string; hasExplicitOwner: boolean } {
+function resolveScopeOwner(items: ProviderDto[], explicitOwnerKey?: string): { owner: string; hasExplicitOwner: boolean } {
+  const trimmedTop = explicitOwnerKey?.trim()
+  if (trimmedTop) {
+    return { owner: trimmedTop, hasExplicitOwner: true }
+  }
   const active = filterActiveAudioProviders(items)
   let hasExplicitOwner = false
   let owner = 'guest'
@@ -307,9 +311,9 @@ function resolveScopeOwner(items: ProviderDto[]): { owner: string; hasExplicitOw
   return { owner, hasExplicitOwner }
 }
 
-function computeScopeTag(items: ProviderDto[]): string {
+function computeScopeTag(items: ProviderDto[], explicitOwnerKey?: string): string {
   const sorted = filterActiveAudioProviders(items)
-  const { owner } = resolveScopeOwner(sorted)
+  const { owner } = resolveScopeOwner(sorted, explicitOwnerKey)
   const parts: string[] = []
   for (const p of sorted) {
     const eff = p.effective
@@ -424,6 +428,7 @@ function initMiniPlayer(): MusicPlayerApi {
   let volume = 0.85
   let loopMode: LoopMode = 'all'
   let resolveSeq = 0
+  let authSessionGen = 0
   let lastSaveAt = 0
   let activePlaylistRef: string | null = null
   let activePlaylistPersonal = false
@@ -665,6 +670,7 @@ function initMiniPlayer(): MusicPlayerApi {
   const revokeAudioAndPrivateSession = (reason: string, onlyProviderId?: string) => {
     const cur = getCurrentTrack()
     const affectedCurrent = !onlyProviderId || !cur || cur.provider === onlyProviderId || cur.personal
+    authSessionGen += 1
     likedCache.clear()
     currentLiked = null
     if (affectedCurrent) {
@@ -708,17 +714,20 @@ function initMiniPlayer(): MusicPlayerApi {
         headers: { Accept: 'application/json' },
       })
       if (!resp.ok) return
-      const data = (await resp.json()) as { items?: ProviderDto[] }
+      const data = (await resp.json()) as { items?: ProviderDto[]; ownerKey?: string }
       const items = Array.isArray(data.items) ? data.items : []
+      const topOwner = typeof data.ownerKey === 'string' && data.ownerKey.trim()
+        ? data.ownerKey.trim()
+        : undefined
       const prevScope = currentScopeTag
       const prevLoaded = providersLoaded
       providersCache = items
-      currentScopeTag = computeScopeTag(items)
+      currentScopeTag = computeScopeTag(items, topOwner)
       providersLoaded = true
 
       // Proactive cross-tab Halo logout / account-switch detection so background /music tabs halt immediately
       try {
-        const { owner, hasExplicitOwner } = resolveScopeOwner(items)
+        const { owner, hasExplicitOwner } = resolveScopeOwner(items, topOwner)
         if (hasExplicitOwner) {
           const prevOwner = localStorage.getItem(LAST_OWNER_KEY)
           if (prevOwner !== null && prevOwner !== owner) {
@@ -784,6 +793,7 @@ function initMiniPlayer(): MusicPlayerApi {
     if (activePlaylistTotal > 0 && activePlaylistNextOffset >= activePlaylistTotal) return
     if (index < queue.length - 10) return
     loadingNextPage = true
+    const myGen = authSessionGen
     const targetPlaylist = activePlaylistRef
     const offset = activePlaylistNextOffset
     try {
@@ -791,15 +801,21 @@ function initMiniPlayer(): MusicPlayerApi {
         `${API_BASE}/catalog/${encodeURIComponent(targetPlaylist)}?offset=${offset}&limit=${PAGE_SIZE}`,
         { credentials: 'same-origin', headers: { Accept: 'application/json' } },
       )
-      if (!resp.ok || activePlaylistRef !== targetPlaylist) return
+      if (!resp.ok || myGen !== authSessionGen || activePlaylistRef !== targetPlaylist) return
+      const scopeHdr = (resp.headers.get('X-Music-Access-Scope') || '').trim().toLowerCase()
+      const effectivePersonal = activePlaylistPersonal || scopeHdr !== 'public'
       const dto = (await resp.json()) as CatalogPlaylistDto
+      if (myGen !== authSessionGen || activePlaylistRef !== targetPlaylist) return
       const cover = dto.summary?.coverUrl ?? dto.coverUrl ?? null
       const rows = (dto.tracks ?? [])
-        .map(t => mapCatalogTrack(t, dto.provider, cover, activePlaylistPersonal))
+        .map(t => mapCatalogTrack(t, dto.provider, cover, effectivePersonal))
         .filter((x): x is MiniTrack => x !== null)
       if (rows.length === 0) {
         activePlaylistTotal = activePlaylistNextOffset
         return
+      }
+      if (effectivePersonal && !activePlaylistPersonal) {
+        activePlaylistPersonal = true
       }
       const seen = new Set(queue.map(t => t.ref))
       const appended = rows.filter(r => !seen.has(r.ref))
@@ -821,25 +837,28 @@ function initMiniPlayer(): MusicPlayerApi {
     }
   }
 
-  async function fetchPlaylistPage(playlistRef: string, personal = false): Promise<{
+  async function fetchPlaylistPage(playlistRef: string, personalHint = false): Promise<{
     tracks: MiniTrack[]
     total: number
     nextOffset: number
+    personal: boolean
   }> {
     const resp = await fetch(
       `${API_BASE}/catalog/${encodeURIComponent(playlistRef)}?offset=0&limit=${PAGE_SIZE}`,
       { credentials: 'same-origin', headers: { Accept: 'application/json' } },
     )
     if (resp.ok) {
+      const scopeHdr = (resp.headers.get('X-Music-Access-Scope') || '').trim().toLowerCase()
+      const effectivePersonal = personalHint || scopeHdr !== 'public'
       const dto = (await resp.json()) as CatalogPlaylistDto
       const cover = dto.summary?.coverUrl ?? dto.coverUrl ?? null
       const tracks = (dto.tracks ?? [])
-        .map(t => mapCatalogTrack(t, dto.provider, cover, personal))
+        .map(t => mapCatalogTrack(t, dto.provider, cover, effectivePersonal))
         .filter((x): x is MiniTrack => x !== null)
       const total = typeof dto.total === 'number' && dto.total > 0
         ? dto.total
         : (dto.hasMore ? tracks.length + 1 : tracks.length)
-      return { tracks, total, nextOffset: tracks.length }
+      return { tracks, total, nextOffset: tracks.length, personal: effectivePersonal }
     }
     // Fallback to card metadata endpoint if catalog rejects
     const cardResp = await fetch(`${API_BASE}/cards/${encodeURIComponent(playlistRef)}`, {
@@ -847,15 +866,19 @@ function initMiniPlayer(): MusicPlayerApi {
       headers: { Accept: 'application/json' },
     })
     if (!cardResp.ok) throw new Error(`Failed to load playlist (${resp.status})`)
+    const cardScopeHdr = (cardResp.headers.get('X-Music-Access-Scope') || '').trim().toLowerCase()
+    const cardPersonal = personalHint || cardScopeHdr !== 'public'
     const dto = (await cardResp.json()) as CatalogPlaylistDto
     const tracks = (dto.tracks ?? [])
-      .map(t => mapCatalogTrack(t, dto.provider, dto.coverUrl ?? null, personal))
+      .map(t => mapCatalogTrack(t, dto.provider, dto.coverUrl ?? null, cardPersonal))
       .filter((x): x is MiniTrack => x !== null)
-    return { tracks, total: tracks.length, nextOffset: tracks.length }
+    return { tracks, total: tracks.length, nextOffset: tracks.length, personal: cardPersonal }
   }
 
   async function selectIdentityEntryPlaylist(): Promise<{ ref: string; personal: boolean } | null> {
+    const myGen = authSessionGen
     if (!providersLoaded) await refreshProvidersAndScope(false)
+    if (myGen !== authSessionGen) return null
 
     // 1. Authenticated user with a bound provider: prefer remembered personal playlist or first user playlist
     const boundProviders = providersCache.filter(
@@ -880,6 +903,7 @@ function initMiniPlayer(): MusicPlayerApi {
             cache: 'no-store',
             headers: { Accept: 'application/json' },
           })
+          if (myGen !== authSessionGen) return null
           if (!resp.ok) continue
           const data = (await resp.json()) as {
             items?: Array<{
@@ -888,6 +912,7 @@ function initMiniPlayer(): MusicPlayerApi {
               trackCount?: number
             }>
           }
+          if (myGen !== authSessionGen) return null
           const first = (data.items ?? []).find(pl => (pl.trackCount ?? 1) > 0) ?? (data.items ?? [])[0]
           if (first) {
             const itemId = typeof first.ref === 'object' ? first.ref?.itemId : first.id
@@ -906,10 +931,11 @@ function initMiniPlayer(): MusicPlayerApi {
     // 2. Site default published featured playlist (for guests or unbound users)
     try {
       const resp = await fetch(`${API_BASE}/featured`, { credentials: 'same-origin' })
-      if (!resp.ok) return null
+      if (myGen !== authSessionGen || !resp.ok) return null
       const data = (await resp.json()) as {
         items?: Array<{ encodedRef?: string; guestDefaultPlayer?: boolean }>
       }
+      if (myGen !== authSessionGen) return null
       const picked = (data.items ?? []).find(x => x.guestDefaultPlayer && x.encodedRef)
         ?? (data.items ?? []).find(x => x.encodedRef)
       if (picked?.encodedRef) return { ref: picked.encodedRef, personal: false }
@@ -929,6 +955,7 @@ function initMiniPlayer(): MusicPlayerApi {
     index = targetIndex
     const item = queue[index]
     const token = ++resolveSeq
+    const myGen = authSessionGen
     phase = 'loading'
     trial = false
     trialOriginStartMs = null
@@ -946,7 +973,7 @@ function initMiniPlayer(): MusicPlayerApi {
         headers: { Accept: 'application/json' },
       })
       const dto = (await resp.json().catch(() => ({}))) as PlayDto & { error?: string }
-      if (token !== resolveSeq) return 'cancelled'
+      if (token !== resolveSeq || myGen !== authSessionGen) return 'cancelled'
       if (resp.status === 401 || resp.status === 403 || dto.error === 'rebind_required' || dto.error === 'auth_required') {
         bindingRequired = true
         phase = 'error'
@@ -978,14 +1005,14 @@ function initMiniPlayer(): MusicPlayerApi {
         claimAudio()
         try {
           await audio.play()
-          if (token !== resolveSeq) return 'cancelled'
+          if (token !== resolveSeq || myGen !== authSessionGen) return 'cancelled'
           phase = 'playing'
           needsUserGesture = false
           saveSession(true)
           emit()
           return 'playing'
         } catch (playErr) {
-          if (token !== resolveSeq) return 'cancelled'
+          if (token !== resolveSeq || myGen !== authSessionGen) return 'cancelled'
           releaseAudio()
           const isAutoplayBlocked = playErr instanceof DOMException
             && (playErr.name === 'NotAllowedError' || playErr.name === 'AbortError')
@@ -1002,7 +1029,7 @@ function initMiniPlayer(): MusicPlayerApi {
       emit()
       return 'cancelled'
     } catch (err) {
-      if (token !== resolveSeq) return 'cancelled'
+      if (token !== resolveSeq || myGen !== authSessionGen) return 'cancelled'
       phase = 'error'
       message = err instanceof Error ? err.message : '播放失败'
       emit()
@@ -1012,6 +1039,7 @@ function initMiniPlayer(): MusicPlayerApi {
 
   const restoreSessionFromStorage = async (allowAudibleResume: boolean): Promise<boolean> => {
     if (!resumeEnabled) return false
+    const myGen = authSessionGen
     try {
       const raw = sessionStorage.getItem(SHARED_SESSION_KEY) ?? sessionStorage.getItem(LEGACY_SESSION_KEY)
       if (!raw) return false
@@ -1024,6 +1052,7 @@ function initMiniPlayer(): MusicPlayerApi {
         sessionStorage.removeItem(SHARED_SESSION_KEY)
         return false
       }
+      if (myGen !== authSessionGen) return false
       volume = clamp(typeof saved.volume === 'number' ? saved.volume : 0.85, 0, 1)
       if (saved.loopMode === 'off' || saved.loopMode === 'all' || saved.loopMode === 'one') {
         loopMode = saved.loopMode
@@ -1037,6 +1066,7 @@ function initMiniPlayer(): MusicPlayerApi {
       const shouldResumeSound = allowAudibleResume && Boolean(saved.playing) && !isAnotherTabActive()
       if (shouldResumeSound) {
         await loadAndPlay(index, saved.positionSec || 0, true)
+        if (myGen !== authSessionGen) return false
       } else {
         phase = 'paused'
         emit()
@@ -1050,21 +1080,26 @@ function initMiniPlayer(): MusicPlayerApi {
 
   const ensureSeededQueue = async (shouldPlay: boolean): Promise<boolean> => {
     if (queue.length > 0) return true
+    const myGen = authSessionGen
     if (!providersLoaded) await refreshProvidersAndScope(false)
+    if (myGen !== authSessionGen) return false
     const entry = await selectIdentityEntryPlaylist()
-    if (!entry) {
-      message = '暂无可播放的站点歌单'
-      emit()
+    if (myGen !== authSessionGen || !entry) {
+      if (myGen === authSessionGen && !entry) {
+        message = '暂无可播放的站点歌单'
+        emit()
+      }
       return false
     }
     const loaded = await fetchPlaylistPage(entry.ref, entry.personal)
+    if (myGen !== authSessionGen) return false
     if (loaded.tracks.length === 0) {
       message = '歌单为空'
       emit()
       return false
     }
     activePlaylistRef = entry.ref
-    activePlaylistPersonal = entry.personal
+    activePlaylistPersonal = loaded.personal
     activePlaylistTotal = loaded.total
     activePlaylistNextOffset = loaded.nextOffset
     bumpQueue(loaded.tracks)
@@ -1170,14 +1205,16 @@ function initMiniPlayer(): MusicPlayerApi {
       await loadAndPlay(clamp(startIndex, 0, queue.length - 1), 0, true)
     },
     async playPlaylist(playlistRef, startIndex = 0) {
+      const myGen = authSessionGen
       const loaded = await fetchPlaylistPage(playlistRef, false)
-      if (loaded.tracks.length === 0) return
+      if (myGen !== authSessionGen || loaded.tracks.length === 0) return
       activePlaylistRef = playlistRef
-      activePlaylistPersonal = false
+      activePlaylistPersonal = loaded.personal
       activePlaylistTotal = loaded.total
       activePlaylistNextOffset = loaded.nextOffset
-      rememberPlaylist(playlistRef, false)
+      rememberPlaylist(playlistRef, loaded.personal)
       bumpQueue(loaded.tracks)
+      saveSession(true)
       await loadAndPlay(clamp(startIndex, 0, queue.length - 1), 0, true)
     },
     async toggle() {

@@ -329,9 +329,12 @@ let qrModPromise: Promise<{ toDataURL: (text: string, opts?: Record<string, unkn
 export async function renderHaloQrDataUrl(text: string): Promise<string> {
     if (!qrModPromise) {
         const helperUrl = DEFAULT_QR_HELPER_PATH;
-        qrModPromise = import(/* @vite-ignore */ helperUrl) as Promise<{
+        qrModPromise = (import(/* @vite-ignore */ helperUrl) as Promise<{
             toDataURL: (value: string, opts?: Record<string, unknown>) => Promise<string>;
-        }>;
+        }>).catch(err => {
+            qrModPromise = null;
+            throw err;
+        });
     }
     const mod = await qrModPromise;
     return await mod.toDataURL(text, { width: 240, margin: 2 });

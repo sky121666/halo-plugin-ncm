@@ -112,6 +112,16 @@ class UiContractAndSecurityTest {
             .isInstanceOf(MusicException.class)
             .hasMessageContaining("outboundProxySecret");
         badHttp.shutdown();
+
+        // https:// 代理未实现代理端 TLS 握手前必须明确拒绝
+        var httpsProxy = SafeHttpClientImpl.withProxyConfig(
+            id -> Mono.empty(),
+            () -> Mono.just(new SafeHttpClientImpl.OutboundProxy("https://proxy.example.com:8443", "", "")));
+        assertThatThrownBy(() -> httpsProxy.execute(
+            MusicProvider.SafeHttpClient.Request.get("https://example.com/", Map.of(), null)).block())
+            .isInstanceOf(MusicException.class)
+            .hasMessageContaining("HTTPS proxy");
+        httpsProxy.shutdown();
     }
 
     @Test
@@ -129,6 +139,29 @@ class UiContractAndSecurityTest {
         var trusted = new MusicSettings.Network(
             "", "", true, List.of(SafeNetworkGuard.Cidr.parse("203.0.113.0/24")), 1, 120, 120, 30, 300, 600, 16, 2);
         assertThat(MusicSettings.resolveClientIp(sr, trusted)).isEqualTo("198.51.100.7");
+
+        // XFF 链短于 proxyHops 时必须回退到 TCP 对端，绝不退回到第一段
+        var multiHop = new MusicSettings.Network(
+            "", "", true, List.of(SafeNetworkGuard.Cidr.parse("203.0.113.0/24")), 2, 120, 120, 30, 300, 600, 16, 2);
+        assertThat(MusicSettings.resolveClientIp(sr, multiHop)).isEqualTo("203.0.113.5");
+
+        // 非法 IP 文本必须回退到 TCP 对端，绝不污染限流桶键
+        var bogusReq = MockServerHttpRequest.get("/music/v1/providers")
+            .remoteAddress(new InetSocketAddress("203.0.113.5", 12345))
+            .header("X-Forwarded-For", "not-an-ip, spoofed.host")
+            .build();
+        assertThat(MusicSettings.resolveClientIp(
+            ServerRequest.create(MockServerWebExchange.from(bogusReq), List.of()), trusted))
+            .isEqualTo("203.0.113.5");
+
+        // 合法 IPv4-mapped IPv6 应规范化为标准 IPv4 字符串
+        var mappedReq = MockServerHttpRequest.get("/music/v1/providers")
+            .remoteAddress(new InetSocketAddress("203.0.113.5", 12345))
+            .header("X-Forwarded-For", "[::ffff:198.51.100.77]")
+            .build();
+        assertThat(MusicSettings.resolveClientIp(
+            ServerRequest.create(MockServerWebExchange.from(mappedReq), List.of()), trusted))
+            .isEqualTo("198.51.100.77");
     }
 
     @Test

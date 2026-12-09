@@ -3,7 +3,7 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
-import { ChevronDown, Eye, EyeOff, Loader2, RefreshCw, Server, ShieldCheck } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, Key, KeyRound, Loader2, QrCode, RefreshCw, Server, ShieldCheck, Smartphone, type LucideIcon } from 'lucide-react';
 import type { LibraryLoginCompletion } from '../library/core/account/account.contract';
 import type { LoginCaseKind } from '../types/loginFailure';
 import type { OnlineProviderId } from '../types/onlineMusic';
@@ -92,6 +92,27 @@ function classifyFailureKind(err: unknown): LoginCaseKind {
     return 'B';
 }
 
+export function resolveFlowTabIcon(flow: Pick<HaloAuthFlowDto, 'id' | 'kind'>): LucideIcon {
+    switch (flow.kind) {
+        case 'QR':
+            return QrCode;
+        case 'SMS':
+            return Smartphone;
+        case 'PASSWORD':
+            return KeyRound;
+        case 'SERVER_FORM':
+            return /key|token/i.test(flow.id) ? Key : KeyRound;
+        default:
+            return Server;
+    }
+}
+
+export function shouldShowFlowTabIcons(flows: readonly HaloAuthFlowDto[]): boolean {
+    if (flows.length > 3) return false;
+    const distinctKinds = new Set(flows.map(f => f.kind));
+    return distinctKinds.size > 1 || flows.some(f => f.kind === 'SERVER_FORM');
+}
+
 const FlowTabs: React.FC<{
     flows: readonly HaloAuthFlowDto[];
     value: string;
@@ -102,6 +123,7 @@ const FlowTabs: React.FC<{
     const tabMarkId = useId();
     const reduced = useKitReducedMotion();
     const compact = flows.length >= 4;
+    const showIcons = shouldShowFlowTabIcons(flows);
 
     return (
         <div
@@ -118,6 +140,7 @@ const FlowTabs: React.FC<{
             {flows.map(flow => {
                 const selected = flow.id === value;
                 const text = formatCompactFlowLabel(flow, flows);
+                const FlowIcon = showIcons ? resolveFlowTabIcon(flow) : null;
                 return (
                     <button
                         key={flow.id}
@@ -127,9 +150,9 @@ const FlowTabs: React.FC<{
                         disabled={disabled}
                         onClick={() => { if (!selected) onChange(flow.id); }}
                         className={[
-                            'relative h-7 shrink-0 whitespace-nowrap rounded-[9px] transition-colors duration-150',
+                            'relative inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-[9px] transition-colors duration-150',
                             'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--login-pc)]',
-                            fill ? 'min-w-0 flex-1 px-2' : (compact ? 'px-2.5' : 'px-3.5'),
+                            fill ? 'min-w-0 flex-1 px-2' : (compact ? 'px-2.5' : 'px-3'),
                             compact ? 'text-[12px]' : 'text-[12.5px]',
                             selected
                                 ? 'font-medium text-[color:var(--st-t1)]'
@@ -147,7 +170,10 @@ const FlowTabs: React.FC<{
                                 }}
                             />
                         )}
-                        <span className="relative block truncate tracking-[-0.005em]">{text}</span>
+                        <span className="relative inline-flex min-w-0 items-center justify-center gap-1.5 tracking-[-0.005em]">
+                            {FlowIcon && <FlowIcon size={13} strokeWidth={1.9} className="shrink-0 opacity-85" aria-hidden="true" />}
+                            <span className="truncate">{text}</span>
+                        </span>
                     </button>
                 );
             })}
@@ -414,6 +440,7 @@ export function useHaloLoginPane(params: {
             setQrPhase('waiting');
 
             let pollingInFlight = false;
+            let consecutiveErrors = 0;
             const opId = started.opId;
             pollTimerRef.current = window.setInterval(() => {
                 if (pollingInFlight || turnRef.current !== myTurn) return;
@@ -421,6 +448,7 @@ export function useHaloLoginPane(params: {
                 void pollHaloBinding(pid, opId)
                     .then(async res => {
                         if (turnRef.current !== myTurn) return;
+                        consecutiveErrors = 0;
                         if (res.nickname) setQrNickname(res.nickname);
                         if (res.state === 'WAITING') {
                             setQrPhase('waiting');
@@ -476,6 +504,19 @@ export function useHaloLoginPane(params: {
                             setQrPhase('expired');
                             setQrFailedKind('A');
                             setQrHint(null);
+                            return;
+                        }
+                        if (err instanceof HaloApiError && (err.status === 401 || err.status === 403)) {
+                            stopPolling();
+                            activeOpRef.current = null;
+                            setQrPhase('error');
+                            setQrFailedKind('C');
+                            setQrHint(formatErrorMessage(err, '登录状态已失效，请刷新页面'));
+                            return;
+                        }
+                        consecutiveErrors += 1;
+                        if (consecutiveErrors >= 3) {
+                            setQrHint('网络波动，正在重试…');
                         }
                     })
                     .finally(() => {
@@ -549,6 +590,14 @@ export function useHaloLoginPane(params: {
         } catch (err) {
             if (turnRef.current !== myTurn) return;
             setSmsOpId(null);
+            setValues(prev => {
+                const next = { ...prev };
+                for (const k of Object.keys(next)) {
+                    if (isHaloSensitiveField(k) || isHaloSmsConfirmField(k)) delete next[k];
+                }
+                return next;
+            });
+            setRevealed({});
             setFormError(formatErrorMessage(err, '发送失败'));
         } finally {
             if (turnRef.current === myTurn) setSendingSms(false);
@@ -621,17 +670,30 @@ export function useHaloLoginPane(params: {
                 activeOpRef.current = null;
                 void cancelHaloBinding(providerId, createdOpId);
             }
+            setValues(prev => {
+                const next = { ...prev };
+                for (const k of Object.keys(next)) {
+                    if (isHaloSensitiveField(k) || isHaloSmsConfirmField(k)) delete next[k];
+                }
+                return next;
+            });
+            setRevealed({});
             if (isSms) {
                 setSmsOpId(null);
                 setSmsNotice(null);
-                setFormError(`${formatErrorMessage(err, '验证失败')}，请重新获取验证码`);
+                const errMsg = formatErrorMessage(err, '验证失败');
+                setFormError(
+                    smsCooldownUntil > Date.now()
+                        ? `${errMsg}（倒计时结束后可重新获取验证码）`
+                        : `${errMsg}，请重新获取验证码`,
+                );
             } else {
                 setFormError(formatErrorMessage(err, '登录失败'));
             }
         } finally {
             if (turnRef.current === myTurn) setSubmitting(false);
         }
-    }, [providerId, currentFlow, submitting, sendingSms, needsServer, serverId, riskAck, values, isSms, smsOpId, releaseActiveOp, finalizeConfirmed]);
+    }, [providerId, currentFlow, submitting, sendingSms, needsServer, serverId, riskAck, values, isSms, smsOpId, smsCooldownUntil, releaseActiveOp, finalizeConfirmed]);
 
     if (!active || !providerId) return null;
 

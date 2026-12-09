@@ -1255,3 +1255,26 @@
          />
          {shownDone && providerId && <LoginDoneFlight parts={doneParts} providerId={providerId} label={label} user={summary?.user ?? null} />}
          </>
+--- a/src/utils/keyboardTargets.ts
++++ b/src/utils/keyboardTargets.ts
+@@ -80,7 +80,10 @@
+         return event.code;
+     }
+ 
+-    const key = event.key;
++    const key = typeof event.key === 'string' ? event.key : '';
++    if (!key) {
++        return '';
++    }
+     if (key.length === 1) {
+         if (/[a-zA-Z]/.test(key)) {
+             return `Key${key.toUpperCase()}`;
+@@ -108,7 +111,7 @@
+  * 放在 utils 而不是 useCommandPalette：后者会拉进整个 commandRegistry（见文件头）。
+  */
+ export const isCommandPaletteShortcut = (event: KeyboardEvent): boolean => (
+-    (effectiveKeyCode(event) === 'KeyK' || event.key.toLowerCase() === 'k')
++    (effectiveKeyCode(event) === 'KeyK' || (typeof event.key === 'string' && event.key.toLowerCase() === 'k'))
+     && isPrimaryModifierPressed(event)
+     && !isSecondaryModifierPressed(event)
+     && !event.altKey

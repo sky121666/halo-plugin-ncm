@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     assertExportScopeStable,
@@ -30,7 +31,12 @@ import {
     shouldBlockNavidromeAutoScrobble,
 } from '../../../src/halo/haloNavidromeBridge';
 import { decodeResourceRef, encodeResourceRef } from '../../../src/halo/resourceRef';
-import { sanitizeLocalFoliaConfig } from '../../../src/halo/haloConfigSync';
+import {
+    handleHaloConfigSyncOwnerChange,
+    initHaloConfigSyncDriver,
+    pullMyCloudConfig,
+    sanitizeLocalFoliaConfig,
+} from '../../../src/halo/haloConfigSync';
 import { parseHaloMusicPathname } from '../../../src/halo/haloDirectAndSession';
 import {
     diffRevokedProviders,
@@ -40,6 +46,9 @@ import {
 import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
 import {
     canonicalCloudPlaylistId,
+    clearHaloCloudLibrary,
+    getHaloLibrarySyncSnapshot,
+    handleHaloLibrarySyncOwnerChange,
     initHaloLibrarySyncDriver,
     mergeRemotePlaylistEntriesWithLocal,
     mergeRemoteScratchpadWithLocal,
@@ -95,7 +104,20 @@ import {
     normalizeHaloAuthFieldValue,
     startHaloBindingWithRetry,
 } from '../../../src/halo/haloAuthFlows';
-import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
+import {
+    fetchHaloProvidersWithOwner,
+    type HaloProviderDescriptorDto,
+} from '../../../src/halo/haloApi';
+import {
+    resolveFlowTabIcon,
+    shouldShowFlowTabIcons,
+} from '../../../src/halo/HaloProviderLogin';
+import {
+    effectiveKeyCode,
+    isCommandPaletteShortcut,
+} from '../../../src/utils/keyboardTargets';
+import { isMacPlatform } from '../../../src/utils/platform';
+import { Key, KeyRound, QrCode, Smartphone } from 'lucide-react';
 
 class MemoryBus {
     private readonly peers = new Set<(ev: { data: unknown }) => void>();
@@ -1289,5 +1311,383 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
 
         await foliaPlaylistsDatabase.delete();
         await songNotesDatabase().delete();
+    });
+
+    it('preserves unsynced local edits on 409 quota_exceeded and keeps dirty queue for retry', async () => {
+        resetHaloLibrarySyncForTests();
+        useScratchpadStore.setState({ entries: [] });
+        const mem = new MemoryStorage();
+        vi.stubGlobal('localStorage', mem);
+        vi.stubGlobal('window', { localStorage: mem, addEventListener: () => {}, setTimeout, clearTimeout });
+
+        enableHaloPrivacyScope(true);
+        setActivePrivacyScope('quota-user', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+
+        const onlineSong: SongResult = {
+            id: 'trk-q1',
+            name: 'Over Quota Song',
+            artists: [{ id: 'a1', name: 'Singer' }],
+            album: { id: 'al1', name: 'Alb', coverUrl: 'https://cdn.example.com/q1.jpg' },
+            durationMs: 180000,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'trk-q1' },
+        };
+        await writeFoliaPlaylists(async write => {
+            const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
+            await appendEntryRows(write, fav, [{ key: 'online:netease:trk-q1', song: onlineSong, addedAt: 10 }]);
+        });
+
+        let returnQuotaExceeded = true;
+        let favGetCalls = 0;
+        let favPutCalls = 0;
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = (init?.method ?? 'GET').toUpperCase();
+            if (url.endsWith('/library/status/me')) {
+                return new Response(JSON.stringify({
+                    enabled: true, allowed: true, audience: 'AUTHENTICATED',
+                    maxPlaylists: 50, maxTracksPerPlaylist: 500, maxBytes: 1024,
+                    usedBytes: 0, playlistCount: 0, manifestRevision: 1,
+                    scratchpadRevision: 0, notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 },
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/manifest/doc') && method === 'GET') {
+                return new Response(JSON.stringify({
+                    revision: 1, updatedAt: 1, playlists: [], tags: [],
+                    scratchpadRevision: 0, notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 }, usedBytes: 64,
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/playlists/favorites/doc') && method === 'PUT') {
+                favPutCalls += 1;
+                if (returnQuotaExceeded) {
+                    return new Response(JSON.stringify({ error: 'quota_exceeded', message: '资料库超限' }), { status: 409 });
+                }
+                return new Response(JSON.stringify({
+                    id: 'favorites', revision: 1, name: '我喜欢的音乐', isFavorite: true,
+                    rank: -1, updatedAt: 10, origin: null, entries: [],
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/playlists/favorites/doc') && method === 'GET') {
+                favGetCalls += 1;
+                return new Response('{}', { status: 200 });
+            }
+            if (url.endsWith('/library/manifest/doc') && method === 'PUT') {
+                return new Response(JSON.stringify({
+                    revision: 2, updatedAt: new Date().toISOString(), playlists: [], tags: [],
+                    scratchpadRevision: 0, notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 }, usedBytes: 64,
+                }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        await initHaloLibrarySyncDriver();
+        // Edit after init to enqueue debounced flushDirtyQueue -> hits 409 quota_exceeded
+        const onlineSong2: SongResult = {
+            id: 'trk-q2',
+            name: 'Second Song',
+            artists: [{ id: 'a2', name: 'Singer 2' }],
+            album: { id: 'al2', name: 'Alb 2', coverUrl: 'https://cdn.example.com/q2.jpg' },
+            durationMs: 190000,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'trk-q2' },
+        };
+        await writeFoliaPlaylists(async write => {
+            const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
+            await appendEntryRows(write, fav, [{ key: 'online:netease:trk-q2', song: onlineSong2, addedAt: 20 }]);
+        });
+        await new Promise(r => setTimeout(r, 1400));
+
+        expect(favPutCalls).toBe(1);
+        expect(favGetCalls).toBe(0);
+        const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
+        expect((await readEntryRows(fav.id)).map(e => e.key)).toEqual(['online:netease:trk-q1', 'online:netease:trk-q2']);
+        expect(getHaloLibrarySyncSnapshot().status).toBe('error');
+        expect(getHaloLibrarySyncSnapshot().message).toContain('本机修改已保留');
+
+        // Re-running initHaloLibrarySyncDriver flushes preserved dirty queue without re-scanning rows
+        returnQuotaExceeded = false;
+        await initHaloLibrarySyncDriver();
+        expect(favPutCalls).toBe(2);
+        expect(getHaloLibrarySyncSnapshot().status).toBe('synced');
+
+        await foliaPlaylistsDatabase.delete();
+        await songNotesDatabase().delete();
+        useScratchpadStore.setState({ entries: [] });
+        resetHaloLibrarySyncForTests();
+    });
+
+    it('sends X-Music-Expected-Owner, cancels stale owner sync on switch, and allows self-wipe when disabled', async () => {
+        resetHaloLibrarySyncForTests();
+        const mem = new MemoryStorage();
+        vi.stubGlobal('localStorage', mem);
+        vi.stubGlobal('window', { localStorage: mem, addEventListener: () => {}, setTimeout, clearTimeout });
+
+        enableHaloPrivacyScope(true);
+        setActivePrivacyScope('alice', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+
+        let releaseAliceManifest!: () => void;
+        const aliceManifestGate = new Promise<void>(resolve => { releaseAliceManifest = resolve; });
+        const expectedOwnerHeaders: string[] = [];
+        const deletedUrls: string[] = [];
+
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = (init?.method ?? 'GET').toUpperCase();
+            const headers = new Headers(init?.headers);
+            const expectedHdr = headers.get('X-Music-Expected-Owner');
+            if (expectedHdr) expectedOwnerHeaders.push(expectedHdr);
+
+            if (url.endsWith('/library/status/me')) {
+                const owner = expectedHdr;
+                return new Response(JSON.stringify({
+                    enabled: owner !== 'bob',
+                    allowed: owner !== 'bob',
+                    audience: 'AUTHENTICATED',
+                    maxPlaylists: 50, maxTracksPerPlaylist: 500, maxBytes: 1024 * 1024,
+                    usedBytes: 100, playlistCount: 1,
+                    manifestRevision: owner === 'alice' ? 2 : 0,
+                    scratchpadRevision: 0,
+                    notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 },
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/manifest/doc') && method === 'GET') {
+                await aliceManifestGate;
+                return new Response(JSON.stringify({
+                    revision: 2,
+                    updatedAt: 100,
+                    playlists: [{ id: 'alice-pl', name: 'Alice Secret', isFavorite: false, rank: 1, trackCount: 0, revision: 1, createdAt: 1, updatedAt: 100, coverUrl: null, origin: null }],
+                    tags: [],
+                    scratchpadRevision: 0,
+                    notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 },
+                    usedBytes: 100,
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/playlists/alice-pl/doc') && method === 'GET') {
+                return new Response(JSON.stringify({
+                    id: 'alice-pl', revision: 1, name: 'Alice Secret', isFavorite: false,
+                    rank: 1, updatedAt: 100, origin: null, entries: [],
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/manifest/doc') && method === 'DELETE') {
+                deletedUrls.push(url);
+                return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        const aliceBoot = initHaloLibrarySyncDriver();
+        await new Promise(r => setTimeout(r, 20));
+        expect(expectedOwnerHeaders).toContain('alice');
+
+        // Switch to Bob while Alice's manifest pull is still in flight
+        setActivePrivacyScope('bob', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await handleHaloLibrarySyncOwnerChange('bob');
+        releaseAliceManifest();
+        await aliceBoot;
+
+        // Bob must never receive Alice's playlist
+        const bobPlaylists = await readPlaylistRows();
+        expect(bobPlaylists.some(p => p.id === 'alice-pl')).toBe(false);
+
+        // Even though Bob has allowed=false, Bob can still self-wipe old cloud backup
+        expect(getHaloLibrarySyncSnapshot().allowed).toBe(false);
+        await clearHaloCloudLibrary();
+        expect(deletedUrls.some(u => u.endsWith('/library/manifest/doc'))).toBe(true);
+        expect(getHaloLibrarySyncSnapshot().status).toBe('cleared');
+
+        await foliaPlaylistsDatabase.delete();
+        await songNotesDatabase().delete();
+        resetHaloLibrarySyncForTests();
+    });
+
+    it('guards haloConfigSync async pulls against owner switches and rejects LAN cover hosts', async () => {
+        const mem = new MemoryStorage();
+        vi.stubGlobal('localStorage', mem);
+        vi.stubGlobal('window', { localStorage: mem, addEventListener: () => {}, setTimeout, clearTimeout });
+
+        expect(sanitizeCoverUrlForCloud('https://nas/cover.jpg')).toBeNull();
+        expect(sanitizeCoverUrlForCloud('https://player.lan/cover.jpg')).toBeNull();
+        expect(sanitizeCoverUrlForCloud('https://cdn.example.com/ok.jpg')).toBe('https://cdn.example.com/ok.jpg');
+
+        enableHaloPrivacyScope(true);
+        setActivePrivacyScope('alice', {});
+        const bobDraftKey = getScopedLocalStorageKey('halo_music_config_pending_v1', 'bob');
+        mem.setItem(bobDraftKey, JSON.stringify({ language: 'zh-TW' }));
+
+        let releasePull!: () => void;
+        const pullGate = new Promise<void>(resolve => { releasePull = resolve; });
+        const appliedConfigs: Record<string, unknown>[] = [];
+
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.includes('/config-defaults')) {
+                return new Response(JSON.stringify({ revision: 1, hasPrevious: false, config: { language: 'zh-CN' } }), { status: 200 });
+            }
+            if (url.includes('/my-configs/folia')) {
+                if (getActivePrivacyScope().ownerKey === 'alice') {
+                    await pullGate;
+                    return new Response(JSON.stringify({ revision: 2, config: { language: 'en' } }), { status: 200 });
+                }
+                return new Response(JSON.stringify({ revision: 1, config: { language: 'zh-CN' } }), { status: 200 });
+            }
+            if (url.endsWith('/providers')) {
+                return new Response(JSON.stringify({ items: [], ownerKey: 'guest' }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        await initHaloConfigSyncDriver({
+            readCurrent: () => ({ language: 'zh-CN' }),
+            apply: cfg => { appliedConfigs.push(cfg); },
+            subscribe: () => () => {},
+        });
+        // Re-open gate after initial load
+        releasePull();
+        let releaseSecondPull!: () => void;
+        const secondPullGate = new Promise<void>(resolve => { releaseSecondPull = resolve; });
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const hdr = new Headers(init?.headers).get('X-Music-Expected-Owner');
+            if (url.includes('/config-defaults')) {
+                return new Response(JSON.stringify({ revision: 1, hasPrevious: false, config: { language: 'zh-CN' } }), { status: 200 });
+            }
+            if (url.includes('/my-configs/folia') && hdr === 'alice') {
+                await secondPullGate;
+                return new Response(JSON.stringify({ revision: 3, config: { language: 'en' } }), { status: 200 });
+            }
+            if (url.includes('/my-configs/folia')) {
+                return new Response(JSON.stringify({ revision: 1, config: { language: 'zh-CN' } }), { status: 200 });
+            }
+            if (url.endsWith('/providers')) {
+                return new Response(JSON.stringify({ items: [], ownerKey: 'guest' }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        const stalePull = pullMyCloudConfig();
+        await new Promise(r => setTimeout(r, 10));
+        setActivePrivacyScope('bob', {});
+        await handleHaloConfigSyncOwnerChange('bob');
+        releaseSecondPull();
+        await stalePull;
+
+        // Bob's pending draft must remain untouched and Alice's late `en` config must not be applied after switch
+        expect(mem.getItem(bobDraftKey)).toBe(JSON.stringify({ language: 'zh-TW' }));
+        expect(appliedConfigs.some(c => c.language === 'en')).toBe(false);
+
+        const providersRes = await fetchHaloProvidersWithOwner();
+        expect(providersRes).toEqual({ items: [], ownerKey: 'guest' });
+    });
+
+    it('propagates Dexie.delete failure in HaloGuestImportPrompt instead of falsely reporting wiped', async () => {
+        const mem = new MemoryStorage();
+        vi.stubGlobal('localStorage', mem);
+        vi.stubGlobal('window', { localStorage: mem });
+        enableHaloPrivacyScope(true);
+
+        setActivePrivacyScope('guest', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+
+        mem.setItem('folia_scratchpad_entries', JSON.stringify({
+            version: 1,
+            entries: [{
+                key: 'online:netease:g-2',
+                addedAt: 7,
+                song: {
+                    id: 'g-2', name: 'Guest Item', artists: [{ id: 'a', name: 'Indie' }],
+                    album: { id: 'al', name: 'EP' }, durationMs: 120000,
+                    sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'g-2' },
+                },
+            }],
+        }));
+
+        setActivePrivacyScope('dave', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+        useScratchpadStore.setState({ entries: [] });
+
+        const spy = vi.spyOn(Dexie, 'delete').mockRejectedValueOnce(new Error('IndexedDB blocked'));
+        try {
+            await expect(importGuestStashIntoCurrentOwner()).rejects.toThrow('IndexedDB blocked');
+            expect(mem.getItem('folia_scratchpad_entries')).not.toBeNull();
+        } finally {
+            spy.mockRestore();
+        }
+        expect(await importGuestStashIntoCurrentOwner()).toBe(true);
+        expect(mem.getItem('folia_scratchpad_entries')).toBeNull();
+
+        await foliaPlaylistsDatabase.delete();
+        await songNotesDatabase().delete();
+    });
+
+    it('handles Chromium autofill synthetic KeyboardEvents without key or code safely', () => {
+        expect(effectiveKeyCode({} as KeyboardEvent)).toBe('');
+        expect(effectiveKeyCode({ code: '', key: undefined } as unknown as KeyboardEvent)).toBe('');
+        expect(isCommandPaletteShortcut({
+            code: '',
+            key: undefined,
+            ctrlKey: true,
+            metaKey: true,
+            altKey: false,
+            shiftKey: false,
+        } as unknown as KeyboardEvent)).toBe(false);
+
+        expect(effectiveKeyCode({ code: 'KeyG', key: 'g' } as KeyboardEvent)).toBe('KeyG');
+        expect(effectiveKeyCode({ code: '', key: 'g' } as KeyboardEvent)).toBe('KeyG');
+        expect(effectiveKeyCode({ code: '', key: '[' } as KeyboardEvent)).toBe('BracketLeft');
+        expect(isCommandPaletteShortcut({
+            code: '',
+            key: 'k',
+            ctrlKey: !isMacPlatform,
+            metaKey: isMacPlatform,
+            altKey: false,
+            shiftKey: false,
+        } as KeyboardEvent)).toBe(true);
+    });
+
+    it('maps auth flow kinds to clean FlowTabs icons while hiding duplicate 4-channel tabs', () => {
+        const neteaseFlows = [
+            { id: 'qr', kind: 'QR', label: '网易云 App 扫码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
+            { id: 'sms', kind: 'SMS', label: '手机短信验证码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: ['phone', 'countryCode', 'captcha'] },
+            { id: 'password', kind: 'PASSWORD', label: '手机号密码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: ['phone', 'countryCode', 'password'] },
+        ];
+        expect(shouldShowFlowTabIcons(neteaseFlows)).toBe(true);
+        expect(resolveFlowTabIcon(neteaseFlows[0]!)).toBe(QrCode);
+        expect(resolveFlowTabIcon(neteaseFlows[1]!)).toBe(Smartphone);
+        expect(resolveFlowTabIcon(neteaseFlows[2]!)).toBe(KeyRound);
+
+        const serverFlows = [
+            { id: 'password', kind: 'SERVER_FORM', label: '密码登录', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['username', 'password'] },
+            { id: 'apikey', kind: 'SERVER_FORM', label: 'API Key', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['apiKey'] },
+        ];
+        expect(shouldShowFlowTabIcons(serverFlows)).toBe(true);
+        expect(resolveFlowTabIcon(serverFlows[0]!)).toBe(KeyRound);
+        expect(resolveFlowTabIcon(serverFlows[1]!)).toBe(Key);
+
+        const fourQrFlows = [
+            { id: 'qq', kind: 'QR', label: 'QQ App', multiReplicaStateless: false, requiresUpstreamServer: false, fields: [] },
+            { id: 'qqmusic', kind: 'QR', label: 'QQ音乐', multiReplicaStateless: false, requiresUpstreamServer: false, fields: [] },
+            { id: 'wechat', kind: 'QR', label: '微信', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
+            { id: 'ptlogin', kind: 'QR', label: '网页互联', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
+        ];
+        expect(shouldShowFlowTabIcons(fourQrFlows)).toBe(false);
     });
 });

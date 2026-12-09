@@ -178,7 +178,8 @@ public class MusicFrontstageRouter {
                 .concatMap(p -> poolService.getOrCreatePool(p.descriptor().id())
                     .map(pool -> access.describeForCaller(p, pool.getSpec(), caller)))
                 .collectList()
-                .flatMap(items -> HttpSupport.okJson(Map.of("items", items),
+                .flatMap(items -> HttpSupport.okJson(
+                    Map.of("items", items, "ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest"),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))));
     }
 
@@ -289,17 +290,18 @@ public class MusicFrontstageRouter {
                 .flatMap(auth -> {
                     var cap = auth.provider().capability(MusicProvider.CatalogCapability.class)
                         .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no catalog"));
+                    String scope = accessScopeHeader(auth);
                     return settings.network().flatMap(net -> switch (ref.kind()) {
                         case TRACK -> cap.getTracks(auth.callerContext(), List.of(ref.itemId()))
                             .flatMap(list -> list.isEmpty()
                                 ? Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Track not found"))
-                                : HttpSupport.okJson(access.withCoverUrl(auth, list.get(0)), auth.cacheControl(net.publicCacheSeconds())));
+                                : HttpSupport.okJsonWithScope(access.withCoverUrl(auth, list.get(0)), auth.cacheControl(net.publicCacheSeconds()), scope));
                         case ALBUM -> cap.getAlbum(auth.callerContext(), ref.itemId())
                             .map(al -> access.withCoverUrls(auth, al))
-                            .flatMap(al -> HttpSupport.okJson(al, auth.cacheControl(net.publicCacheSeconds())));
+                            .flatMap(al -> HttpSupport.okJsonWithScope(al, auth.cacheControl(net.publicCacheSeconds()), scope));
                         case ARTIST -> cap.getArtist(auth.callerContext(), ref.itemId())
                             .map(ar -> access.withCoverUrls(auth, ar))
-                            .flatMap(ar -> HttpSupport.okJson(ar, auth.cacheControl(net.publicCacheSeconds())));
+                            .flatMap(ar -> HttpSupport.okJsonWithScope(ar, auth.cacheControl(net.publicCacheSeconds()), scope));
                         case PLAYLIST -> cap.getPlaylist(auth.callerContext(), ref.itemId(), offset, limit)
                             .doOnNext(detail -> {
                                 if (auth.callerContext().identityKind() == IdentityKind.SHOWCASE && ref.serverId() != null) {
@@ -307,7 +309,7 @@ public class MusicFrontstageRouter {
                                 }
                             })
                             .map(pl -> access.withCoverUrls(auth, pl))
-                            .flatMap(pl -> HttpSupport.okJson(pl, auth.cacheControl(net.publicCacheSeconds())));
+                            .flatMap(pl -> HttpSupport.okJsonWithScope(pl, auth.cacheControl(net.publicCacheSeconds()), scope));
                         default -> Mono.error(new MusicException(MusicErrorCode.INVALID_REF,
                             "Unsupported catalog kind: " + ref.kind()));
                     });
@@ -445,6 +447,7 @@ public class MusicFrontstageRouter {
                 var cap = auth.provider().capability(MusicProvider.CatalogCapability.class)
                     .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no catalog"));
                 String pagePath = buildSharePath(ref, encodedRef);
+                String scope = accessScopeHeader(auth);
                 return settings.network().flatMap(net -> switch (ref.kind()) {
                     case TRACK -> cap.getTracks(auth.callerContext(), List.of(ref.itemId()))
                         .flatMap(list -> {
@@ -460,7 +463,7 @@ public class MusicFrontstageRouter {
                             out.put("coverUrl", access.resolveCoverUrl(auth, t.coverUrl(), t.coverProxyRef()));
                             out.put("durationMs", t.durationMs());
                             out.put("path", pagePath);
-                            return HttpSupport.okJson(out, auth.cacheControl(net.siteContentCacheSeconds()));
+                            return HttpSupport.okJsonWithScope(out, auth.cacheControl(net.siteContentCacheSeconds()), scope);
                         });
                     case ALBUM -> cap.getAlbum(auth.callerContext(), ref.itemId())
                         .flatMap(al -> {
@@ -473,7 +476,7 @@ public class MusicFrontstageRouter {
                             out.put("coverUrl", access.resolveCoverUrl(auth, al.summary().coverUrl(), al.summary().coverProxyRef()));
                             out.put("trackCount", al.tracks().size());
                             out.put("path", pagePath);
-                            return HttpSupport.okJson(out, auth.cacheControl(net.siteContentCacheSeconds()));
+                            return HttpSupport.okJsonWithScope(out, auth.cacheControl(net.siteContentCacheSeconds()), scope);
                         });
                     case PLAYLIST -> cap.getPlaylist(auth.callerContext(), ref.itemId(), 0, 20)
                         .flatMap(pl -> {
@@ -494,11 +497,19 @@ public class MusicFrontstageRouter {
                                 "title", t.title(),
                                 "durationMs", t.durationMs())).toList());
                             out.put("path", pagePath);
-                            return HttpSupport.okJson(out, auth.cacheControl(net.siteContentCacheSeconds()));
+                            return HttpSupport.okJsonWithScope(out, auth.cacheControl(net.siteContentCacheSeconds()), scope);
                         });
                     default -> Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Unsupported card kind"));
                 });
             });
+    }
+
+    private static String accessScopeHeader(MusicAccessService.AuthorizedContext auth) {
+        return !auth.revocable()
+            && auth.poolSpec() != null
+            && auth.poolSpec().toPublicReadRule().mode() == AudiencePolicy.Mode.ALL
+            ? "public"
+            : "private";
     }
 
     public static String buildSharePath(ResourceRef ref, String encodedRef) {

@@ -5,6 +5,7 @@ import Dexie from 'dexie';
 import {
     SONG_NOTES_DATABASE_NAME,
     SongNotesDatabase,
+    songNotesDatabase,
 } from '../components/song-notes/songNotesDatabase';
 import type {
     SongNoteComment,
@@ -15,6 +16,7 @@ import { importSongNotes, type SongNotesImportSongInput } from '../components/so
 import {
     FOLIA_PLAYLISTS_DATABASE_NAME,
     FoliaPlaylistsDatabase,
+    foliaPlaylistsDatabase,
     type FoliaPlaylistRow,
 } from '../services/foliaPlaylist/foliaPlaylistDatabase';
 import {
@@ -155,14 +157,24 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
     const guestPlaylistsName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME, 'guest');
     const guestNotesName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, 'guest');
     const guestScratchKey = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, 'guest');
+    const expectedPlaylistsDb = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME, ownerKey);
+    const expectedNotesDb = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey);
+    const expectedScratchKey = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, ownerKey);
 
     // Safety guard: never read/wipe if target DB aliases guest DB
-    if (getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME, ownerKey) === guestPlaylistsName) {
+    if (expectedPlaylistsDb === guestPlaylistsName) {
         return false;
     }
 
-    // 1. Merge guest playlists into current owner's FoliaPlaylistsDB
+    const isStillOwnerAndPinned = (): boolean => (
+        normalizeOwnerKey(getActivePrivacyScope().ownerKey) === ownerKey
+        && foliaPlaylistsDatabase.name === expectedPlaylistsDb
+        && songNotesDatabase().name === expectedNotesDb
+    );
+
+    // 1. Merge guest playlists into pinned owner's FoliaPlaylistsDB
     if (await Dexie.exists(guestPlaylistsName)) {
+        if (!isStillOwnerAndPinned()) return false;
         const guestDb = new FoliaPlaylistsDatabase(guestPlaylistsName);
         let guestRows: FoliaPlaylistRow[] = [];
         const guestEntriesByPlaylist = new Map<string, ReturnType<typeof fromEntryRow>[]>();
@@ -179,8 +191,10 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
             guestDb.close();
         }
 
+        if (!isStillOwnerAndPinned()) return false;
         if (guestRows.length > 0) {
             await writeFoliaPlaylists(async write => {
+                if (!isStillOwnerAndPinned()) return;
                 const currentRows = await readPlaylistRows();
                 const currentFav = currentRows.find(r => r.isFavorite);
                 for (const gRow of guestRows) {
@@ -208,11 +222,13 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
                     }
                 }
             });
+            if (!isStillOwnerAndPinned()) return false;
             void useFoliaPlaylistsStore.getState().refresh();
         }
     }
 
-    // 2. Merge guest song notes & #tags into current owner's FoliaSongNotesDB
+    // 2. Merge guest song notes & #tags into pinned owner's FoliaSongNotesDB
+    if (!isStillOwnerAndPinned()) return false;
     if (await Dexie.exists(guestNotesName)) {
         const guestNotesDb = new SongNotesDatabase(guestNotesName);
         let gTags: SongNoteTag[] = [];
@@ -227,6 +243,7 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
         } finally {
             guestNotesDb.close();
         }
+        if (!isStillOwnerAndPinned()) return false;
         if (gSongs.length > 0 || gTags.length > 0) {
             const tagNameByKey = new Map(gTags.map(t => [t.key, t.name]));
             const commentsByKey = new Map<string, typeof gComments>();
@@ -253,10 +270,12 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
                 tags: gTags.map(t => ({ name: t.name, createdAt: t.createdAt })),
                 songs: songsInput,
             });
+            if (!isStillOwnerAndPinned()) return false;
         }
     }
 
     // 3. Merge guest scratchpad entries (preserving original addedAt & origin, deduplicated by key)
+    if (!isStillOwnerAndPinned()) return false;
     const guestScratch = readRawGuestScratchpad();
     if (guestScratch.length > 0) {
         const current = useScratchpadStore.getState().entries;
@@ -270,27 +289,32 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
         if (merged.length !== current.length) {
             useScratchpadStore.setState({ entries: merged });
             try {
-                setStoredString(SCRATCHPAD_STORAGE_KEY, JSON.stringify({ version: 1, entries: merged }));
+                if (typeof window !== 'undefined' && window.localStorage) {
+                    window.localStorage.setItem(expectedScratchKey, JSON.stringify({ version: 1, entries: merged }));
+                } else {
+                    setStoredString(SCRATCHPAD_STORAGE_KEY, JSON.stringify({ version: 1, entries: merged }));
+                }
             } catch {
                 // ignore quota error
             }
         }
     }
 
-    // 4. Wipe owner::guest stash so a subsequent user on a shared computer never sees those items
+    // 4. Wipe owner::guest stash atomically; propagate failures so caller keeps retryable prompt
+    if (!isStillOwnerAndPinned()) return false;
     await Promise.all([
-        Dexie.delete(guestPlaylistsName).catch(() => undefined),
-        Dexie.delete(guestNotesName).catch(() => undefined),
+        Dexie.delete(guestPlaylistsName),
+        Dexie.delete(guestNotesName),
     ]);
-    try {
-        if (typeof window !== 'undefined') {
-            window.localStorage.removeItem(guestScratchKey);
-        }
-    } catch {
-        // ignore
+    if (await Dexie.exists(guestPlaylistsName) || await Dexie.exists(guestNotesName)) {
+        throw new Error('Failed to wipe guest IndexedDB databases');
+    }
+    if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(guestScratchKey);
     }
 
-    // 5. Trigger Halo cloud library sync if active
+    // 5. Trigger Halo cloud library sync if still active for same owner
+    if (!isStillOwnerAndPinned()) return true;
     const libSnap = getHaloLibrarySyncSnapshot();
     if (libSnap.authenticated && libSnap.allowed && libSnap.syncEnabled) {
         void triggerHaloLibrarySyncNow();
@@ -337,9 +361,14 @@ export const HaloGuestImportPrompt: React.FC<HaloGuestImportPromptProps> = ({ is
             if (ok) {
                 setSummary(null);
                 setStatusMessage({ type: 'success', text: '已导入未登录时的本地歌单与笔记，并清理游客暂存。' });
+            } else {
+                const remaining = await inspectGuestStash();
+                setSummary(remaining);
             }
         } catch {
-            setStatusMessage({ type: 'error', text: '导入本地暂存失败，请稍后重试。' });
+            const remaining = await inspectGuestStash().catch(() => null);
+            setSummary(remaining);
+            setStatusMessage({ type: 'error', text: '导入或清理游客暂存未完成，请重试。' });
         } finally {
             setImporting(false);
         }

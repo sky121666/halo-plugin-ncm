@@ -45,10 +45,17 @@ public final class HttpSupport {
     }
 
     public static Mono<ServerResponse> okJson(Object body, String cacheControl) {
-        return ServerResponse.ok()
+        return okJsonWithScope(body, cacheControl, null);
+    }
+
+    public static Mono<ServerResponse> okJsonWithScope(Object body, String cacheControl, String accessScope) {
+        var builder = ServerResponse.ok()
             .contentType(MediaType.APPLICATION_JSON)
-            .header(HttpHeaders.CACHE_CONTROL, cacheControl == null ? HierarchicalCache.CACHE_CONTROL_NO_STORE : cacheControl)
-            .bodyValue(body);
+            .header(HttpHeaders.CACHE_CONTROL, cacheControl == null ? HierarchicalCache.CACHE_CONTROL_NO_STORE : cacheControl);
+        if (accessScope != null && !accessScope.isBlank()) {
+            builder.header("X-Music-Access-Scope", accessScope);
+        }
+        return builder.bodyValue(body);
     }
 
     public static Mono<ServerResponse> errorResponse(MusicException ex) {

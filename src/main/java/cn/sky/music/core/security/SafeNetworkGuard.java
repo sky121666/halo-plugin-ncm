@@ -131,6 +131,79 @@ public final class SafeNetworkGuard {
         return address;
     }
 
+    /**
+     * 严格解析 IPv4 / IPv6 字面量并规范化 IPv4-mapped IPv6；非严格字面量返回 {@code null}，绝不触发 DNS。
+     */
+    public static InetAddress parseIpLiteralOrNull(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 64) return null;
+        if (s.startsWith("[") && s.endsWith("]")) {
+            s = s.substring(1, s.length() - 1);
+        }
+        if (s.isEmpty() || s.indexOf('%') >= 0) return null;
+        if (isStrictIpv4Literal(s) || isStrictIpv6Literal(s)) {
+            try {
+                return normalize(InetAddress.getByName(s));
+            } catch (UnknownHostException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isStrictIpv4Literal(String s) {
+        String[] parts = s.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 3) return false;
+            if (p.length() > 1 && p.charAt(0) == '0') return false;
+            int val = 0;
+            for (int i = 0; i < p.length(); i++) {
+                char c = p.charAt(i);
+                if (c < '0' || c > '9') return false;
+                val = val * 10 + (c - '0');
+            }
+            if (val > 255) return false;
+        }
+        return true;
+    }
+
+    private static boolean isStrictIpv6Literal(String s) {
+        if (s.indexOf(':') < 0 || s.contains(":::")) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' || c == '.';
+            if (!ok) return false;
+        }
+        int doubleColon = s.indexOf("::");
+        if (doubleColon >= 0 && s.indexOf("::", doubleColon + 2) >= 0) return false;
+        boolean compressed = doubleColon >= 0;
+        String[] halves = compressed ? s.split("::", -1) : new String[] { s };
+        if (compressed && halves.length != 2) return false;
+        int totalGroups = 0;
+        for (int hIdx = 0; hIdx < halves.length; hIdx++) {
+            String half = halves[hIdx];
+            if (half.isEmpty()) continue;
+            if (half.startsWith(":") || half.endsWith(":")) return false;
+            String[] segs = half.split(":", -1);
+            for (int i = 0; i < segs.length; i++) {
+                String seg = segs[i];
+                if (seg.contains(".")) {
+                    // IPv4 tail only valid at the very end of the address
+                    if (hIdx != halves.length - 1 || i != segs.length - 1 || !isStrictIpv4Literal(seg)) {
+                        return false;
+                    }
+                    totalGroups += 2;
+                } else {
+                    if (seg.isEmpty() || seg.length() > 4) return false;
+                    totalGroups += 1;
+                }
+            }
+        }
+        return compressed ? totalGroups < 8 : totalGroups == 8;
+    }
+
     /** 对实际连接 IP 执行 SSRF 策略校验（调用方应在连接建立时使用校验通过的 IP，同时保留原主机名作 SNI）。 */
     public static void assertConnectAddressAllowed(InetAddress rawAddress, ServerTrustPolicy policy) {
         InetAddress addr = normalize(rawAddress);

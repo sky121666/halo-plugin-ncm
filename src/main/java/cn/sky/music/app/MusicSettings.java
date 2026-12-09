@@ -310,27 +310,29 @@ public class MusicSettings {
 
     /**
      * fail-closed 解析客户端 IP：仅在显式开启 {@code trustProxyHeaders} 且配置了至少一条
-     * {@code trustedProxies} CIDR，且当前 TCP 对端命中白名单时，才采信 {@code X-Forwarded-For}。
+     * {@code trustedProxies} CIDR，且当前 TCP 对端命中白名单时，才采信 {@code X-Forwarded-For}；
+     * 若转发链段数不足 {@code proxyHops} 或目标段非合法 IP 字面量，则安全回退到规范化后的 TCP 对端 IP。
      */
     public static String resolveClientIp(ServerRequest req, Network net) {
         InetSocketAddress remote = req.remoteAddress().orElse(null);
-        String peerIp = remote != null && remote.getAddress() != null
-            ? remote.getAddress().getHostAddress() : "unknown";
-        if (!net.trustProxyHeaders() || remote == null || remote.getAddress() == null) {
+        InetAddress rawPeer = remote == null ? null : remote.getAddress();
+        if (rawPeer == null) {
+            return "unknown";
+        }
+        InetAddress peerAddr = SafeNetworkGuard.normalize(rawPeer);
+        String peerIp = peerAddr.getHostAddress();
+        if (!net.trustProxyHeaders() || net.trustedProxies() == null || net.trustedProxies().isEmpty()) {
             return peerIp;
         }
-        if (net.trustedProxies() == null || net.trustedProxies().isEmpty()) {
-            return peerIp;
-        }
-        InetAddress peerAddr = remote.getAddress();
         boolean trusted = net.trustedProxies().stream().anyMatch(c -> c.matches(peerAddr));
         if (!trusted) return peerIp;
         String xff = req.headers().firstHeader("X-Forwarded-For");
         if (xff == null || xff.isBlank()) return peerIp;
         String[] parts = Arrays.stream(xff.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toArray(String[]::new);
-        if (parts.length == 0) return peerIp;
-        int idx = Math.max(0, parts.length - net.proxyHops());
-        return parts[idx];
+        int hops = Math.max(1, net.proxyHops());
+        if (parts.length < hops) return peerIp;
+        InetAddress clientAddr = SafeNetworkGuard.parseIpLiteralOrNull(parts[parts.length - hops]);
+        return clientAddr != null ? clientAddr.getHostAddress() : peerIp;
     }
 
     private static String normalizeSearchAudience(String raw) {

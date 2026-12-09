@@ -72,9 +72,24 @@ public final class NeteaseCrypto {
     }
 
     public static String randomDeviceIdHex() {
-        byte[] b = new byte[16];
+        byte[] b = new byte[26];
         RANDOM.nextBytes(b);
         return HEX.formatHex(b).toUpperCase();
+    }
+
+    public static String randomLowerHex(int byteLen) {
+        byte[] b = new byte[Math.max(1, byteLen)];
+        RANDOM.nextBytes(b);
+        return HEX.formatHex(b);
+    }
+
+    public static String randomLowerAlpha(int charLen) {
+        int len = Math.max(1, charLen);
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            sb.append((char) ('a' + RANDOM.nextInt(26)));
+        }
+        return sb.toString();
     }
 
     /** 构造 {@code register/anonimous} 的 XOR + MD5 Base64 用户名载荷。 */

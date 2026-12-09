@@ -150,15 +150,17 @@ export const HaloConfigPanel: React.FC = () => {
                                                         : '异常'}
                     </Status>
                 </Row>
-                {lib.authenticated && lib.allowed && (
+                {lib.authenticated && (
                     <Row
                         label="存储操作"
                         hint="清空站点备份不会删除当前浏览器中已保存的歌单与笔记。"
                     >
                         <span className="flex flex-wrap items-center gap-2">
-                            <Button disabled={libBusy} onClick={() => void triggerHaloLibrarySyncNow()}>
-                                立即同步
-                            </Button>
+                            {lib.allowed && (
+                                <Button disabled={libBusy} onClick={() => void triggerHaloLibrarySyncNow()}>
+                                    立即同步
+                                </Button>
+                            )}
                             <Button variant="quiet" disabled={libBusy} onClick={() => void clearHaloCloudLibrary()}>
                                 清空站点备份
                             </Button>

@@ -22,6 +22,7 @@ import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
 import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
@@ -189,7 +190,9 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                 .concatMap(p -> poolService.getOrCreatePool(p.descriptor().id())
                     .map(pool -> access.describeForCaller(p, pool.getSpec(), caller)))
                 .collectList()
-                .flatMap(items -> HttpSupport.okJson(Map.of("items", items), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)))
+                .flatMap(items -> HttpSupport.okJson(
+                    Map.of("items", items, "ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest"),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)))
             .onErrorResume(HttpSupport::handleError);
     }
 
@@ -315,6 +318,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         String clientId = req.pathVariable("client");
         ClientConfigPolicy policy = requirePolicy(clientId);
         return guard.requireAuthenticated(req)
+            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
             .flatMap(caller -> enforceUserConfigRateLimit(caller, false).thenReturn(caller))
             .flatMap(caller -> client.fetch(ClientConfigExtension.class,
                     ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey())))
@@ -342,6 +346,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String clientId = req.pathVariable("client");
             ClientConfigPolicy policy = requirePolicy(clientId);
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceUserConfigRateLimit(caller, true).thenReturn(caller))
                 .flatMap(caller -> req.bodyToMono(String.class).defaultIfEmpty("{}")
                     .flatMap(raw -> {
@@ -400,6 +405,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String clientId = req.pathVariable("client");
             requirePolicy(clientId);
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceUserConfigRateLimit(caller, true).thenReturn(caller))
                 .flatMap(caller -> {
                     String extName = ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey()));
@@ -421,142 +427,148 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
-                .flatMap(caller -> enforceLinkResolveRateLimit(req, caller))
-                .then(req.bodyToMono(String.class).defaultIfEmpty("{}"))
-                .flatMap(raw -> {
-                    final JsonNode payload;
-                    try {
-                        payload = MAPPER.readTree(raw);
-                    } catch (Exception e) {
-                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
-                    }
-                    String text = payload.path("text").asText("").trim();
-                    String hintProvider = payload.path("providerId").asText("").trim();
-                    String serverId = payload.path("serverId").asText("").trim();
-                    String preferredKindRaw = payload.path("preferredKind").asText("").trim();
-                    if (text.isEmpty()) {
-                        return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
-                            false, null, null, null, null, null, null, null, null, null, "请输入分享链接或资源 ID"),
-                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-                    }
-                    if (text.length() > 2048) {
-                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Input text too long"));
-                    }
-
-                    // 1. 数据驱动调用各已注册音源自身的 parseShareLink（严禁在 app 层写 providerId 分支）
-                    MusicProvider matchedProvider = null;
-                    MusicProvider.ParsedLink parsed = null;
-                    String resolvedServerId = serverId.isEmpty() ? null : serverId;
-
-                    java.util.List<MusicProvider> candidates = new java.util.ArrayList<>();
-                    if (!hintProvider.isEmpty()) {
-                        registry.find(hintProvider).ifPresent(candidates::add);
-                    }
-                    for (MusicProvider p : registry.all()) {
-                        if (candidates.stream().noneMatch(c -> c.descriptor().id().equals(p.descriptor().id()))) {
-                            candidates.add(p);
+                .flatMap(caller -> enforceLinkResolveRateLimit(req, caller).thenReturn(caller))
+                .flatMap(caller -> req.bodyToMono(String.class).defaultIfEmpty("{}")
+                    .flatMap(raw -> {
+                        final JsonNode payload;
+                        try {
+                            payload = MAPPER.readTree(raw);
+                        } catch (Exception e) {
+                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
                         }
-                    }
-                    for (MusicProvider p : candidates) {
-                        var hit = p.parseShareLink(text);
-                        if (hit.isPresent()) {
-                            matchedProvider = p;
-                            parsed = hit.get();
-                            break;
+                        String text = payload.path("text").asText("").trim();
+                        String hintProvider = payload.path("providerId").asText("").trim();
+                        String serverId = payload.path("serverId").asText("").trim();
+                        String preferredKindRaw = payload.path("preferredKind").asText("").trim();
+                        if (text.isEmpty()) {
+                            return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
+                                false, null, null, null, null, null, null, null, null, null, "请输入分享链接或资源 ID"),
+                                HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
                         }
-                    }
-
-                    // 3. 若未命中 URL，但调用方指定了音源且输入是干净原生 ID，则按 preferredKind 组装
-                    if (parsed == null && !hintProvider.isEmpty()
-                        && text.matches("^[A-Za-z0-9_\\-:.]{1,128}$")
-                        && !text.contains("://")) {
-                        var opt = registry.find(hintProvider);
-                        if (opt.isPresent()) {
-                            matchedProvider = opt.get();
-                            ResourceKind kind = parsePreferredKind(preferredKindRaw);
-                            parsed = new MusicProvider.ParsedLink(kind, text);
+                        if (text.length() > 2048) {
+                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Input text too long"));
                         }
-                    }
 
-                    if (matchedProvider == null || parsed == null) {
-                        return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
-                            false, null, null, null, null, null, null, null, null, null,
-                            "未能识别该链接，请粘贴完整分享链接或先选择音源后填写原生 ID"),
-                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-                    }
+                        // 1. 数据驱动调用各已注册音源自身的 parseShareLink（严禁在 app 层写 providerId 分支）
+                        MusicProvider matchedProvider = null;
+                        MusicProvider.ParsedLink parsed = null;
+                        String resolvedServerId = serverId.isEmpty() ? null : serverId;
 
-                    final MusicProvider provider = matchedProvider;
-                    final MusicProvider.ParsedLink link = parsed;
-                    final String pid = provider.descriptor().id();
-                    if (provider.descriptor().serverModel() == MusicProvider.ServerModel.FIXED_UPSTREAM) {
-                        resolvedServerId = null;
-                    }
-                    final String finalServerId = resolvedServerId;
-                    String encodedRef = (provider.descriptor().serverModel() == MusicProvider.ServerModel.ADMIN_MANAGED_SERVER
-                        && finalServerId == null)
-                        ? null
-                        : ResourceRefCodec.encode(new ResourceRef(pid, finalServerId, link.kind(), link.itemId()));
+                        java.util.List<MusicProvider> candidates = new java.util.ArrayList<>();
+                        if (!hintProvider.isEmpty()) {
+                            registry.find(hintProvider).ifPresent(candidates::add);
+                        }
+                        for (MusicProvider p : registry.all()) {
+                            if (candidates.stream().noneMatch(c -> c.descriptor().id().equals(p.descriptor().id()))) {
+                                candidates.add(p);
+                            }
+                        }
+                        for (MusicProvider p : candidates) {
+                            var hit = p.parseShareLink(text);
+                            if (hit.isPresent()) {
+                                matchedProvider = p;
+                                parsed = hit.get();
+                                break;
+                            }
+                        }
 
-                    // 尽力用纯游客身份拉取公开预览元数据（失败不阻断解析结果）
-                    var catalogOpt = provider.capability(MusicProvider.CatalogCapability.class);
-                    if (catalogOpt.isEmpty()
-                        || provider.descriptor().accessModel() != MusicProvider.AccessModel.PUBLIC_GUEST_AND_ACCOUNT) {
-                        return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
-                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                            null, null, null, null, null),
-                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-                    }
-                    CallerContext guest = CallerContext.guest(Map.of());
-                    var catalog = catalogOpt.get();
-                    Mono<MusicApiDtos.ResolveLinkResponse> previewMono = switch (link.kind()) {
-                        case PLAYLIST -> catalog.getPlaylist(guest, link.itemId(), 0, 1)
-                            .map(detail -> new MusicApiDtos.ResolveLinkResponse(
+                        // 3. 若未命中 URL，但调用方指定了音源且输入是干净原生 ID，则按 preferredKind 组装
+                        if (parsed == null && !hintProvider.isEmpty()
+                            && text.matches("^[A-Za-z0-9_\\-:.]{1,128}$")
+                            && !text.contains("://")) {
+                            var opt = registry.find(hintProvider);
+                            if (opt.isPresent()) {
+                                matchedProvider = opt.get();
+                                ResourceKind kind = parsePreferredKind(preferredKindRaw);
+                                parsed = new MusicProvider.ParsedLink(kind, text);
+                            }
+                        }
+
+                        if (matchedProvider == null || parsed == null) {
+                            return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
+                                false, null, null, null, null, null, null, null, null, null,
+                                "未能识别该链接，请粘贴完整分享链接或先选择音源后填写原生 ID"),
+                                HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                        }
+
+                        final MusicProvider provider = matchedProvider;
+                        final MusicProvider.ParsedLink link = parsed;
+                        final String pid = provider.descriptor().id();
+                        if (provider.descriptor().serverModel() == MusicProvider.ServerModel.FIXED_UPSTREAM) {
+                            resolvedServerId = null;
+                        }
+                        final String finalServerId = resolvedServerId;
+                        String encodedRef = (provider.descriptor().serverModel() == MusicProvider.ServerModel.ADMIN_MANAGED_SERVER
+                            && finalServerId == null)
+                            ? null
+                            : ResourceRefCodec.encode(new ResourceRef(pid, finalServerId, link.kind(), link.itemId()));
+
+                        // 尽力走统一授权裁决拉取公开预览（仅放行已启用、publicRead 允许、且返回纯游客上下文的场景；拒绝时不透传目录）
+                        var catalogOpt = provider.capability(MusicProvider.CatalogCapability.class);
+                        if (catalogOpt.isEmpty()
+                            || provider.descriptor().accessModel() != MusicProvider.AccessModel.PUBLIC_GUEST_AND_ACCOUNT) {
+                            return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
                                 true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                                detail.summary().title(),
-                                detail.summary().creatorName(),
-                                detail.summary().coverUrl(),
-                                detail.total(),
-                                null));
-                        case TRACK -> catalog.getTracks(guest, java.util.List.of(link.itemId()))
-                            .map(list -> {
-                                var track = list == null || list.isEmpty() ? null : list.get(0);
-                                if (track == null) {
-                                    return new MusicApiDtos.ResolveLinkResponse(
-                                        true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                                        null, null, null, null, "已识别 ID，未查到公开曲目信息");
+                                null, null, null, null, null),
+                                HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                        }
+                        ResourceRef linkRef = new ResourceRef(pid, finalServerId, link.kind(), link.itemId());
+                        var catalog = catalogOpt.get();
+                        return access.resolvePlaybackOrRead(pid, finalServerId, caller, false, false, linkRef)
+                            .flatMap(auth -> {
+                                if (auth.callerContext().identityKind() != IdentityKind.GUEST) {
+                                    return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Public preview disallowed"));
                                 }
-                                String artists = track.artists() == null ? null : String.join(" / ",
-                                    track.artists().stream().map(a -> a.name()).filter(n -> n != null && !n.isBlank()).toList());
-                                return new MusicApiDtos.ResolveLinkResponse(
-                                    true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                                    track.title(), artists, track.coverUrl(), null, null);
-                            });
-                        case ALBUM -> catalog.getAlbum(guest, link.itemId())
-                            .map(album -> {
-                                String artistHint = (album.tracks() == null || album.tracks().isEmpty()
-                                    || album.tracks().get(0).artists() == null)
-                                    ? null
-                                    : String.join(" / ", album.tracks().get(0).artists().stream()
-                                        .map(a -> a.name()).filter(n -> n != null && !n.isBlank()).toList());
-                                return new MusicApiDtos.ResolveLinkResponse(
-                                    true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                                    album.summary().title(),
-                                    artistHint,
-                                    album.summary().coverUrl(),
-                                    album.tracks() == null ? null : album.tracks().size(),
-                                    null);
-                            });
-                        default -> Mono.just(new MusicApiDtos.ResolveLinkResponse(
-                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                            null, null, null, null, null));
-                    };
-                    return previewMono
-                        .timeout(java.time.Duration.ofSeconds(6))
-                        .onErrorReturn(new MusicApiDtos.ResolveLinkResponse(
-                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                            null, null, null, null, "已识别 ID，公开预览暂不可用"))
-                        .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-                });
+                                CallerContext guest = auth.callerContext();
+                                return switch (link.kind()) {
+                                    case PLAYLIST -> catalog.getPlaylist(guest, link.itemId(), 0, 1)
+                                        .map(detail -> new MusicApiDtos.ResolveLinkResponse(
+                                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                            detail.summary().title(),
+                                            detail.summary().creatorName(),
+                                            detail.summary().coverUrl(),
+                                            detail.total(),
+                                            null));
+                                    case TRACK -> catalog.getTracks(guest, java.util.List.of(link.itemId()))
+                                        .map(list -> {
+                                            var track = list == null || list.isEmpty() ? null : list.get(0);
+                                            if (track == null) {
+                                                return new MusicApiDtos.ResolveLinkResponse(
+                                                    true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                                    null, null, null, null, "已识别 ID，未查到公开曲目信息");
+                                            }
+                                            String artists = track.artists() == null ? null : String.join(" / ",
+                                                track.artists().stream().map(a -> a.name()).filter(n -> n != null && !n.isBlank()).toList());
+                                            return new MusicApiDtos.ResolveLinkResponse(
+                                                true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                                track.title(), artists, track.coverUrl(), null, null);
+                                        });
+                                    case ALBUM -> catalog.getAlbum(guest, link.itemId())
+                                        .map(album -> {
+                                            String artistHint = (album.tracks() == null || album.tracks().isEmpty()
+                                                || album.tracks().get(0).artists() == null)
+                                                ? null
+                                                : String.join(" / ", album.tracks().get(0).artists().stream()
+                                                    .map(a -> a.name()).filter(n -> n != null && !n.isBlank()).toList());
+                                            return new MusicApiDtos.ResolveLinkResponse(
+                                                true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                                album.summary().title(),
+                                                artistHint,
+                                                album.summary().coverUrl(),
+                                                album.tracks() == null ? null : album.tracks().size(),
+                                                null);
+                                        });
+                                    default -> Mono.just(new MusicApiDtos.ResolveLinkResponse(
+                                        true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                        null, null, null, null, null));
+                                };
+                            })
+                            .timeout(java.time.Duration.ofSeconds(6))
+                            .onErrorReturn(new MusicApiDtos.ResolveLinkResponse(
+                                true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                null, null, null, null, "已识别 ID，公开预览暂不可用"))
+                            .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                    }));
         }).onErrorResume(HttpSupport::handleError);
     }
 

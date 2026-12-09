@@ -29,7 +29,7 @@ import { useThemeSettingsStore } from '../stores/useThemeSettingsStore';
 import { useVisualizerSettingsStore } from '../stores/useVisualizerSettingsStore';
 import { sanitizeSearchHistory } from '../utils/searchHistory';
 import {
-    fetchHaloProviders,
+    fetchHaloProvidersWithOwner,
     getHaloRuntimeConfig,
     hasHaloRuntimeConfig,
     type HaloProviderDescriptorDto,
@@ -304,22 +304,29 @@ function createFoliaStoreDriver() {
 
 async function refreshHaloProviders(): Promise<HaloProviderDescriptorDto[]> {
     try {
-        const descriptors = await fetchHaloProviders();
-        syncProvidersAndScope(descriptors);
-        return descriptors;
+        const res = await fetchHaloProvidersWithOwner();
+        syncProvidersAndScope(res.items, res.ownerKey);
+        return res.items;
     } catch (err) {
         console.warn('[HaloMusic] Failed to refresh /music/v1/providers:', err);
         return [];
     }
 }
 
-function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): HaloProviderDescriptorDto[] {
-    const fallbackOwner = runtimeOwnerInvalidated ? 'guest' : (getHaloRuntimeConfig().ownerKey || 'guest');
+function syncProvidersAndScope(
+    descriptors: HaloProviderDescriptorDto[],
+    responseOwnerKey?: string,
+): HaloProviderDescriptorDto[] {
+    const fallbackOwner = responseOwnerKey
+        ? responseOwnerKey
+        : (runtimeOwnerInvalidated ? 'guest' : (getHaloRuntimeConfig().ownerKey || 'guest'));
     const sorted = filterEnabledAudioProviders(descriptors)
         .slice()
         .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
 
-    const ownerKey = resolveOwnerKeyFromDescriptors(sorted, fallbackOwner);
+    const ownerKey = responseOwnerKey
+        ? responseOwnerKey
+        : resolveOwnerKeyFromDescriptors(sorted, fallbackOwner);
     const epochs: Record<string, ProviderBindingEpoch> = {};
     const wantedIds = new Set<string>();
 
@@ -352,11 +359,15 @@ function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): HaloPr
                 if (next.ownerKey === 'guest') {
                     runtimeOwnerInvalidated = true;
                 }
-                void repointHaloOwnerStores();
-                void handleHaloConfigSyncOwnerChange(next.ownerKey);
-                void handleHaloLibrarySyncOwnerChange(next.ownerKey);
                 resetHaloAiAvailability();
                 void refreshHaloAiStatus();
+                void (async () => {
+                    await repointHaloOwnerStores();
+                    await Promise.all([
+                        handleHaloConfigSyncOwnerChange(next.ownerKey),
+                        handleHaloLibrarySyncOwnerChange(next.ownerKey),
+                    ]);
+                })();
             }
         } else {
             pauseAllHtmlAudioElements();
@@ -475,18 +486,18 @@ export async function bootHaloFrontstage(): Promise<boolean> {
 
     let activeProviders: HaloProviderDescriptorDto[] = [];
     const [providersResult, featuredResult] = await Promise.allSettled([
-        fetchHaloProviders(),
+        fetchHaloProvidersWithOwner(),
         loadHaloFeaturedPlaylists(),
     ]);
 
     if (providersResult.status === 'fulfilled') {
-        activeProviders = syncProvidersAndScope(providersResult.value);
-        // If server-reported ownerKey differed from initial SSR config, re-point Tier-1 stores before render.
-        if (activeProviders.length > 0 || initialScopeHydrated) {
-            const resolvedOwner = resolveOwnerKeyFromDescriptors(activeProviders, initialOwner);
-            if (resolvedOwner !== initialOwner) {
-                await repointHaloOwnerStores();
-            }
+        const { items: rawItems, ownerKey: respOwnerKey } = providersResult.value;
+        activeProviders = syncProvidersAndScope(rawItems, respOwnerKey);
+        const resolvedOwner = respOwnerKey
+            ? respOwnerKey
+            : resolveOwnerKeyFromDescriptors(activeProviders, initialOwner);
+        if (resolvedOwner !== initialOwner) {
+            await repointHaloOwnerStores();
         }
     } else {
         console.warn('[HaloMusic] Failed to load /music/v1/providers on boot:', providersResult.reason);
@@ -511,11 +522,15 @@ export async function bootHaloFrontstage(): Promise<boolean> {
                 notice: '检测到其他标签页已退出登录，已立即停止并清理旧账号音源与缓存。',
             });
             if (switchedFromUser) {
-                void repointHaloOwnerStores();
-                void handleHaloConfigSyncOwnerChange('guest');
-                void handleHaloLibrarySyncOwnerChange('guest');
                 resetHaloAiAvailability();
                 void refreshHaloAiStatus();
+                void (async () => {
+                    await repointHaloOwnerStores();
+                    await Promise.all([
+                        handleHaloConfigSyncOwnerChange('guest'),
+                        handleHaloLibrarySyncOwnerChange('guest'),
+                    ]);
+                })();
             }
         } else if (ev.action === 'unbound' || ev.action === 'rebind') {
             clearRevokedPlaybackState({
@@ -540,7 +555,7 @@ export async function bootHaloFrontstage(): Promise<boolean> {
         visibilityWatchInstalled = true;
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
-                void fetchHaloProviders().then(syncProvidersAndScope).catch(() => undefined);
+                void refreshHaloProviders();
             }
         });
     }

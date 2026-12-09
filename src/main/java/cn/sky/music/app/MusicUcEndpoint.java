@@ -786,6 +786,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> libraryStatus(ServerRequest req) {
         return guard.requireAuthenticated(req)
+            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
             .flatMap(caller -> enforceLibraryRateLimit(caller, false)
                 .then(libraryService.getStatus(caller)))
             .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
@@ -794,6 +795,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> getLibraryManifest(ServerRequest req) {
         return guard.requireAuthenticated(req)
+            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
             .flatMap(caller -> enforceLibraryRateLimit(caller, false)
                 .then(libraryService.getManifest(caller)))
             .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
@@ -804,6 +806,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
                     .flatMap(body -> libraryService.putManifest(caller, body)))
@@ -815,6 +818,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(libraryService.deleteAll(caller)))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
@@ -825,6 +829,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             String id = req.pathVariable("id");
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, false)
                     .then(libraryService.getPlaylist(caller, id)))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
@@ -836,6 +841,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             String id = req.pathVariable("id");
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
                     .flatMap(body -> libraryService.putPlaylist(caller, id, body)))
@@ -848,6 +854,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             String id = req.pathVariable("id");
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(libraryService.deletePlaylist(caller, id)))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
@@ -856,6 +863,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> getLibraryScratchpad(ServerRequest req) {
         return guard.requireAuthenticated(req)
+            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
             .flatMap(caller -> enforceLibraryRateLimit(caller, false)
                 .then(libraryService.getScratchpad(caller)))
             .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
@@ -866,6 +874,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
                     .flatMap(body -> libraryService.putScratchpad(caller, body)))
@@ -877,6 +886,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(libraryService.deleteScratchpad(caller)))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
@@ -887,6 +897,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             String shard = req.pathVariable("shard");
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, false)
                     .then(libraryService.getNotes(caller, shard)))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
@@ -898,6 +909,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             String shard = req.pathVariable("shard");
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
                     .flatMap(body -> libraryService.putNotes(caller, shard, body)))
@@ -910,6 +922,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             String shard = req.pathVariable("shard");
             return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
                     .then(libraryService.deleteNotes(caller, shard)))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));

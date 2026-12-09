@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import policy from './foliaConfigPolicy.json';
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
-import { getActivePrivacyScope, getScopedLocalStorageKey } from './haloPrivacyScope';
+import { getActivePrivacyScope, getScopedLocalStorageKey, normalizeOwnerKey } from './haloPrivacyScope';
 
 export interface HaloConfigResponse {
     client: string;
@@ -139,11 +139,19 @@ export async function rollbackFoliaSiteDefaults(): Promise<HaloConfigResponse> {
     });
 }
 
-export async function loadMyFoliaConfig(): Promise<{ revision: number; config: Record<string, unknown> } | null> {
+function configOwnerHeaders(expectedOwner?: string): HeadersInit {
+    const owner = normalizeOwnerKey(expectedOwner ?? getActivePrivacyScope().ownerKey);
+    return owner !== 'guest' ? { 'X-Music-Expected-Owner': owner } : {};
+}
+
+export async function loadMyFoliaConfig(
+    expectedOwner?: string,
+): Promise<{ revision: number; config: Record<string, unknown> } | null> {
     const cfg = getHaloRuntimeConfig();
     try {
         const res = await haloFetchJson<HaloConfigResponse>(`${cfg.publicApiBase}/my-configs/folia`, {
             cache: 'no-store',
+            headers: configOwnerHeaders(expectedOwner),
         });
         return {
             revision: typeof res.revision === 'number' ? res.revision : 0,
@@ -157,11 +165,13 @@ export async function loadMyFoliaConfig(): Promise<{ revision: number; config: R
 export async function saveMyFoliaConfig(
     config: Record<string, unknown>,
     expectedRevision: number,
+    expectedOwner?: string,
 ): Promise<HaloConfigResponse> {
     const cfg = getHaloRuntimeConfig();
     const cleaned = sanitizeLocalFoliaConfig(config, false);
     return haloFetchJson<HaloConfigResponse>(`${cfg.publicApiBase}/my-configs/folia`, {
         method: 'PUT',
+        headers: configOwnerHeaders(expectedOwner),
         body: JSON.stringify({
             schemaVersion: policy.schemaVersion,
             expectedRevision,
@@ -170,10 +180,11 @@ export async function saveMyFoliaConfig(
     });
 }
 
-export async function clearMyFoliaConfig(): Promise<void> {
+export async function clearMyFoliaConfig(expectedOwner?: string): Promise<void> {
     const cfg = getHaloRuntimeConfig();
     await haloFetchJson<{ cleared: boolean }>(`${cfg.publicApiBase}/my-configs/folia`, {
         method: 'DELETE',
+        headers: configOwnerHeaders(expectedOwner),
     });
 }
 
@@ -207,7 +218,13 @@ let onlineListenerInstalled = false;
 let applyingRemote = false;
 let debounceTimer: number | null = null;
 let lastSyncedConfig: Record<string, unknown> = {};
+let configOwnerGen = 0;
 const snapListeners = new Set<() => void>();
+
+function isConfigSessionStill(ownerKey: string, gen: number): boolean {
+    return gen === configOwnerGen
+        && normalizeOwnerKey(getActivePrivacyScope().ownerKey) === normalizeOwnerKey(ownerKey);
+}
 
 let snapshot: HaloConfigSyncSnapshot = {
     authenticated: false,
@@ -296,7 +313,8 @@ export function useHaloConfigSync(): HaloConfigSyncSnapshot {
 
 async function flushPersonalPush(forceOverwrite = false): Promise<void> {
     if (!driver || !snapshot.authenticated || !snapshot.syncEnabled) return;
-    const ownerAtStart = getActivePrivacyScope().ownerKey;
+    const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
+    const genAtStart = configOwnerGen;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         const cur = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
         writePendingDraft(cur, ownerAtStart);
@@ -312,12 +330,12 @@ async function flushPersonalPush(forceOverwrite = false): Promise<void> {
     try {
         let rev = snapshot.personalRevision;
         if (forceOverwrite) {
-            const latest = await loadMyFoliaConfig();
-            if (getActivePrivacyScope().ownerKey !== ownerAtStart) return;
+            const latest = await loadMyFoliaConfig(ownerAtStart);
+            if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
             if (latest) rev = latest.revision;
         }
-        const saved = await saveMyFoliaConfig(current, rev);
-        if (getActivePrivacyScope().ownerKey !== ownerAtStart) return;
+        const saved = await saveMyFoliaConfig(current, rev, ownerAtStart);
+        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
         const nextRev = typeof saved.revision === 'number' ? saved.revision : rev + 1;
         lastSyncedConfig = saved.config ? sanitizeLocalFoliaConfig(saved.config, false) : current;
         writePendingDraft(null, ownerAtStart);
@@ -328,7 +346,7 @@ async function flushPersonalPush(forceOverwrite = false): Promise<void> {
             hasPersonalCloud: nextRev > 0,
         });
     } catch (err) {
-        if (getActivePrivacyScope().ownerKey !== ownerAtStart) return;
+        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
         writePendingDraft(current, ownerAtStart);
         if (err instanceof HaloApiError && err.status === 409) {
             updateSnapshot({
@@ -356,7 +374,8 @@ function schedulePersonalPush(): void {
         return;
     }
     cancelPendingDebounce();
-    const ownerAtSchedule = getActivePrivacyScope().ownerKey;
+    const ownerAtSchedule = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
+    const genAtSchedule = configOwnerGen;
     const cur = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
     if (shallowConfigEqual(cur, lastSyncedConfig)) {
         updateSnapshot({});
@@ -367,7 +386,7 @@ function schedulePersonalPush(): void {
     if (typeof window !== 'undefined') {
         debounceTimer = window.setTimeout(() => {
             debounceTimer = null;
-            if (getActivePrivacyScope().ownerKey !== ownerAtSchedule) return;
+            if (!isConfigSessionStill(ownerAtSchedule, genAtSchedule)) return;
             void flushPersonalPush(false);
         }, 800);
     }
@@ -379,8 +398,10 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
 }> {
     driverUnsub?.();
     driver = hooks;
+    const genAtStart = ++configOwnerGen;
 
     const rt = getHaloRuntimeConfig();
+    const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey || rt.ownerKey);
     const syncEnabled = readSyncEnabled();
     updateSnapshot({
         authenticated: rt.authenticated,
@@ -392,16 +413,22 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
     });
 
     const siteRes = await loadFoliaSiteDefaultsWithMeta();
-    const personalRes = rt.authenticated ? await loadMyFoliaConfig() : null;
+    if (!isConfigSessionStill(ownerAtStart, genAtStart)) {
+        return { defaults: siteRes.config, personal: null };
+    }
+    const personalRes = rt.authenticated ? await loadMyFoliaConfig(ownerAtStart) : null;
+    if (!isConfigSessionStill(ownerAtStart, genAtStart)) {
+        return { defaults: siteRes.config, personal: null };
+    }
     const isAuthed = rt.authenticated || personalRes !== null;
 
     if (Object.keys(siteRes.config).length > 0 && (!isAuthed || !syncEnabled || !personalRes || personalRes.revision === 0)) {
         applyWithoutLoop(siteRes.config);
     }
 
+    const pending = readPendingDraft(ownerAtStart);
     if (isAuthed && syncEnabled && personalRes) {
         const merged = { ...siteRes.config, ...personalRes.config };
-        const pending = readPendingDraft();
         if (pending) {
             applyWithoutLoop({ ...merged, ...pending });
             lastSyncedConfig = sanitizeLocalFoliaConfig(merged, false);
@@ -417,12 +444,12 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
         syncEnabled,
         personalRevision: personalRes?.revision ?? 0,
         hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
-        status: isAuthed && syncEnabled ? (readPendingDraft() ? 'pending' : 'saved') : 'local',
+        status: isAuthed && syncEnabled ? (pending ? 'pending' : 'saved') : 'local',
         message: !isAuthed
             ? '未登录 Halo，设置保存在当前浏览器。'
             : !syncEnabled
                 ? '云同步已关闭，本机修改不会上传。'
-                : readPendingDraft()
+                : pending
                     ? '检测到未上传的本机修改，正在重试…'
                     : (personalRes?.revision ?? 0) > 0
                         ? '已与云端同步。'
@@ -444,13 +471,14 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
     if (typeof window !== 'undefined' && !onlineListenerInstalled) {
         onlineListenerInstalled = true;
         window.addEventListener('online', () => {
-            if (readPendingDraft() && snapshot.authenticated && snapshot.syncEnabled) {
+            const curOwner = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
+            if (curOwner !== 'guest' && readPendingDraft(curOwner) && snapshot.authenticated && snapshot.syncEnabled) {
                 void flushPersonalPush(false);
             }
         });
     }
 
-    if (isAuthed && syncEnabled && readPendingDraft()) {
+    if (isAuthed && syncEnabled && pending) {
         void flushPersonalPush(false);
     }
 
@@ -464,12 +492,13 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
 export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Promise<void> {
     cancelPendingDebounce();
     lastSyncedConfig = {};
-    const normalized = (nextOwnerKey || 'guest').trim() || 'guest';
+    const genAtStart = ++configOwnerGen;
+    const normalized = normalizeOwnerKey(nextOwnerKey);
     if (normalized === 'guest') {
         const defaults = Object.keys(snapshot.siteDefaults).length > 0
             ? snapshot.siteDefaults
             : (await loadFoliaSiteDefaultsWithMeta()).config;
-        if (getActivePrivacyScope().ownerKey !== 'guest') return;
+        if (!isConfigSessionStill('guest', genAtStart)) return;
         if (Object.keys(defaults).length > 0) {
             applyWithoutLoop(defaults);
         }
@@ -507,9 +536,9 @@ export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Pro
 
     const [siteRes, personalRes] = await Promise.all([
         loadFoliaSiteDefaultsWithMeta(),
-        loadMyFoliaConfig(),
+        loadMyFoliaConfig(normalized),
     ]);
-    if (getActivePrivacyScope().ownerKey !== normalized) return;
+    if (!isConfigSessionStill(normalized, genAtStart)) return;
 
     const isAuthed = personalRes !== null;
     const pending = readPendingDraft(normalized);
@@ -552,9 +581,10 @@ export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Pro
 
 export function setHaloConfigSyncEnabled(enabled: boolean): void {
     try { window.localStorage.setItem(SYNC_ENABLED_KEY, String(enabled)); } catch { /* ignore */ }
+    const ownerAtToggle = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
     if (!enabled) {
         cancelPendingDebounce();
-        writePendingDraft(null);
+        writePendingDraft(null, ownerAtToggle);
         updateSnapshot({
             syncEnabled: false,
             status: 'local',
@@ -568,16 +598,19 @@ export function setHaloConfigSyncEnabled(enabled: boolean): void {
 
 export async function pullMyCloudConfig(): Promise<void> {
     if (!driver || !snapshot.authenticated) return;
+    const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
+    const genAtStart = configOwnerGen;
     updateSnapshot({ status: 'loading', message: '正在拉取云端配置…' });
     const [siteRes, personalRes] = await Promise.all([
         loadFoliaSiteDefaultsWithMeta(),
-        loadMyFoliaConfig(),
+        loadMyFoliaConfig(ownerAtStart),
     ]);
+    if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
     if (!personalRes) {
         updateSnapshot({ status: 'error', message: '读取云端配置失败。' });
         return;
     }
-    writePendingDraft(null);
+    writePendingDraft(null, ownerAtStart);
     const merged = { ...siteRes.config, ...personalRes.config };
     applyWithoutLoop(merged);
     lastSyncedConfig = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
@@ -598,11 +631,15 @@ export async function pushMyCloudConfigOverwrite(): Promise<void> {
 
 export async function resetMyCloudConfig(): Promise<void> {
     if (!driver || !snapshot.authenticated) return;
+    const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
+    const genAtStart = configOwnerGen;
     updateSnapshot({ status: 'saving', message: '正在清除个人云端配置…' });
     try {
-        await clearMyFoliaConfig();
-        writePendingDraft(null);
+        await clearMyFoliaConfig(ownerAtStart);
+        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
+        writePendingDraft(null, ownerAtStart);
         const siteRes = await loadFoliaSiteDefaultsWithMeta();
+        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
         if (Object.keys(siteRes.config).length > 0) {
             applyWithoutLoop(siteRes.config);
         }
@@ -617,6 +654,7 @@ export async function resetMyCloudConfig(): Promise<void> {
             siteDefaults: siteRes.config,
         });
     } catch {
+        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
         updateSnapshot({ status: 'error', message: '清除云端配置失败，请稍后重试。' });
     }
 }

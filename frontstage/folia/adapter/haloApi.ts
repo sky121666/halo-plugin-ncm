@@ -170,12 +170,25 @@ export async function haloFetchJson<T>(url: string, init: RequestInit = {}): Pro
     return payload as T;
 }
 
-export async function fetchHaloProviders(): Promise<HaloProviderDescriptorDto[]> {
+export async function fetchHaloProvidersWithOwner(): Promise<{
+    items: HaloProviderDescriptorDto[];
+    ownerKey?: string;
+}> {
     const cfg = getHaloRuntimeConfig();
-    const data = await haloFetchJson<{ items?: HaloProviderDescriptorDto[] }>(`${cfg.apiBase}/providers`, {
+    const data = await haloFetchJson<{ items?: HaloProviderDescriptorDto[]; ownerKey?: string }>(`${cfg.apiBase}/providers`, {
         cache: 'no-store',
     });
-    return Array.isArray(data.items) ? data.items : [];
+    return {
+        items: Array.isArray(data.items) ? data.items : [],
+        ownerKey: typeof data.ownerKey === 'string' && data.ownerKey.trim().length > 0
+            ? data.ownerKey.trim()
+            : undefined,
+    };
+}
+
+export async function fetchHaloProviders(): Promise<HaloProviderDescriptorDto[]> {
+    const res = await fetchHaloProvidersWithOwner();
+    return res.items;
 }
 
 export async function fetchHaloFeatured(): Promise<HaloFeaturedPlaylistDto[]> {

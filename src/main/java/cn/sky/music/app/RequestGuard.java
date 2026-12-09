@@ -32,6 +32,7 @@ import run.halo.app.infra.ExternalUrlSupplier;
 public class RequestGuard {
 
     public static final String WRITE_HEADER = "X-Music-Request";
+    public static final String EXPECTED_OWNER_HEADER = "X-Music-Expected-Owner";
     private static final String ROLE_PREFIX = "ROLE_";
 
     private final ReactiveExtensionClient client;
@@ -144,6 +145,17 @@ public class RequestGuard {
             AudiencePolicy.isEffectiveSuperAdmin(c.roles(), DEFAULT_ROLE_CONTAINS)
                 ? Mono.just(c)
                 : Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Effective super-role required (PAT intersection enforced)")));
+    }
+
+    /** 可选会话身份一致性校验：若客户端声明 {@code X-Music-Expected-Owner}，必须与当前 Cookie/Session 解析的用户完全一致。 */
+    public void assertExpectedOwner(ServerRequest req, ResolvedCaller caller) {
+        if (req == null) return;
+        String expected = req.headers().firstHeader(EXPECTED_OWNER_HEADER);
+        if (expected == null || expected.isBlank()) return;
+        String actual = caller == null ? null : caller.ownerKey();
+        if (actual == null || !actual.equals(expected.trim())) {
+            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "Session owner mismatch");
+        }
     }
 
     private boolean isSameOrigin(ServerRequest req, String originHeader) {

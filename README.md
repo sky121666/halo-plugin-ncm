@@ -3,7 +3,7 @@
 为 **Halo 2.27.0+** 提供**后端优先、能力自描述、统一 OpenAPI** 的多音源音乐插件，单 JAR 一体交付：
 
 - **5 个纯 `<audio>` 原生音源**：网易云音乐（`netease`）、OpenSubsonic / Navidrome（`subsonic`）、飞牛音乐（`fnmusic`，MIT 洁净室实现）、QQ 音乐（`qq`，`musicu.fcg` + 零依赖 JDK 21 MQTT 5.0-over-WS）、酷狗音乐（`kugou`）。
-- **独立音乐页 `/music`**：基于钉死版本的 `folia-major`（Folium 2.0，AGPL-3.0）**6 文件薄接缝适配**，动态发现已启用音源，内置按 Halo 用户 + `bindingId` + `authzEpoch` 分区的离线缓存/队列/歌词批量导出隔离与跨标签页独占音频锁。
+- **独立音乐页 `/music`**：基于钉死版本的 `folia-major`（Folium 2.0，AGPL-3.0）最小补丁与 `adapter/` 适配层，动态发现已启用音源，内置按 `owner::` / `prov::` / 设备本地三层隔离的缓存与离线队列、个人资料库云端同步、游客本地数据一键导入、`精选` 3D 封面页、智能首屏落点与跨标签页独占音频锁。
 - **任意 Halo 主题直接复用（不依赖 Folia）**：
   - 统一前台 API：`/music/v1/**`（纳入 OpenAPI `musicApis` 分组）
   - Thymeleaf Finder：`musicFinder`（只读、6s 超时优雅降级）
@@ -41,11 +41,12 @@
 
 | 入口 | 路径 | 职责 |
 | --- | --- | --- |
-| 常规设置（Halo 原生 FormKit） | 插件详情 → 设置 | 音乐页开关与标题、游客搜索受众（`ALL`/`AUTHENTICATED`）、悬浮播放器位置与行为、出站代理/可信反代/限流/缓存、可选 AI 开关与日额度 |
-| 后台管理 | 工具 → 网抑云 (`/console/tools/music`) | 音源开关与受众策略、账号池名额与字节/槽位预算、脱敏账号审计/强退/黑名单、NAS 服务器注册与退役、Showcase 展柜、多源精选歌单排序与纯游客可播率预检 |
+| 常规设置（Halo 原生 FormKit） | 插件详情 → 设置 | 音乐页开关与标题、游客搜索受众（`ALL`/`AUTHENTICATED`）、悬浮播放器位置与行为、出站代理与密钥分离/可信反代/限流/缓存、可选 AI 开关与日额度、个人资料库存储策略与配额 |
+| 运行状态 | 插件详情 → 运行状态 | AI 就绪与用量、已启用音源统计、Folia 站点默认配置快照与回滚、个人资料库云存储活跃人数与总占用 |
+| 后台管理 | 工具 → 网抑云 (`/console/tools/music`) | 音源开关与受众策略、账号池名额与审计/强退/黑名单、NAS 服务器注册与退役、Showcase 展柜、多源精选歌单分享链接解析/排序与纯游客可播率预检 |
 | 个人中心 | 个人中心 → 网抑云 (`/uc/music`) | 扫码（浏览器本地生成二维码）/短信/密码/NAS 绑定、非等价通道显式切换、解绑（`expectedBindingId` 防误删）、设备标识重置 |
 
-默认策略：精选卡片与公开搜索 `ALL`（可一键收紧为 `AUTHENTICATED`）；个人绑号 `ADMIN_ONLY`（默认 `effectiveMaxBindings = 1`）；个人曲库写入 `INHERIT_BIND`（可收紧为 `ADMIN_ONLY` 或 `DISABLED`）。
+默认策略：精选卡片与公开搜索 `ALL`（可一键收紧为 `AUTHENTICATED`）；个人绑号 `ADMIN_ONLY`（默认 `effectiveMaxBindings = 1`）；个人曲库写操作策略 `INHERIT_BIND`（可收紧为 `ADMIN_ONLY` 或 `DISABLED`）；个人资料库云存储默认 `ADMIN_ONLY`（配额 `50` 歌单 / `500` 曲 / `1024 KiB`）。
 
 ---
 
@@ -103,3 +104,11 @@ node frontstage/folia/build.mjs --archive
 - **MIT**：全部 Java 后端（含 `netease`/`subsonic`/`fnmusic`/`qq`/`kugou` 实现与 `LegacyNcmCardAdapter`）、Console/UC/编辑器 Vue UI、`mini-player` 与 `card.js`。见 [LICENSE](LICENSE)。
 - **AGPL-3.0**：`/music` 独立音乐页前端，基于钉死版本的 `chthollyphile/folia-major` 构建，全部适配隔离于 `frontstage/folia/`。随插件包同路径分发独立源码归档：`/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz`（含 `LICENSE.txt`、`SOURCE.txt`、`build-manifest.json`、`build.mjs`、`upstream.patch` 与 `adapter/`）。
 - 第三方 MIT 协议参考与许可证全文见 [licenses/](licenses/)。
+
+## 相关文档
+
+- [docs/开发与接口.md](docs/开发与接口.md) — `ResourceRef` 编码、5 音源能力矩阵、`musicFinder`、Head 注入与全部 HTTP / 扩展 API 契约
+- [docs/站点管理.md](docs/站点管理.md) — 控制台各入口、6 组 FormKit 设置、RBAC 角色权限、三层隔离与故障排查
+- [docs/站点小播放器接入.md](docs/站点小播放器接入.md) — 独立 MIT 小播放器 `window.MusicPlayer`、样式变量、Swup 适配与跨页续播
+- [docs/配置同步快速接入.md](docs/配置同步快速接入.md) — `api.music.5ee.net` 扁平偏好同步与 `library/**` 个人资料库云存储接入
+- [docs/构建与发布.md](docs/构建与发布.md) — JDK 21 / Node 24 / pnpm 构建、AGPL 源码归档、`SecretBox` 密钥与发版清单

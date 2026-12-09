@@ -489,7 +489,9 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid outbound proxy port");
         }
         ProxyProvider.Proxy type = switch (scheme) {
-            case "http", "https" -> ProxyProvider.Proxy.HTTP;
+            case "http" -> ProxyProvider.Proxy.HTTP;
+            case "https" -> throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                "HTTPS proxy tunnel is not supported yet; configure http://, socks5://, or socks4://");
             case "socks5" -> ProxyProvider.Proxy.SOCKS5;
             case "socks4" -> ProxyProvider.Proxy.SOCKS4;
             default -> throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,

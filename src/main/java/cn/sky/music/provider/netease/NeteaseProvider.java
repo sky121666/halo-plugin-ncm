@@ -383,29 +383,82 @@ public class NeteaseProvider implements
     public Mono<AuthStartResult> startAuth(
         String flowId, String serverId, String serverBaseUrl, Map<String, String> input, Map<String, String> deviceFields
     ) {
-        String devId = deviceFields.getOrDefault("deviceId", NeteaseCrypto.randomDeviceIdHex());
+        String existingDevId = deviceFields == null ? null : deviceFields.get("deviceId");
+        String devId = (existingDevId == null || existingDevId.isBlank())
+            ? NeteaseCrypto.randomDeviceIdHex()
+            : existingDevId.trim();
+        String existingNmtid = deviceFields == null ? null : deviceFields.get("nmtid");
         return switch (flowId) {
-            case "qr" -> rawEapi("/api/login/qrcode/unikey", Map.of("type", 3), devId)
+            case "qr" -> rawEapi("/api/login/qrcode/unikey", Map.of("type", 3), devId, existingNmtid)
                 .map(resp -> {
+                    int code = resp.json().path("code").asInt(-1);
                     String key = resp.json().path("unikey").asText("");
-                    if (key.isEmpty()) {
-                        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Failed to obtain NetEase QR unikey");
+                    if ((code != -1 && code != 200) || key.isEmpty()) {
+                        String msg = resp.json().path("message").asText(resp.json().path("msg").asText("Failed to obtain NetEase QR unikey"));
+                        throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "获取网易云二维码失败 (" + code + "): " + msg);
                     }
                     String qrUrl = "https://music.163.com/login?codekey=" + urlEncode(key);
+                    Map<String, String> state = new LinkedHashMap<>();
+                    state.put("unikey", key);
+                    state.put("deviceId", devId);
+                    String respNmtid = extractCookieValue(resp.cookieHeader(), "NMTID");
+                    if (respNmtid != null && !respNmtid.isBlank()) {
+                        state.put("nmtid", respNmtid);
+                    } else if (existingNmtid != null && !existingNmtid.isBlank()) {
+                        state.put("nmtid", existingNmtid);
+                    }
                     return new AuthStartResult("qr", key, qrUrl, null, false, false,
                         clock.now().plus(Duration.ofMinutes(3)),
-                        Map.of("unikey", key, "deviceId", devId), "请使用网易云音乐 App 扫码");
+                        Map.copyOf(state), "请使用网易云音乐 App 扫码");
                 });
             case "sms" -> {
                 String phone = requireField(input, "phone");
-                String ctcode = input.getOrDefault("countryCode", "86");
-                yield rawWeapi("/weapi/sms/captcha/sent", Map.of("cellphone", phone, "ctcode", ctcode), "os=pc; deviceId=" + devId)
-                    .map(resp -> new AuthStartResult("sms", null, null, null, true, true,
-                        clock.now().plus(Duration.ofMinutes(5)),
-                        Map.of("phone", phone, "countryCode", ctcode, "deviceId", devId), "验证码已发送"));
+                String ctcode = normalizeCountryCode(firstNonBlank(input, "countryCode", "countrycode", "ctcode"));
+                yield rawWeapi(
+                    "/weapi/sms/captcha/sent",
+                    Map.of("cellphone", phone, "ctcode", ctcode, "secrete", "music_middleuser_pclogin"),
+                    null,
+                    devId,
+                    existingNmtid)
+                    .map(resp -> {
+                        int code = resp.json().path("code").asInt(-1);
+                        if (code != 200) {
+                            String upMsg = resp.json().path("message").asText(resp.json().path("msg").asText(""));
+                            if (code == 405 || code == 406) {
+                                throw new MusicException(MusicErrorCode.RATE_LIMITED,
+                                    upMsg.isBlank() ? "发送验证码过于频繁，请稍后再试" : upMsg);
+                            }
+                            if (code == 400) {
+                                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                    upMsg.isBlank() ? "手机号格式有误或暂不支持" : upMsg);
+                            }
+                            throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE,
+                                (upMsg.isBlank() ? "网易云暂时无法发送验证码" : upMsg) + " (" + code + ")");
+                        }
+                        Map<String, String> state = new LinkedHashMap<>();
+                        state.put("phone", phone);
+                        state.put("countryCode", ctcode);
+                        state.put("deviceId", devId);
+                        String respNmtid = extractCookieValue(resp.cookieHeader(), "NMTID");
+                        if (respNmtid != null && !respNmtid.isBlank()) {
+                            state.put("nmtid", respNmtid);
+                        } else if (existingNmtid != null && !existingNmtid.isBlank()) {
+                            state.put("nmtid", existingNmtid);
+                        }
+                        return new AuthStartResult("sms", null, null, null, true, true,
+                            clock.now().plus(Duration.ofMinutes(5)),
+                            Map.copyOf(state), "验证码已发送");
+                    });
             }
-            case "password" -> Mono.just(new AuthStartResult("password", null, null, null, false, true,
-                clock.now().plus(Duration.ofMinutes(5)), Map.of("deviceId", devId), "请提交手机号与密码"));
+            case "password" -> {
+                Map<String, String> state = new LinkedHashMap<>();
+                state.put("deviceId", devId);
+                if (existingNmtid != null && !existingNmtid.isBlank()) {
+                    state.put("nmtid", existingNmtid);
+                }
+                yield Mono.just(new AuthStartResult("password", null, null, null, false, true,
+                    clock.now().plus(Duration.ofMinutes(5)), Map.copyOf(state), "请提交手机号与密码"));
+            }
             default -> Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
         };
     }
@@ -422,10 +475,11 @@ public class NeteaseProvider implements
             return Mono.error(new MusicException(MusicErrorCode.GONE, "Missing QR unikey"));
         }
         String devId = sessionState.getOrDefault("deviceId", deviceFields.getOrDefault("deviceId", ""));
-        return rawEapi("/api/login/qrcode/client/login", Map.of("key", key, "type", 3), devId)
+        String nmtid = firstNonBlankStr(sessionState.get("nmtid"), deviceFields.get("nmtid"));
+        return rawEapi("/api/login/qrcode/client/login", Map.of("key", key, "type", 3), devId, nmtid)
             .map(resp -> {
                 int code = resp.json().path("code").asInt(0);
-                String msg = resp.json().path("message").asText("");
+                String msg = resp.json().path("message").asText(resp.json().path("msg").asText(""));
                 return switch (code) {
                     case 800 -> new AuthPollResult(PollState.EXPIRED, "800", "qr_expired", "二维码已过期，请刷新", msg, null, null, false, Map.of(), Map.of());
                     case 801 -> new AuthPollResult(PollState.WAITING, "801", null, null, msg, null, null, false, Map.of(), Map.of());
@@ -433,11 +487,31 @@ public class NeteaseProvider implements
                         resp.json().path("nickname").asText(null),
                         NeteaseCrypto.upgradeKnownCdnToHttps(resp.json().path("avatarUrl").asText(null)),
                         false, Map.of(), Map.of());
-                    case 803 -> new AuthPollResult(PollState.CONFIRMED, "803", null, null, msg, null, null, false,
-                        Map.of("cookie", resp.cookieHeader(), "deviceId", devId),
-                        Map.of("cookie", resp.cookieHeader()));
-                    default -> new AuthPollResult(PollState.REJECTED, String.valueOf(code), "upstream_rejected",
-                        "扫码确认被拒绝", msg, null, null, false, Map.of(), Map.of());
+                    case 803 -> {
+                        String cookie = resp.cookieHeader();
+                        if (cookie == null || cookie.isBlank()) {
+                            yield new AuthPollResult(PollState.REJECTED, "803", "missing_cookie",
+                                "网易云未返回有效登录凭据，请刷新重试", msg, null, null, false, Map.of(), Map.of());
+                        }
+                        Map<String, String> updated = new LinkedHashMap<>();
+                        updated.put("cookie", cookie);
+                        updated.put("deviceId", devId);
+                        String respNmtid = extractCookieValue(cookie, "NMTID");
+                        if (respNmtid != null && !respNmtid.isBlank()) {
+                            updated.put("nmtid", respNmtid);
+                        } else if (nmtid != null && !nmtid.isBlank()) {
+                            updated.put("nmtid", nmtid);
+                        }
+                        yield new AuthPollResult(PollState.CONFIRMED, "803", null, null, msg, null, null, false,
+                            Map.copyOf(updated), Map.of("cookie", cookie));
+                    }
+                    default -> {
+                        String hint = msg != null && !msg.isBlank()
+                            ? "扫码确认未完成 (" + code + "): " + msg
+                            : "扫码确认被拒绝 (" + code + ")";
+                        yield new AuthPollResult(PollState.REJECTED, String.valueOf(code), "upstream_rejected",
+                            hint, msg, null, null, false, Map.of(), Map.of());
+                    }
                 };
             });
     }
@@ -447,8 +521,9 @@ public class NeteaseProvider implements
         String flowId, String serverId, String serverBaseUrl,
         Map<String, String> input, Map<String, String> sessionState, Map<String, String> deviceFields
     ) {
-        String devId = sessionState.getOrDefault("deviceId",
-            deviceFields.getOrDefault("deviceId", NeteaseCrypto.randomDeviceIdHex()));
+        String rawDev = sessionState.getOrDefault("deviceId", deviceFields.getOrDefault("deviceId", ""));
+        String devId = rawDev.isBlank() ? NeteaseCrypto.randomDeviceIdHex() : rawDev.trim();
+        String nmtid = firstNonBlankStr(sessionState.get("nmtid"), deviceFields.get("nmtid"));
         Mono<String> cookieMono = switch (flowId) {
             case "qr" -> {
                 String c = sessionState.get("cookie");
@@ -457,21 +532,40 @@ public class NeteaseProvider implements
                     : Mono.just(c);
             }
             case "sms" -> {
-                String phone = input.getOrDefault("phone", sessionState.getOrDefault("phone", ""));
-                String ctcode = input.getOrDefault("countryCode", sessionState.getOrDefault("countryCode", "86"));
-                String captcha = requireField(input, "captcha");
-                yield rawWeapi("/weapi/login/cellphone",
-                    Map.of("phone", phone, "countrycode", ctcode, "captcha", captcha, "rememberLogin", "true"),
-                    "os=pc; deviceId=" + devId)
+                String phone = firstNonBlankStr(firstNonBlank(input, "phone", "cellphone"), sessionState.get("phone"));
+                if (phone == null) {
+                    yield Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Missing required field: phone"));
+                }
+                String ctcode = normalizeCountryCode(
+                    firstNonBlankStr(firstNonBlank(input, "countryCode", "countrycode", "ctcode"), sessionState.get("countryCode")));
+                String captcha = firstNonBlank(input, "captcha", "code");
+                if (captcha == null) {
+                    yield Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Missing required field: captcha"));
+                }
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("type", "1");
+                body.put("https", "true");
+                body.put("phone", phone);
+                body.put("countrycode", ctcode);
+                body.put("captcha", captcha);
+                body.put("remember", "true");
+                body.put("secureCaptcha", "");
+                yield rawWeapi("/weapi/w/login/cellphone", body, null, devId, nmtid)
                     .map(NeteaseProvider::requireLoginOkCookie);
             }
             case "password" -> {
                 String phone = requireField(input, "phone");
-                String ctcode = input.getOrDefault("countryCode", "86");
+                String ctcode = normalizeCountryCode(firstNonBlank(input, "countryCode", "countrycode", "ctcode"));
                 String pwd = requireField(input, "password");
-                yield rawWeapi("/weapi/login/cellphone",
-                    Map.of("phone", phone, "countrycode", ctcode, "password", NeteaseCrypto.md5Hex(pwd), "rememberLogin", "true"),
-                    "os=pc; deviceId=" + devId)
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("type", "1");
+                body.put("https", "true");
+                body.put("phone", phone);
+                body.put("countrycode", ctcode);
+                body.put("password", NeteaseCrypto.md5Hex(pwd));
+                body.put("remember", "true");
+                body.put("secureCaptcha", "");
+                yield rawWeapi("/weapi/w/login/cellphone", body, null, devId, nmtid)
                     .map(NeteaseProvider::requireLoginOkCookie);
             }
             default -> Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
@@ -480,13 +574,20 @@ public class NeteaseProvider implements
             if (cookie == null || cookie.isBlank()) {
                 return Mono.error(new MusicException(MusicErrorCode.AUTH_EXPIRED, "Upstream did not issue session cookie"));
             }
+            Map<String, String> outDev = new LinkedHashMap<>();
+            outDev.put("deviceId", devId);
+            String resolvedNmtid = firstNonBlankStr(extractCookieValue(cookie, "NMTID"), nmtid);
+            if (resolvedNmtid != null) {
+                outDev.put("nmtid", resolvedNmtid);
+            }
+            Map<String, String> finalDev = Map.copyOf(outDev);
             CallerContext temp = CallerContext.user("pending", "pending", null, null, null,
-                Map.of("cookie", cookie), Map.of("deviceId", devId));
+                Map.of("cookie", cookie), finalDev);
             return getProfile(temp).map(profile -> new AuthConfirmResult(
                 profile.accountId(),
                 profile,
                 Map.of("cookie", cookie),
-                Map.of("deviceId", devId),
+                finalDev,
                 false,
                 false,
                 clock.now().plus(Duration.ofDays(14))));
@@ -497,7 +598,7 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<UserProfile> getProfile(CallerContext ctx) {
-        return weapi(ctx, "/weapi/nuser/account/get", Map.of())
+        return weapi(ctx, "/weapi/w/nuser/account/get", Map.of())
             .map(root -> {
                 JsonNode acc = root.path("account");
                 JsonNode p = root.path("profile");
@@ -582,7 +683,8 @@ public class NeteaseProvider implements
                 return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing NetEase user cookie"));
             }
             String devId = ctx.deviceCredentials().getOrDefault("deviceId", "");
-            return Mono.just(devId.isEmpty() ? c : c + "; deviceId=" + devId);
+            String nmtid = ctx.deviceCredentials().get("nmtid");
+            return Mono.just(buildClientCookie(c, devId, nmtid, true));
         }
         GuestSession cached = guestSession.get();
         if (cached != null && clock.now().isBefore(cached.expiresAt())) {
@@ -590,34 +692,61 @@ public class NeteaseProvider implements
         }
         String devId = NeteaseCrypto.randomDeviceIdHex();
         String encoded = NeteaseCrypto.encodeAnonymousUsername(devId);
-        return rawWeapi("/weapi/register/anonimous", Map.of("username", encoded), "os=pc; deviceId=" + devId)
+        return rawWeapi("/weapi/register/anonimous", Map.of("username", encoded), null, devId, null)
             .map(resp -> {
-                String c = resp.cookieHeader().isBlank() ? "os=pc; deviceId=" + devId : resp.cookieHeader() + "; deviceId=" + devId;
+                String c = buildClientCookie(
+                    resp.cookieHeader(),
+                    devId,
+                    extractCookieValue(resp.cookieHeader(), "NMTID"),
+                    true);
                 guestSession.set(new GuestSession(c, clock.now().plus(Duration.ofHours(6))));
                 return c;
             });
     }
 
     private Mono<JsonNode> weapi(CallerContext ctx, String path, Map<String, Object> body) {
-        return resolveCookie(ctx).flatMap(cookie -> rawWeapi(path, body, cookie)).map(RawResp::json);
+        return resolveCookie(ctx)
+            .flatMap(cookie -> rawWeapi(
+                path,
+                body,
+                cookie,
+                ctx.deviceCredentials().get("deviceId"),
+                ctx.deviceCredentials().get("nmtid")))
+            .map(RawResp::json);
     }
 
     private Mono<RawResp> rawWeapi(String path, Map<String, Object> body, String cookie) {
+        return rawWeapi(path, body, cookie, null, null);
+    }
+
+    private Mono<RawResp> rawWeapi(
+        String path,
+        Map<String, Object> body,
+        String cookie,
+        String deviceId,
+        String nmtid
+    ) {
+        String fullCookie = buildClientCookie(cookie, deviceId, nmtid, true);
         Map<String, Object> mutable = new LinkedHashMap<>(body);
-        mutable.putIfAbsent("csrf_token", extractCsrf(cookie));
+        mutable.putIfAbsent("e_r", false);
+        mutable.putIfAbsent("csrf_token", extractCsrf(fullCookie));
         Map<String, String> enc = NeteaseCrypto.weapi(toJson(mutable));
         byte[] form = formEncode(enc).getBytes(StandardCharsets.UTF_8);
         Map<String, List<String>> headers = Map.of(
             "Content-Type", List.of("application/x-www-form-urlencoded"),
             "User-Agent", List.of(USER_AGENT),
             "Referer", List.of(BASE),
-            "Cookie", List.of(cookie == null ? "" : cookie)
+            "Cookie", List.of(fullCookie)
         );
         return http.execute(SafeHttpClient.Request.post(BASE + path, headers, form, null))
             .map(resp -> parseJsonResponse(resp, false));
     }
 
     private Mono<RawResp> rawEapi(String apiPath, Map<String, Object> body, String deviceId) {
+        return rawEapi(apiPath, body, deviceId, null);
+    }
+
+    private Mono<RawResp> rawEapi(String apiPath, Map<String, Object> body, String deviceId, String nmtid) {
         long nowMs = clock.now().toEpochMilli();
         String devId = (deviceId == null || deviceId.isBlank()) ? NeteaseCrypto.randomDeviceIdHex() : deviceId;
         Map<String, String> header = new LinkedHashMap<>();
@@ -632,6 +761,9 @@ public class NeteaseProvider implements
         header.put("__csrf", "");
         header.put("channel", "netease");
         header.put("requestId", nowMs + "_" + String.format("%04d", Math.floorMod(nowMs, 1000L)));
+        if (nmtid != null && !nmtid.isBlank()) {
+            header.put("NMTID", nmtid.trim());
+        }
         String cookieHeader = header.entrySet().stream()
             .map(e -> e.getKey() + "=" + e.getValue())
             .reduce((a, b) -> a + "; " + b)
@@ -697,15 +829,10 @@ public class NeteaseProvider implements
             throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase login required (301)");
         }
         if (code == 460 || code == -460 || code == -462) {
-            throw new MusicException(MusicErrorCode.RATE_LIMITED, "NetEase risk control (" + code + ")");
+            throw new MusicException(MusicErrorCode.RATE_LIMITED,
+                "网易云触发风控校验 (" + code + ")，请稍后重试或改用扫码登录");
         }
-        List<String> setCookies = resp.headerValues("Set-Cookie");
-        String joinedCookie = setCookies.stream()
-            .map(s -> s.split(";", 2)[0].trim())
-            .filter(s -> !s.isEmpty())
-            .reduce((a, b) -> a + "; " + b)
-            .orElse("");
-        return new RawResp(root, joinedCookie);
+        return new RawResp(root, mergeSetCookies(resp.headerValues("Set-Cookie")));
     }
 
     private static Track mapTrack(JsonNode s, JsonNode priv) {
@@ -796,19 +923,149 @@ public class NeteaseProvider implements
         }
         int code = resp.json().path("code").asInt(-1);
         if (code != 200) {
-            String msg = resp.json().path("message").asText(resp.json().path("msg").asText("NetEase login failed"));
-            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "NetEase login rejected (" + code + "): " + msg);
+            String msg = resp.json().path("message").asText(resp.json().path("msg").asText(""));
+            if (code == 509) {
+                throw new MusicException(MusicErrorCode.RATE_LIMITED,
+                    msg.isBlank() ? "密码错误次数过多，请稍后再试或改用扫码" : msg);
+            }
+            if (code == 400) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                    msg.isBlank() ? "参数错误，请核对手机号与区号" : msg);
+            }
+            String friendly = switch (code) {
+                case 502 -> "账号或密码错误";
+                case 503 -> "验证码错误或已过期";
+                case 250 -> "网易云登录受限，请改用扫码登录";
+                default -> msg.isBlank() ? ("网易云登录失败 (" + code + ")") : (msg + " (" + code + ")");
+            };
+            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, friendly);
         }
-        return resp.cookieHeader();
+        String cookie = resp.cookieHeader();
+        String musicU = extractCookieValue(cookie, "MUSIC_U");
+        if (cookie == null || cookie.isBlank() || musicU == null || musicU.isBlank()) {
+            throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "网易云未返回有效登录凭据 (MUSIC_U)，请改用扫码登录");
+        }
+        return cookie;
+    }
+
+    private String buildClientCookie(String baseCookie, String deviceId, String nmtid, boolean forWeapi) {
+        Map<String, String> cookies = new LinkedHashMap<>();
+        if (baseCookie != null && !baseCookie.isBlank()) {
+            for (String part : baseCookie.split(";")) {
+                String t = part.trim();
+                int eq = t.indexOf('=');
+                if (eq > 0) {
+                    String k = t.substring(0, eq).trim();
+                    String v = t.substring(eq + 1).trim();
+                    if (!k.isEmpty() && !v.isEmpty()) {
+                        cookies.put(k, v);
+                    }
+                }
+            }
+        }
+        long nowMs = clock.now().toEpochMilli();
+        String devId = (deviceId == null || deviceId.isBlank()) ? NeteaseCrypto.randomDeviceIdHex() : deviceId.trim();
+        String nuid = NeteaseCrypto.randomLowerHex(32);
+        cookies.putIfAbsent("__remember_me", "true");
+        cookies.putIfAbsent("ntes_kaola_ad", "1");
+        cookies.putIfAbsent("_ntes_nuid", nuid);
+        cookies.putIfAbsent("_ntes_nnid", nuid + "," + nowMs);
+        cookies.putIfAbsent("WNMCID", NeteaseCrypto.randomLowerAlpha(6) + "." + nowMs + ".01.0");
+        cookies.putIfAbsent("WEVNSM", "1.0.0");
+        cookies.putIfAbsent("osver", "Microsoft-Windows-10-Professional-build-19045-64bit");
+        cookies.putIfAbsent("deviceId", devId);
+        cookies.putIfAbsent("os", "pc");
+        cookies.putIfAbsent("channel", "netease");
+        cookies.putIfAbsent("appver", "3.1.17.204416");
+        if (!cookies.containsKey("NMTID")) {
+            if (nmtid != null && !nmtid.isBlank()) {
+                cookies.put("NMTID", nmtid.trim());
+            } else if (forWeapi) {
+                cookies.put("NMTID", "00O" + NeteaseCrypto.randomLowerHex(19));
+            }
+        }
+        return cookies.entrySet().stream()
+            .map(e -> e.getKey() + "=" + e.getValue())
+            .reduce((a, b) -> a + "; " + b)
+            .orElse("");
+    }
+
+    static String mergeSetCookies(List<String> setCookies) {
+        if (setCookies == null || setCookies.isEmpty()) {
+            return "";
+        }
+        Map<String, String> cookies = new LinkedHashMap<>();
+        for (String header : setCookies) {
+            if (header == null || header.isBlank()) continue;
+            String[] parts = header.split(";");
+            String kv = parts[0].trim();
+            int eq = kv.indexOf('=');
+            if (eq <= 0) continue;
+            String name = kv.substring(0, eq).trim();
+            String val = kv.substring(eq + 1).trim();
+            boolean deleted = val.isEmpty();
+            for (int i = 1; i < parts.length && !deleted; i++) {
+                String attr = parts[i].trim();
+                int attrEq = attr.indexOf('=');
+                if (attrEq > 0 && "max-age".equalsIgnoreCase(attr.substring(0, attrEq).trim())) {
+                    try {
+                        if (Long.parseLong(attr.substring(attrEq + 1).trim()) <= 0) {
+                            deleted = true;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // ignore malformed Max-Age attribute
+                    }
+                }
+            }
+            if (deleted) {
+                cookies.remove(name);
+            } else if (!name.isEmpty()) {
+                cookies.put(name, val);
+            }
+        }
+        return cookies.entrySet().stream()
+            .map(e -> e.getKey() + "=" + e.getValue())
+            .reduce((a, b) -> a + "; " + b)
+            .orElse("");
+    }
+
+    static String extractCookieValue(String cookie, String name) {
+        if (cookie == null || name == null || name.isEmpty()) return null;
+        for (String part : cookie.split(";")) {
+            String t = part.trim();
+            int eq = t.indexOf('=');
+            if (eq > 0 && name.equals(t.substring(0, eq).trim())) {
+                String val = t.substring(eq + 1).trim();
+                return val.isEmpty() ? null : val;
+            }
+        }
+        return null;
     }
 
     private static String extractCsrf(String cookie) {
-        if (cookie == null) return "";
-        for (String part : cookie.split(";")) {
-            String t = part.trim();
-            if (t.startsWith("__csrf=")) return t.substring("__csrf=".length());
+        String v = extractCookieValue(cookie, "__csrf");
+        return v == null ? "" : v;
+    }
+
+    private static String normalizeCountryCode(String raw) {
+        if (raw == null) return "86";
+        String cleaned = raw.trim().replaceFirst("^\\+", "").replaceAll("\\s+", "");
+        return cleaned.isEmpty() ? "86" : cleaned;
+    }
+
+    private static String firstNonBlank(Map<String, String> map, String... keys) {
+        if (map == null || keys == null) return null;
+        for (String key : keys) {
+            String v = map.get(key);
+            if (v != null && !v.isBlank()) return v.trim();
         }
-        return "";
+        return null;
+    }
+
+    private static String firstNonBlankStr(String first, String second) {
+        if (first != null && !first.isBlank()) return first.trim();
+        if (second != null && !second.isBlank()) return second.trim();
+        return null;
     }
 
     private static String requireField(Map<String, String> input, String key) {

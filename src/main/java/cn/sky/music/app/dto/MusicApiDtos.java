@@ -84,8 +84,12 @@ public final class MusicApiDtos {
 
     @Schema(name = "MusicProviderListResponse")
     public record ProviderListResponse(
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<ProviderView> items
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<ProviderView> items,
+        String ownerKey
     ) {
+        public ProviderListResponse(List<ProviderView> items) {
+            this(items, null);
+        }
     }
 
     @Schema(name = "MusicConfigDefaultsView")

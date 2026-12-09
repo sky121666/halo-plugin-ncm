@@ -24,10 +24,14 @@ import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.core.security.SecretBox;
 import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
+import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MusicModels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
@@ -902,6 +906,353 @@ class UserLibraryServiceAndEndpointTest {
         assertUserExtensionsExist(oldRebornKey, false);
         assertThat(fake.existsRaw(ClientConfigExtension.class, ClientConfigExtension.siteDefaultsName("folia"))).isTrue();
         assertThat(fake.existsRaw(ClientConfigExtension.class, "legacy-cfg")).isTrue();
+    }
+
+    @Test
+    void expectedOwnerMismatchReturnsAuthExpiredOnLibraryAndMyConfigs() {
+        User alice = createUser("alice", NOW, List.of("authenticated"));
+        String aliceKey = AccountPoolService.deriveOwnerKey(alice);
+        String wrongKey = "bob#" + NOW;
+        librarySyncRef.set(new MusicSettings.LibrarySync(
+            true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 50, 500, 1024));
+
+        WebTestClient ucAlice = ucClientFor("alice", List.of("authenticated"));
+        ucAlice.get().uri("/library/status/me")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, wrongKey)
+            .exchange()
+            .expectStatus().isUnauthorized()
+            .expectBody().jsonPath("$.error").isEqualTo("auth_expired");
+
+        ucAlice.put().uri("/library/playlists/pl-1/doc")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, wrongKey)
+            .contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("expectedRevision", 0, "name", "Hijack", "entries", List.of()))
+            .exchange()
+            .expectStatus().isUnauthorized()
+            .expectBody().jsonPath("$.error").isEqualTo("auth_expired");
+
+        ucAlice.delete().uri("/library/manifest/doc")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, wrongKey)
+            .exchange()
+            .expectStatus().isUnauthorized()
+            .expectBody().jsonPath("$.error").isEqualTo("auth_expired");
+
+        ucAlice.get().uri("/library/status/me")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, aliceKey)
+            .exchange()
+            .expectStatus().isOk();
+
+        WebTestClient pubAlice = publicClientFor("alice", List.of("authenticated"));
+        pubAlice.get().uri("/my-configs/folia")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, wrongKey)
+            .exchange()
+            .expectStatus().isUnauthorized()
+            .expectBody().jsonPath("$.error").isEqualTo("auth_expired");
+
+        pubAlice.put().uri("/my-configs/folia")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, wrongKey)
+            .contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("config", Map.of("language", "en")))
+            .exchange()
+            .expectStatus().isUnauthorized()
+            .expectBody().jsonPath("$.error").isEqualTo("auth_expired");
+
+        pubAlice.get().uri("/my-configs/folia")
+            .header(RequestGuard.EXPECTED_OWNER_HEADER, aliceKey)
+            .exchange()
+            .expectStatus().isOk();
+    }
+
+    @Test
+    void concurrentPutPlaylistSerializesOwnerQuotaAndPreventsOverrun() {
+        User alice = createUser("alice", NOW, List.of("authenticated"));
+        String aliceKey = AccountPoolService.deriveOwnerKey(alice);
+        var caller = new RequestGuard.ResolvedCaller(
+            true, "alice", aliceKey, AudiencePolicy.CallerRoles.session(Set.of("authenticated")));
+        librarySyncRef.set(new MusicSettings.LibrarySync(
+            true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 1, 500, 128));
+
+        var bodyA = MAPPER.valueToTree(Map.of("expectedRevision", 0, "name", "A", "entries", List.of()));
+        var bodyB = MAPPER.valueToTree(Map.of("expectedRevision", 0, "name", "B", "entries", List.of()));
+
+        var res = Mono.zip(
+            libraryService.putPlaylist(caller, "pl-a", bodyA).materialize(),
+            libraryService.putPlaylist(caller, "pl-b", bodyB).materialize()
+        ).block();
+
+        assertThat(res).isNotNull();
+        long successes = List.of(res.getT1(), res.getT2()).stream().filter(s -> s.isOnNext()).count();
+        long quotaFailures = List.of(res.getT1(), res.getT2()).stream()
+            .filter(s -> s.isOnError()
+                && s.getThrowable() instanceof MusicException me
+                && me.errorCode() == MusicErrorCode.QUOTA_EXCEEDED)
+            .count();
+        assertThat(successes).isEqualTo(1L);
+        assertThat(quotaFailures).isEqualTo(1L);
+
+        var manifest = libraryService.getManifest(caller).block();
+        assertThat(manifest).isNotNull();
+        assertThat(manifest.playlists()).hasSize(1);
+    }
+
+    @Test
+    void deleteAllPropagatesShardFailureAndPreservesManifestForRetry() {
+        User alice = createUser("alice", NOW, List.of("authenticated"));
+        String aliceKey = AccountPoolService.deriveOwnerKey(alice);
+        String ownerHash = UserLibraryData.ownerHash(aliceKey);
+        seedAllUserExtensions(aliceKey);
+
+        ReactiveExtensionClient failingProxy = (ReactiveExtensionClient) Proxy.newProxyInstance(
+            ReactiveExtensionClient.class.getClassLoader(),
+            new Class<?>[] { ReactiveExtensionClient.class },
+            (proxy, method, args) -> {
+                if ("delete".equals(method.getName()) && args != null && args.length == 1
+                    && args[0] instanceof UserLibraryNotes) {
+                    return Mono.error(new IllegalStateException("Simulated disk error"));
+                }
+                return method.invoke(fake.client(), args);
+            });
+
+        UserLibraryService failingService = new UserLibraryService(failingProxy, registry, access, settings, clock);
+        var caller = new RequestGuard.ResolvedCaller(
+            true, "alice", aliceKey, AudiencePolicy.CallerRoles.session(Set.of("authenticated")));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> failingService.deleteAll(caller).block())
+            .hasMessageContaining("Simulated disk error");
+
+        // Manifest must NOT be deleted when a child shard deletion failed
+        assertThat(fake.existsRaw(UserLibraryManifest.class, UserLibraryManifest.extensionName(ownerHash))).isTrue();
+    }
+
+    @Test
+    void linkResolvePreviewEnforcesProviderEnabledAndPublicReadAudience() {
+        User user = createUser("reader", NOW, List.of("authenticated"));
+        User admin = createUser("admin", NOW, List.of("authenticated", AudiencePolicy.ROLE_SUPER));
+        AtomicInteger catalogCalls = new AtomicInteger();
+
+        MusicProvider catalogProvider = new StubCatalogProvider(
+            "gamma",
+            "https://gamma.example/pl/99",
+            new MusicProvider.ParsedLink(ResourceKind.PLAYLIST, "99"),
+            catalogCalls);
+        ProviderRegistry localRegistry = new ProviderRegistry(List.of(catalogProvider));
+        MusicAccessService localAccess = new MusicAccessService(
+            localRegistry, poolService, secretStore, fake.client(), tickets, clock);
+        MusicPublicEndpoint localPublic = new MusicPublicEndpoint(
+            localRegistry, poolService, localAccess, guard, fake.client(), settings, null, limiter);
+
+        var pubUser = publicClientForRouter(localPublic.endpoint(), "reader", List.of("authenticated"));
+        var pubAdmin = publicClientForRouter(localPublic.endpoint(), "admin", List.of("authenticated", AudiencePolicy.ROLE_SUPER));
+
+        // 1. Disabled provider: link parses locally, zero catalog calls, preview redacted
+        var q1 = poolService.readQuota("gamma").block();
+        poolService.updatePolicy("gamma", new AccountPoolService.PolicyUpdate(
+            false, AudiencePolicy.Mode.ALL, Set.of(),
+            AudiencePolicy.Mode.ADMIN_ONLY, Set.of(),
+            ProviderAccountPool.LibraryWriteMode.INHERIT_BIND, q1.poolVersion())).block();
+
+        pubUser.post().uri("/link-resolve")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("text", "https://gamma.example/pl/99"))
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.matched").isEqualTo(true)
+            .jsonPath("$.title").isEmpty();
+        assertThat(catalogCalls.get()).isZero();
+
+        // 2. Enabled provider with publicRead = ADMIN_ONLY: non-admin denied preview, zero catalog calls
+        var q2 = poolService.readQuota("gamma").block();
+        poolService.updatePolicy("gamma", new AccountPoolService.PolicyUpdate(
+            true, AudiencePolicy.Mode.ADMIN_ONLY, Set.of(),
+            AudiencePolicy.Mode.ADMIN_ONLY, Set.of(),
+            ProviderAccountPool.LibraryWriteMode.INHERIT_BIND, q2.poolVersion())).block();
+
+        pubUser.post().uri("/link-resolve")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("text", "https://gamma.example/pl/99"))
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.matched").isEqualTo(true)
+            .jsonPath("$.title").isEmpty();
+        assertThat(catalogCalls.get()).isZero();
+
+        // 3. Super admin passes ADMIN_ONLY publicRead policy -> receives catalog preview
+        pubAdmin.post().uri("/link-resolve")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("text", "https://gamma.example/pl/99"))
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.matched").isEqualTo(true)
+            .jsonPath("$.title").isEqualTo("Preview Playlist 99");
+        assertThat(catalogCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void frontstageRouterEmitsAccessScopeHeaderAndTopLevelOwnerKey() {
+        User alice = createUser("alice", NOW, List.of("authenticated"));
+        String aliceKey = AccountPoolService.deriveOwnerKey(alice);
+        AtomicInteger calls = new AtomicInteger();
+        MusicProvider gamma = new StubCatalogProvider(
+            "gamma",
+            "https://gamma.example/pl/42",
+            new MusicProvider.ParsedLink(ResourceKind.PLAYLIST, "42"),
+            calls);
+        ProviderRegistry localRegistry = new ProviderRegistry(List.of(gamma));
+        MusicAccessService localAccess = new MusicAccessService(
+            localRegistry, poolService, secretStore, fake.client(), tickets, clock);
+        MusicFrontstageRouter router = new MusicFrontstageRouter(
+            localRegistry, poolService, localAccess, mock(MediaProxyHandler.class),
+            guard, settings, limiter, fake.client());
+
+        WebTestClient anon = WebTestClient.bindToRouterFunction(router.musicV1Routes()).build();
+        WebTestClient authed = publicClientForRouter(router.musicV1Routes(), "alice", List.of("authenticated"));
+
+        anon.get().uri("/music/v1/providers")
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody().jsonPath("$.ownerKey").isEqualTo("guest");
+
+        authed.get().uri("/music/v1/providers")
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody().jsonPath("$.ownerKey").isEqualTo(aliceKey);
+
+        String plRef = ResourceRefCodec.encode(new ResourceRef("gamma", null, ResourceKind.PLAYLIST, "42"));
+        String trRef = ResourceRefCodec.encode(new ResourceRef("gamma", null, ResourceKind.TRACK, "t42"));
+
+        anon.get().uri("/music/v1/catalog/" + plRef)
+            .exchange()
+            .expectStatus().isOk()
+            .expectHeader().valueEquals("X-Music-Access-Scope", "public");
+
+        anon.get().uri("/music/v1/cards/" + trRef)
+            .exchange()
+            .expectStatus().isOk()
+            .expectHeader().valueEquals("X-Music-Access-Scope", "public");
+
+        // Tightening publicRead from ALL to AUTHENTICATED flips X-Music-Access-Scope to private
+        var q = poolService.readQuota("gamma").block();
+        poolService.updatePolicy("gamma", new AccountPoolService.PolicyUpdate(
+            true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(),
+            AudiencePolicy.Mode.ADMIN_ONLY, Set.of(),
+            ProviderAccountPool.LibraryWriteMode.INHERIT_BIND, q.poolVersion())).block();
+
+        authed.get().uri("/music/v1/catalog/" + plRef)
+            .exchange()
+            .expectStatus().isOk()
+            .expectHeader().valueEquals("X-Music-Access-Scope", "private");
+
+        authed.get().uri("/music/v1/cards/" + trRef)
+            .exchange()
+            .expectStatus().isOk()
+            .expectHeader().valueEquals("X-Music-Access-Scope", "private");
+    }
+
+    @Test
+    void sanitizeCoverUrlRejectsSingleLabelAndInternalDomainSuffixes() {
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://nas/cover.jpg")).isNull();
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://metadata/cover.jpg")).isNull();
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://player.lan/cover.jpg")).isNull();
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://nas.home.arpa/cover.jpg")).isNull();
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://box.localdomain/cover.jpg")).isNull();
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://media.corp/cover.jpg")).isNull();
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://cdn.example.com/cover.jpg"))
+            .isEqualTo("https://cdn.example.com/cover.jpg");
+        assertThat(UserLibraryService.sanitizeCoverUrl("https://[2001:4860:4860::8888]/cover.jpg"))
+            .isEqualTo("https://[2001:4860:4860::8888]/cover.jpg");
+    }
+
+    private WebTestClient publicClientFor(String username, List<String> roles) {
+        return publicClientForRouter(publicEndpoint.endpoint(), username, roles);
+    }
+
+    private static WebTestClient publicClientForRouter(
+        org.springframework.web.reactive.function.server.RouterFunction<org.springframework.web.reactive.function.server.ServerResponse> routes,
+        String username,
+        List<String> roles
+    ) {
+        var auth = new UsernamePasswordAuthenticationToken(
+            username, "n/a",
+            roles.stream().map(r -> new SimpleGrantedAuthority("ROLE_" + r)).toList());
+        return WebTestClient.bindToRouterFunction(routes)
+            .webFilter((ex, ch) -> ch.filter(ex)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth)))
+            .build();
+    }
+
+    private static final class StubCatalogProvider implements MusicProvider, MusicProvider.CatalogCapability {
+        private final ProviderDescriptor desc;
+        private final String matchUrl;
+        private final ParsedLink parsedLink;
+        private final AtomicInteger calls;
+
+        StubCatalogProvider(String id, String matchUrl, ParsedLink parsedLink, AtomicInteger calls) {
+            this.desc = new ProviderDescriptor(
+                id, id.toUpperCase(), new Badge(id.substring(0, 1).toUpperCase(), "#111111"),
+                1, "audio", AccessModel.PUBLIC_GUEST_AND_ACCOUNT, ServerModel.FIXED_UPSTREAM,
+                Set.of(CapabilityFamily.CATALOG), List.of(), Set.of(), false, List.of());
+            this.matchUrl = matchUrl;
+            this.parsedLink = parsedLink;
+            this.calls = calls;
+        }
+
+        @Override
+        public ProviderDescriptor descriptor() {
+            return desc;
+        }
+
+        @Override
+        public Optional<ParsedLink> parseShareLink(String rawInput) {
+            return matchUrl.equals(rawInput) ? Optional.of(parsedLink) : Optional.empty();
+        }
+
+        @Override
+        public Mono<List<MusicModels.Track>> getTracks(CallerContext ctx, List<String> trackIds) {
+            calls.incrementAndGet();
+            String tid = trackIds.isEmpty() ? "t1" : trackIds.get(0);
+            return Mono.just(List.of(new MusicModels.Track(
+                new ResourceRef(desc.id(), null, ResourceKind.TRACK, tid),
+                "Track " + tid,
+                List.of(new MusicModels.ArtistSummary(new ResourceRef(desc.id(), null, ResourceKind.ARTIST, "a1"), "Singer", null, null)),
+                new MusicModels.AlbumSummary(new ResourceRef(desc.id(), null, ResourceKind.ALBUM, "al1"), "Album", "https://cdn.example.com/a.jpg", null, null),
+                180000L, "https://cdn.example.com/t.jpg", null, false, MusicModels.AvailabilityHint.FREE_FULL, Map.of())));
+        }
+
+        @Override
+        public Mono<MusicModels.AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
+            calls.incrementAndGet();
+            return Mono.just(new MusicModels.AlbumDetail(
+                new MusicModels.AlbumSummary(new ResourceRef(desc.id(), null, ResourceKind.ALBUM, albumId), "Album " + albumId, null, null, null),
+                List.of(), "", List.of()));
+        }
+
+        @Override
+        public Mono<MusicModels.ArtistDetail> getArtist(CallerContext ctx, String artistId) {
+            calls.incrementAndGet();
+            return Mono.just(new MusicModels.ArtistDetail(
+                new MusicModels.ArtistSummary(new ResourceRef(desc.id(), null, ResourceKind.ARTIST, artistId), "Artist " + artistId, null, null),
+                "", List.of(), List.of()));
+        }
+
+        @Override
+        public Mono<MusicModels.PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+            calls.incrementAndGet();
+            return Mono.just(new MusicModels.PlaylistDetail(
+                new MusicModels.PlaylistSummary(
+                    new ResourceRef(desc.id(), null, ResourceKind.PLAYLIST, playlistId),
+                    "Preview Playlist " + playlistId, "", "https://cdn.example.com/p.jpg", null,
+                    "Curator", "u1", 1, false, false, "1"),
+                List.of(), false, 1));
+        }
     }
 
     private void seedAllUserExtensions(String ownerKey) {
