@@ -5,6 +5,9 @@ import cn.sky.music.core.security.SafeNetworkGuard.ServerTrustPolicy;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.resolver.AddressResolver;
@@ -16,6 +19,7 @@ import io.netty.util.concurrent.Promise;
 import jakarta.annotation.PreDestroy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -54,6 +58,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
     public static final Duration STREAM_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
     private static final int MAX_REDIRECT_HOPS = 1;
     private static final int MAX_CACHED_SERVER_CLIENTS = 128;
+    private static final String CONNECT_GUARD_HANDLER = "halo-ssrf-connect-guard";
 
     private record CachedClient(ServerTrustPolicy policy, ConnectionProvider pool, HttpClient client) {
         void disposeLater() {
@@ -369,12 +374,14 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         if (proxySpec != null && !proxySpec.isBlank()) {
             base = applyOutboundProxy(base, proxySpec);
         } else {
+            // Do NOT inspect cfg.remoteAddress() in doOnConnect(): Reactor Netty initializes
+            // HttpClientConfig.remoteAddress to resolved 127.0.0.1:80 before per-request .uri(...)
+            // overrides the destination inside HttpClientHandler. Enforce the final IP check at
+            // the Netty pipeline connect() boundary right before HeadContext issues socket connect.
             base = base.resolver(pinnedResolver)
-                .doOnConnect(cfg -> {
-                    var supplier = cfg.remoteAddress();
-                    java.net.SocketAddress sa = supplier == null ? null : supplier.get();
-                    if (sa instanceof InetSocketAddress isa && isa.getAddress() != null) {
-                        SafeNetworkGuard.assertConnectAddressAllowed(isa.getAddress(), policy);
+                .doOnChannelInit((observer, channel, remoteAddress) -> {
+                    if (channel.pipeline().get(CONNECT_GUARD_HANDLER) == null) {
+                        channel.pipeline().addFirst(CONNECT_GUARD_HANDLER, createConnectGuard(policy));
                     }
                 });
         }
@@ -396,6 +403,35 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
             }
         }
         return base;
+    }
+
+    static ChannelOutboundHandlerAdapter createConnectGuard(ServerTrustPolicy policy) {
+        return new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void connect(
+                ChannelHandlerContext ctx,
+                SocketAddress remote,
+                SocketAddress local,
+                ChannelPromise promise
+            ) throws Exception {
+                if (remote instanceof InetSocketAddress isa) {
+                    InetAddress resolved = isa.getAddress();
+                    if (resolved == null) {
+                        promise.setFailure(new MusicException(
+                            MusicErrorCode.FORBIDDEN,
+                            "Blocked unresolved remote connect address"));
+                        return;
+                    }
+                    try {
+                        SafeNetworkGuard.assertConnectAddressAllowed(resolved, policy);
+                    } catch (RuntimeException ex) {
+                        promise.setFailure(ex);
+                        return;
+                    }
+                }
+                super.connect(ctx, remote, local, promise);
+            }
+        };
     }
 
     private static HttpClient applyOutboundProxy(HttpClient base, String proxySpec) {

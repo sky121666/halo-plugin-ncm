@@ -596,9 +596,12 @@ public class KugouProvider implements
     }
 
     private Mono<JsonNode> webGet(String baseUrl, CallerContext ctx, String path, Map<String, String> extra) {
+        String mid = ctx.deviceCredentials().getOrDefault("mid", "0");
         Map<String, String> params = new LinkedHashMap<>();
         params.put("dfid", ctx.deviceCredentials().getOrDefault("dfid", "-"));
-        params.put("mid", ctx.deviceCredentials().getOrDefault("mid", "0"));
+        params.put("mid", mid);
+        params.put("uuid", mid);
+        params.put("clientver", "1000");
         params.put("clienttime", String.valueOf(clock.now().toEpochMilli()));
         if (extra != null) params.putAll(extra);
         params.put("signature", KugouCrypto.signatureWebParams(params, ""));

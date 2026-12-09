@@ -385,7 +385,7 @@ public class NeteaseProvider implements
     ) {
         String devId = deviceFields.getOrDefault("deviceId", NeteaseCrypto.randomDeviceIdHex());
         return switch (flowId) {
-            case "qr" -> rawWeapi("/weapi/login/qrcode/unikey", Map.of("type", 1), "os=pc; deviceId=" + devId)
+            case "qr" -> rawEapi("/api/login/qrcode/unikey", Map.of("type", 3), devId)
                 .map(resp -> {
                     String key = resp.json().path("unikey").asText("");
                     if (key.isEmpty()) {
@@ -422,7 +422,7 @@ public class NeteaseProvider implements
             return Mono.error(new MusicException(MusicErrorCode.GONE, "Missing QR unikey"));
         }
         String devId = sessionState.getOrDefault("deviceId", deviceFields.getOrDefault("deviceId", ""));
-        return rawWeapi("/weapi/login/qrcode/client/login", Map.of("key", key, "type", 1), "os=pc; deviceId=" + devId)
+        return rawEapi("/api/login/qrcode/client/login", Map.of("key", key, "type", 3), devId)
             .map(resp -> {
                 int code = resp.json().path("code").asInt(0);
                 String msg = resp.json().path("message").asText("");
@@ -615,6 +615,40 @@ public class NeteaseProvider implements
         );
         return http.execute(SafeHttpClient.Request.post(BASE + path, headers, form, null))
             .map(resp -> parseJsonResponse(resp, false));
+    }
+
+    private Mono<RawResp> rawEapi(String apiPath, Map<String, Object> body, String deviceId) {
+        long nowMs = clock.now().toEpochMilli();
+        String devId = (deviceId == null || deviceId.isBlank()) ? NeteaseCrypto.randomDeviceIdHex() : deviceId;
+        Map<String, String> header = new LinkedHashMap<>();
+        header.put("osver", "Microsoft-Windows-10-Professional-build-19045-64bit");
+        header.put("deviceId", devId);
+        header.put("os", "pc");
+        header.put("appver", "3.1.17.204416");
+        header.put("versioncode", "140");
+        header.put("mobilename", "");
+        header.put("buildver", String.valueOf(nowMs / 1000L));
+        header.put("resolution", "1920x1080");
+        header.put("__csrf", "");
+        header.put("channel", "netease");
+        header.put("requestId", nowMs + "_" + String.format("%04d", Math.floorMod(nowMs, 1000L)));
+        String cookieHeader = header.entrySet().stream()
+            .map(e -> e.getKey() + "=" + e.getValue())
+            .reduce((a, b) -> a + "; " + b)
+            .orElse("");
+        Map<String, Object> mutable = new LinkedHashMap<>(body);
+        mutable.put("e_r", false);
+        mutable.put("header", header);
+        Map<String, String> enc = NeteaseCrypto.eapi(apiPath, toJson(mutable));
+        byte[] form = formEncode(enc).getBytes(StandardCharsets.UTF_8);
+        String url = "https://interfacepc.music.163.com" + apiPath.replaceFirst("^/api/", "/eapi/");
+        Map<String, List<String>> headers = Map.of(
+            "Content-Type", List.of("application/x-www-form-urlencoded"),
+            "User-Agent", List.of("NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"),
+            "Cookie", List.of(cookieHeader)
+        );
+        return http.execute(SafeHttpClient.Request.post(url, headers, form, null))
+            .map(resp -> parseJsonResponse(resp, true));
     }
 
     private Mono<JsonNode> eapi(CallerContext ctx, String apiPath, Map<String, Object> body) {

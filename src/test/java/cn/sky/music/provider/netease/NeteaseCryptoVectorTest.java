@@ -2,12 +2,19 @@ package cn.sky.music.provider.netease;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import cn.sky.music.spi.model.AuthModels.PollState;
+import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
 
 /** 强断言（绝不使用 assumeTrue 跳过）：vectors.json 缺失即直接失败。 */
 class NeteaseCryptoVectorTest {
@@ -64,5 +71,37 @@ class NeteaseCryptoVectorTest {
             .isEqualTo("https://p1.music.163.com/cover.jpg");
         assertThat(NeteaseCrypto.upgradeKnownCdnToHttps("http://evil.example.com/a.mp3"))
             .isEqualTo("http://evil.example.com/a.mp3");
+    }
+
+    @Test
+    void qrAuthUsesEapiWithType3AndPreservesSetCookie() {
+        SafeHttpClient stubHttp = req -> {
+            String form = new String(req.body(), StandardCharsets.UTF_8);
+            assertThat(form).startsWith("params=");
+            String paramsHex = URLDecoder.decode(form.substring("params=".length()), StandardCharsets.UTF_8);
+            String plain = NeteaseCrypto.eapiReqDecrypt(paramsHex);
+            if (req.url().equals("https://interfacepc.music.163.com/eapi/login/qrcode/unikey")) {
+                assertThat(plain).contains("/api/login/qrcode/unikey", "\"type\":3", "\"e_r\":false", "\"deviceId\":\"dev-1\"");
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":200,\"unikey\":\"uk-99\"}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().equals("https://interfacepc.music.163.com/eapi/login/qrcode/client/login")) {
+                assertThat(plain).contains("/api/login/qrcode/client/login", "\"key\":\"uk-99\"", "\"type\":3", "\"e_r\":false");
+                return Mono.just(new SafeHttpClient.Response(200,
+                    Map.of("Set-Cookie", List.of("MUSIC_U=tok123; Path=/; HttpOnly", "__csrf=abc; Path=/")),
+                    "{\"code\":803,\"message\":\"ok\"}".getBytes(StandardCharsets.UTF_8)));
+            }
+            throw new AssertionError("Unexpected URL: " + req.url());
+        };
+        var provider = new NeteaseProvider(stubHttp, () -> Instant.parse("2026-12-09T00:00:00Z"));
+        var started = provider.startAuth("qr", null, null, Map.of(), Map.of("deviceId", "dev-1")).block();
+        assertThat(started).isNotNull();
+        assertThat(started.qrKey()).isEqualTo("uk-99");
+        assertThat(started.qrUrl()).isEqualTo("https://music.163.com/login?codekey=uk-99");
+
+        var polled = provider.pollAuth("qr", null, null, started.sessionState(), Map.of()).block();
+        assertThat(polled).isNotNull();
+        assertThat(polled.state()).isEqualTo(PollState.CONFIRMED);
+        assertThat(polled.credentialFields().get("cookie")).isEqualTo("MUSIC_U=tok123; __csrf=abc");
     }
 }

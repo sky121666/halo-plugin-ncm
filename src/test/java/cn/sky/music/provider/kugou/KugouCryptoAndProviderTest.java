@@ -64,12 +64,12 @@ class KugouCryptoAndProviderTest {
         SafeHttpClient stubHttp = req -> {
             seenUrls.add(req.url());
             if (req.url().startsWith("https://login-user.kugou.com/v2/qrcode")) {
-                assertThat(req.url()).contains("signature=");
+                assertThat(req.url()).contains("signature=", "uuid=", "clientver=1000");
                 String json = "{\"status\":1,\"data\":{\"qrcode\":\"kg-qr-99\",\"qrcode_img\":\"data:image/png;base64,AA==\"}}";
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }
             if (req.url().startsWith("https://login-user.kugou.com/v2/get_userinfo_qrcode")) {
-                assertThat(req.url()).contains("qrcode=kg-qr-99", "signature=");
+                assertThat(req.url()).contains("qrcode=kg-qr-99", "signature=", "uuid=", "clientver=1000");
                 String json = "{\"status\":1,\"data\":{\"status\":4,\"token\":\"kg-tok-qr\",\"userid\":\"5511\",\"nickname\":\"KgQr\"}}";
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }

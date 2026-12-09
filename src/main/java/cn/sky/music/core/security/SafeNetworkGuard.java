@@ -260,6 +260,14 @@ public final class SafeNetworkGuard {
         }
         int zone = host.indexOf('%');
         if (zone > 0) host = host.substring(0, zone);
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+        while (normalizedHost.endsWith(".")) {
+            normalizedHost = normalizedHost.substring(0, normalizedHost.length() - 1);
+        }
+        if (normalizedHost.equals("localhost") || normalizedHost.endsWith(".localhost")) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN,
+                "Blocked reserved/loopback/metadata IP address");
+        }
         if (isIpLiteral(host)) {
             try {
                 assertConnectAddressAllowed(InetAddress.getByName(host), policy);
