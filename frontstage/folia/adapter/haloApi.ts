@@ -4,7 +4,19 @@ export interface HaloRuntimeConfig {
     apiBase: string;
     ucBase: string;
     publicApiBase: string;
+    consoleUrl: string;
+    sourceUrl: string;
+    repositoryUrl: string;
+    icon: string;
+    version: string;
     title: string;
+    authenticated: boolean;
+    isAdmin: boolean;
+    ownerKey: string;
+    aiAvailable: boolean;
+    autoPlayOnEnter: boolean;
+    resumeAcrossPages: boolean;
+    publicSearchAudience: string;
 }
 
 export interface HaloProviderDescriptorDto {
@@ -39,6 +51,20 @@ export interface HaloProviderDescriptorDto {
     };
 }
 
+export interface HaloFeaturedPlaylistDto {
+    name?: string;
+    encodedRef?: string;
+    provider?: string;
+    title?: string;
+    description?: string;
+    coverUrl?: string | null;
+    trackCount?: number;
+    guestDefaultPlayer?: boolean;
+    published?: boolean;
+    order?: number;
+    pagePath?: string;
+}
+
 export class HaloApiError extends Error {
     readonly status: number;
     readonly code: string;
@@ -55,12 +81,28 @@ const DEFAULT_CONFIG: HaloRuntimeConfig = {
     apiBase: '/music/v1',
     ucBase: '/apis/uc.api.music.5ee.net/v1alpha1',
     publicApiBase: '/apis/api.music.5ee.net/v1alpha1',
-    title: '音乐',
+    consoleUrl: '/console/tools/music',
+    sourceUrl: '/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz',
+    repositoryUrl: 'https://github.com/sky121666/halo-plugin-ncm',
+    icon: '/plugins/plugin-ncm/assets/static/brand-mark.png',
+    version: '1.0.0',
+    title: '网抑云',
+    authenticated: false,
+    isAdmin: false,
+    ownerKey: 'guest',
+    aiAvailable: false,
+    autoPlayOnEnter: false,
+    resumeAcrossPages: true,
+    publicSearchAudience: 'ALL',
 };
 
 export function hasHaloRuntimeConfig(): boolean {
     if (typeof document === 'undefined') return false;
     return document.getElementById('halo-music-config') !== null;
+}
+
+function readStr(val: unknown, fallback: string): string {
+    return typeof val === 'string' && val.trim().length > 0 ? val : fallback;
 }
 
 export function getHaloRuntimeConfig(): HaloRuntimeConfig {
@@ -70,11 +112,22 @@ export function getHaloRuntimeConfig(): HaloRuntimeConfig {
     try {
         const parsed = JSON.parse(el.textContent) as Partial<HaloRuntimeConfig>;
         return {
-            apiBase: typeof parsed.apiBase === 'string' && parsed.apiBase ? parsed.apiBase : DEFAULT_CONFIG.apiBase,
-            ucBase: typeof parsed.ucBase === 'string' && parsed.ucBase ? parsed.ucBase : DEFAULT_CONFIG.ucBase,
-            publicApiBase: typeof parsed.publicApiBase === 'string' && parsed.publicApiBase
-                ? parsed.publicApiBase : DEFAULT_CONFIG.publicApiBase,
-            title: typeof parsed.title === 'string' && parsed.title ? parsed.title : DEFAULT_CONFIG.title,
+            apiBase: readStr(parsed.apiBase, DEFAULT_CONFIG.apiBase),
+            ucBase: readStr(parsed.ucBase, DEFAULT_CONFIG.ucBase),
+            publicApiBase: readStr(parsed.publicApiBase, DEFAULT_CONFIG.publicApiBase),
+            consoleUrl: readStr(parsed.consoleUrl, DEFAULT_CONFIG.consoleUrl),
+            sourceUrl: readStr(parsed.sourceUrl, DEFAULT_CONFIG.sourceUrl),
+            repositoryUrl: readStr(parsed.repositoryUrl, DEFAULT_CONFIG.repositoryUrl),
+            icon: readStr(parsed.icon, DEFAULT_CONFIG.icon),
+            version: readStr(parsed.version, DEFAULT_CONFIG.version),
+            title: readStr(parsed.title, DEFAULT_CONFIG.title),
+            authenticated: parsed.authenticated === true,
+            isAdmin: parsed.isAdmin === true,
+            ownerKey: readStr(parsed.ownerKey, DEFAULT_CONFIG.ownerKey),
+            aiAvailable: parsed.aiAvailable === true,
+            autoPlayOnEnter: parsed.autoPlayOnEnter === true,
+            resumeAcrossPages: parsed.resumeAcrossPages !== false,
+            publicSearchAudience: readStr(parsed.publicSearchAudience, DEFAULT_CONFIG.publicSearchAudience),
         };
     } catch {
         return DEFAULT_CONFIG;
@@ -119,6 +172,14 @@ export async function haloFetchJson<T>(url: string, init: RequestInit = {}): Pro
 
 export async function fetchHaloProviders(): Promise<HaloProviderDescriptorDto[]> {
     const cfg = getHaloRuntimeConfig();
-    const data = await haloFetchJson<{ items?: HaloProviderDescriptorDto[] }>(`${cfg.apiBase}/providers`);
+    const data = await haloFetchJson<{ items?: HaloProviderDescriptorDto[] }>(`${cfg.apiBase}/providers`, {
+        cache: 'no-store',
+    });
+    return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function fetchHaloFeatured(): Promise<HaloFeaturedPlaylistDto[]> {
+    const cfg = getHaloRuntimeConfig();
+    const data = await haloFetchJson<{ items?: HaloFeaturedPlaylistDto[] }>(`${cfg.apiBase}/featured`);
     return Array.isArray(data.items) ? data.items : [];
 }

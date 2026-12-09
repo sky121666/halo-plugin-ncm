@@ -73,11 +73,23 @@ public final class MusicHeadProcessors {
 
         @Override
         public Mono<Void> process(ITemplateContext context, IModel model, IElementModelStructureHandler handler) {
-            return settings.player().flatMap(cfg -> {
-                if (!cfg.enabled()) return Mono.empty();
+            return Mono.zip(settings.frontstage(), settings.player()).flatMap(tuple -> {
+                var front = tuple.getT1();
+                var cfg = tuple.getT2();
+                if (!front.pageEnabled() && !cfg.enabled()) return Mono.empty();
                 return Mono.fromRunnable(() -> {
                     IModelFactory f = context.getModelFactory();
                     String v = "?v=" + version;
+                    if (front.pageEnabled()) {
+                        Map<String, String> appJs = new LinkedHashMap<>();
+                        appJs.put("type", "module");
+                        appJs.put("src", ASSETS + "mini-player/appearance.js" + v);
+                        appJs.put("data-ncm-appearance-source", "true");
+                        model.add(f.createOpenElementTag("script", appJs, AttributeValueQuotes.DOUBLE, false));
+                        model.add(f.createCloseElementTag("script"));
+                    }
+                    if (!cfg.enabled()) return;
+
                     Map<String, String> css = new LinkedHashMap<>();
                     css.put("rel", "stylesheet");
                     css.put("href", ASSETS + "mini-player/mini-player.css" + v);
@@ -90,6 +102,13 @@ public final class MusicHeadProcessors {
                     js.put("data-show-vinyl", String.valueOf(cfg.showMiniVinyl()));
                     js.put("data-auto-play", String.valueOf(cfg.autoPlayOnEnter()));
                     js.put("data-resume", String.valueOf(cfg.resumeAcrossPages()));
+                    // Compatibility markers consumed by v0.1.x themes (e.g. theme-sky-blog-1 Swup persist)
+                    js.put("data-ncm-mini-player", "true");
+                    js.put("data-ncm-floating", String.valueOf(cfg.showMiniVinyl()));
+                    js.put("data-ncm-autoplay-on-entry", String.valueOf(cfg.autoPlayOnEnter()));
+                    js.put("data-ncm-resume", String.valueOf(cfg.resumeAcrossPages()));
+                    js.put("data-ncm-position-wide", cfg.position());
+                    js.put("data-ncm-position-compact", cfg.position());
                     model.add(f.createOpenElementTag("script", js, AttributeValueQuotes.DOUBLE, false));
                     model.add(f.createCloseElementTag("script"));
                 });

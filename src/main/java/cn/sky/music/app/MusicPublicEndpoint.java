@@ -110,6 +110,17 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     .description("读取按客户端白名单清洗后的站点默认前端偏好。"),
                     "client", false, "客户端标识（默认 folia）"),
                 MusicApiDtos.ConfigDefaultsView.class))
+            .PUT("/config-defaults/{client}", this::putConfigDefaults, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("UpdateMusicConfigDefaults").tag(TAG)
+                    .description("管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。"),
+                    "client", "客户端标识（如 folia）")),
+                    MusicApiDtos.UserConfigUpdateRequest.class, true),
+                Map.class))
+            .POST("/config-defaults/{client}/rollback", this::rollbackConfigDefaults, b -> okJson(
+                writeHeader(pathParam(b.operationId("RollbackMusicConfigDefaults").tag(TAG)
+                    .description("管理员将站点默认前端偏好恢复至上一版本。"),
+                    "client", "客户端标识（如 folia）")),
+                Map.class))
             .GET("/my-configs/{client}", this::getMyConfig, b -> okJson(
                 pathParam(b.operationId("GetMyMusicConfig").tag(TAG)
                     .description("读取当前登录用户的客户端偏好配置（含 revision 与 schemaVersion）。"),
@@ -121,6 +132,15 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     "client", "客户端标识（如 folia）")),
                     MusicApiDtos.UserConfigUpdateRequest.class, true),
                 MusicApiDtos.UserConfigView.class))
+            .DELETE("/my-configs/{client}", this::deleteMyConfig, b -> okJson(
+                writeHeader(pathParam(b.operationId("DeleteMyMusicConfig").tag(TAG)
+                    .description("清除当前登录用户的云端偏好配置，回退继承站点默认。"),
+                    "client", "客户端标识（如 folia）")),
+                Map.class))
+            .GET("/ai-status", this::aiStatus, b -> okJson(
+                b.operationId("GetMusicAiStatus").tag(TAG)
+                    .description("查询音乐 AI 能力开关、运行时插件状态与当日全站额度使用情况。"),
+                Map.class))
             .POST("/ai-themes", this::aiTheme, b -> okJson(
                 jsonBody(writeHeader(b.operationId("GenerateMusicAiTheme").tag(TAG)
                     .description("可选 AI 主题配色生成（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。")),
@@ -150,12 +170,111 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String target = (clientId == null || clientId.isBlank()) ? "folia" : clientId.trim();
             ClientConfigPolicy policy = requirePolicy(target);
             return client.fetch(ClientConfigExtension.class, ClientConfigExtension.siteDefaultsName(target))
-                .map(ext -> policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true))
-                .defaultIfEmpty(MAPPER.createObjectNode())
-                .flatMap(node -> HttpSupport.okJson(Map.of(
+                .map(ext -> {
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("client", policy.client());
+                    body.put("schemaVersion", policy.schemaVersion());
+                    body.put("revision", ext.getSpec().getRevision());
+                    body.put("hasPrevious", ext.getSpec().getPreviousPayloadJson() != null
+                        && !ext.getSpec().getPreviousPayloadJson().isBlank());
+                    body.put("config", policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true));
+                    return body;
+                })
+                .defaultIfEmpty(Map.of(
                     "client", policy.client(),
                     "schemaVersion", policy.schemaVersion(),
-                    "config", node), "public, max-age=0, s-maxage=60"));
+                    "revision", 0L,
+                    "hasPrevious", false,
+                    "config", MAPPER.createObjectNode()))
+                .flatMap(body -> HttpSupport.okJson(body, "public, max-age=0, s-maxage=60"));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putConfigDefaults(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String clientId = req.pathVariable("client");
+            ClientConfigPolicy policy = requirePolicy(clientId);
+            return guard.requireSuperAdmin(req)
+                .then(req.bodyToMono(String.class).defaultIfEmpty("{}"))
+                .flatMap(raw -> {
+                    if (raw.getBytes(StandardCharsets.UTF_8).length > policy.maxBytes() + 1024) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Request body too large"));
+                    }
+                    final JsonNode envelope;
+                    try {
+                        envelope = MAPPER.readTree(raw);
+                    } catch (Exception e) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
+                    }
+                    Long expectedRev = envelope.has("expectedRevision") && envelope.get("expectedRevision").isNumber()
+                        ? envelope.get("expectedRevision").asLong() : null;
+                    String configJson = envelope.has("config") ? envelope.get("config").toString() : raw;
+                    var sanitized = policy.validateAndFilter(configJson, true);
+                    String extName = ClientConfigExtension.siteDefaultsName(clientId);
+                    return client.fetch(ClientConfigExtension.class, extName)
+                        .flatMap(existing -> {
+                            if (expectedRev != null && existing.getSpec().getRevision() != expectedRev) {
+                                return Mono.error(new MusicException(MusicErrorCode.CONFLICT,
+                                    "Site default revision conflict (current=" + existing.getSpec().getRevision() + ")"));
+                            }
+                            existing.getSpec().setPreviousPayloadJson(existing.getSpec().getPayloadJson());
+                            existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
+                            existing.getSpec().setSchemaVersion(policy.schemaVersion());
+                            existing.getSpec().setPayloadJson(sanitized.accepted().toString());
+                            existing.getSpec().setUpdatedAt(Instant.now());
+                            return client.update(existing);
+                        })
+                        .switchIfEmpty(Mono.defer(() -> {
+                            if (expectedRev != null && expectedRev != 0L) {
+                                return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Site default config does not exist yet"));
+                            }
+                            ClientConfigExtension fresh = ClientConfigExtension.create(extName, clientId, null);
+                            fresh.getSpec().setSchemaVersion(policy.schemaVersion());
+                            fresh.getSpec().setPayloadJson(sanitized.accepted().toString());
+                            return client.create(fresh);
+                        }))
+                        .flatMap(saved -> HttpSupport.okJson(Map.of(
+                            "client", clientId,
+                            "schemaVersion", policy.schemaVersion(),
+                            "revision", saved.getSpec().getRevision(),
+                            "hasPrevious", saved.getSpec().getPreviousPayloadJson() != null
+                                && !saved.getSpec().getPreviousPayloadJson().isBlank(),
+                            "config", sanitized.accepted(),
+                            "ignoredUnknownKeys", sanitized.ignoredUnknownKeys()),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> rollbackConfigDefaults(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String clientId = req.pathVariable("client");
+            ClientConfigPolicy policy = requirePolicy(clientId);
+            String extName = ClientConfigExtension.siteDefaultsName(clientId);
+            return guard.requireSuperAdmin(req)
+                .then(client.fetch(ClientConfigExtension.class, extName))
+                .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "No published site defaults to roll back")))
+                .flatMap(existing -> {
+                    String prev = existing.getSpec().getPreviousPayloadJson();
+                    if (prev == null || prev.isBlank()) {
+                        return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "No previous site default snapshot available"));
+                    }
+                    var restored = policy.sanitizeOrEmpty(prev, true);
+                    existing.getSpec().setPreviousPayloadJson(existing.getSpec().getPayloadJson());
+                    existing.getSpec().setPayloadJson(restored.toString());
+                    existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
+                    existing.getSpec().setUpdatedAt(Instant.now());
+                    return client.update(existing)
+                        .flatMap(saved -> HttpSupport.okJson(Map.of(
+                            "client", clientId,
+                            "schemaVersion", policy.schemaVersion(),
+                            "revision", saved.getSpec().getRevision(),
+                            "hasPrevious", true,
+                            "config", restored),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
         }).onErrorResume(HttpSupport::handleError);
     }
 
@@ -234,6 +353,47 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                     }));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteMyConfig(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String clientId = req.pathVariable("client");
+            requirePolicy(clientId);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> {
+                    String extName = ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey()));
+                    return client.fetch(ClientConfigExtension.class, extName)
+                        .flatMap(existing -> client.delete(existing).thenReturn(true))
+                        .defaultIfEmpty(false)
+                        .flatMap(deleted -> HttpSupport.okJson(Map.of(
+                            "client", clientId,
+                            "cleared", true,
+                            "existed", deleted,
+                            "revision", 0L),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> aiStatus(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .then(settings.ai())
+            .flatMap(cfg -> {
+                boolean runtime = OptionalAiFoundationBridge.isRuntimePresent();
+                String dayKey = Instant.now().toString().substring(0, 10);
+                AtomicInteger counter = dailyAiUsage.get(dayKey);
+                int used = counter == null ? 0 : counter.get();
+                boolean withinBudget = cfg.dailyCallLimit() <= 0 || used < cfg.dailyCallLimit();
+                return HttpSupport.okJson(Map.of(
+                    "enabled", cfg.enabled(),
+                    "runtimePresent", runtime,
+                    "available", cfg.enabled() && runtime && withinBudget,
+                    "dailyCallLimit", cfg.dailyCallLimit(),
+                    "usedToday", used),
+                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+            })
+            .onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> aiTheme(ServerRequest req) {

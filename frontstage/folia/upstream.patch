@@ -217,3 +217,291 @@
 +    assertExportScopeStable(capturedGeneration, capturedTag);
      return result;
  };
+--- a/src/components/modal/settings/pages/HelpPage.tsx
++++ b/src/components/modal/settings/pages/HelpPage.tsx
+@@ -12,6 +12,8 @@
+ import { FoundUpdateRow } from './FoundUpdateRow';
+ import { ChinaDrivesRow } from './ChinaDrivesRow';
+ import { iconLabel } from './iconLabel';
++import { HaloHelpAbout } from '../../../../halo/HaloHelpAbout';
++import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
+ 
+ // src/components/modal/settings/pages/HelpPage.tsx
+ // The 帮助 page, reached from the foot of the side list: two entry cards (the release notes, the
+@@ -152,31 +154,35 @@
+                 </Row>
+             </Group>
+ 
+-            <Group def={ABOUT} bare>
+-                <Row label={t('help.version')}>
+-                    {/* One piece of the row: a version too long for its line breaks inside itself and keeps the button beside it. */}
+-                    <span className="flex min-w-0 items-center gap-2">
+-                        <span className="min-w-0 select-text text-right font-mono text-xs text-[color:var(--st-t2)] [overflow-wrap:anywhere]">{VERSION_INFO}</span>
+-                        <CopyButton text={VERSION_INFO} />
+-                    </span>
+-                </Row>
+-                {BUILD_KIND !== 'official' && (
+-                    <Row sub notice={t(BUILD_KIND === 'unofficial' ? 'options.unofficialBuildNotice' : 'options.selfHostedBuildNotice')} />
+-                )}
+-                <FoundUpdateRow sub />
+-                <ChinaDrivesRow sub quiet />
+-                <Row
+-                    label={(
+-                        // The settings window counts the clicks and shows the cat at the seventh.
+-                        <button type="button" onClick={onProjectLabelClick} className="cursor-default">{t('help.madeBy')}</button>
++            {hasHaloRuntimeConfig() ? (
++                <HaloHelpAbout />
++            ) : (
++                <Group def={ABOUT} bare>
++                    <Row label={t('help.version')}>
++                        {/* One piece of the row: a version too long for its line breaks inside itself and keeps the button beside it. */}
++                        <span className="flex min-w-0 items-center gap-2">
++                            <span className="min-w-0 select-text text-right font-mono text-xs text-[color:var(--st-t2)] [overflow-wrap:anywhere]">{VERSION_INFO}</span>
++                            <CopyButton text={VERSION_INFO} />
++                        </span>
++                    </Row>
++                    {BUILD_KIND !== 'official' && (
++                        <Row sub notice={t(BUILD_KIND === 'unofficial' ? 'options.unofficialBuildNotice' : 'options.selfHostedBuildNotice')} />
+                     )}
+-                >
+-                    <Button variant="quiet" onClick={() => openOutsideLink(REPOSITORY_URL)}>
+-                        {REPOSITORY_NAME}
+-                        <ExternalLink size={12} />
+-                    </Button>
+-                </Row>
+-            </Group>
++                    <FoundUpdateRow sub />
++                    <ChinaDrivesRow sub quiet />
++                    <Row
++                        label={(
++                            // The settings window counts the clicks and shows the cat at the seventh.
++                            <button type="button" onClick={onProjectLabelClick} className="cursor-default">{t('help.madeBy')}</button>
++                        )}
++                    >
++                        <Button variant="quiet" onClick={() => openOutsideLink(REPOSITORY_URL)}>
++                            {REPOSITORY_NAME}
++                            <ExternalLink size={12} />
++                        </Button>
++                    </Row>
++                </Group>
++            )}
+         </>
+     );
+ };
+--- a/src/components/modal/settings/pages/AppearancePage.tsx
++++ b/src/components/modal/settings/pages/AppearancePage.tsx
+@@ -10,6 +10,8 @@
+ import { Button, Group, Reveal, Row, Segmented, Toggle, Value, option, type SettingsGroupDef, type SettingsOptionDef } from '../kit';
+ import { settingsAnchorSubview } from '../../../../utils/settingsAnchorModel';
+ import { useSettingsPage } from './settingsPageContext';
++import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
++import { setHaloThemeChoice, useHaloFollowSiteTheme } from '../../../../halo/haloSiteTheme';
+ 
+ // src/components/modal/settings/pages/AppearancePage.tsx
+ // The 外观 page: which lyric animation the player uses, which scene (its window holds each scene's
+@@ -40,7 +42,7 @@
+ 
+ export const OPTIONS: SettingsOptionDef[] = Object.values(O);
+ 
+-type DaylightChoice = 'light' | 'dark' | 'system';
++type DaylightChoice = 'light' | 'dark' | 'system' | 'site';
+ 
+ const AppearancePage: React.FC = () => {
+     const { t } = useTranslation();
+@@ -51,6 +53,8 @@
+         setDaylightPreference: state.setDaylightPreference,
+         setFollowSystemTheme: state.setFollowSystemTheme,
+     })));
++    const haloMode = hasHaloRuntimeConfig();
++    const followSiteTheme = useHaloFollowSiteTheme();
+     const visualizerMode = useVisualizerSettingsStore(state => state.visualizerMode);
+     const randomEnabled = useVisualizerSettingsStore(state => state.randomVisualizerModePerSong);
+     const nativeBlurEnabled = usePlayerChromeSettingsStore(state => state.enablePlayerPageNativeBlur);
+@@ -70,16 +74,21 @@
+             <Group def={THEME}>
+                 <Row option={O.daylight} note={t('options.followSystemThemeDesc')}>
+                     <Segmented<DaylightChoice>
+-                        value={followSystemTheme ? 'system' : isDaylight ? 'light' : 'dark'}
++                        value={haloMode && followSiteTheme ? 'site' : followSystemTheme ? 'system' : isDaylight ? 'light' : 'dark'}
+                         options={[
++                            ...(haloMode ? [{ value: 'site' as const, label: '跟随站点' }] : []),
+                             { value: 'light', label: t('options.daylightModeLight') },
+                             { value: 'dark', label: t('options.daylightModeDark') },
+                             { value: 'system', label: t('options.daylightModeSystem') },
+                         ]}
+                         onChange={(choice) => {
++                            if (haloMode) {
++                                setHaloThemeChoice(choice);
++                                return;
++                            }
+                             if (choice === 'system') {
+                                 setFollowSystemTheme(true);
+-                            } else {
++                            } else if (choice === 'light' || choice === 'dark') {
+                                 // A light or dark picked by hand also stops following the system.
+                                 setDaylightPreference(choice === 'light');
+                             }
+--- a/src/components/modal/settings/pages/IntegrationPage.tsx
++++ b/src/components/modal/settings/pages/IntegrationPage.tsx
+@@ -10,6 +10,8 @@
+ import { DesktopStageRows, WebStageRows } from './integration/StageModeRows';
+ import SyncServerRows from './integration/SyncServerRows';
+ import { useSettingsPage } from './settingsPageContext';
++import { HaloConfigPanel } from '../../../../halo/HaloConfigPanel';
++import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
+ 
+ // src/components/modal/settings/pages/IntegrationPage.tsx
+ // The 连接与集成 page: what Folia connects to and what it shows to other programs. Services first
+@@ -40,6 +42,24 @@
+     const setScrobbleEnabled = (enable: boolean) => {
+         if (scrobbleSourceId) handleSetPlaybackReport(scrobbleSourceId, enable);
+     };
++
++    const haloMode = hasHaloRuntimeConfig();
++    if (haloMode) {
++        return (
++            <>
++                <HaloConfigPanel />
++                <Group def={SERVICES}>
++                    <Row
++                        option={O.scrobble}
++                        hint={t(canScrobble ? 'options.neteaseScrobbleDesc' : 'options.neteaseScrobbleSignInHint')}
++                        disabled={!canScrobble}
++                    >
++                        <Toggle checked={scrobbleEnabled} onChange={setScrobbleEnabled} />
++                    </Row>
++                </Group>
++            </>
++        );
++    }
+ 
+     return (
+         <>
+--- a/src/components/modal/settings/navigation/settingsNavModel.ts
++++ b/src/components/modal/settings/navigation/settingsNavModel.ts
+@@ -1,3 +1,4 @@
++import { canUseHaloDiagnostics } from '../../../../halo/haloDiagnostics';
+ import { Boxes, Cable, Contrast, Database, Gauge, Keyboard, LayoutGrid, Link2, Monitor, MonitorPlay, PictureInPicture2, PlayCircle, SlidersHorizontal, Sparkles, Terminal, TextAlignStart, type LucideIcon } from 'lucide-react';
+ // src/components/modal/settings/navigation/settingsNavModel.ts
+ // Single source of truth for the settings categories: their order in the side list, their grouping,
+@@ -105,7 +106,7 @@
+             id: group.id,
+             label: t(group.labelKey),
+             items: group.sections
+-                .filter(section => !section.electronOnly || options.isElectron)
++                .filter(section => (!section.electronOnly || options.isElectron) && (section.id !== 'developer' || canUseHaloDiagnostics()))
+                 .map(section => ({
+                     id: section.id,
+                     icon: section.icon,
+--- a/src/services/aiText.ts
++++ b/src/services/aiText.ts
+@@ -2,6 +2,8 @@
+ import { applyStoredAnimationIntensityToDualTheme } from "./themePreferences";
+ import { sanitizeDualTheme } from "./themeSanitizer";
+ import { getWebAiProvider, type WebAiProvider } from "./runtimeConfig";
++import { hasHaloRuntimeConfig } from "../halo/haloApi";
++import { isHaloAiAvailable, requestHaloAiSegmentation, requestHaloAiTheme } from "../halo/haloMusicAi";
+ export {
+   AI_PROVIDER_PRESETS,
+   inferAiProviderFromUrl,
+@@ -70,6 +72,11 @@
+   options?: { isPureMusic?: boolean; songTitle?: string }
+ ): Promise<DualTheme> => {
+   try {
++    if (hasHaloRuntimeConfig()) {
++      const dualTheme = await requestHaloAiTheme(lyricsText, options);
++      return applyStoredAnimationIntensityToDualTheme(sanitizeDualTheme(dualTheme));
++    }
++
+     // Check if running in Electron environment
+     if ((window as any).electron && typeof (window as any).electron.generateTheme === 'function') {
+       const dualTheme = await (window as any).electron.generateTheme(lyricsText, options);
+@@ -140,9 +147,11 @@
+ };
+ 
+ /** Whether an AI segmentation request can be made at all from this build. */
+-export const isLyricSegmentationAiAvailable = (): boolean => (
+-  typeof window !== 'undefined' && (Boolean(getSegmentationBridge()) || typeof fetch === 'function')
+-);
++export const isLyricSegmentationAiAvailable = (): boolean => {
++  if (typeof window === 'undefined') return false;
++  if (hasHaloRuntimeConfig()) return isHaloAiAvailable();
++  return Boolean(getSegmentationBridge()) || typeof fetch === 'function';
++};
+ 
+ /**
+  * One segmentation request: the desktop build goes through IPC so it can use the model the user
+@@ -152,6 +161,9 @@
+  * cancelled.
+  */
+ export const requestLyricSegmentation = async (lines: string[], signal?: AbortSignal): Promise<unknown> => {
++  if (hasHaloRuntimeConfig()) {
++    return requestHaloAiSegmentation(lines, signal);
++  }
+   const bridge = getSegmentationBridge();
+   if (bridge?.segmentLyrics) {
+     return bridge.segmentLyrics(lines);
+--- a/src/library/suites/grid/home/Grid3D.tsx
++++ b/src/library/suites/grid/home/Grid3D.tsx
+@@ -41,6 +41,10 @@
+ import { openSettings } from '../../../../stores/useSettingsModalStore';
+ import { useUpdateIndicator } from '../../../../hooks/useUpdateIndicator';
+ import { useIsBottomLayoutCompact } from '../../../../stores/useBottomDockStore';
++import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
++import { saveHaloSharedPlaybackSnapshot } from '../../../../halo/haloDirectAndSession';
++import { HaloFeaturedStrip } from '../../../../halo/HaloFeaturedStrip';
++import { HaloBrandMark, HaloNavActions } from '../../../../halo/HaloNavActions';
+ 
+ // src/library/suites/grid/home/Grid3D.tsx
+ // Glassmorphic interactive desktop home view replacing the legacy 3D carousel.
+@@ -532,6 +536,15 @@
+                                 </AnimatePresence>
+                             </div>
+                         )}
++                        {hasHaloRuntimeConfig() && (
++                            <span className={`inline-flex shrink-0 items-center gap-1 ${isCompact ? '' : 'ml-3'}`}>
++                                <HaloBrandMark className="h-5 w-5 shrink-0 rounded object-contain opacity-90" />
++                                <HaloNavActions
++                                    compact={isCompact}
++                                    onBeforeLeave={() => saveHaloSharedPlaybackSnapshot(true)}
++                                />
++                            </span>
++                        )}
+                         <button
+                             onClick={() => onOpenSettings?.('help')}
+                             className={`relative flex items-center gap-1.5 p-2 rounded-full hover:bg-white/10 transition-all ${isCompact ? '' : 'ml-4'} ${showUpdateIndicator
+@@ -823,6 +836,10 @@
+                 )}
+                 </div>
+             </div>
++
++            {hasHaloRuntimeConfig() && (
++                <HaloFeaturedStrip onOpenCollection={onOpenGridView} isDaylight={isDaylight} />
++            )}
+ 
+             {/* Desktop Canvas Surface */}
+             <div className="flex-1 min-h-0 flex flex-col items-center justify-center relative">
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -134,6 +134,7 @@
+ import { usePlaybackReporter } from './components/app/playback/bridges/usePlaybackReporter';
+ import { useRecentPlaysRecorder } from './components/app/home/explore/useRecentPlaysRecorder';
+ import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
++import { useHaloRuntimeBridge } from './halo/haloDirectAndSession';
+ import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
+ import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
+ import { usePlaybackVisualizerBridge } from './components/app/playback/bridges/usePlaybackVisualizerBridge';
+@@ -1049,6 +1050,13 @@
+         lastAudioRecoverySourceRef,
+         getDisplaySong,
+         endHeldTransition,
++    });
++    useHaloRuntimeBridge({
++        audioRef,
++        pendingResumeTimeRef,
++        navigateToCollection,
++        navigateToSearch,
++        playSong,
+     });
+     const handleSearchResultArtistOpen = useCallback(async (
+         track: UnifiedSong,

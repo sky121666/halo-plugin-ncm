@@ -244,7 +244,7 @@ interface BackendBindingConfirmDto {
 }
 
 export interface HaloOnlineProviderOptions {
-    onBindingChanged?: () => Promise<void> | void;
+    onBindingChanged?: (action?: 'bound' | 'unbound', providerId?: string) => Promise<void> | void;
     renderQrDataUrl?: (text: string) => Promise<string>;
 }
 
@@ -331,7 +331,7 @@ export function createHaloOnlineProvider(
                 });
                 latestBound = false;
                 latestBindingId = null;
-                await options.onBindingChanged?.();
+                await options.onBindingChanged?.('unbound', providerId);
             },
         };
 
@@ -427,7 +427,7 @@ export function createHaloOnlineProvider(
                                 activeQrSessions.delete(key);
                                 latestBound = true;
                                 latestBindingId = confirmed.bindingId ?? latestBindingId;
-                                await options.onBindingChanged?.();
+                                await options.onBindingChanged?.('bound', providerId);
                                 return { state: 'confirmed' };
                             }
                             case 'EXPIRED':
@@ -484,7 +484,7 @@ export function createHaloOnlineProvider(
                     if (matched?.effective?.bound) {
                         latestBound = true;
                         latestBindingId = matched.effective.bindingId ?? latestBindingId;
-                        await options.onBindingChanged?.();
+                        await options.onBindingChanged?.('bound', providerId);
                         return { state: 'confirmed' };
                     }
                     return { state: 'waiting' };

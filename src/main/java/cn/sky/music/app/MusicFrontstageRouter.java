@@ -14,6 +14,7 @@ import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
 import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.pool.AccountPoolService;
+import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
@@ -22,16 +23,23 @@ import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import cn.sky.music.spi.model.MusicModels.LyricDocument;
+import cn.sky.music.spi.model.MusicModels.LyricTrack;
 import cn.sky.music.spi.model.MusicModels.SearchScope;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
@@ -45,6 +53,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.plugin.PluginContext;
 
 /**
  * 前台统一产品 API（{@code /music/v1/**}，纳入 OpenAPI {@code musicApis} 分组供任意 Halo 主题直接消费）
@@ -57,6 +66,7 @@ public class MusicFrontstageRouter {
 
     private static final String TAG = "music/v1/Frontstage";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Pattern LRC_TIME_TAG = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]");
 
     private final ProviderRegistry registry;
     private final AccountPoolService poolService;
@@ -66,6 +76,7 @@ public class MusicFrontstageRouter {
     private final MusicSettings settings;
     private final RateLimiter limiter;
     private final ReactiveExtensionClient client;
+    private final String pluginVersion;
 
     public MusicFrontstageRouter(
         ProviderRegistry registry,
@@ -77,6 +88,21 @@ public class MusicFrontstageRouter {
         RateLimiter limiter,
         ReactiveExtensionClient client
     ) {
+        this(registry, poolService, access, mediaProxy, guard, settings, limiter, client, null);
+    }
+
+    @Autowired
+    public MusicFrontstageRouter(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        MusicAccessService access,
+        MediaProxyHandler mediaProxy,
+        RequestGuard guard,
+        MusicSettings settings,
+        RateLimiter limiter,
+        ReactiveExtensionClient client,
+        ObjectProvider<PluginContext> pluginContextProvider
+    ) {
         this.registry = registry;
         this.poolService = poolService;
         this.access = access;
@@ -85,6 +111,9 @@ public class MusicFrontstageRouter {
         this.settings = settings;
         this.limiter = limiter;
         this.client = client;
+        PluginContext ctx = pluginContextProvider == null ? null : pluginContextProvider.getIfAvailable();
+        this.pluginVersion = (ctx != null && ctx.getVersion() != null && !ctx.getVersion().isBlank())
+            ? ctx.getVersion() : "1.0.0";
     }
 
     @Bean
@@ -139,6 +168,7 @@ public class MusicFrontstageRouter {
             .andRoute(GET("/music/"), this::renderSpa)
             .andRoute(GET("/music/{section:library|search|explore|settings}"), this::renderSpa)
             .andRoute(GET("/music/r/{ref}"), this::renderSpa)
+            .andRoute(GET("/music/lyric/{ref:(?![0-9]{1,20}$)[A-Za-z0-9_-]{4,512}}"), this::compatTimedLyric)
             .andRoute(GET("/music/{provider}/{kind:track|album|artist|playlist}/{itemId}"), this::renderSpa);
     }
 
@@ -310,6 +340,9 @@ public class MusicFrontstageRouter {
             if (ref.kind() != ResourceKind.TRACK && ref.kind() != ResourceKind.LYRIC) {
                 return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "lyrics requires TRACK or LYRIC ref"));
             }
+            if ("timed".equalsIgnoreCase(HttpSupport.singleQueryParam(req, "view"))) {
+                return renderTimedLyricJson(ref, req);
+            }
             return guard.resolveCaller(req)
                 .flatMap(caller -> access.resolvePlaybackOrRead(ref.provider(), ref.serverId(), caller, true, true, ref))
                 .flatMap(auth -> {
@@ -320,6 +353,81 @@ public class MusicFrontstageRouter {
                             .flatMap(doc -> HttpSupport.okJson(doc, auth.cacheControl(net.publicCacheSeconds()))));
                 });
         });
+    }
+
+    private Mono<ServerResponse> compatTimedLyric(ServerRequest req) {
+        return withPublicRateLimit(req, "lyrics", () -> {
+            ResourceRef ref = ResourceRefCodec.decode(req.pathVariable("ref"));
+            if (ref.kind() != ResourceKind.TRACK && ref.kind() != ResourceKind.LYRIC) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "lyrics requires TRACK or LYRIC ref"));
+            }
+            return renderTimedLyricJson(ref, req);
+        });
+    }
+
+    /** 输出主题歌词胶囊兼容的 timed 歌词 JSON（{@code instrumental / formats.yrc / lines[{t,text}]}）。 */
+    public Mono<ServerResponse> renderTimedLyricJson(ResourceRef ref, ServerRequest req) {
+        return guard.resolveCaller(req)
+            .flatMap(caller -> access.resolvePlaybackOrRead(ref.provider(), ref.serverId(), caller, true, true, ref))
+            .flatMap(auth -> {
+                var cap = auth.provider().capability(MusicProvider.LyricsCapability.class)
+                    .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no lyrics"));
+                return settings.network().flatMap(net ->
+                    cap.getLyrics(auth.callerContext(), ref.itemId())
+                        .flatMap(doc -> HttpSupport.okJson(toTimedLyricPayload(doc),
+                            auth.cacheControl(net.publicCacheSeconds()))));
+            });
+    }
+
+    static Map<String, Object> toTimedLyricPayload(LyricDocument doc) {
+        Map<String, String> formats = new LinkedHashMap<>();
+        String mainLrc = null;
+        for (LyricTrack t : doc.tracks()) {
+            if (!"main".equalsIgnoreCase(t.role())) continue;
+            String content = t.content();
+            if (content == null || content.isBlank()) continue;
+            if ("yrc".equalsIgnoreCase(t.format()) && !formats.containsKey("yrc")) {
+                formats.put("yrc", content);
+            } else if ("lrc".equalsIgnoreCase(t.format()) && mainLrc == null) {
+                mainLrc = content;
+                formats.put("lrc", content);
+            }
+        }
+        List<Map<String, Object>> lines = new ArrayList<>();
+        if (mainLrc != null) {
+            for (String rawLine : mainLrc.split("\\r?\\n")) {
+                Matcher m = LRC_TIME_TAG.matcher(rawLine);
+                List<Long> stamps = new ArrayList<>();
+                int lastEnd = 0;
+                while (m.find()) {
+                    long min = Long.parseLong(m.group(1));
+                    long sec = Long.parseLong(m.group(2));
+                    String frac = m.group(3);
+                    long ms = 0;
+                    if (frac != null) {
+                        ms = switch (frac.length()) {
+                            case 1 -> Long.parseLong(frac) * 100L;
+                            case 2 -> Long.parseLong(frac) * 10L;
+                            default -> Long.parseLong(frac.substring(0, 3));
+                        };
+                    }
+                    stamps.add(min * 60_000L + sec * 1_000L + ms);
+                    lastEnd = m.end();
+                }
+                if (stamps.isEmpty()) continue;
+                String text = rawLine.substring(lastEnd).trim();
+                if (text.isEmpty()) continue;
+                for (long stamp : stamps) {
+                    lines.add(Map.of("t", stamp, "text", text));
+                }
+            }
+            lines.sort(Comparator.comparingLong(row -> ((Number) row.get("t")).longValue()));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("instrumental", doc.instrumental());
+        out.put("formats", formats);
+        out.put("lines", lines);
+        return out;
     }
 
     private Mono<ServerResponse> card(ServerRequest req) {
@@ -401,19 +509,42 @@ public class MusicFrontstageRouter {
     }
 
     private Mono<ServerResponse> renderSpa(ServerRequest req) {
-        return settings.frontstage().flatMap(cfg -> {
+        return Mono.zip(
+            settings.frontstage(),
+            settings.player(),
+            settings.ai(),
+            guard.resolveCaller(req).onErrorReturn(RequestGuard.ResolvedCaller.anonymous())
+        ).flatMap(tuple -> {
+            var cfg = tuple.getT1();
+            var playerCfg = tuple.getT2();
+            var aiCfg = tuple.getT3();
+            var caller = tuple.getT4();
             if (!cfg.pageEnabled()) {
                 return ServerResponse.status(404).contentType(MediaType.TEXT_PLAIN).bodyValue("Music page disabled");
             }
+            boolean isAdmin = caller.authenticated()
+                && AudiencePolicy.isEffectiveSuperAdmin(caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
             ClassPathResource index = new ClassPathResource("folia/index.html", getClass().getClassLoader());
             String configJson;
             try {
-                configJson = MAPPER.writeValueAsString(Map.of(
-                    "apiBase", "/music/v1",
-                    "ucBase", "/apis/uc.api.music.5ee.net/v1alpha1",
-                    "publicApiBase", "/apis/api.music.5ee.net/v1alpha1",
-                    "title", cfg.pageTitle()
-                )).replace("</", "<\\/");
+                Map<String, Object> runtimeCfg = new LinkedHashMap<>();
+                runtimeCfg.put("apiBase", "/music/v1");
+                runtimeCfg.put("ucBase", "/apis/uc.api.music.5ee.net/v1alpha1");
+                runtimeCfg.put("publicApiBase", "/apis/api.music.5ee.net/v1alpha1");
+                runtimeCfg.put("consoleUrl", "/console/tools/music");
+                runtimeCfg.put("sourceUrl", "/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz");
+                runtimeCfg.put("repositoryUrl", "https://github.com/sky121666/halo-plugin-ncm");
+                runtimeCfg.put("icon", "/plugins/plugin-ncm/assets/static/brand-mark.png");
+                runtimeCfg.put("version", pluginVersion);
+                runtimeCfg.put("title", cfg.pageTitle());
+                runtimeCfg.put("authenticated", caller.authenticated());
+                runtimeCfg.put("isAdmin", isAdmin);
+                runtimeCfg.put("ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest");
+                runtimeCfg.put("aiAvailable", aiCfg.enabled() && OptionalAiFoundationBridge.isRuntimePresent());
+                runtimeCfg.put("autoPlayOnEnter", playerCfg.autoPlayOnEnter());
+                runtimeCfg.put("resumeAcrossPages", playerCfg.resumeAcrossPages());
+                runtimeCfg.put("publicSearchAudience", cfg.publicSearchAudience());
+                configJson = MAPPER.writeValueAsString(runtimeCfg).replace("</", "<\\/");
             } catch (Exception e) {
                 configJson = "{}";
             }

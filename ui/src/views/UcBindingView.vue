@@ -227,6 +227,24 @@ function beginPolling(providerId: string, opId: string) {
   pollTimer = window.setInterval(() => void tick(), 2500)
 }
 
+function broadcastAuthChange(providerId: string, action: 'bound' | 'unbound') {
+  const payload = { kind: 'auth-change', providerId, action, at: Date.now() }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('halo-music-auth-change-v1')
+      ch.postMessage(payload)
+      ch.close()
+    }
+  } catch {
+    // ignore restricted browser contexts
+  }
+  try {
+    window.localStorage.setItem('halo_music_auth_change_v1', JSON.stringify(payload))
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function confirmBinding() {
   if (!currentProvider.value || !activeStart.value) return
   busy.value = true
@@ -245,6 +263,7 @@ async function confirmBinding() {
       },
     })
     clearFlowSession()
+    broadcastAuthChange(currentProvider.value.id, 'bound')
     Toast.success('账号绑定成功！凭据已采用独立密钥加密保存，仅您本人可使用。')
     await loadProviders()
     await loadStatus()
@@ -296,6 +315,7 @@ function unbindAccount() {
             retainDevice: true,
           },
         })
+        broadcastAuthChange(p, 'unbound')
         Toast.success('已安全解绑')
         await loadProviders()
         await loadStatus()

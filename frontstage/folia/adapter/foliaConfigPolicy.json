@@ -4,9 +4,16 @@
   "maxBytes": 65536,
   "maxDepth": 6,
   "fields": {
-    "theme": { "type": "enum", "values": ["system", "light", "dark"], "personalOnly": false },
+    "theme": { "type": "enum", "values": ["site", "system", "light", "dark"], "personalOnly": false },
     "language": { "type": "enum", "values": ["zh-CN", "zh-TW", "en"], "personalOnly": false },
+    "useCoverColorBg": { "type": "boolean", "personalOnly": false },
+    "staticMode": { "type": "boolean", "personalOnly": false },
+    "disableHomeDynamicBackground": { "type": "boolean", "personalOnly": false },
+    "showTranslation": { "type": "boolean", "personalOnly": false },
+    "showRomanization": { "type": "boolean", "personalOnly": false },
+    "lyricScale": { "type": "number", "min": 0.5, "max": 2.5, "personalOnly": false },
+    "visualizerMode": { "type": "string", "maxLength": 64, "personalOnly": false },
     "volume": { "type": "number", "min": 0, "max": 1, "personalOnly": true },
-    "loopMode": { "type": "enum", "values": ["list", "loop", "single", "shuffle"], "personalOnly": true }
+    "loopMode": { "type": "enum", "values": ["list", "loop", "single", "shuffle", "off", "all", "one"], "personalOnly": true }
   }
 }

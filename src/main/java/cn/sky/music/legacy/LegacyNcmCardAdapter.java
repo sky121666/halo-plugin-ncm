@@ -38,7 +38,15 @@ public class LegacyNcmCardAdapter {
     @Bean
     public RouterFunction<ServerResponse> legacyNcmRoutes() {
         return route(GET("/music/card/{type:song|playlist|album}/{id:[0-9]{1,20}}"), this::legacyCard)
+            .andRoute(GET("/music/lyric/{id:[0-9]{1,20}}"), this::legacyLyric)
             .andRoute(GET("/music/{type:song|playlist|album}/{id:[0-9]{1,20}}"), this::legacyShareRedirect);
+    }
+
+    private Mono<ServerResponse> legacyLyric(ServerRequest req) {
+        String id = req.pathVariable("id");
+        ResourceRef ref = new ResourceRef(FIXED_LEGACY_PROVIDER, null, ResourceKind.TRACK, id);
+        return frontstage.renderTimedLyricJson(ref, req)
+            .onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> legacyCard(ServerRequest req) {

@@ -64,6 +64,7 @@ public class ClientConfigExtension extends AbstractExtension {
         private int schemaVersion = 1;
         private long revision = 1L;
         private String payloadJson = "{}";
+        private String previousPayloadJson;
         private Instant updatedAt;
     }
 }

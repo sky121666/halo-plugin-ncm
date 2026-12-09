@@ -23,6 +23,8 @@ import {
 } from '../../../src/halo/haloNavidromeBridge';
 import { decodeResourceRef, encodeResourceRef } from '../../../src/halo/resourceRef';
 import { sanitizeLocalFoliaConfig } from '../../../src/halo/haloConfigSync';
+import { parseHaloMusicPathname } from '../../../src/halo/haloDirectAndSession';
+import { diffRevokedProviders } from '../../../src/halo/haloAuthRevocation';
 import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
 import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
 
@@ -374,5 +376,77 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         boundNow = true;
         expect(await provider.auth!.checkLogin!(key)).toEqual({ state: 'confirmed' });
         expect(bindingChangedCount).toBe(1);
+    });
+
+    it('supports follow-site theme and strips personalOnly fields when publishing site defaults', () => {
+        const siteOnly = sanitizeLocalFoliaConfig({
+            theme: 'site',
+            language: 'zh-CN',
+            useCoverColorBg: true,
+            staticMode: false,
+            visualizerMode: 'classic',
+            volume: 0.42,
+            loopMode: 'one',
+            unknownKey: 'drop-me',
+        }, true);
+        expect(siteOnly).toEqual({
+            theme: 'site',
+            language: 'zh-CN',
+            useCoverColorBg: true,
+            staticMode: false,
+            visualizerMode: 'classic',
+        });
+    });
+
+    it('parses Halo direct share routes (/music/r/{ref}, /music/{provider}/{kind}/{id}, /music/{section})', () => {
+        expect(parseHaloMusicPathname('/music')).toEqual({ kind: 'home' });
+        expect(parseHaloMusicPathname('/music/')).toEqual({ kind: 'home' });
+        expect(parseHaloMusicPathname('/music/settings')).toEqual({ kind: 'section', section: 'settings' });
+        expect(parseHaloMusicPathname('/music/search')).toEqual({ kind: 'section', section: 'search' });
+
+        const pl = parseHaloMusicPathname('/music/netease/playlist/123456');
+        expect(pl.kind).toBe('resource');
+        if (pl.kind === 'resource') {
+            expect(pl.ref).toEqual({ provider: 'netease', serverId: null, kind: 'PLAYLIST', itemId: '123456' });
+            const roundTrip = parseHaloMusicPathname(`/music/r/${pl.encodedRef}`);
+            expect(roundTrip).toEqual(pl);
+        }
+
+        const nasRef = encodeResourceRef({ provider: 'subsonic', serverId: 'srv-1', kind: 'TRACK', itemId: 'tr-9' });
+        const nasParsed = parseHaloMusicPathname(`/music/r/${nasRef}`);
+        expect(nasParsed).toEqual({
+            kind: 'resource',
+            encodedRef: nasRef,
+            ref: { provider: 'subsonic', serverId: 'srv-1', kind: 'TRACK', itemId: 'tr-9' },
+        });
+        expect(parseHaloMusicPathname('/music/r/invalid!!!')).toEqual({ kind: 'home' });
+    });
+
+    it('detects owner changes, unbinds, rebinds, and epoch bumps for cross-tab revocation', () => {
+        const base = {
+            ownerKey: 'alice',
+            generation: 1,
+            providers: {
+                netease: { bindingId: 'b1', authzEpoch: 1, serverId: null },
+                qq: { bindingId: 'q1', authzEpoch: 2, serverId: null },
+                kugou: { bindingId: null, authzEpoch: 0, serverId: null },
+            },
+        };
+        const afterUnbindAndRebind = {
+            ownerKey: 'alice',
+            generation: 2,
+            providers: {
+                netease: { bindingId: null, authzEpoch: 1, serverId: null },
+                qq: { bindingId: 'q1', authzEpoch: 3, serverId: null },
+                kugou: { bindingId: 'k1', authzEpoch: 1, serverId: null },
+            },
+        };
+        const d1 = diffRevokedProviders(base, afterUnbindAndRebind);
+        expect(d1.ownerChanged).toBe(false);
+        expect(Array.from(d1.revoked).sort()).toEqual(['netease', 'qq']);
+
+        const d2 = diffRevokedProviders(base, { ownerKey: 'guest', generation: 3, providers: {} });
+        expect(d2.ownerChanged).toBe(true);
+        expect(Array.from(d2.revoked).sort()).toEqual(['netease', 'qq']);
     });
 });
