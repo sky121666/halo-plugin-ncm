@@ -7,6 +7,7 @@ import cn.sky.music.core.FakeExtensionClient;
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.featured.PreflightJobService;
 import cn.sky.music.core.http.SafeHttpClientImpl;
+import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.PoolAdmission;
@@ -491,6 +492,81 @@ class UiContractAndSecurityTest {
             .orElseThrow();
         assertThat(indexScript.get("src")).matches(".*/mini-player/index\\.js\\?v=1\\.2\\.3-[0-9a-f]+");
         assertThat(indexScript.get("data-brand-title")).isEqualTo("星海音乐");
+    }
+
+    @Test
+    void consoleFeaturedUpdateClearsStaleCoverRefAndFoliaShellRendersConfiguredFavicon() {
+        var fake = new FakeExtensionClient();
+        User admin = new User();
+        Metadata uMeta = new Metadata();
+        uMeta.setName("admin");
+        uMeta.setCreationTimestamp(FIXED_CLOCK.now());
+        uMeta.setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[\"super-role\"]"));
+        admin.setMetadata(uMeta);
+        admin.setSpec(new User.UserSpec());
+        fake.client().create(admin).block();
+
+        var existingSpec = new FeaturedPlaylist.Spec();
+        existingSpec.setId("fp-cover");
+        existingSpec.setProviderId("netease");
+        existingSpec.setPlaylistId("12345");
+        existingSpec.setTitle("老歌单");
+        existingSpec.setCoverRef("ref-old-proxy");
+        existingSpec.setCoverUrl("https://old.example.com/old.jpg");
+        existingSpec.setPublished(true);
+        existingSpec.setUpdatedAt(FIXED_CLOCK.now());
+        fake.client().create(FeaturedPlaylist.create("fp-cover", existingSpec)).block();
+
+        var box = SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32]));
+        var store = new V1SecretStore(fake.client(), box);
+        var pool = new AccountPoolService(fake.client(), store, FIXED_CLOCK, PoolAdmission.defaults(), "node-test");
+        var registry = new ProviderRegistry(List.of());
+        var tickets = new MediaTicketService(box.deriveSubKeyOrNull("media-ticket-hmac-v1"), FIXED_CLOCK);
+        var access = new MusicAccessService(registry, pool, store, fake.client(), tickets, FIXED_CLOCK);
+        var guard = new RequestGuard(fake.client(), null);
+        var endpoint = new MusicConsoleEndpoint(
+            registry, pool, store, fake.client(), access,
+            new PreflightJobService(FIXED_CLOCK), guard, FIXED_CLOCK, null, new MusicSettings(null));
+        var auth = new UsernamePasswordAuthenticationToken("admin", "n/a",
+            List.of(new SimpleGrantedAuthority("ROLE_super-role"), new SimpleGrantedAuthority("ROLE_authenticated")));
+        WebTestClient web = WebTestClient.bindToRouterFunction(endpoint.endpoint())
+            .webFilter((exchange, chain) -> chain.filter(exchange)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth)))
+            .build();
+
+        web.put().uri("/featured-playlists/fp-cover")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("coverUrl", "https://cdn.example.com/new-cover.jpg"))
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.coverUrl").isEqualTo("https://cdn.example.com/new-cover.jpg");
+
+        FeaturedPlaylist updated = fake.client().fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName("fp-cover")).block();
+        assertThat(updated).isNotNull();
+        assertThat(updated.getSpec().getCoverUrl()).isEqualTo("https://cdn.example.com/new-cover.jpg");
+        assertThat(updated.getSpec().getCoverRef()).isNull();
+
+        String viteBuiltHtml = """
+            <!DOCTYPE html>
+            <html><head>
+            <link rel="icon" type="image/svg+xml" href="/plugins/plugin-ncm/assets/static/folia/icon.svg" />
+            <link rel="apple-touch-icon" href="/plugins/plugin-ncm/assets/static/folia/icon.svg" />
+            <title>Folia</title>
+            <!-- __MUSIC_FOLIA_HEAD__ -->
+            <script id="halo-music-config" type="application/json">__MUSIC_FOLIA_CONFIG__</script>
+            </head><body></body></html>
+            """;
+        var customFront = new MusicSettings.Frontstage(
+            true, "网抑云", "私人音乐页", "/upload/brand-mark.png", "auto", true, true, "ALL");
+        String rendered = MusicFrontstageRouter.renderFoliaShellHtml(viteBuiltHtml, customFront, "{\"title\":\"网抑云\"}");
+        assertThat(rendered)
+            .doesNotContain("icon.svg")
+            .contains("<link rel=\"icon\" href=\"/upload/brand-mark.png\" />")
+            .contains("<link rel=\"apple-touch-icon\" href=\"/upload/brand-mark.png\" />")
+            .contains("<meta name=\"description\" content=\"私人音乐页\" />")
+            .contains("<title>网抑云</title>")
+            .contains("{\"title\":\"网抑云\"}");
     }
 
     private static Track sampleTrack(String id, String title, AvailabilityHint hint) {

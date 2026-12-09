@@ -1,10 +1,13 @@
 diff --git a/index.html b/index.html
-index 39ec48c..d22ae29 100644
+index 39ec48c..8d20608 100644
 --- a/index.html
 +++ b/index.html
-@@ -13,21 +13,8 @@
-     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-     <link rel="apple-touch-icon" href="/icon.svg" />
+@@ -10,24 +10,9 @@
+     <meta name="apple-mobile-web-app-capable" content="yes" />
+     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+     <meta name="apple-mobile-web-app-title" content="Folia" />
+-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+-    <link rel="apple-touch-icon" href="/icon.svg" />
      <title>Folia</title>
 -    <script src="/runtime-config.js"></script>
 -  <script type="importmap">
@@ -27,7 +30,7 @@ index 39ec48c..d22ae29 100644
           由 src/utils/appSplash.ts 在 React 挂载后淡出并移除。 -->
      <style>
 diff --git a/src/App.tsx b/src/App.tsx
-index 8b83d91..66d09fa 100644
+index 8b83d91..4093297 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
 @@ -134,6 +134,10 @@ import { useNavidromeScrobbleReporter } from './hooks/useNavidromeScrobbleReport
@@ -56,7 +59,7 @@ index 8b83d91..66d09fa 100644
      const handleSearchResultArtistOpen = useCallback(async (
          track: UnifiedSong,
          artistName: string,
-@@ -2091,6 +2103,20 @@ export default function App() {
+@@ -2092,6 +2104,20 @@ export default function App() {
          stageLyricsClockRef,
          syncStageLyricsClock,
      ]);
@@ -163,6 +166,28 @@ index 2fe7efe..e6d18f4 100644
  };
  
  /** Calls `watcher` whenever a play changes the list of an account. */
+diff --git a/src/components/app/lattice/Lattice.tsx b/src/components/app/lattice/Lattice.tsx
+index 5b93d28..6086b2d 100644
+--- a/src/components/app/lattice/Lattice.tsx
++++ b/src/components/app/lattice/Lattice.tsx
+@@ -20,7 +20,7 @@ import './Lattice.css';
+ import LatticeLyricsProvider from './lyrics/LatticeLyricsProvider';
+ import type { LatticeLyricSource } from './lyrics/types';
+ import { getPlaybackSongKey } from '../../../utils/appPlaybackGuards';
+-import { isPrimaryModifierPressed, isSecondaryModifierPressed } from '../../../utils/platform';
++import { isPrimaryModifierPressed, isSecondaryModifierPressed, PRIMARY_MODIFIER_LABEL } from '../../../utils/platform';
+ import { isTextEntryTarget } from '../../../utils/keyboardTargets';
+ import { resolveWallHandoffRole, useWallHandoffStore } from '../../../stores/useWallHandoffStore';
+ import { useExploreWall } from './useExploreWall';
+@@ -258,7 +258,7 @@ export default function Lattice({
+             />}
+             <WallTripLog isReturn={isReturn} />
+             <LatticeFocusButton isDaylight={isDaylight} tiles={tiles} isRadio={isRadio} showsWallForm={!isExplore} onGoHome={onGoHome} />
+-            <WallBackButton label={t('home.latticeBack')} onBack={onBack} />
++            <WallBackButton label={t('home.latticeBack', { mod: PRIMARY_MODIFIER_LABEL })} onBack={onBack} />
+             {/* The explore page's own control, beside the way back: other entries take the tiles' places. */}
+             {isExplore && (
+                 // A press with the mouse leaves the focus where it is: the wall's arrow keys and Escape
 diff --git a/src/components/login/LoginHost.tsx b/src/components/login/LoginHost.tsx
 index 161aade..47bb486 100644
 --- a/src/components/login/LoginHost.tsx
@@ -184,6 +209,19 @@ index 161aade..47bb486 100644
          submitForm: (providerId, values) => live.current.account.submitFormLogin(providerId, values),
          closeWindow: closeLoginWindow,
          playsDone: () => loginDonePlays(live.current.reducedMotion),
+diff --git a/src/components/login/SwitcherPill.tsx b/src/components/login/SwitcherPill.tsx
+index a5b44cb..55c3a4f 100644
+--- a/src/components/login/SwitcherPill.tsx
++++ b/src/components/login/SwitcherPill.tsx
+@@ -128,7 +128,7 @@ const SwitcherPill: React.FC<SwitcherPillProps> = ({ account, onBackToPlayer })
+                                 ? <AccountPicture user={provider.user} size={40} providerId={provider.providerId} />
+                                 : <PlatformMark providerId={provider.providerId} label={providerDisplayName(t, provider)} size={40} ranOut={status === 'ran-out'} />}
+                         </span>
+-                        <span className={`st-t-move overflow-hidden whitespace-nowrap text-xs font-semibold transition-[max-width,opacity,padding] ${showLabel || status === 'checking' ? 'max-w-[180px] pl-2.5 pr-3 opacity-100' : 'max-w-0 opacity-0'}`}>
++                        <span className={`st-t-move hidden sm:inline overflow-hidden whitespace-nowrap text-xs font-semibold transition-[max-width,opacity,padding] ${showLabel || status === 'checking' ? 'max-w-[180px] pl-2.5 pr-3 opacity-100' : 'max-w-0 opacity-0'}`}>
+                             {status === 'checking' ? t('login.rowChecking') : providerDisplayName(t, provider)}
+                         </span>
+                     </button>
 diff --git a/src/components/login/window/LoginScreen.tsx b/src/components/login/window/LoginScreen.tsx
 index 690af67..f32423e 100644
 --- a/src/components/login/window/LoginScreen.tsx
@@ -521,8 +559,72 @@ index 842d935..11f8701 100644
 +    customDatabaseForTest = next !== null;
      database = next;
  };
+diff --git a/src/library/suites/grid/home/DesktopGrid3DSurface.tsx b/src/library/suites/grid/home/DesktopGrid3DSurface.tsx
+index 65da176..fa0c276 100644
+--- a/src/library/suites/grid/home/DesktopGrid3DSurface.tsx
++++ b/src/library/suites/grid/home/DesktopGrid3DSurface.tsx
+@@ -154,9 +154,9 @@ export const DesktopGrid3DSurface: React.FC<DesktopGrid3DSurfaceProps> = ({
+                 under the search box. The row itself lets clicks through to the grid; only the
+                 controls take them. */}
+             <div className="pointer-events-none absolute inset-x-0 top-2 z-10">
+-                <div className="mx-auto grid w-full max-w-7xl grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 md:px-8">
+-                    <div />
+-                    <div className="flex justify-center">
++                <div className={`pointer-events-auto sm:pointer-events-none mx-auto flex w-full max-w-7xl ${actions.length > 0 ? 'justify-between' : 'justify-center'} items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:grid sm:grid-cols-[1fr_auto_1fr] sm:gap-3 sm:overflow-visible md:px-8`}>
++                    <div className="hidden sm:block" />
++                    <div className="flex shrink-0 justify-start sm:justify-center">
+                         {(!isLoading || tabs.length > 0) && (
+                             <GridViewTabs
+                                 tabs={tabs}
+@@ -170,23 +170,30 @@ export const DesktopGrid3DSurface: React.FC<DesktopGrid3DSurfaceProps> = ({
+                         )}
+                     </div>
+ 
+-                    <div className="flex min-w-0 justify-end">
++                    <div className="flex shrink-0 sm:min-w-0 justify-end">
+                         {actions.length > 0 && (
+-                            <div data-ponder={ponderControls} className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
+-                                {actions.map(action => (
+-                                    <button
+-                                        key={action.id}
+-                                        onClick={action.onClick}
+-                                        disabled={action.disabled}
+-                                        title={action.title}
+-                                        className={`flex h-7 items-center gap-1.5 rounded-full px-3 text-xs font-medium backdrop-blur-md transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${chrome.pill} ${
+-                                            action.active ? chrome.strongText : chrome.softText
+-                                        }`}
+-                                    >
+-                                        {action.icon}
+-                                        <span className="whitespace-nowrap">{action.label}</span>
+-                                    </button>
+-                                ))}
++                            <div data-ponder={ponderControls} className="pointer-events-auto flex flex-nowrap sm:flex-wrap items-center justify-end gap-1.5 sm:gap-2">
++                                {actions.map(action => {
++                                    const labelText = typeof action.label === 'string' ? action.label : undefined;
++                                    const accessibleTitle = action.title || labelText;
++                                    return (
++                                        <button
++                                            key={action.id}
++                                            onClick={action.onClick}
++                                            disabled={action.disabled}
++                                            title={accessibleTitle}
++                                            aria-label={accessibleTitle}
++                                            className={`flex h-7 items-center gap-1.5 rounded-full text-xs font-medium backdrop-blur-md transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
++                                                action.icon ? 'w-7 justify-center px-0 sm:w-auto sm:px-3' : 'px-3'
++                                            } ${chrome.pill} ${
++                                                action.active ? chrome.strongText : chrome.softText
++                                            }`}
++                                        >
++                                            {action.icon}
++                                            <span className={action.icon ? 'hidden sm:inline whitespace-nowrap' : 'whitespace-nowrap'}>{action.label}</span>
++                                        </button>
++                                    );
++                                })}
+                             </div>
+                         )}
+                     </div>
 diff --git a/src/library/suites/grid/home/Grid3D.tsx b/src/library/suites/grid/home/Grid3D.tsx
-index b90edc0..4ea40ce 100644
+index b90edc0..cb5b171 100644
 --- a/src/library/suites/grid/home/Grid3D.tsx
 +++ b/src/library/suites/grid/home/Grid3D.tsx
 @@ -41,6 +41,12 @@ import { buildOnlineGridTabs, OnlineGridTabsRow } from './OnlineGridTabs';
@@ -877,7 +979,14 @@ index b90edc0..4ea40ce 100644
                          {scanProgress?.active && (
                              <div
                                  className="relative ml-3"
-@@ -619,22 +771,23 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
+@@ -613,28 +765,29 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
+                         {isCompact ? (
+                             <h1
+                                 data-testid="home-compact-tab-title"
+-                                className="relative max-w-[min(50vw,20rem)] text-2xl font-bold tracking-tight opacity-90"
++                                className="relative hidden sm:block max-w-[9.5rem] md:max-w-[min(36vw,18rem)] text-xl md:text-2xl font-bold tracking-tight opacity-90"
+                             >
+                                 {/* 换页签时旧名字往上淡出、新名字从下面淡入；mode="wait" 让两者不叠在一起。
                                      initial={false}：首次挂载和进紧凑档那一下直接显示，不播入场。 */}
                                  <AnimatePresence mode="wait" initial={false}>
                                      <motion.span
@@ -1097,6 +1206,84 @@ index dea15c4..7bc808c 100644
                  {stage.enabled && (
                      <button
                          onClick={() => stage.open?.()}
+diff --git a/src/library/suites/grid/home/Grid3DSlider.tsx b/src/library/suites/grid/home/Grid3DSlider.tsx
+index 8c791f1..888c0ce 100644
+--- a/src/library/suites/grid/home/Grid3DSlider.tsx
++++ b/src/library/suites/grid/home/Grid3DSlider.tsx
+@@ -773,10 +773,11 @@ export const Grid3DSlider: React.FC<Grid3DSliderProps> = ({
+                 onMouseMove={handleMouseMove}
+                 onMouseUp={handleMouseUpOrLeave}
+                 onMouseLeave={handleMouseUpOrLeave}
+-                className={`w-full flex items-center overflow-x-auto overflow-y-hidden py-24 custom-scrollbar focus:outline-none ${
++                onTouchStart={() => { clearProgrammaticScrollState(); stopKineticScroll(); }}
++                className={`w-full flex items-center overflow-x-auto overflow-y-hidden py-12 sm:py-24 touch-pan-x overscroll-x-contain custom-scrollbar focus:outline-none ${
+                     isInteractive ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+                 }`}
+-                style={{ scrollbarWidth: 'none' }}
++                style={{ scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch' }}
+             >
+                 <div className="flex" style={{ paddingInline: edgePadding }}>
+                     {isLoading ? (
+@@ -802,7 +803,7 @@ export const Grid3DSlider: React.FC<Grid3DSliderProps> = ({
+                             </div>
+                         ))
+                     ) : items.length === 0 ? (
+-                        <div className="opacity-40 text-sm font-sans flex items-center justify-center w-[20vw] shrink-0 text-center">
++                        <div className="opacity-40 text-sm font-sans flex items-center justify-center px-4 shrink-0 text-center" style={{ width: coverSize }}>
+                             {emptyMessage || t('ui.noItemsFound')}
+                         </div>
+                     ) : (
+diff --git a/src/library/suites/grid/home/GridViewTabs.tsx b/src/library/suites/grid/home/GridViewTabs.tsx
+index fd73968..66e62f4 100644
+--- a/src/library/suites/grid/home/GridViewTabs.tsx
++++ b/src/library/suites/grid/home/GridViewTabs.tsx
+@@ -52,14 +52,16 @@ export const GridViewTabs: React.FC<GridViewTabsProps> = ({ tabs, isDaylight, on
+             {onOpenMap && (
+                 <button
+                     type="button"
++                    aria-label={mapLabel}
++                    title={mapLabel}
+                     onClick={(event) => {
+                         event.currentTarget.blur();
+                         onOpenMap();
+                     }}
+-                    className={`flex h-6 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors ${chrome.softText}`}
++                    className={`flex h-6 w-7 sm:w-auto items-center justify-center gap-1.5 rounded-full px-0 sm:px-3 text-xs font-medium transition-colors ${chrome.softText}`}
+                 >
+                     {mapIcon}
+-                    <span className="whitespace-nowrap">{mapLabel}</span>
++                    <span className="hidden sm:inline whitespace-nowrap">{mapLabel}</span>
+                 </button>
+             )}
+             {onOpenMap && tabs.length > 0 && <span aria-hidden="true" className={`mx-1 h-3.5 w-px ${chrome.divider}`} />}
+@@ -78,14 +80,16 @@ export const GridViewTabs: React.FC<GridViewTabsProps> = ({ tabs, isDaylight, on
+                                 aria-selected={Boolean(tab.active)}
+                                 aria-label={label}
+                                 // The icon-only options need their name somewhere a pointer can reach.
+-                                title={tab.title ?? (showLabel ? undefined : label)}
++                                title={tab.title ?? label}
+                                 data-grid-view-tab={tab.id}
+                                 disabled={tab.disabled}
+                                 onClick={() => {
+                                     if (!tab.active) tab.onClick();
+                                 }}
+                                 className={`relative flex h-6 items-center gap-1.5 rounded-full text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+-                                    showLabel ? 'px-3' : 'w-7 justify-center'
++                                    showLabel
++                                        ? (tab.icon ? 'w-7 justify-center px-0 sm:w-auto sm:px-3' : 'px-3')
++                                        : 'w-7 justify-center'
+                                 } ${tab.active ? chrome.strongText : chrome.softText}`}
+                             >
+                                 {tab.active && (
+@@ -101,7 +105,7 @@ export const GridViewTabs: React.FC<GridViewTabsProps> = ({ tabs, isDaylight, on
+                                         initial={calm || !tab.active ? false : { opacity: 0 }}
+                                         animate={{ opacity: 1 }}
+                                         transition={{ duration: calm ? 0 : 0.18, delay: calm ? 0 : 0.06 }}
+-                                        className="relative whitespace-nowrap"
++                                        className={tab.icon ? 'relative hidden sm:inline whitespace-nowrap' : 'relative whitespace-nowrap'}
+                                     >
+                                         {tab.label}
+                                     </motion.span>
 diff --git a/src/services/aiText.ts b/src/services/aiText.ts
 index e9226eb..07865be 100644
 --- a/src/services/aiText.ts

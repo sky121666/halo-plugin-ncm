@@ -818,6 +818,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                                     String safeCov = sanitizeFeaturedCoverUrl(trimmed);
                                     if (safeCov != null) {
                                         fp.getSpec().setCoverUrl(safeCov);
+                                        fp.getSpec().setCoverRef(null);
                                     }
                                 }
                             }

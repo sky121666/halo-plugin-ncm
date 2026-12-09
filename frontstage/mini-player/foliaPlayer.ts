@@ -546,6 +546,8 @@ export class FoliaPlayer {
                 if (live.phase === 'playing') this.attempt.finish('playing');
                 else if (live.phase === 'error') this.attempt.finish('error');
             }
+        } else if (this.failure && this.attempt) {
+            this.attempt.finish('error');
         }
         this.publish();
     };
@@ -875,6 +877,9 @@ export class FoliaPlayer {
         } catch (err) {
             if (!req.signal.aborted) {
                 this.failure = err instanceof Error ? err.message : '播放器加载失败，点击重试';
+                if (this.pendingOp === req) {
+                    this.attempt?.finish('error');
+                }
             }
         } finally {
             if (this.pendingOp === req) {

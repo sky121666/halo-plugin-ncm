@@ -33,6 +33,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -67,6 +68,7 @@ public class MusicFrontstageRouter {
     private static final String TAG = "music/v1/Frontstage";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern LRC_TIME_TAG = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]");
+    private static final Pattern ICON_LINK_PATTERN = Pattern.compile("<link\\s+rel=\"(?:icon|apple-touch-icon)\"[^>]*/?>\\s*");
 
     private final ProviderRegistry registry;
     private final AccountPoolService poolService;
@@ -575,35 +577,20 @@ public class MusicFrontstageRouter {
                 configJson = "{}";
             }
             String html;
-            String safeTitle = escapeHtml(cfg.pageTitle());
-            String safeIcon = escapeHtml(cfg.pageIcon());
-            String metaDesc = cfg.pageSubtitle().isBlank()
-                ? ""
-                : "<meta name=\"description\" content=\"" + escapeHtml(cfg.pageSubtitle()) + "\" />";
             if (index.exists()) {
                 try (var in = index.getInputStream()) {
-                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8)
-                        .replace("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\" />",
-                            "<link rel=\"icon\" href=\"" + safeIcon + "\" />")
-                        .replace("<link rel=\"apple-touch-icon\" href=\"/icon.svg\" />",
-                            "<link rel=\"apple-touch-icon\" href=\"" + safeIcon + "\" />");
-                    if (raw.contains("<title>Folia</title>")) {
-                        raw = raw.replace("<title>Folia</title>", "<title>" + safeTitle + "</title>")
-                            .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", metaDesc);
-                    } else {
-                        raw = raw.replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "<title>" + safeTitle + "</title>" + metaDesc);
-                    }
-                    html = raw.replace("__MUSIC_FOLIA_CONFIG__", configJson);
+                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    html = renderFoliaShellHtml(raw, cfg, configJson);
                 } catch (Exception e) {
                     return HttpSupport.handleError(e);
                 }
             } else {
-                html = "<!doctype html><html><head><meta charset=\"utf-8\"><link rel=\"icon\" href=\""
-                    + safeIcon
-                    + "\" /><title>"
+                String safeTitle = escapeHtml(cfg.pageTitle());
+                html = "<!doctype html><html><head><meta charset=\"utf-8\">"
+                    + buildHeadTags(cfg)
+                    + "<title>"
                     + safeTitle
                     + "</title>"
-                    + metaDesc
                     + "<script id=\"halo-music-config\" type=\"application/json\">"
                     + configJson
                     + "</script></head><body><div id=\"root\">Folia Web asset not bundled (-PskipFolia build).</div></body></html>";
@@ -613,6 +600,32 @@ public class MusicFrontstageRouter {
                 .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)
                 .bodyValue(html);
         });
+    }
+
+    static String renderFoliaShellHtml(String raw, MusicSettings.Frontstage cfg, String configJson) {
+        String safeTitle = escapeHtml(cfg.pageTitle());
+        String headTags = buildHeadTags(cfg);
+        String stripped = ICON_LINK_PATTERN.matcher(raw).replaceAll("");
+        if (stripped.contains("<title>Folia</title>")) {
+            stripped = stripped.replace("<title>Folia</title>", "<title>" + safeTitle + "</title>")
+                .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", headTags);
+        } else {
+            stripped = stripped.replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "<title>" + safeTitle + "</title>" + headTags);
+        }
+        return stripped.replace("__MUSIC_FOLIA_CONFIG__", configJson);
+    }
+
+    private static String buildHeadTags(MusicSettings.Frontstage cfg) {
+        String safeIcon = escapeHtml(cfg.pageIcon());
+        String iconTypeAttr = cfg.pageIcon().toLowerCase(Locale.ROOT).endsWith(".svg")
+            ? " type=\"image/svg+xml\""
+            : "";
+        String metaDesc = cfg.pageSubtitle().isBlank()
+            ? ""
+            : "<meta name=\"description\" content=\"" + escapeHtml(cfg.pageSubtitle()) + "\" />";
+        return "<link rel=\"icon\"" + iconTypeAttr + " href=\"" + safeIcon + "\" />"
+            + "<link rel=\"apple-touch-icon\" href=\"" + safeIcon + "\" />"
+            + metaDesc;
     }
 
     private Mono<ServerResponse> withPublicRateLimit(ServerRequest req, String bucket, java.util.function.Supplier<Mono<ServerResponse>> action) {
