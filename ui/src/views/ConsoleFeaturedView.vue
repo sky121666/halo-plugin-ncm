@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { submitForm } from '@formkit/core'
 import {
   Dialog,
   Toast,
@@ -7,30 +6,25 @@ import {
   VAvatar,
   VButton,
   VCard,
-  VDescription,
-  VDescriptionItem,
   VDropdown,
   VDropdownDivider,
   VDropdownItem,
-  VEmpty,
-  VEntity,
-  VEntityContainer,
-  VEntityField,
   VLoading,
-  VModal,
   VPagination,
   VSpace,
-  VStatusDot,
   VTag,
   vClosePopper,
 } from '@halo-dev/components'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import RiAddCircleLine from '~icons/ri/add-circle-line'
+import RiAddLine from '~icons/ri/add-line'
 import RiCloseLine from '~icons/ri/close-line'
-import RiFilter3Line from '~icons/ri/filter-3-line'
+import RiDraggable from '~icons/ri/draggable'
 import RiLinkM from '~icons/ri/link-m'
+import RiMore2Fill from '~icons/ri/more-2-fill'
 import RiRefreshLine from '~icons/ri/refresh-line'
-import RiSearchLine from '~icons/ri/search-line'
+import RiStarFill from '~icons/ri/star-fill'
+import RiStarLine from '~icons/ri/star-line'
+import RiStopFill from '~icons/ri/stop-fill'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,
@@ -38,14 +32,24 @@ import {
   musicFrontstageApi,
   musicPublicApi,
   type MusicFeaturedPlaylistView,
-  type MusicNasServerView,
   type MusicPreflightJobView,
   type MusicProviderView,
 } from '@/api'
-import { encodeResourceRef } from '@/api/resourceRef'
-import { formatDateTime, formatIssueStatus, formatJobState } from './musicLabels'
+import FeaturedFormModal from './featured/FeaturedFormModal.vue'
+import PreflightDetailModal from './featured/PreflightDetailModal.vue'
 
-interface PreviewTrack {
+interface ResolvedPreview {
+  providerId: string
+  serverId?: string
+  itemId: string
+  encodedRef?: string
+  title: string
+  creatorName: string
+  coverUrl: string
+  trackCount: number
+}
+
+interface PeekTrack {
   id: string
   title: string
   artist: string
@@ -55,74 +59,43 @@ interface PreviewTrack {
 const providers = ref<MusicProviderView[]>([])
 const items = ref<MusicFeaturedPlaylistView[]>([])
 const jobs = reactive<Record<string, MusicPreflightJobView>>({})
-const serverCache = reactive<Record<string, MusicNasServerView[]>>({})
 const loading = ref(false)
 const busy = ref(false)
 const loadError = ref('')
 let pollTimer: number | null = null
 
-// 搜索、筛选、分页
+// Quick-Add 粘贴即解析
+const quickInput = ref('')
+const resolving = ref(false)
+const quickPreview = ref<ResolvedPreview | null>(null)
+const peekTracks = ref<PeekTrack[]>([])
+const peekOpen = ref(false)
+const peekLoading = ref(false)
+
+// 筛选与分页（>5 条自动显示）
 const searchQuery = ref('')
 const providerFilter = ref('ALL')
 const publishFilter = ref<'ALL' | 'PUBLISHED' | 'DRAFT'>('ALL')
 const page = ref(1)
-const size = ref(10)
+const size = ref(12)
 
-// 新增弹窗 + 链接自动识别 + 曲目预览
-const addModalVisible = ref(false)
-const rawLinkInput = ref('')
-const resolving = ref(false)
-const resolveNote = ref('')
-const previewLoading = ref(false)
-const previewTracks = ref<PreviewTrack[]>([])
-const addForm = reactive({
-  providerId: '',
-  serverId: '',
-  playlistId: '',
-  title: '',
-  description: '',
-  coverUrl: '',
-  creatorName: '',
-  trackCount: 0,
-  published: true,
-  guestDefaultPlayer: false,
-})
+// 拖拽排序
+const draggingId = ref<string | null>(null)
+const dragOverId = ref<string | null>(null)
 
-// 编辑弹窗
-const editModalVisible = ref(false)
+// 弹窗
+const formOpen = ref(false)
 const editingItem = ref<MusicFeaturedPlaylistView | null>(null)
-const editForm = reactive({
-  title: '',
-  description: '',
-  published: true,
-  guestDefaultPlayer: false,
-})
-
-// 预检 L3 明细弹窗
-const detailJobVisible = ref(false)
 const detailItem = ref<MusicFeaturedPlaylistView | null>(null)
-const detailIssueFilter = ref<'ALL' | 'TRIAL' | 'UNAVAILABLE' | 'PENDING'>('ALL')
 
-const detailJob = computed(() => (detailItem.value ? jobs[detailItem.value.id] ?? null : null))
-
-const filteredIssues = computed(() => {
-  const list = detailJob.value?.issues ?? []
-  if (detailIssueFilter.value === 'ALL') return list
-  return list.filter((x) => x.status === detailIssueFilter.value)
-})
-
-const providerOptions = computed(() =>
-  providers.value.map((p) => ({
-    value: p.id,
-    label: p.enabled ? p.displayName : `${p.displayName}（已停用）`,
-  })),
+const hasFilter = computed(
+  () =>
+    searchQuery.value.trim().length > 0 ||
+    providerFilter.value !== 'ALL' ||
+    publishFilter.value !== 'ALL',
 )
-
-const addSelectedProvider = computed(() => providerOf(addForm.providerId))
-const addServerOptions = computed(() => {
-  const list = (serverCache[addForm.providerId] ?? []).filter((s) => !s.retired)
-  return list.map((s) => ({ value: s.serverId, label: `${s.displayName} (${s.baseUrl})` }))
-})
+const showFilterBar = computed(() => items.value.length > 5 || hasFilter.value)
+const canDrag = computed(() => !hasFilter.value && items.value.length > 1 && !busy.value)
 
 const filteredItems = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
@@ -134,64 +107,28 @@ const filteredItems = computed(() => {
     return (
       it.title.toLowerCase().includes(q) ||
       it.playlistId.toLowerCase().includes(q) ||
-      (it.description ?? '').toLowerCase().includes(q) ||
       (it.creatorName ?? '').toLowerCase().includes(q)
     )
   })
 })
 
-const hasFilter = computed(
-  () =>
-    searchQuery.value.trim().length > 0 ||
-    providerFilter.value !== 'ALL' ||
-    publishFilter.value !== 'ALL',
+const pagedItems = computed(() =>
+  filteredItems.value.slice((page.value - 1) * size.value, page.value * size.value),
 )
-
-const pagedItems = computed(() => {
-  const start = (page.value - 1) * size.value
-  return filteredItems.value.slice(start, start + size.value)
-})
 
 watch([searchQuery, providerFilter, publishFilter], () => {
   page.value = 1
 })
 
-watch(
-  () => addForm.providerId,
-  (pid) => {
-    addForm.serverId = ''
-    previewTracks.value = []
-    if (pid && providerOf(pid)?.serverModel === 'ADMIN_MANAGED_SERVER') {
-      void ensureServersLoaded(pid)
-    }
-  },
-)
-
-function clearFilters() {
-  searchQuery.value = ''
-  providerFilter.value = 'ALL'
-  publishFilter.value = 'ALL'
-  page.value = 1
-}
-
 function providerOf(id: string): MusicProviderView | undefined {
   return providers.value.find((p) => p.id === id)
 }
 
-async function ensureServersLoaded(providerId: string) {
-  if (serverCache[providerId]) {
-    const first = serverCache[providerId].find((s) => !s.retired)
-    if (first && !addForm.serverId) addForm.serverId = first.serverId
-    return
-  }
-  try {
-    const { data } = await musicConsoleApi.listConsoleNasServers({ p: providerId })
-    serverCache[providerId] = data.items ?? []
-    const first = serverCache[providerId].find((s) => !s.retired)
-    if (first && !addForm.serverId) addForm.serverId = first.serverId
-  } catch {
-    serverCache[providerId] = []
-  }
+function clearQuick() {
+  quickInput.value = ''
+  quickPreview.value = null
+  peekTracks.value = []
+  peekOpen.value = false
 }
 
 async function loadData() {
@@ -208,115 +145,71 @@ async function loadData() {
     for (const job of jRes.data.items ?? []) {
       jobs[job.featuredId] = job
     }
-    const firstProv = providers.value.find((p) => p.enabled) ?? providers.value[0]
-    if (!addForm.providerId && firstProv) {
-      addForm.providerId = firstProv.id
-    }
     ensurePolling()
   } catch (e) {
-    loadError.value = formatApiError(e, '加载精选歌单失败')
+    loadError.value = formatApiError(e, '加载失败')
   } finally {
     loading.value = false
   }
 }
 
-function openAddModal() {
-  rawLinkInput.value = ''
-  resolveNote.value = ''
-  previewTracks.value = []
-  addForm.providerId =
-    (providers.value.find((p) => p.enabled) ?? providers.value[0])?.id ?? ''
-  addForm.serverId = ''
-  addForm.playlistId = ''
-  addForm.title = ''
-  addForm.description = ''
-  addForm.coverUrl = ''
-  addForm.creatorName = ''
-  addForm.trackCount = 0
-  addForm.published = true
-  addForm.guestDefaultPlayer = false
-  addModalVisible.value = true
-  if (addForm.providerId && providerOf(addForm.providerId)?.serverModel === 'ADMIN_MANAGED_SERVER') {
-    void ensureServersLoaded(addForm.providerId)
-  }
-}
-
-async function resolveInputLink() {
-  const raw = rawLinkInput.value.trim()
-  if (!raw) {
-    Toast.error('请先粘贴分享链接或 ID')
-    return
-  }
+async function resolveQuick() {
+  const raw = quickInput.value.trim()
+  if (!raw) return
   resolving.value = true
-  resolveNote.value = ''
-  previewTracks.value = []
+  peekTracks.value = []
+  peekOpen.value = false
   try {
     const { data } = await musicPublicApi.resolveMusicLink({
       ...MUSIC_WRITE_HEADER,
       musicResolveLinkRequest: {
         text: raw,
-        providerId: addForm.providerId || undefined,
-        serverId: addForm.serverId || undefined,
         preferredKind: 'PLAYLIST',
       },
     })
     if (!data.matched || !data.providerId || !data.itemId) {
-      resolveNote.value = data.message || '未识别出歌单，请手动选择音源并填写 ID'
+      Toast.error(data.message || '未识别出歌单链接')
       return
     }
     if (data.kind && data.kind !== 'PLAYLIST') {
-      resolveNote.value = `识别到 ${data.kind}（${data.itemId}），精选列表仅支持歌单`
+      Toast.error('仅支持添加歌单链接')
       return
     }
-    addForm.providerId = data.providerId
-    addForm.playlistId = data.itemId
-    if (data.serverId) addForm.serverId = data.serverId
-    if (data.title) addForm.title = data.title
-    if (data.coverUrl) addForm.coverUrl = data.coverUrl
-    if (data.subtitle) addForm.creatorName = data.subtitle
-    if (typeof data.trackCount === 'number') addForm.trackCount = data.trackCount
-    resolveNote.value = data.message || '已自动识别并填入'
-    if (data.encodedRef) {
-      void loadTrackPreview(data.encodedRef)
+    quickPreview.value = {
+      providerId: data.providerId,
+      serverId: data.serverId ?? undefined,
+      itemId: data.itemId,
+      encodedRef: data.encodedRef ?? undefined,
+      title: data.title || data.itemId,
+      creatorName: data.subtitle ?? '',
+      coverUrl: data.coverUrl ?? '',
+      trackCount: typeof data.trackCount === 'number' ? data.trackCount : 0,
     }
   } catch (e) {
-    resolveNote.value = formatApiError(e, '识别失败')
+    Toast.error(formatApiError(e, '识别失败'))
   } finally {
     resolving.value = false
   }
 }
 
-async function loadTrackPreview(explicitRef?: string) {
-  const pid = addForm.providerId.trim()
-  const itemId = addForm.playlistId.trim()
-  if (!pid || !itemId) return
-  const refStr =
-    explicitRef ||
-    encodeResourceRef({
-      provider: pid,
-      serverId: addForm.serverId.trim() || null,
-      kind: 'PLAYLIST',
-      itemId,
-    })
-  previewLoading.value = true
+async function togglePeek() {
+  if (!quickPreview.value?.encodedRef) return
+  if (peekOpen.value) {
+    peekOpen.value = false
+    return
+  }
+  peekOpen.value = true
+  if (peekTracks.value.length > 0) return
+  peekLoading.value = true
   try {
     const { data } = await musicFrontstageApi.frontstageCatalog({
-      ref: refStr,
+      ref: quickPreview.value.encodedRef,
       offset: 0,
-      limit: 15,
+      limit: 12,
     })
     const payload = data as unknown as Record<string, unknown>
-    const summary = payload.summary as Record<string, unknown> | undefined
-    if (summary) {
-      if (!addForm.title && typeof summary.title === 'string') addForm.title = summary.title
-      if (!addForm.coverUrl && typeof summary.coverUrl === 'string') addForm.coverUrl = summary.coverUrl
-      if (!addForm.creatorName && typeof summary.creatorName === 'string') {
-        addForm.creatorName = summary.creatorName
-      }
-    }
-    if (typeof payload.total === 'number') addForm.trackCount = payload.total
     const list = Array.isArray(payload.tracks) ? payload.tracks : []
-    previewTracks.value = list.slice(0, 15).map((raw, i) => {
+    peekTracks.value = list.slice(0, 12).map((raw, i) => {
       const t = raw as Record<string, unknown>
       const artists = Array.isArray(t.artists)
         ? t.artists
@@ -326,53 +219,40 @@ async function loadTrackPreview(explicitRef?: string) {
         : ''
       return {
         id: String((t.ref as Record<string, unknown> | undefined)?.itemId ?? i),
-        title: String(t.title ?? '未知曲目'),
+        title: String(t.title ?? ''),
         artist: artists,
         hint: String(t.availabilityHint ?? ''),
       }
     })
   } catch {
-    previewTracks.value = []
+    peekTracks.value = []
   } finally {
-    previewLoading.value = false
+    peekLoading.value = false
   }
 }
 
-async function addFeatured() {
-  if (!addForm.providerId || !addForm.playlistId.trim()) {
-    Toast.error('请选择音源并填写歌单 ID')
-    return
-  }
-  if (
-    addSelectedProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER' &&
-    !addForm.serverId.trim()
-  ) {
-    Toast.error('请选择托管服务器')
-    return
-  }
+async function commitQuick() {
+  const pv = quickPreview.value
+  if (!pv) return
   busy.value = true
   try {
     await musicConsoleApi.createConsoleFeaturedPlaylist({
       ...MUSIC_WRITE_HEADER,
       musicFeaturedPlaylistCreateRequest: {
-        providerId: addForm.providerId,
-        serverId:
-          addSelectedProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER'
-            ? addForm.serverId.trim()
-            : undefined,
-        playlistId: addForm.playlistId.trim(),
-        title: addForm.title.trim() || addForm.playlistId.trim(),
-        description: addForm.description.trim() || undefined,
-        coverUrl: addForm.coverUrl.trim() || undefined,
-        creatorName: addForm.creatorName.trim() || undefined,
-        trackCount: addForm.trackCount > 0 ? addForm.trackCount : undefined,
-        published: addForm.published,
-        guestDefaultPlayer: addForm.guestDefaultPlayer,
+        providerId: pv.providerId,
+        serverId: pv.serverId,
+        playlistId: pv.itemId,
+        title: pv.title || pv.itemId,
+        coverUrl: pv.coverUrl || undefined,
+        creatorName: pv.creatorName || undefined,
+        trackCount: pv.trackCount > 0 ? pv.trackCount : undefined,
+        published: true,
+        guestDefaultPlayer: false,
         sortOrder: items.value.length,
       },
     })
-    addModalVisible.value = false
-    Toast.success('歌单已添加')
+    clearQuick()
+    Toast.success('已加入精选')
     await loadData()
   } catch (e) {
     Toast.error(formatApiError(e, '添加失败'))
@@ -381,43 +261,18 @@ async function addFeatured() {
   }
 }
 
-function openEditModal(item: MusicFeaturedPlaylistView) {
+function openManualAdd() {
+  editingItem.value = null
+  formOpen.value = true
+}
+
+function openEdit(item: MusicFeaturedPlaylistView) {
   editingItem.value = item
-  editForm.title = item.title
-  editForm.description = item.description ?? ''
-  editForm.published = item.published
-  editForm.guestDefaultPlayer = item.guestDefaultPlayer
-  editModalVisible.value = true
+  formOpen.value = true
 }
 
-async function saveEdit() {
-  if (!editingItem.value) return
-  busy.value = true
-  try {
-    await musicConsoleApi.updateConsoleFeaturedPlaylist({
-      ...MUSIC_WRITE_HEADER,
-      id: editingItem.value.id,
-      musicFeaturedPlaylistUpdateRequest: {
-        title: editForm.title.trim() || editingItem.value.playlistId,
-        description: editForm.description.trim(),
-        published: editForm.published,
-        guestDefaultPlayer: editForm.guestDefaultPlayer,
-      },
-    })
-    editModalVisible.value = false
-    Toast.success('歌单已更新')
-    await loadData()
-  } catch (e) {
-    Toast.error(formatApiError(e, '更新失败'))
-  } finally {
-    busy.value = false
-  }
-}
-
-async function toggleField(
-  item: MusicFeaturedPlaylistView,
-  field: 'published' | 'guestDefaultPlayer',
-) {
+async function toggleField(item: MusicFeaturedPlaylistView, field: 'published' | 'guestDefaultPlayer') {
+  if (busy.value) return
   busy.value = true
   try {
     const nextVal = !item[field]
@@ -432,7 +287,7 @@ async function toggleField(
           ? '已发布'
           : '已下架'
         : nextVal
-          ? '已设为默认'
+          ? '已设默认'
           : '已取消默认',
     )
     await loadData()
@@ -443,14 +298,7 @@ async function toggleField(
   }
 }
 
-async function moveItem(itemId: string, delta: -1 | 1) {
-  const index = items.value.findIndex((x) => x.id === itemId)
-  const target = index + delta
-  if (index < 0 || target < 0 || target >= items.value.length) return
-  const next = items.value.slice()
-  const [moved] = next.splice(index, 1)
-  if (!moved) return
-  next.splice(target, 0, moved)
+async function persistOrder(next: MusicFeaturedPlaylistView[]) {
   items.value = next
   busy.value = true
   try {
@@ -467,10 +315,57 @@ async function moveItem(itemId: string, delta: -1 | 1) {
   }
 }
 
+function onDragStart(id: string, e: DragEvent) {
+  if (!canDrag.value) return
+  draggingId.value = id
+  e.dataTransfer?.setData('text/plain', id)
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+}
+
+function onDragOver(id: string, e: DragEvent) {
+  if (!draggingId.value || draggingId.value === id) return
+  e.preventDefault()
+  dragOverId.value = id
+}
+
+function onDrop(targetId: string, e: DragEvent) {
+  e.preventDefault()
+  const fromId = draggingId.value
+  draggingId.value = null
+  dragOverId.value = null
+  if (!fromId || fromId === targetId) return
+  const fromIdx = items.value.findIndex((x) => x.id === fromId)
+  const toIdx = items.value.findIndex((x) => x.id === targetId)
+  if (fromIdx < 0 || toIdx < 0) return
+  const next = items.value.slice()
+  const [moved] = next.splice(fromIdx, 1)
+  if (!moved) return
+  next.splice(toIdx, 0, moved)
+  void persistOrder(next)
+}
+
+function onDragEnd() {
+  draggingId.value = null
+  dragOverId.value = null
+}
+
+function onHandleKeydown(id: string, e: KeyboardEvent) {
+  if (!canDrag.value || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+  e.preventDefault()
+  const idx = items.value.findIndex((x) => x.id === id)
+  const target = idx + (e.key === 'ArrowUp' ? -1 : 1)
+  if (idx < 0 || target < 0 || target >= items.value.length) return
+  const next = items.value.slice()
+  const [moved] = next.splice(idx, 1)
+  if (!moved) return
+  next.splice(target, 0, moved)
+  void persistOrder(next)
+}
+
 function removeItem(item: MusicFeaturedPlaylistView) {
   Dialog.warning({
-    title: '删除精选歌单',
-    description: `确定移除「${item.title}」吗？`,
+    title: '删除歌单',
+    description: `移除「${item.title}」？`,
     confirmType: 'danger',
     confirmText: '删除',
     cancelText: '取消',
@@ -482,7 +377,7 @@ function removeItem(item: MusicFeaturedPlaylistView) {
           id: item.id,
         })
         delete jobs[item.id]
-        Toast.success('歌单已删除')
+        Toast.success('已删除')
         await loadData()
       } catch (e) {
         Toast.error(formatApiError(e, '删除失败'))
@@ -503,9 +398,9 @@ async function startPreflight(item: MusicFeaturedPlaylistView) {
     })
     jobs[item.id] = data
     ensurePolling()
-    Toast.success(isResume ? '已续跑预检' : '已启动预检')
+    Toast.success(isResume ? '已续跑' : '已启动预检')
   } catch (e) {
-    Toast.error(formatApiError(e, '预检启动失败'))
+    Toast.error(formatApiError(e, '启动失败'))
   } finally {
     busy.value = false
   }
@@ -521,19 +416,13 @@ async function cancelPreflight(itemId: string) {
     })
     const latest = await musicConsoleApi.getConsolePreflightJob({ jobId: job.jobId }).catch(() => null)
     jobs[itemId] = latest?.data ?? { ...job, state: 'CANCELED' }
-    Toast.success('已取消预检')
+    Toast.success('已暂停')
   } catch (e) {
     Toast.error(formatApiError(e, '取消失败'))
   }
 }
 
-function openPreflightDetail(item: MusicFeaturedPlaylistView) {
-  detailItem.value = item
-  detailIssueFilter.value = 'ALL'
-  detailJobVisible.value = true
-}
-
-function countsOf(item: MusicFeaturedPlaylistView) {
+function healthOf(item: MusicFeaturedPlaylistView) {
   const j = jobs[item.id]
   if (j) {
     return {
@@ -541,29 +430,24 @@ function countsOf(item: MusicFeaturedPlaylistView) {
       full: j.full,
       trial: j.trial,
       unavailable: j.unavailable,
-      pending: j.pending,
+      done: j.full + j.trial + j.unavailable,
       state: j.state,
-      verifiedAt: j.updatedAt,
     }
   }
   const s = item.preflight
-  if (s) {
-    return {
-      total: s.totalTracks,
-      full: s.fullCount,
-      trial: s.trialCount,
-      unavailable: s.unavailableCount,
-      pending: s.pendingCount,
-      state: 'COMPLETED' as const,
-      verifiedAt: s.verifiedAt,
-    }
+  if (!s) return null
+  return {
+    total: s.totalTracks,
+    full: s.fullCount,
+    trial: s.trialCount,
+    unavailable: s.unavailableCount,
+    done: s.fullCount + s.trialCount + s.unavailableCount,
+    state: 'COMPLETED' as const,
   }
-  return null
 }
 
 function pct(part: number, total: number): string {
-  if (total <= 0 || part <= 0) return '0%'
-  return `${Math.min(100, (part / total) * 100).toFixed(1)}%`
+  return total > 0 && part > 0 ? `${Math.min(100, (part / total) * 100).toFixed(1)}%` : '0%'
 }
 
 function stopPolling() {
@@ -574,8 +458,7 @@ function stopPolling() {
 }
 
 function ensurePolling() {
-  const hasRunning = Object.values(jobs).some((j) => j.state === 'RUNNING')
-  if (!hasRunning) {
+  if (!Object.values(jobs).some((j) => j.state === 'RUNNING')) {
     stopPolling()
     return
   }
@@ -586,17 +469,17 @@ function ensurePolling() {
       stopPolling()
       return
     }
-    let finishedAny = false
+    let anyDone = false
     for (const [fid, j] of running) {
       try {
         const { data } = await musicConsoleApi.getConsolePreflightJob({ jobId: j.jobId })
         jobs[fid] = data
-        if (data.state !== 'RUNNING') finishedAny = true
+        if (data.state !== 'RUNNING') anyDone = true
       } catch {
-        // 下次轮询重试
+        // retry next tick
       }
     }
-    if (finishedAny) {
+    if (anyDone) {
       try {
         const { data } = await musicConsoleApi.listConsoleFeaturedPlaylists()
         items.value = (data.items ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder)
@@ -607,14 +490,7 @@ function ensurePolling() {
   }, 1500)
 }
 
-function itemGlobalIndex(id: string): number {
-  return items.value.findIndex((x) => x.id === id)
-}
-
-onMounted(() => {
-  void loadData()
-})
-
+onMounted(() => void loadData())
 onBeforeUnmount(stopPolling)
 </script>
 
@@ -628,551 +504,319 @@ onBeforeUnmount(stopPolling)
     @close="loadError = ''"
   />
 
-  <VCard :body-class="['!p-0']">
+  <VCard :body-class="['wb-flush']">
     <template #header>
-      <div class="music-head-row">
-        <div class="music-head-title">
-          <span>精选歌单</span>
-          <VTag class="music-num">{{ items.length }}</VTag>
-        </div>
-        <VSpace>
-          <VButton size="sm" :loading="loading" @click="loadData">
-            <template #icon><RiRefreshLine /></template>
-            刷新
-          </VButton>
-          <VButton type="secondary" size="sm" @click="openAddModal">
-            <template #icon><RiAddCircleLine /></template>
-            新增精选歌单
+      <div class="wb-head">
+        <span class="wb-title">
+          精选歌单
+          <span class="wb-soft wb-num">{{ items.length }}</span>
+        </span>
+        <VSpace spacing="xs">
+          <button
+            type="button"
+            class="wb-icon-btn"
+            title="刷新"
+            aria-label="刷新精选歌单"
+            :disabled="loading"
+            @click="loadData"
+          >
+            <RiRefreshLine />
+          </button>
+          <VButton size="xs" @click="openManualAdd">
+            <template #icon><RiAddLine /></template>
+            手动
           </VButton>
         </VSpace>
       </div>
     </template>
 
-    <div class="music-toolbar">
-      <div class="music-toolbar-group">
-        <div class="music-search-box">
-          <RiSearchLine class="music-search-icon" aria-hidden="true" />
-          <input
-            v-model="searchQuery"
-            type="search"
-            class="music-search-input"
-            placeholder="搜索标题、歌单 ID 或创建者…"
-            aria-label="搜索精选歌单"
-          />
-          <button
-            v-if="searchQuery"
-            type="button"
-            class="music-search-clear"
-            aria-label="清空搜索"
-            @click="searchQuery = ''"
+    <!-- 顶栏 Quick-Add：粘贴分享链接回车即解析 -->
+    <div class="wb-quickbar">
+      <RiLinkM class="wb-soft" aria-hidden="true" />
+      <input
+        v-model="quickInput"
+        type="text"
+        class="wb-input wb-input--ghost"
+        placeholder="粘贴歌单分享链接，回车识别加入…"
+        aria-label="粘贴歌单分享链接"
+        @keydown.enter.prevent="resolveQuick"
+        @paste="() => { /* 保留回车或点按钮触发 */ }"
+      />
+      <VButton
+        v-if="quickInput.trim()"
+        size="xs"
+        type="secondary"
+        :loading="resolving"
+        @click="resolveQuick"
+      >
+        识别
+      </VButton>
+      <button
+        v-if="quickInput || quickPreview"
+        type="button"
+        class="wb-icon-btn"
+        aria-label="清空"
+        @click="clearQuick"
+      >
+        <RiCloseLine />
+      </button>
+    </div>
+
+    <!-- 原地解析预览条 -->
+    <div v-if="quickPreview" class="wb-preview-strip">
+      <div class="wb-row wb-row--between">
+        <div class="wb-row wb-trunc" style="flex: 1">
+          <VAvatar v-if="quickPreview.coverUrl" :src="quickPreview.coverUrl" :alt="quickPreview.title" size="md" />
+          <span
+            v-else
+            class="wb-glyph wb-glyph--lg"
+            :style="{ backgroundColor: providerOf(quickPreview.providerId)?.badge.color || '#64748b' }"
           >
-            <RiCloseLine />
-          </button>
+            {{ providerOf(quickPreview.providerId)?.badge.glyph || '音' }}
+          </span>
+          <div class="wb-stack wb-trunc" style="gap: 0.1rem">
+            <span class="wb-trunc" style="font-size: 0.875rem; font-weight: 600">
+              {{ quickPreview.title }}
+            </span>
+            <span class="wb-soft wb-num">
+              {{ providerOf(quickPreview.providerId)?.displayName || quickPreview.providerId }}
+              <template v-if="quickPreview.trackCount > 0"> · {{ quickPreview.trackCount }} 首</template>
+            </span>
+          </div>
         </div>
-
-        <VDropdown>
-          <VButton size="sm">
-            <template #icon><RiFilter3Line /></template>
-            {{ providerFilter === 'ALL' ? '全部音源' : (providerOf(providerFilter)?.displayName ?? providerFilter) }}
+        <VSpace spacing="xs">
+          <VButton
+            v-if="quickPreview.encodedRef"
+            size="xs"
+            :loading="peekLoading"
+            @click="togglePeek"
+          >
+            {{ peekOpen ? '收起' : '曲目' }}
           </VButton>
-          <template #popper>
-            <VDropdownItem
-              v-close-popper
-              :selected="providerFilter === 'ALL'"
-              @click="providerFilter = 'ALL'"
-            >
-              全部音源
-            </VDropdownItem>
-            <VDropdownItem
-              v-for="p in providers"
-              :key="p.id"
-              v-close-popper
-              :selected="providerFilter === p.id"
-              @click="providerFilter = p.id"
-            >
-              {{ p.displayName }}
-            </VDropdownItem>
-          </template>
-        </VDropdown>
-
-        <VDropdown>
-          <VButton size="sm">
-            {{
-              publishFilter === 'ALL'
-                ? '全部状态'
-                : publishFilter === 'PUBLISHED'
-                  ? '已发布'
-                  : '草稿'
-            }}
-          </VButton>
-          <template #popper>
-            <VDropdownItem
-              v-close-popper
-              :selected="publishFilter === 'ALL'"
-              @click="publishFilter = 'ALL'"
-            >
-              全部状态
-            </VDropdownItem>
-            <VDropdownItem
-              v-close-popper
-              :selected="publishFilter === 'PUBLISHED'"
-              @click="publishFilter = 'PUBLISHED'"
-            >
-              已发布
-            </VDropdownItem>
-            <VDropdownItem
-              v-close-popper
-              :selected="publishFilter === 'DRAFT'"
-              @click="publishFilter = 'DRAFT'"
-            >
-              草稿
-            </VDropdownItem>
-          </template>
-        </VDropdown>
+          <VButton size="xs" type="secondary" :loading="busy" @click="commitQuick">加入</VButton>
+        </VSpace>
       </div>
-      <span class="music-soft music-num">显示 {{ filteredItems.length }} / {{ items.length }}</span>
+
+      <div v-if="peekOpen && peekTracks.length > 0" class="wb-list-rows">
+        <div v-for="(t, i) in peekTracks" :key="t.id" class="wb-list-item">
+          <span class="wb-trunc">
+            <span class="wb-soft wb-num">{{ i + 1 }}.</span>
+            {{ t.title }}
+            <span v-if="t.artist" class="wb-soft"> — {{ t.artist }}</span>
+          </span>
+          <span class="wb-soft">
+            {{ t.hint === 'FREE_FULL' ? '完整' : t.hint === 'UNAVAILABLE' ? '不可播' : t.hint ? '试听' : '' }}
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 自适应筛选条（>5 条才显现） -->
+    <div v-if="showFilterBar" class="wb-subbar">
+      <div class="wb-row" style="flex: 1">
+        <input
+          v-model="searchQuery"
+          type="search"
+          class="wb-input"
+          style="max-width: 15rem"
+          placeholder="筛选标题…"
+          aria-label="筛选精选歌单"
+        />
+        <select v-model="providerFilter" class="wb-select-sm" aria-label="音源筛选">
+          <option value="ALL">全部音源</option>
+          <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.displayName }}</option>
+        </select>
+        <select v-model="publishFilter" class="wb-select-sm" aria-label="状态筛选">
+          <option value="ALL">全部</option>
+          <option value="PUBLISHED">已发布</option>
+          <option value="DRAFT">草稿</option>
+        </select>
+      </div>
+      <VButton
+        v-if="hasFilter"
+        size="xs"
+        @click="searchQuery = ''; providerFilter = 'ALL'; publishFilter = 'ALL'"
+      >
+        重置
+      </VButton>
     </div>
 
     <VLoading v-if="loading && items.length === 0" />
 
-    <VEmpty
-      v-else-if="filteredItems.length === 0"
-      :title="hasFilter ? '没有匹配的精选歌单' : '尚未添加精选歌单'"
-      :message="hasFilter ? '尝试更换关键词或清除筛选。' : '支持粘贴分享链接自动识别并预览曲目。'"
-    >
-      <template #actions>
-        <VButton v-if="hasFilter" size="sm" @click="clearFilters">清除筛选</VButton>
-        <VButton v-else size="sm" type="secondary" @click="openAddModal">新增精选歌单</VButton>
-      </template>
-    </VEmpty>
+    <div v-else-if="filteredItems.length === 0" class="wb-quiet-empty">
+      {{ hasFilter ? '无匹配歌单' : '暂无精选歌单，在上方粘贴链接即可添加' }}
+    </div>
 
-    <VEntityContainer v-else>
-      <VEntity v-for="item in pagedItems" :key="item.id">
-        <template #start>
-          <VEntityField>
-            <template #description>
-              <VAvatar
-                v-if="item.coverUrl"
-                :src="item.coverUrl"
-                :alt="item.title"
-                size="md"
+    <!-- 可拖拽直接操纵列表 -->
+    <div v-else>
+      <div
+        v-for="item in pagedItems"
+        :key="item.id"
+        class="wb-drag-row"
+        :class="{
+          'wb-drag-row--dragging': draggingId === item.id,
+          'wb-drag-row--over': dragOverId === item.id,
+        }"
+        :draggable="canDrag"
+        @dragstart="onDragStart(item.id, $event)"
+        @dragover="onDragOver(item.id, $event)"
+        @drop="onDrop(item.id, $event)"
+        @dragend="onDragEnd"
+      >
+        <span
+          v-if="canDrag"
+          class="wb-drag-handle"
+          tabindex="0"
+          role="button"
+          title="拖拽或 ↑↓ 排序"
+          aria-label="排序手柄"
+          @keydown="onHandleKeydown(item.id, $event)"
+        >
+          <RiDraggable />
+        </span>
+
+        <VAvatar v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" size="md" />
+        <span
+          v-else
+          class="wb-glyph wb-glyph--lg"
+          :style="{ backgroundColor: providerOf(item.providerId)?.badge.color || '#64748b' }"
+        >
+          {{ providerOf(item.providerId)?.badge.glyph || '音' }}
+        </span>
+
+        <div class="wb-stack wb-trunc" style="flex: 1; gap: 0.1rem">
+          <div class="wb-row">
+            <span class="wb-trunc" style="font-size: 0.875rem; font-weight: 500">{{ item.title }}</span>
+            <VTag v-if="item.usesShowcase">展柜</VTag>
+          </div>
+          <span class="wb-soft wb-num wb-trunc">
+            {{ providerOf(item.providerId)?.displayName || item.providerId }}
+            <template v-if="item.trackCount > 0"> · {{ item.trackCount }} 首</template>
+          </span>
+        </div>
+
+        <!-- 4px 三色健康条 + 紧凑数字 -->
+        <div v-if="healthOf(item)" class="wb-row" style="gap: 0.125rem">
+          <button
+            type="button"
+            class="wb-health-btn"
+            :title="`完整 ${healthOf(item)!.full} · 试听 ${healthOf(item)!.trial} · 不可播 ${healthOf(item)!.unavailable}`"
+            @click="detailItem = item"
+          >
+            <span class="wb-soft wb-num">
+              {{
+                healthOf(item)!.state === 'RUNNING'
+                  ? `${healthOf(item)!.done}/${healthOf(item)!.total}`
+                  : `${healthOf(item)!.full}/${healthOf(item)!.total}`
+              }}
+            </span>
+            <span class="wb-bar" aria-hidden="true">
+              <span
+                class="wb-bar-seg wb-bar-seg--ok"
+                :style="{ width: pct(healthOf(item)!.full, healthOf(item)!.total) }"
               />
               <span
-                v-else
-                class="music-glyph music-glyph--lg"
-                :style="{ backgroundColor: providerOf(item.providerId)?.badge.color || '#64748b' }"
-              >
-                {{ providerOf(item.providerId)?.badge.glyph || '音' }}
-              </span>
-            </template>
-          </VEntityField>
-          <VEntityField
-            :title="item.title"
-            :description="`${providerOf(item.providerId)?.displayName || item.providerId} · ID ${item.playlistId}${item.trackCount > 0 ? ` · ${item.trackCount} 首` : ''}${item.description ? ` · ${item.description}` : ''}`"
-          />
-        </template>
-
-        <template #end>
-          <VEntityField v-if="countsOf(item)">
-            <template #description>
-              <button
-                type="button"
-                style="border: 0; background: transparent; padding: 0; color: inherit; cursor: pointer; text-align: left; min-width: 10.5rem"
-                title="点击查看预检明细"
-                @click="openPreflightDetail(item)"
-              >
-                <div class="music-soft music-num" style="margin-bottom: 0.25rem">
-                  <template v-if="countsOf(item)!.state === 'RUNNING'">
-                    预检中 {{ countsOf(item)!.full + countsOf(item)!.trial + countsOf(item)!.unavailable }}/{{ countsOf(item)!.total }}
-                  </template>
-                  <template v-else-if="countsOf(item)!.state === 'CANCELED'">
-                    已暂停 · 完整 {{ countsOf(item)!.full }}/{{ countsOf(item)!.total }}
-                  </template>
-                  <template v-else>
-                    完整 {{ countsOf(item)!.full }} · 试听 {{ countsOf(item)!.trial }} · 不可播 {{ countsOf(item)!.unavailable }}
-                  </template>
-                </div>
-                <div class="music-progress" aria-hidden="true">
-                  <span
-                    class="music-progress-seg music-progress-seg--ok"
-                    :style="{ width: pct(countsOf(item)!.full, countsOf(item)!.total) }"
-                  />
-                  <span
-                    class="music-progress-seg music-progress-seg--warn"
-                    :style="{ width: pct(countsOf(item)!.trial, countsOf(item)!.total) }"
-                  />
-                  <span
-                    class="music-progress-seg music-progress-seg--danger"
-                    :style="{ width: pct(countsOf(item)!.unavailable, countsOf(item)!.total) }"
-                  />
-                </div>
-              </button>
-            </template>
-          </VEntityField>
-
-          <VEntityField>
-            <template #description>
-              <VSpace spacing="xs">
-                <VTag v-if="item.guestDefaultPlayer" theme="primary">默认播放器</VTag>
-                <VTag v-if="item.usesShowcase" theme="default">展柜</VTag>
-                <VStatusDot
-                  :state="item.published ? 'success' : 'default'"
-                  :text="item.published ? '已发布' : '草稿'"
-                />
-              </VSpace>
-            </template>
-          </VEntityField>
-        </template>
-
-        <template #dropdownItems>
-          <VDropdownItem v-close-popper @click="openEditModal(item)">编辑信息</VDropdownItem>
-          <VDropdownItem v-close-popper @click="toggleField(item, 'published')">
-            {{ item.published ? '下架' : '发布到前台' }}
-          </VDropdownItem>
-          <VDropdownItem v-close-popper @click="toggleField(item, 'guestDefaultPlayer')">
-            {{ item.guestDefaultPlayer ? '取消默认播放器' : '设为默认播放器' }}
-          </VDropdownItem>
-          <VDropdownDivider />
-          <VDropdownItem
-            v-close-popper
-            :disabled="busy || itemGlobalIndex(item.id) <= 0"
-            @click="moveItem(item.id, -1)"
+                class="wb-bar-seg wb-bar-seg--warn"
+                :style="{ width: pct(healthOf(item)!.trial, healthOf(item)!.total) }"
+              />
+              <span
+                class="wb-bar-seg wb-bar-seg--danger"
+                :style="{ width: pct(healthOf(item)!.unavailable, healthOf(item)!.total) }"
+              />
+            </span>
+          </button>
+          <button
+            v-if="jobs[item.id]?.state === 'RUNNING'"
+            type="button"
+            class="wb-icon-btn"
+            title="停止预检"
+            aria-label="停止预检"
+            @click="cancelPreflight(item.id)"
           >
-            上移一位
-          </VDropdownItem>
-          <VDropdownItem
-            v-close-popper
-            :disabled="busy || itemGlobalIndex(item.id) >= items.length - 1"
-            @click="moveItem(item.id, 1)"
-          >
-            下移一位
-          </VDropdownItem>
-          <template v-if="providerOf(item.providerId)?.supportsGuestPreflight">
+            <RiStopFill />
+          </button>
+        </div>
+
+        <!-- 行内星标：切换唯一默认播放器 -->
+        <button
+          type="button"
+          class="wb-icon-btn"
+          :class="{ 'wb-icon-btn--star': item.guestDefaultPlayer }"
+          :title="item.guestDefaultPlayer ? '默认播放器（点击取消）' : '设为默认播放器'"
+          :aria-label="item.guestDefaultPlayer ? '取消默认播放器' : '设为默认播放器'"
+          :disabled="busy"
+          @click="toggleField(item, 'guestDefaultPlayer')"
+        >
+          <RiStarFill v-if="item.guestDefaultPlayer" />
+          <RiStarLine v-else />
+        </button>
+
+        <!-- 行内圆点：切换发布/草稿 -->
+        <button
+          type="button"
+          class="wb-icon-btn"
+          :title="item.published ? '已发布（点击下架）' : '草稿（点击发布）'"
+          :aria-label="item.published ? '下架' : '发布'"
+          :disabled="busy"
+          @click="toggleField(item, 'published')"
+        >
+          <span class="wb-dot" :class="{ 'wb-dot--ok': item.published }" />
+        </button>
+
+        <!-- 溢出菜单 -->
+        <VDropdown>
+          <button type="button" class="wb-icon-btn" aria-label="更多操作">
+            <RiMore2Fill />
+          </button>
+          <template #popper>
+            <VDropdownItem v-close-popper @click="openEdit(item)">编辑</VDropdownItem>
+            <template v-if="providerOf(item.providerId)?.supportsGuestPreflight">
+              <VDropdownItem
+                v-if="jobs[item.id]?.state !== 'RUNNING'"
+                v-close-popper
+                @click="startPreflight(item)"
+              >
+                {{ jobs[item.id]?.state === 'CANCELED' ? '续跑预检' : '游客预检' }}
+              </VDropdownItem>
+              <VDropdownItem v-else v-close-popper @click="cancelPreflight(item.id)">
+                停止预检
+              </VDropdownItem>
+              <VDropdownItem v-if="healthOf(item)" v-close-popper @click="detailItem = item">
+                预检明细
+              </VDropdownItem>
+            </template>
             <VDropdownDivider />
-            <VDropdownItem
-              v-if="jobs[item.id]?.state !== 'RUNNING'"
-              v-close-popper
-              @click="startPreflight(item)"
-            >
-              {{ jobs[item.id]?.state === 'CANCELED' ? '续跑游客预检' : '启动游客预检' }}
-            </VDropdownItem>
-            <VDropdownItem
-              v-else
-              v-close-popper
-              @click="cancelPreflight(item.id)"
-            >
-              取消预检
-            </VDropdownItem>
-            <VDropdownItem
-              v-if="countsOf(item)"
-              v-close-popper
-              @click="openPreflightDetail(item)"
-            >
-              查看预检明细
-            </VDropdownItem>
+            <VDropdownItem v-close-popper type="danger" @click="removeItem(item)">删除</VDropdownItem>
           </template>
-          <VDropdownDivider />
-          <VDropdownItem v-close-popper type="danger" @click="removeItem(item)">
-            删除歌单
-          </VDropdownItem>
-        </template>
-      </VEntity>
-    </VEntityContainer>
+        </VDropdown>
+      </div>
+    </div>
 
     <template v-if="filteredItems.length > size" #footer>
       <VPagination
         v-model:page="page"
         v-model:size="size"
         :total="filteredItems.length"
-        :size-options="[10, 20, 50]"
-        show-total
-        total-label="共"
-        size-label="条/页"
+        :size-options="[12, 24, 50]"
       />
     </template>
   </VCard>
 
-  <!-- 弹窗：新增精选歌单（支持链接自动解析 + 曲目预览） -->
-  <VModal v-model:visible="addModalVisible" :width="560" title="新增精选歌单">
-    <div class="music-modal-stack">
-      <div class="music-list-field" style="margin-bottom: 0">
-        <label class="music-list-label" for="music-featured-resolve-input">
-          <RiLinkM aria-hidden="true" />
-          <span>粘贴分享链接或文案</span>
-        </label>
-        <div class="music-list-row">
-          <input
-            id="music-featured-resolve-input"
-            v-model="rawLinkInput"
-            type="text"
-            class="music-list-input"
-            placeholder="粘贴歌单分享链接，自动识别音源与元数据"
-            @keydown.enter.prevent="resolveInputLink"
-          />
-          <VButton size="sm" :loading="resolving" @click="resolveInputLink">识别</VButton>
-        </div>
-        <span v-if="resolveNote" class="music-soft">{{ resolveNote }}</span>
-      </div>
+  <FeaturedFormModal
+    v-model:open="formOpen"
+    :editing="editingItem"
+    :providers="providers"
+    :next-sort-order="items.length"
+    @saved="loadData"
+  />
 
-      <div v-if="addForm.coverUrl || addForm.title" class="music-preview-card">
-        <VAvatar
-          v-if="addForm.coverUrl"
-          :src="addForm.coverUrl"
-          :alt="addForm.title"
-          size="md"
-        />
-        <div class="music-preview-meta">
-          <span class="music-preview-title">{{ addForm.title || addForm.playlistId }}</span>
-          <span class="music-soft">
-            {{ providerOf(addForm.providerId)?.displayName || addForm.providerId }}
-            <template v-if="addForm.creatorName"> · {{ addForm.creatorName }}</template>
-            <template v-if="addForm.trackCount > 0"> · {{ addForm.trackCount }} 首</template>
-          </span>
-        </div>
-        <VButton
-          v-if="addForm.providerId && addForm.playlistId"
-          size="xs"
-          :loading="previewLoading"
-          @click="loadTrackPreview()"
-        >
-          预览曲目
-        </VButton>
-      </div>
-
-      <div v-if="previewTracks.length > 0" class="music-preview-tracks">
-        <div v-for="(t, i) in previewTracks" :key="t.id" class="music-preview-track-row">
-          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-            <span class="music-soft music-num">{{ i + 1 }}.</span>
-            {{ t.title }}
-            <span v-if="t.artist" class="music-soft"> — {{ t.artist }}</span>
-          </span>
-          <span class="music-soft" style="flex-shrink: 0">
-            {{ t.hint === 'FREE_FULL' ? '完整' : t.hint === 'TRIAL_ONLY' || t.hint === 'VIP_OR_PAID' ? '试听' : t.hint === 'UNAVAILABLE' ? '不可播' : '' }}
-          </span>
-        </div>
-      </div>
-
-      <FormKit
-        id="music-add-featured-form"
-        type="form"
-        :actions="false"
-        :config="{ validationVisibility: 'submit' }"
-        @submit="addFeatured"
-      >
-        <FormKit
-          v-model="addForm.providerId"
-          type="select"
-          name="providerId"
-          label="音源"
-          :options="providerOptions"
-          validation="required"
-        />
-        <FormKit
-          v-if="addSelectedProvider?.serverModel === 'ADMIN_MANAGED_SERVER'"
-          v-model="addForm.serverId"
-          type="select"
-          name="serverId"
-          label="托管服务器"
-          :options="addServerOptions"
-          placeholder="请先在音源管理中注册服务器"
-          validation="required"
-        />
-        <FormKit
-          v-model="addForm.playlistId"
-          type="text"
-          name="playlistId"
-          label="歌单 ID"
-          placeholder="填写音源原生歌单 ID"
-          validation="required"
-        />
-        <FormKit
-          v-model="addForm.title"
-          type="text"
-          name="title"
-          label="展示标题"
-          placeholder="留空则使用歌单 ID"
-          validation="length:0,120"
-        />
-        <FormKit
-          v-model="addForm.description"
-          type="textarea"
-          name="description"
-          label="简介（可选）"
-          validation="length:0,300"
-        />
-        <FormKit
-          v-model="addForm.published"
-          type="switch"
-          name="published"
-          label="立即发布到前台"
-        />
-        <FormKit
-          v-model="addForm.guestDefaultPlayer"
-          type="switch"
-          name="guestDefaultPlayer"
-          label="设为游客默认播放器歌单"
-        />
-      </FormKit>
-
-      <VAlert
-        v-if="addForm.published"
-        type="info"
-        title="公开试听提醒"
-        description="公开发布的歌单仅以纯游客或只读展柜身份提供试听，请确保内容合规；建议使用预检确认游客可播率。"
-        :closable="false"
-      />
-    </div>
-    <template #footer>
-      <VSpace>
-        <VButton type="secondary" :loading="busy" @click="submitForm('music-add-featured-form')">
-          添加
-        </VButton>
-        <VButton @click="addModalVisible = false">取消</VButton>
-      </VSpace>
-    </template>
-  </VModal>
-
-  <!-- 弹窗：编辑精选歌单 -->
-  <VModal v-model:visible="editModalVisible" :width="480" title="编辑精选歌单">
-    <div v-if="editingItem" class="music-modal-stack">
-      <FormKit
-        id="music-edit-featured-form"
-        type="form"
-        :actions="false"
-        :config="{ validationVisibility: 'submit' }"
-        @submit="saveEdit"
-      >
-        <FormKit
-          v-model="editForm.title"
-          type="text"
-          name="title"
-          label="展示标题"
-          validation="required|length:1,120"
-        />
-        <FormKit
-          v-model="editForm.description"
-          type="textarea"
-          name="description"
-          label="简介"
-          validation="length:0,300"
-        />
-        <FormKit v-model="editForm.published" type="switch" name="published" label="发布到前台" />
-        <FormKit
-          v-model="editForm.guestDefaultPlayer"
-          type="switch"
-          name="guestDefaultPlayer"
-          label="设为游客默认播放器歌单"
-        />
-      </FormKit>
-    </div>
-    <template #footer>
-      <VSpace>
-        <VButton type="secondary" :loading="busy" @click="submitForm('music-edit-featured-form')">
-          保存
-        </VButton>
-        <VButton @click="editModalVisible = false">取消</VButton>
-      </VSpace>
-    </template>
-  </VModal>
-
-  <!-- 弹窗：L3 预检明细 -->
-  <VModal
-    v-model:visible="detailJobVisible"
-    :width="560"
-    :title="detailItem ? `游客预检明细 · ${detailItem.title}` : '游客预检明细'"
-  >
-    <div v-if="detailItem && countsOf(detailItem)" class="music-modal-stack">
-      <VDescription>
-        <VDescriptionItem label="状态">
-          <span>{{ formatJobState(countsOf(detailItem)!.state) }}</span>
-        </VDescriptionItem>
-        <VDescriptionItem label="核验时间">
-          <span>{{ formatDateTime(countsOf(detailItem)!.verifiedAt) }}</span>
-        </VDescriptionItem>
-        <VDescriptionItem label="结果统计">
-          <VSpace spacing="xs" class="music-num">
-            <VTag theme="default">总计 {{ countsOf(detailItem)!.total }}</VTag>
-            <VTag theme="primary">完整 {{ countsOf(detailItem)!.full }}</VTag>
-            <VTag theme="secondary">试听 {{ countsOf(detailItem)!.trial }}</VTag>
-            <VTag theme="danger">不可播 {{ countsOf(detailItem)!.unavailable }}</VTag>
-            <VTag v-if="countsOf(detailItem)!.pending > 0">待查 {{ countsOf(detailItem)!.pending }}</VTag>
-          </VSpace>
-        </VDescriptionItem>
-      </VDescription>
-
-      <div class="music-progress" aria-hidden="true">
-        <span
-          class="music-progress-seg music-progress-seg--ok"
-          :style="{ width: pct(countsOf(detailItem)!.full, countsOf(detailItem)!.total) }"
-        />
-        <span
-          class="music-progress-seg music-progress-seg--warn"
-          :style="{ width: pct(countsOf(detailItem)!.trial, countsOf(detailItem)!.total) }"
-        />
-        <span
-          class="music-progress-seg music-progress-seg--danger"
-          :style="{ width: pct(countsOf(detailItem)!.unavailable, countsOf(detailItem)!.total) }"
-        />
-      </div>
-
-      <template v-if="detailJob">
-        <div class="music-toolbar-group" style="justify-content: space-between">
-          <span class="music-muted">非完整可播曲目（最多展示 200 条）</span>
-          <VDropdown>
-            <VButton size="xs">
-              {{ detailIssueFilter === 'ALL' ? '全部类型' : formatIssueStatus(detailIssueFilter) }}
-            </VButton>
-            <template #popper>
-              <VDropdownItem v-close-popper @click="detailIssueFilter = 'ALL'">全部类型</VDropdownItem>
-              <VDropdownItem v-close-popper @click="detailIssueFilter = 'TRIAL'">仅试听</VDropdownItem>
-              <VDropdownItem v-close-popper @click="detailIssueFilter = 'UNAVAILABLE'">不可播</VDropdownItem>
-              <VDropdownItem v-close-popper @click="detailIssueFilter = 'PENDING'">待查</VDropdownItem>
-            </template>
-          </VDropdown>
-        </div>
-
-        <VEmpty
-          v-if="filteredIssues.length === 0"
-          title="无受限曲目"
-          message="当前筛选下没有仅试听或不可播曲目。"
-        />
-        <div v-else class="music-preview-tracks" style="max-height: 16rem">
-          <div v-for="iss in filteredIssues" :key="iss.itemId" class="music-preview-track-row">
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-              {{ iss.title }}
-              <span v-if="iss.artist" class="music-soft"> — {{ iss.artist }}</span>
-            </span>
-            <VTag :theme="iss.status === 'UNAVAILABLE' ? 'danger' : iss.status === 'TRIAL' ? 'secondary' : 'default'">
-              {{ formatIssueStatus(iss.status) }}
-            </VTag>
-          </div>
-        </div>
-      </template>
-      <p v-else class="music-soft" style="margin: 0">
-        重启后仅保留统计摘要；重新运行预检可查看逐曲明细。
-      </p>
-    </div>
-    <template #footer>
-      <VSpace>
-        <VButton
-          v-if="detailItem && jobs[detailItem.id]?.state === 'RUNNING'"
-          type="danger"
-          size="sm"
-          @click="cancelPreflight(detailItem.id)"
-        >
-          取消预检
-        </VButton>
-        <VButton
-          v-else-if="detailItem && providerOf(detailItem.providerId)?.supportsGuestPreflight"
-          type="secondary"
-          size="sm"
-          :loading="busy"
-          @click="startPreflight(detailItem)"
-        >
-          {{ jobs[detailItem.id]?.state === 'CANCELED' ? '续跑预检' : '重新预检' }}
-        </VButton>
-        <VButton size="sm" @click="detailJobVisible = false">关闭</VButton>
-      </VSpace>
-    </template>
-  </VModal>
+  <PreflightDetailModal
+    :item="detailItem"
+    :job="detailItem ? (jobs[detailItem.id] ?? null) : null"
+    :can-preflight="Boolean(detailItem && providerOf(detailItem.providerId)?.supportsGuestPreflight)"
+    :busy="busy"
+    @close="detailItem = null"
+    @start="startPreflight"
+    @cancel="cancelPreflight"
+  />
 </template>

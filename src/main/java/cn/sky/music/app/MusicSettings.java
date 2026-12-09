@@ -172,22 +172,58 @@ public class MusicSettings {
 
     public Mono<Network> network() {
         if (fetcher == null) return Mono.just(Network.DEFAULT);
-        return fetcher.getSettingValue("network")
-            .map(n -> new Network(
-                n.path("outboundProxy").asString("").trim(),
-                n.path("outboundProxySecret").asString("").trim(),
-                n.path("trustProxyHeaders").asBoolean(false),
-                parseCidrs(n.path("trustedProxies")),
-                clamp(n.path("proxyHops").asInt(1), 1, 10),
-                clamp(n.path("rateLimitPublicPerMinute").asInt(120), 1, 6000),
-                clamp(n.path("rateLimitUserPerMinute").asInt(120), 1, 6000),
-                clamp(n.path("searchPerMinute").asInt(30), 1, 1200),
-                clamp(n.path("publicCacheSeconds").asInt(300), 0, 3600),
-                clamp(n.path("siteContentCacheSeconds").asInt(600), 0, 7200),
-                clamp(n.path("proxyMaxConcurrentSite").asInt(16), 1, 256),
-                clamp(n.path("proxyMaxConcurrentPerIp").asInt(2), 1, 16)))
-            .defaultIfEmpty(Network.DEFAULT)
-            .onErrorReturn(Network.DEFAULT);
+        Mono<JsonNode> proxyMono = fetcher.getSettingValue("proxy")
+            .onErrorResume(e -> Mono.empty());
+        Mono<JsonNode> limitsMono = fetcher.getSettingValue("limits")
+            .onErrorResume(e -> Mono.empty());
+        Mono<JsonNode> legacyMono = fetcher.getSettingValue("network")
+            .onErrorResume(e -> Mono.empty());
+        return Mono.zip(
+            proxyMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty()),
+            limitsMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty()),
+            legacyMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty())
+        ).map(t -> {
+            JsonNode p = t.getT1().orElse(null);
+            JsonNode l = t.getT2().orElse(null);
+            JsonNode leg = t.getT3().orElse(null);
+            if (p == null && l == null && leg == null) return Network.DEFAULT;
+            JsonNode pSrc = p != null ? p : leg;
+            JsonNode lSrc = l != null ? l : leg;
+            return new Network(
+                readText(pSrc, leg, "outboundProxy", "").trim(),
+                readText(pSrc, leg, "outboundProxySecret", "").trim(),
+                readBool(pSrc, leg, "trustProxyHeaders", false),
+                parseCidrs(firstField(pSrc, leg, "trustedProxies")),
+                clamp(readInt(pSrc, leg, "proxyHops", 1), 1, 10),
+                clamp(readInt(lSrc, leg, "rateLimitPublicPerMinute", 120), 1, 6000),
+                clamp(readInt(lSrc, leg, "rateLimitUserPerMinute", 120), 1, 6000),
+                clamp(readInt(lSrc, leg, "searchPerMinute", 30), 1, 1200),
+                clamp(readInt(lSrc, leg, "publicCacheSeconds", 300), 0, 3600),
+                clamp(readInt(lSrc, leg, "siteContentCacheSeconds", 600), 0, 7200),
+                clamp(readInt(lSrc, leg, "proxyMaxConcurrentSite", 16), 1, 256),
+                clamp(readInt(lSrc, leg, "proxyMaxConcurrentPerIp", 2), 1, 16));
+        }).onErrorReturn(Network.DEFAULT);
+    }
+
+    private static JsonNode firstField(JsonNode primary, JsonNode fallback, String key) {
+        if (primary != null && primary.has(key) && !primary.get(key).isNull()) return primary.get(key);
+        if (fallback != null && fallback.has(key) && !fallback.get(key).isNull()) return fallback.get(key);
+        return null;
+    }
+
+    private static String readText(JsonNode primary, JsonNode fallback, String key, String def) {
+        JsonNode n = firstField(primary, fallback, key);
+        return n == null ? def : n.asString(def);
+    }
+
+    private static boolean readBool(JsonNode primary, JsonNode fallback, String key, boolean def) {
+        JsonNode n = firstField(primary, fallback, key);
+        return n == null ? def : n.asBoolean(def);
+    }
+
+    private static int readInt(JsonNode primary, JsonNode fallback, String key, int def) {
+        JsonNode n = firstField(primary, fallback, key);
+        return n == null ? def : n.asInt(def);
     }
 
     /** 解析出站代理地址与来自 Halo {@link Secret} 的可选认证凭据。 */

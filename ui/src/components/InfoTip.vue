@@ -60,14 +60,14 @@ onBeforeUnmount(clearTimers)
 
 <template>
   <span
-    class="music-infotip"
+    class="wb-infotip"
     @mouseenter="scheduleOpen"
     @mouseleave="scheduleClose"
     @keydown="onKeydown"
   >
     <button
       type="button"
-      class="music-infotip-btn"
+      class="wb-infotip-btn"
       :aria-label="props.label"
       :aria-expanded="open"
       @click.stop="toggleClick"
@@ -76,12 +76,12 @@ onBeforeUnmount(clearTimers)
     >
       <RiInformationLine aria-hidden="true" />
     </button>
-    <Transition name="music-infotip">
+    <Transition name="wb-tip">
       <span
         v-if="open"
         role="tooltip"
-        class="music-infotip-pop"
-        :class="{ 'music-infotip-pop--bottom': props.placement === 'bottom' }"
+        class="wb-infotip-pop"
+        :class="{ 'wb-infotip-pop--bottom': props.placement === 'bottom' }"
       >
         {{ props.text }}
       </span>

@@ -1,0 +1,416 @@
+<script setup lang="ts">
+import { submitForm } from '@formkit/core'
+import { Toast, VButton, VEmpty, VLoading, VModal, VSpace } from '@halo-dev/components'
+import QRCode from 'qrcode'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import {
+  formatApiError,
+  MUSIC_WRITE_HEADER,
+  musicUcApi,
+  type MusicAuthFlowView,
+  type MusicProviderView,
+  type MusicUcBindingPollView,
+  type MusicUcBindingStartView,
+  type MusicUcNasServerView,
+} from '@/api'
+import { formatFieldLabel, formatPollState, isSensitiveField } from '../musicLabels'
+
+const props = defineProps<{
+  provider: MusicProviderView | null
+}>()
+
+const emit = defineEmits<{
+  close: []
+  bound: [providerId: string]
+}>()
+
+const selectedFlowId = ref('')
+const serverId = ref('')
+const servers = ref<MusicUcNasServerView[]>([])
+const serversLoading = ref(false)
+const inputFields = reactive<Record<string, string>>({})
+const riskAck = ref(false)
+const riskToken = ref('')
+
+const activeStart = ref<MusicUcBindingStartView | null>(null)
+const qrDataUrl = ref('')
+const pollState = ref<MusicUcBindingPollView | null>(null)
+const busy = ref(false)
+let pollTimer: number | null = null
+
+const isManaged = computed(() => props.provider?.serverModel === 'ADMIN_MANAGED_SERVER')
+const currentFlow = computed<MusicAuthFlowView | null>(() => {
+  const list = props.provider?.authFlows ?? []
+  return list.find((f) => f.id === selectedFlowId.value) ?? list[0] ?? null
+})
+const flowOptions = computed(() =>
+  (props.provider?.authFlows ?? []).map((f) => ({ value: f.id, label: f.label })),
+)
+const serverOptions = computed(() =>
+  servers.value.map((s) => ({
+    value: s.serverId,
+    label: s.hostHint && s.hostHint !== s.displayName ? `${s.displayName} (${s.hostHint})` : s.displayName,
+  })),
+)
+
+const isQr = computed(() => currentFlow.value?.kind === 'QR')
+const isSms = computed(() => currentFlow.value?.kind === 'SMS')
+const needsServer = computed(
+  () => isManaged.value || Boolean(currentFlow.value?.requiresUpstreamServer),
+)
+
+const startFields = computed(() => {
+  const fields = currentFlow.value?.fields ?? []
+  return isSms.value
+    ? fields.filter((f) => !['captcha', 'code'].includes(f.toLowerCase()))
+    : fields
+})
+
+const confirmFields = computed(() => {
+  const fields = currentFlow.value?.fields ?? []
+  return isSms.value
+    ? fields.filter((f) => ['captcha', 'code'].includes(f.toLowerCase()))
+    : []
+})
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function clearSensitiveInputs() {
+  for (const k of Object.keys(inputFields)) delete inputFields[k]
+}
+
+function resetSession() {
+  stopPolling()
+  activeStart.value = null
+  qrDataUrl.value = ''
+  pollState.value = null
+  riskToken.value = ''
+  clearSensitiveInputs()
+}
+
+async function loadServers(pid: string) {
+  if (!isManaged.value) {
+    servers.value = []
+    serverId.value = ''
+    return
+  }
+  serversLoading.value = true
+  try {
+    const { data } = await musicUcApi.listUcAvailableServers({ p: pid })
+    servers.value = data.items ?? []
+    serverId.value = servers.value[0]?.serverId ?? ''
+  } catch {
+    servers.value = []
+    serverId.value = ''
+  } finally {
+    serversLoading.value = false
+  }
+}
+
+async function renderQr(start: MusicUcBindingStartView) {
+  if (start.qrImageDataUrl) {
+    qrDataUrl.value = start.qrImageDataUrl
+    return
+  }
+  if (start.qrUrl) {
+    try {
+      qrDataUrl.value = await QRCode.toDataURL(start.qrUrl, {
+        width: 220,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+      })
+    } catch {
+      qrDataUrl.value = ''
+    }
+  }
+}
+
+async function startBinding() {
+  const p = props.provider
+  const flow = currentFlow.value
+  if (!p || !flow) return
+  if (needsServer.value && !serverId.value.trim()) {
+    Toast.error('请选择服务器')
+    return
+  }
+  if (!riskAck.value) {
+    Toast.error('请先勾选同意')
+    return
+  }
+  const input: Record<string, string> = {}
+  for (const f of startFields.value) {
+    const v = (inputFields[f] ?? '').trim()
+    if (!v) {
+      Toast.error(`请填写${formatFieldLabel(f)}`)
+      return
+    }
+    input[f] = v
+  }
+  busy.value = true
+  try {
+    const ackRes = await musicUcApi.issueUcRiskAck({ ...MUSIC_WRITE_HEADER, p: p.id })
+    riskToken.value = ackRes.data.riskToken
+
+    const { data } = await musicUcApi.startUcBinding({
+      ...MUSIC_WRITE_HEADER,
+      p: p.id,
+      musicUcBindingStartRequest: {
+        flowId: flow.id,
+        serverId: needsServer.value ? serverId.value.trim() : undefined,
+        input: Object.keys(input).length > 0 ? input : undefined,
+      },
+    })
+    activeStart.value = data
+    pollState.value = null
+
+    if (data.immediateConfirmReady) {
+      await confirmBinding()
+      return
+    }
+    if (isQr.value) {
+      await renderQr(data)
+      startQrPolling(p.id, data.opId)
+      return
+    }
+    if (data.smsSent) Toast.success('验证码已发送')
+  } catch (e) {
+    riskToken.value = ''
+    Toast.error(formatApiError(e, '发起失败'))
+  } finally {
+    busy.value = false
+  }
+}
+
+function startQrPolling(pid: string, opId: string) {
+  stopPolling()
+  pollTimer = window.setInterval(async () => {
+    try {
+      const { data } = await musicUcApi.pollUcBinding({ p: pid, opId })
+      pollState.value = data
+      if (data.state === 'CONFIRMED') {
+        stopPolling()
+        await confirmBinding()
+      } else if (
+        data.state === 'EXPIRED' ||
+        data.state === 'REJECTED' ||
+        data.state === 'CHANNEL_UNAVAILABLE'
+      ) {
+        stopPolling()
+      }
+    } catch {
+      // retry next tick
+    }
+  }, 1800)
+}
+
+async function confirmBinding() {
+  const p = props.provider
+  if (!p || !activeStart.value) return
+  const input: Record<string, string> = {}
+  for (const f of currentFlow.value?.fields ?? []) {
+    const v = (inputFields[f] ?? '').trim()
+    if (v) input[f] = v
+  }
+  busy.value = true
+  try {
+    await musicUcApi.confirmUcBinding({
+      ...MUSIC_WRITE_HEADER,
+      p: p.id,
+      musicUcBindingConfirmRequest: {
+        opId: activeStart.value.opId,
+        riskToken: riskToken.value || undefined,
+        input: Object.keys(input).length > 0 ? input : undefined,
+      },
+    })
+    const pid = p.id
+    resetSession()
+    riskAck.value = false
+    Toast.success('绑定成功')
+    emit('bound', pid)
+    emit('close')
+  } catch (e) {
+    Toast.error(formatApiError(e, '绑定失败'))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function cancelAndClose() {
+  const pid = props.provider?.id
+  const opId = activeStart.value?.opId
+  resetSession()
+  if (pid && opId) {
+    try {
+      await musicUcApi.cancelUcBinding({
+        ...MUSIC_WRITE_HEADER,
+        p: pid,
+        musicUcBindingCancelRequest: { opId },
+      })
+    } catch {
+      // ignore
+    }
+  }
+  emit('close')
+}
+
+watch(
+  () => props.provider?.id,
+  (pid) => {
+    resetSession()
+    riskAck.value = false
+    selectedFlowId.value = props.provider?.authFlows[0]?.id ?? ''
+    if (pid) void loadServers(pid)
+  },
+  { immediate: true },
+)
+
+watch(selectedFlowId, resetSession)
+onBeforeUnmount(resetSession)
+</script>
+
+<template>
+  <VModal
+    :visible="Boolean(props.provider)"
+    :width="420"
+    :title="props.provider ? `连接 ${props.provider.displayName}` : '连接账号'"
+    @update:visible="(v: boolean) => { if (!v) void cancelAndClose() }"
+  >
+    <div v-if="props.provider" class="music-scope wb-modal-body">
+      <VEmpty
+        v-if="needsServer && !serversLoading && servers.length === 0"
+        title="暂无可用服务器"
+        message="请先由管理员注册托管服务器。"
+      />
+
+      <!-- 扫码 / 短信进行中 -->
+      <template v-else-if="activeStart">
+        <div v-if="isQr" class="wb-qr-wrap">
+          <div v-if="qrDataUrl" class="wb-qr-frame">
+            <img :src="qrDataUrl" alt="登录二维码" />
+          </div>
+          <VLoading v-else />
+          <strong style="font-size: 0.9375rem">{{ formatPollState(pollState?.state) }}</strong>
+          <span v-if="pollState?.nickname" class="wb-muted">{{ pollState.nickname }}</span>
+          <span v-if="pollState?.failureHint || pollState?.message" class="wb-soft">
+            {{ pollState?.failureHint || pollState?.message }}
+          </span>
+        </div>
+
+        <FormKit
+          v-else
+          id="wb-uc-confirm-form"
+          type="form"
+          :actions="false"
+          :config="{ validationVisibility: 'submit' }"
+          @submit="confirmBinding"
+        >
+          <FormKit
+            v-for="field in confirmFields"
+            :key="field"
+            v-model="inputFields[field]"
+            :type="isSensitiveField(field) ? 'password' : 'text'"
+            :name="field"
+            :label="formatFieldLabel(field)"
+            validation="required"
+            autocomplete="one-time-code"
+          />
+        </FormKit>
+      </template>
+
+      <!-- 发起绑定表单（严格走 submitForm 校验） -->
+      <FormKit
+        v-else
+        id="wb-uc-bind-form"
+        type="form"
+        :actions="false"
+        :config="{ validationVisibility: 'submit' }"
+        @submit="startBinding"
+      >
+        <FormKit
+          v-if="flowOptions.length > 1"
+          v-model="selectedFlowId"
+          type="select"
+          name="flowId"
+          label="方式"
+          :options="flowOptions"
+          validation="required"
+        />
+        <FormKit
+          v-if="needsServer"
+          v-model="serverId"
+          type="select"
+          name="serverId"
+          label="服务器"
+          :options="serverOptions"
+          validation="required"
+          :disabled="serversLoading || busy"
+        />
+        <FormKit
+          v-for="field in startFields"
+          :key="field"
+          v-model="inputFields[field]"
+          :type="isSensitiveField(field) ? 'password' : 'text'"
+          :name="field"
+          :label="formatFieldLabel(field)"
+          validation="required"
+          autocomplete="off"
+        />
+        <FormKit
+          v-model="riskAck"
+          type="switch"
+          name="riskAck"
+          label="同意加密保存凭据且仅限本人使用"
+          validation="accepted"
+        />
+      </FormKit>
+    </div>
+
+    <template #footer>
+      <VSpace>
+        <template v-if="activeStart">
+          <VButton
+            v-if="
+              isQr &&
+              (pollState?.state === 'EXPIRED' ||
+                pollState?.state === 'REJECTED' ||
+                pollState?.state === 'CHANNEL_UNAVAILABLE')
+            "
+            size="sm"
+            type="secondary"
+            :loading="busy"
+            @click="startBinding"
+          >
+            刷新二维码
+          </VButton>
+          <VButton
+            v-else-if="!isQr"
+            size="sm"
+            type="secondary"
+            :loading="busy"
+            @click="submitForm('wb-uc-confirm-form')"
+          >
+            确认绑定
+          </VButton>
+          <VButton size="sm" @click="cancelAndClose">取消</VButton>
+        </template>
+        <template v-else-if="!(needsServer && !serversLoading && servers.length === 0)">
+          <VButton
+            size="sm"
+            type="secondary"
+            :loading="busy"
+            @click="submitForm('wb-uc-bind-form')"
+          >
+            {{ isQr ? '获取二维码' : isSms ? '发送验证码' : '连接' }}
+          </VButton>
+          <VButton size="sm" @click="cancelAndClose">取消</VButton>
+        </template>
+        <VButton v-else size="sm" @click="cancelAndClose">关闭</VButton>
+      </VSpace>
+    </template>
+  </VModal>
+</template>

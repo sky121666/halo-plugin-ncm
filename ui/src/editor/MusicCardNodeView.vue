@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import '@/views/consoleLayout.css'
 import { submitForm } from '@formkit/core'
-import { Toast, VAvatar, VButton, VEmpty, VSpace, VTabbar, VTag } from '@halo-dev/components'
+import { Toast, VAvatar, VButton, VSpace, VTag } from '@halo-dev/components'
 import { NodeViewWrapper, type NodeViewProps } from '@halo-dev/richtext-editor'
-import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import RiDeleteBinLine from '~icons/ri/delete-bin-line'
+import RiEditLine from '~icons/ri/edit-line'
 import RiLinkM from '~icons/ri/link-m'
-import RiMusic2Line from '~icons/ri/music-2-line'
 import RiSearchLine from '~icons/ri/search-line'
 import {
   formatApiError,
@@ -24,7 +25,7 @@ import {
 } from '@/api/resourceRef'
 import { formatResourceKind } from '@/views/musicLabels'
 
-interface SearchHit {
+interface OmniHit {
   kind: ResourceKind
   itemId: string
   title: string
@@ -35,28 +36,24 @@ interface SearchHit {
 }
 
 const props = defineProps<NodeViewProps>()
-const formId = `music-card-form-${useId()}`
+const formId = `wb-card-form-${useId()}`
 
 const providers = ref<MusicProviderView[]>([])
 const serverCache = reactive<Record<string, MusicUcNasServerView[]>>({})
 const editing = ref(!props.node.attrs.encodedRef && !props.node.attrs.legacyId)
-const mode = ref<'link' | 'search' | 'manual'>('link')
+const manualMode = ref(false)
 
-// 链接识别
-const linkInput = ref('')
-const resolving = ref(false)
-const resolveHint = ref('')
+// 单框 Omni Picker（粘贴 URL 自动识别 / 输入关键词自动搜歌 / ↑↓+Enter 直插）
+const omniQuery = ref('')
+const activeProvider = ref('')
+const activeScope = ref<ResourceKind>('TRACK')
+const busy = ref(false)
+const hits = ref<OmniHit[]>([])
+const activeHitIdx = ref(0)
+const searched = ref(false)
+let searchTimer: number | null = null
 
-// 搜索选歌
-const searchProvider = ref('')
-const searchScope = ref<ResourceKind>('TRACK')
-const searchKeyword = ref('')
-const searching = ref(false)
-const searchHits = ref<SearchHit[]>([])
-const searchDone = ref(false)
-
-// 卡片表单（严禁硬编码默认 providerId）
-const form = reactive<{
+const form = ref<{
   provider: string
   serverId: string
   kind: ResourceKind
@@ -74,12 +71,6 @@ const form = reactive<{
   coverUrl: String(props.node.attrs.coverUrl || ''),
 })
 
-const modeTabs = [
-  { id: 'link', label: '粘贴链接' },
-  { id: 'search', label: '搜索选歌' },
-  { id: 'manual', label: '手动填写' },
-]
-
 const kindOptions = [
   { value: 'TRACK', label: '单曲' },
   { value: 'PLAYLIST', label: '歌单' },
@@ -90,80 +81,81 @@ const enabledProviders = computed(() => providers.value.filter((p) => p.enabled)
 const providerOptions = computed(() =>
   providers.value.map((p) => ({
     value: p.id,
-    label: p.enabled ? p.displayName : `${p.displayName}（已停用）`,
+    label: p.enabled ? p.displayName : `${p.displayName}（停用）`,
   })),
 )
 const searchableProviders = computed(() =>
   enabledProviders.value.filter(
-    (p) =>
-      p.capabilities.includes('SEARCH') &&
-      (p.effective.canPublicRead || p.effective.bound),
+    (p) => p.capabilities.includes('SEARCH') && (p.effective.canPublicRead || p.effective.bound),
   ),
 )
-
-const selectedProviderObj = computed(() =>
-  providers.value.find((p) => p.id === (form.provider || props.node.attrs.provider)),
+const selectedProvider = computed(() =>
+  providers.value.find((p) => p.id === form.value.provider),
 )
-const needsServerId = computed(
-  () => selectedProviderObj.value?.serverModel === 'ADMIN_MANAGED_SERVER',
-)
+const needsServerId = computed(() => selectedProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER')
 const serverOptions = computed(() =>
-  (serverCache[form.provider] ?? []).map((s) => ({
+  (serverCache[form.value.provider] ?? []).map((s) => ({
     value: s.serverId,
     label: s.hostHint && s.hostHint !== s.displayName ? `${s.displayName} (${s.hostHint})` : s.displayName,
   })),
 )
 
+const isUrlInput = computed(() => /https?:\/\/|music\.163\.com|y\.qq\.com|kugou\.com/i.test(omniQuery.value))
+
 const displayTitle = computed(
   () =>
-    String(props.node.attrs.title || form.title || '').trim() ||
-    (props.node.attrs.itemId ? `${formatResourceKind(props.node.attrs.kind)} ${props.node.attrs.itemId}` : '音乐卡片'),
+    String(props.node.attrs.title || form.value.title || '').trim() ||
+    (props.node.attrs.itemId
+      ? `${formatResourceKind(props.node.attrs.kind)} ${props.node.attrs.itemId}`
+      : '音乐卡片'),
 )
-const displaySubtitle = computed(() => String(props.node.attrs.subtitle || form.subtitle || '').trim())
-const displayCover = computed(() => String(props.node.attrs.coverUrl || form.coverUrl || '').trim())
+const displaySubtitle = computed(() => String(props.node.attrs.subtitle || form.value.subtitle || '').trim())
+const displayCover = computed(() => String(props.node.attrs.coverUrl || form.value.coverUrl || '').trim())
 const displayProvider = computed(() => {
-  const pid = String(props.node.attrs.provider || form.provider || '')
+  const pid = String(props.node.attrs.provider || form.value.provider || '')
   return providers.value.find((p) => p.id === pid)
 })
 
-async function ensureUcServers(providerId: string) {
-  if (!providerId || serverCache[providerId]) return
-  const target = providers.value.find((p) => p.id === providerId)
-  if (!target || target.serverModel !== 'ADMIN_MANAGED_SERVER') return
+async function ensureUcServers(pid: string) {
+  if (!pid || serverCache[pid]) return
+  const p = providers.value.find((x) => x.id === pid)
+  if (!p || p.serverModel !== 'ADMIN_MANAGED_SERVER') return
   try {
-    const { data } = await musicUcApi.listUcAvailableServers({ p: providerId })
-    serverCache[providerId] = data.items ?? []
-    const firstSrv = serverCache[providerId]?.[0]
-    if (!form.serverId && firstSrv) {
-      form.serverId = firstSrv.serverId
-    }
+    const { data } = await musicUcApi.listUcAvailableServers({ p: pid })
+    serverCache[pid] = data.items ?? []
+    const first = serverCache[pid]?.[0]
+    if (!form.value.serverId && first) form.value.serverId = first.serverId
   } catch {
-    serverCache[providerId] = []
+    serverCache[pid] = []
   }
 }
 
-async function hydrateExistingCard() {
+async function hydrateExisting() {
   const encoded = String(props.node.attrs.encodedRef || '')
   if (encoded) {
     try {
       const parsed = decodeResourceRef(encoded)
-      form.provider = parsed.provider
-      form.serverId = parsed.serverId ?? ''
-      form.kind = parsed.kind
-      form.itemId = parsed.itemId
+      form.value.provider = parsed.provider
+      form.value.serverId = parsed.serverId ?? ''
+      form.value.kind = parsed.kind
+      form.value.itemId = parsed.itemId
     } catch {
-      // ignore invalid encodedRef
+      // ignore
     }
-  }
-  if (encoded && (!props.node.attrs.coverUrl || !props.node.attrs.title)) {
-    try {
-      const { data } = await musicFrontstageApi.frontstageCard({ ref: encoded })
-      const card = data as unknown as Record<string, unknown>
-      if (typeof card.title === 'string' && card.title && !form.title) form.title = card.title
-      if (typeof card.subtitle === 'string' && card.subtitle && !form.subtitle) form.subtitle = card.subtitle
-      if (typeof card.coverUrl === 'string' && card.coverUrl && !form.coverUrl) form.coverUrl = card.coverUrl
-    } catch {
-      // ignore offline preview error
+    if (!props.node.attrs.coverUrl || !props.node.attrs.title) {
+      try {
+        const { data } = await musicFrontstageApi.frontstageCard({ ref: encoded })
+        const card = data as unknown as Record<string, unknown>
+        if (typeof card.title === 'string' && card.title && !form.value.title) form.value.title = card.title
+        if (typeof card.subtitle === 'string' && card.subtitle && !form.value.subtitle) {
+          form.value.subtitle = card.subtitle
+        }
+        if (typeof card.coverUrl === 'string' && card.coverUrl && !form.value.coverUrl) {
+          form.value.coverUrl = card.coverUrl
+        }
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -173,147 +165,169 @@ async function loadProviders() {
     const { data } = await musicPublicApi.listMusicProviders()
     providers.value = (data.items ?? []).slice().sort((a, b) => a.order - b.order)
     const fallback = enabledProviders.value[0] ?? providers.value[0]
-    if (!form.provider && fallback) {
-      form.provider = fallback.id
+    if (!form.value.provider && fallback) form.value.provider = fallback.id
+    if (!activeProvider.value) {
+      activeProvider.value = (searchableProviders.value[0] ?? fallback)?.id ?? ''
     }
-    if (!searchProvider.value) {
-      searchProvider.value = (searchableProviders.value[0] ?? fallback)?.id ?? ''
-    }
-    if (form.provider) {
-      await ensureUcServers(form.provider)
-    }
+    if (form.value.provider) await ensureUcServers(form.value.provider)
   } catch {
-    // 保持空列表，允许手动重试
+    // ignore
   }
 }
 
-async function resolveLink() {
-  const raw = linkInput.value.trim()
-  if (!raw) {
-    Toast.error('请先粘贴分享链接或 ID')
+async function runOmni() {
+  const q = omniQuery.value.trim()
+  if (!q) {
+    hits.value = []
+    searched.value = false
     return
   }
-  resolving.value = true
-  resolveHint.value = ''
+  busy.value = true
+  searched.value = false
   try {
-    const { data } = await musicPublicApi.resolveMusicLink({
-      ...MUSIC_WRITE_HEADER,
-      musicResolveLinkRequest: {
-        text: raw,
-        providerId: form.provider || undefined,
-        serverId: form.serverId || undefined,
-        preferredKind: form.kind,
-      },
-    })
-    if (!data.matched || !data.providerId || !data.itemId) {
-      resolveHint.value = data.message || '未识别出有效链接，可切换「搜索选歌」或「手动填写」'
-      return
-    }
-    form.provider = data.providerId
-    form.kind = ((data.kind as ResourceKind) || 'TRACK')
-    form.itemId = data.itemId
-    form.serverId = data.serverId ?? ''
-    if (data.title) form.title = data.title
-    if (data.subtitle) form.subtitle = data.subtitle
-    if (data.coverUrl) form.coverUrl = data.coverUrl
-    resolveHint.value = data.message || '识别成功，点击「确认插入」完成'
-    if (form.provider) await ensureUcServers(form.provider)
-  } catch (e) {
-    resolveHint.value = formatApiError(e, '识别失败')
-  } finally {
-    resolving.value = false
-  }
-}
-
-async function runSearch() {
-  const q = searchKeyword.value.trim()
-  if (!searchProvider.value || !q) return
-  searching.value = true
-  searchDone.value = false
-  try {
-    const { data } = await musicFrontstageApi.frontstageSearch({
-      provider: searchProvider.value,
-      q,
-      scope: searchScope.value,
-      offset: 0,
-      limit: 12,
-    })
-    const payload = data as unknown as Record<string, unknown>
-    const key =
-      searchScope.value === 'PLAYLIST'
-        ? 'playlists'
-        : searchScope.value === 'ALBUM'
-          ? 'albums'
-          : 'tracks'
-    const rawList = Array.isArray(payload[key]) ? payload[key] : []
-    searchHits.value = rawList.slice(0, 12).map((row) => {
-      const r = row as Record<string, unknown>
-      const refObj = (r.ref as Record<string, unknown> | undefined) ?? {}
-      const artists = Array.isArray(r.artists)
-        ? r.artists
-            .map((a) => String((a as Record<string, unknown>).name ?? ''))
-            .filter(Boolean)
-            .join(' / ')
-        : ''
-      return {
-        kind: searchScope.value,
-        itemId: String(refObj.itemId ?? r.id ?? ''),
-        providerId: String(refObj.provider ?? searchProvider.value),
-        serverId: typeof refObj.serverId === 'string' && refObj.serverId ? refObj.serverId : null,
-        title: String(r.title ?? '未命名'),
-        subtitle: artists || String(r.creatorName ?? ''),
-        coverUrl: String(r.coverUrl ?? ''),
+    if (isUrlInput.value) {
+      const { data } = await musicPublicApi.resolveMusicLink({
+        ...MUSIC_WRITE_HEADER,
+        musicResolveLinkRequest: {
+          text: q,
+          providerId: activeProvider.value || undefined,
+          preferredKind: activeScope.value,
+        },
+      })
+      if (data.matched && data.providerId && data.itemId) {
+        hits.value = [
+          {
+            kind: (data.kind as ResourceKind) || 'TRACK',
+            itemId: data.itemId,
+            providerId: data.providerId,
+            serverId: data.serverId ?? null,
+            title: data.title || data.itemId,
+            subtitle: data.subtitle ?? '',
+            coverUrl: data.coverUrl ?? '',
+          },
+        ]
+        activeHitIdx.value = 0
+      } else {
+        hits.value = []
       }
-    }).filter((x) => x.itemId)
+    } else if (activeProvider.value) {
+      const { data } = await musicFrontstageApi.frontstageSearch({
+        provider: activeProvider.value,
+        q,
+        scope: activeScope.value,
+        offset: 0,
+        limit: 8,
+      })
+      const payload = data as unknown as Record<string, unknown>
+      const key =
+        activeScope.value === 'PLAYLIST'
+          ? 'playlists'
+          : activeScope.value === 'ALBUM'
+            ? 'albums'
+            : 'tracks'
+      const rawList = Array.isArray(payload[key]) ? payload[key] : []
+      hits.value = rawList
+        .slice(0, 8)
+        .map((row) => {
+          const r = row as Record<string, unknown>
+          const refObj = (r.ref as Record<string, unknown> | undefined) ?? {}
+          const artists = Array.isArray(r.artists)
+            ? r.artists
+                .map((a) => String((a as Record<string, unknown>).name ?? ''))
+                .filter(Boolean)
+                .join(' / ')
+            : ''
+          return {
+            kind: activeScope.value,
+            itemId: String(refObj.itemId ?? r.id ?? ''),
+            providerId: String(refObj.provider ?? activeProvider.value),
+            serverId: typeof refObj.serverId === 'string' && refObj.serverId ? refObj.serverId : null,
+            title: String(r.title ?? ''),
+            subtitle: artists || String(r.creatorName ?? ''),
+            coverUrl: String(r.coverUrl ?? ''),
+          }
+        })
+        .filter((x) => x.itemId)
+      activeHitIdx.value = 0
+    }
   } catch (e) {
-    Toast.error(formatApiError(e, '搜索失败'))
-    searchHits.value = []
+    Toast.error(formatApiError(e, '检索失败'))
+    hits.value = []
   } finally {
-    searching.value = false
-    searchDone.value = true
+    busy.value = false
+    searched.value = true
   }
 }
 
-function pickSearchHit(hit: SearchHit) {
-  form.provider = hit.providerId
-  form.serverId = hit.serverId ?? ''
-  form.kind = hit.kind
-  form.itemId = hit.itemId
-  form.title = hit.title
-  form.subtitle = hit.subtitle
-  form.coverUrl = hit.coverUrl
+function scheduleOmni() {
+  if (searchTimer !== null) window.clearTimeout(searchTimer)
+  if (!omniQuery.value.trim()) {
+    hits.value = []
+    searched.value = false
+    return
+  }
+  searchTimer = window.setTimeout(() => void runOmni(), isUrlInput.value ? 80 : 280)
+}
+
+function onOmniKeydown(e: KeyboardEvent) {
+  if (e.key === 'ArrowDown' && hits.value.length > 0) {
+    e.preventDefault()
+    activeHitIdx.value = (activeHitIdx.value + 1) % hits.value.length
+  } else if (e.key === 'ArrowUp' && hits.value.length > 0) {
+    e.preventDefault()
+    activeHitIdx.value = (activeHitIdx.value - 1 + hits.value.length) % hits.value.length
+  } else if (e.key === 'Enter') {
+    e.preventDefault()
+    const hit = hits.value[activeHitIdx.value]
+    if (hit) pickHit(hit)
+    else void runOmni()
+  } else if (e.key === 'Escape' && (props.node.attrs.encodedRef || props.node.attrs.legacyId)) {
+    editing.value = false
+  }
+}
+
+function pickHit(hit: OmniHit) {
+  form.value = {
+    provider: hit.providerId,
+    serverId: hit.serverId ?? '',
+    kind: hit.kind,
+    itemId: hit.itemId,
+    title: hit.title,
+    subtitle: hit.subtitle,
+    coverUrl: hit.coverUrl,
+  }
   apply()
 }
 
 function apply() {
-  const provider = form.provider.trim()
-  const itemId = form.itemId.trim()
+  const d = form.value
+  const provider = d.provider.trim()
+  const itemId = d.itemId.trim()
   if (!provider || !itemId) {
-    Toast.error('请选择音源并填写资源 ID')
+    Toast.error('请选音源并填 ID')
     return
   }
-  if (needsServerId.value && !form.serverId.trim()) {
-    Toast.error('请选择托管服务器')
+  if (needsServerId.value && !d.serverId.trim()) {
+    Toast.error('请选择服务器')
     return
   }
   const refObj = {
     provider,
-    serverId: needsServerId.value ? form.serverId.trim() : null,
-    kind: form.kind,
+    serverId: needsServerId.value ? d.serverId.trim() : null,
+    kind: d.kind,
     itemId,
   }
   const encodedRef = encodeResourceRef(refObj)
-  const href = buildSharePath(refObj)
   props.updateAttributes({
     encodedRef,
     provider,
     serverId: refObj.serverId || '',
-    kind: form.kind,
+    kind: d.kind,
     itemId,
-    title: form.title.trim() || `${formatResourceKind(form.kind)} ${itemId}`,
-    subtitle: form.subtitle.trim(),
-    coverUrl: form.coverUrl.trim(),
-    href,
+    title: d.title.trim() || `${formatResourceKind(d.kind)} ${itemId}`,
+    subtitle: d.subtitle.trim(),
+    coverUrl: d.coverUrl.trim(),
+    href: buildSharePath(refObj),
     legacyType: '',
     legacyId: '',
   })
@@ -321,269 +335,195 @@ function apply() {
 }
 
 watch(
-  () => form.provider,
+  () => form.value.provider,
   (pid) => {
-    form.serverId = ''
+    form.value.serverId = ''
     if (pid) void ensureUcServers(pid)
   },
 )
 
+watch([activeProvider, activeScope], () => {
+  if (omniQuery.value.trim() && !isUrlInput.value) void runOmni()
+})
+
 onMounted(() => {
-  void hydrateExistingCard()
+  void hydrateExisting()
   void loadProviders()
+})
+
+onBeforeUnmount(() => {
+  if (searchTimer !== null) window.clearTimeout(searchTimer)
 })
 </script>
 
 <template>
   <NodeViewWrapper
-    class="music-scope music-editor-node"
-    :class="{ 'music-editor-node--selected': selected }"
+    class="music-scope wb-omni-box"
+    :class="{ 'wb-omni-box--selected': selected }"
     contenteditable="false"
   >
-    <!-- 预览态 -->
-    <div v-if="!editing" class="music-preview-card" style="border: 0; padding: 0; background: transparent">
-      <VAvatar
-        v-if="displayCover"
-        :src="displayCover"
-        :alt="displayTitle"
-        size="md"
-      />
-      <span
-        v-else
-        class="music-glyph music-glyph--lg"
-        :style="{ backgroundColor: displayProvider?.badge.color || '#64748b' }"
-      >
-        {{ displayProvider?.badge.glyph || '音' }}
-      </span>
-      <div class="music-preview-meta">
-        <span class="music-preview-title">{{ displayTitle }}</span>
-        <span class="music-soft">
-          {{ displayProvider?.displayName || props.node.attrs.provider || '未指定音源' }}
-          <template v-if="displaySubtitle"> · {{ displaySubtitle }}</template>
-          <template v-if="props.node.attrs.legacyId && !props.node.attrs.encodedRef">
-            · 旧版兼容
-          </template>
+    <!-- 预览态：贴近前台真实卡片 -->
+    <div v-if="!editing" class="wb-row wb-row--between" style="padding: 0.625rem 0.75rem">
+      <div class="wb-row wb-trunc" style="flex: 1">
+        <VAvatar v-if="displayCover" :src="displayCover" :alt="displayTitle" size="md" />
+        <span
+          v-else
+          class="wb-glyph wb-glyph--lg"
+          :style="{ backgroundColor: displayProvider?.badge.color || '#64748b' }"
+        >
+          {{ displayProvider?.badge.glyph || '音' }}
         </span>
+        <div class="wb-stack wb-trunc" style="gap: 0.1rem">
+          <span class="wb-trunc" style="font-size: 0.875rem; font-weight: 600">{{ displayTitle }}</span>
+          <span class="wb-soft wb-trunc">
+            {{ displayProvider?.displayName || props.node.attrs.provider || '音乐' }}
+            <template v-if="displaySubtitle"> · {{ displaySubtitle }}</template>
+          </span>
+        </div>
       </div>
-      <VTag>{{ formatResourceKind(props.node.attrs.kind || form.kind) }}</VTag>
-      <VSpace spacing="xs">
-        <VButton size="xs" @click="editing = true">编辑</VButton>
-        <VButton size="xs" type="danger" @click="deleteNode">移除</VButton>
-      </VSpace>
+
+      <div class="wb-row">
+        <VTag>{{ formatResourceKind(props.node.attrs.kind || form.kind) }}</VTag>
+        <div class="wb-card-actions">
+          <button type="button" class="wb-icon-btn" title="编辑" aria-label="编辑卡片" @click="editing = true">
+            <RiEditLine />
+          </button>
+          <button type="button" class="wb-icon-btn" title="移除" aria-label="移除卡片" @click="deleteNode">
+            <RiDeleteBinLine />
+          </button>
+        </div>
+      </div>
     </div>
 
-    <!-- 编辑态 -->
+    <!-- 编辑态：单框 Omni Picker（支持一键切手动） -->
     <template v-else>
-      <div class="music-toolbar-group" style="justify-content: space-between">
-        <div class="music-head-title" style="font-size: 0.875rem">
-          <RiMusic2Line aria-hidden="true" />
-          <span>插入音乐卡片</span>
-        </div>
-        <VTabbar
-          :active-id="mode"
-          :items="modeTabs"
-          type="outline"
-          @update:active-id="(id) => (mode = id as 'link' | 'search' | 'manual')"
+      <div class="wb-quickbar">
+        <RiLinkM v-if="isUrlInput" class="wb-soft" aria-hidden="true" />
+        <RiSearchLine v-else class="wb-soft" aria-hidden="true" />
+        <input
+          v-if="!manualMode"
+          v-model="omniQuery"
+          type="text"
+          class="wb-input wb-input--ghost"
+          placeholder="搜索歌名、歌手，或粘贴分享链接…"
+          aria-label="搜索音乐或粘贴链接"
+          @input="scheduleOmni"
+          @keydown="onOmniKeydown"
         />
+        <span v-else class="wb-muted" style="flex: 1">手动指定资源</span>
+
+        <select
+          v-if="!manualMode && searchableProviders.length > 0"
+          v-model="activeProvider"
+          class="wb-select-sm"
+          aria-label="音源"
+        >
+          <option v-for="p in searchableProviders" :key="p.id" :value="p.id">{{ p.displayName }}</option>
+        </select>
+        <select
+          v-if="!manualMode"
+          v-model="activeScope"
+          class="wb-select-sm"
+          aria-label="类型"
+        >
+          <option v-for="k in kindOptions" :key="k.value" :value="k.value">{{ k.label }}</option>
+        </select>
+        <VButton size="xs" @click="manualMode = !manualMode">
+          {{ manualMode ? '搜歌' : 'ID' }}
+        </VButton>
+        <button type="button" class="wb-icon-btn" title="移除" aria-label="移除卡片" @click="deleteNode">
+          <RiDeleteBinLine />
+        </button>
       </div>
 
-      <!-- 模式 1：粘贴分享链接 -->
-      <template v-if="mode === 'link'">
-        <div class="music-list-row">
-          <input
-            v-model="linkInput"
-            type="text"
-            class="music-list-input"
-            placeholder="粘贴单曲 / 歌单 / 专辑分享链接…"
-            @keydown.enter.prevent="resolveLink"
-          />
-          <VButton size="sm" :loading="resolving" @click="resolveLink">
-            <template #icon><RiLinkM /></template>
-            识别
-          </VButton>
+      <!-- Omni 实时候选列表 -->
+      <template v-if="!manualMode">
+        <div v-if="hits.length > 0" class="wb-hits">
+          <button
+            v-for="(hit, idx) in hits"
+            :key="`${hit.providerId}-${hit.kind}-${hit.itemId}`"
+            type="button"
+            class="wb-hit"
+            :class="{ 'wb-hit--active': idx === activeHitIdx }"
+            @mouseenter="activeHitIdx = idx"
+            @click="pickHit(hit)"
+          >
+            <VAvatar v-if="hit.coverUrl" :src="hit.coverUrl" :alt="hit.title" size="sm" />
+            <div class="wb-stack wb-trunc" style="flex: 1; gap: 0.05rem">
+              <span class="wb-trunc" style="font-size: 0.8125rem; font-weight: 500">{{ hit.title }}</span>
+              <span v-if="hit.subtitle" class="wb-soft wb-trunc">{{ hit.subtitle }}</span>
+            </div>
+            <VTag>{{ formatResourceKind(hit.kind) }}</VTag>
+          </button>
         </div>
-        <span v-if="resolveHint" class="music-soft">{{ resolveHint }}</span>
-
-        <div v-if="form.provider && form.itemId" class="music-preview-card">
-          <VAvatar v-if="form.coverUrl" :src="form.coverUrl" :alt="form.title" size="md" />
-          <span
-            v-else
-            class="music-glyph"
-            :style="{ backgroundColor: selectedProviderObj?.badge.color || '#64748b' }"
-          >
-            {{ selectedProviderObj?.badge.glyph || '音' }}
-          </span>
-          <div class="music-preview-meta">
-            <span class="music-preview-title">{{ form.title || form.itemId }}</span>
-            <span class="music-soft">
-              {{ selectedProviderObj?.displayName || form.provider }} · {{ formatResourceKind(form.kind) }}
-              <template v-if="form.subtitle"> · {{ form.subtitle }}</template>
-            </span>
-          </div>
-        </div>
-
-        <VSpace spacing="xs" style="justify-content: flex-end">
-          <VButton
-            size="sm"
-            type="secondary"
-            :disabled="!form.provider || !form.itemId"
-            @click="apply"
-          >
-            确认插入
-          </VButton>
-          <VButton
-            v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
-            size="sm"
-            @click="editing = false"
-          >
-            取消
-          </VButton>
-          <VButton size="sm" type="danger" @click="deleteNode">移除</VButton>
-        </VSpace>
+        <div v-else-if="busy" class="wb-quiet-empty" style="padding: 0.75rem">检索中…</div>
+        <div v-else-if="searched" class="wb-quiet-empty" style="padding: 0.75rem">无结果</div>
       </template>
 
-      <!-- 模式 2：在线搜索选歌 -->
-      <template v-else-if="mode === 'search'">
-        <div v-if="searchableProviders.length === 0">
-          <VEmpty title="暂无可搜索音源" message="请先启用公开音源或在个人中心绑定账号。" />
-        </div>
-        <template v-else>
-          <div class="music-list-row" style="flex-wrap: wrap">
-            <select
-              v-model="searchProvider"
-              class="music-list-input"
-              style="flex: 0 0 auto; width: auto"
-              aria-label="选择音源"
-            >
-              <option v-for="p in searchableProviders" :key="p.id" :value="p.id">
-                {{ p.displayName }}
-              </option>
-            </select>
-            <select
-              v-model="searchScope"
-              class="music-list-input"
-              style="flex: 0 0 auto; width: auto"
-              aria-label="选择类型"
-            >
-              <option v-for="k in kindOptions" :key="k.value" :value="k.value">
-                {{ k.label }}
-              </option>
-            </select>
-            <input
-              v-model="searchKeyword"
-              type="search"
-              class="music-list-input"
-              placeholder="输入歌名、歌手或歌单关键词…"
-              @keydown.enter.prevent="runSearch"
-            />
-            <VButton size="sm" :loading="searching" @click="runSearch">
-              <template #icon><RiSearchLine /></template>
-              搜索
-            </VButton>
-          </div>
-
-          <div v-if="searchHits.length > 0" class="music-search-hits">
-            <button
-              v-for="hit in searchHits"
-              :key="`${hit.providerId}-${hit.kind}-${hit.itemId}`"
-              type="button"
-              class="music-search-hit"
-              @click="pickSearchHit(hit)"
-            >
-              <VAvatar v-if="hit.coverUrl" :src="hit.coverUrl" :alt="hit.title" size="sm" />
-              <div class="music-preview-meta">
-                <span class="music-preview-title" style="font-size: 0.8125rem">{{ hit.title }}</span>
-                <span v-if="hit.subtitle" class="music-soft">{{ hit.subtitle }}</span>
-              </div>
-              <VTag>{{ formatResourceKind(hit.kind) }}</VTag>
-            </button>
-          </div>
-          <VEmpty
-            v-else-if="searchDone"
-            title="未找到匹配结果"
-            message="尝试更换关键词或切换其他音源。"
-          />
-        </template>
-
-        <VSpace spacing="xs" style="justify-content: flex-end">
-          <VButton
-            v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
-            size="sm"
-            @click="editing = false"
-          >
-            取消
-          </VButton>
-          <VButton size="sm" type="danger" @click="deleteNode">移除</VButton>
-        </VSpace>
-      </template>
-
-      <!-- 模式 3：手动填写（严格走 FormKit @submit 校验） -->
-      <FormKit
-        v-else
-        :id="formId"
-        type="form"
-        :actions="false"
-        :config="{ validationVisibility: 'submit' }"
-        @submit="apply"
-      >
-        <div class="music-grid-2">
-          <FormKit
-            v-model="form.provider"
-            type="select"
-            name="provider"
-            label="音源"
-            :options="providerOptions"
-            placeholder="请选择音源"
-            validation="required"
-          />
-          <FormKit
-            v-model="form.kind"
-            type="select"
-            name="kind"
-            label="类型"
-            :options="kindOptions"
-            validation="required"
-          />
-        </div>
+      <!-- 手动 / NAS 指定表单 -->
+      <div v-else class="wb-pad">
         <FormKit
-          v-if="needsServerId"
-          v-model="form.serverId"
-          type="select"
-          name="serverId"
-          label="托管服务器"
-          :options="serverOptions"
-          placeholder="暂无可用服务器"
-          validation="required"
-        />
-        <div class="music-grid-2">
+          :id="formId"
+          type="form"
+          :actions="false"
+          :config="{ validationVisibility: 'submit' }"
+          @submit="apply"
+        >
+          <div class="wb-grid-2">
+            <FormKit
+              v-model="form.provider"
+              type="select"
+              name="provider"
+              label="音源"
+              :options="providerOptions"
+              validation="required"
+            />
+            <FormKit
+              v-model="form.kind"
+              type="select"
+              name="kind"
+              label="类型"
+              :options="kindOptions"
+              validation="required"
+            />
+          </div>
           <FormKit
-            v-model="form.itemId"
-            type="text"
-            name="itemId"
-            label="资源 ID"
-            placeholder="填写该音源原生 ID"
+            v-if="needsServerId"
+            v-model="form.serverId"
+            type="select"
+            name="serverId"
+            label="服务器"
+            :options="serverOptions"
             validation="required"
           />
-          <FormKit
-            v-model="form.title"
-            type="text"
-            name="title"
-            label="卡片标题（可选）"
-            placeholder="留空自动生成"
-          />
-        </div>
-        <VSpace spacing="xs" style="justify-content: flex-end">
-          <VButton size="sm" type="secondary" @click="submitForm(formId)">确认插入</VButton>
-          <VButton
-            v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
-            size="sm"
-            @click="editing = false"
-          >
-            取消
-          </VButton>
-          <VButton size="sm" type="danger" @click="deleteNode">移除</VButton>
-        </VSpace>
-      </FormKit>
+          <div class="wb-grid-2">
+            <FormKit
+              v-model="form.itemId"
+              type="text"
+              name="itemId"
+              label="资源 ID"
+              validation="required"
+            />
+            <FormKit
+              v-model="form.title"
+              type="text"
+              name="title"
+              label="标题"
+              placeholder="可选"
+            />
+          </div>
+          <VSpace spacing="xs" class="wb-row wb-row--end">
+            <VButton size="xs" type="secondary" @click="submitForm(formId)">插入</VButton>
+            <VButton
+              v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
+              size="xs"
+              @click="editing = false"
+            >
+              取消
+            </VButton>
+          </VSpace>
+        </FormKit>
+      </div>
     </template>
   </NodeViewWrapper>
 </template>

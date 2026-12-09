@@ -1,12 +1,22 @@
+import { createInput } from '@formkit/vue'
 import { definePlugin, type PluginTab } from '@halo-dev/ui-shared'
 import { defineAsyncComponent, markRaw } from 'vue'
 import RiMusic2Line from '~icons/ri/music-2-line'
 
 const DISPLAY_NAME = '网抑云'
 const statusTab = markRaw(defineAsyncComponent(() => import('./views/ConsoleStatusTab.vue')))
+const cornerPickerInput = createInput(
+  defineAsyncComponent(() => import('./components/MusicCornerPicker.vue')),
+  { props: ['viewport'] },
+)
 
 export default definePlugin({
   components: {},
+  formkit: {
+    inputs: {
+      musicCornerPicker: cornerPickerInput,
+    },
+  },
   routes: [
     {
       parentName: 'ToolsRoot',
