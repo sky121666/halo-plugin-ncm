@@ -3,6 +3,10 @@ package cn.sky.music.app;
 import cn.sky.music.core.model.ClientConfigExtension;
 import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
+import cn.sky.music.core.model.UserLibraryManifest;
+import cn.sky.music.core.model.UserLibraryNotes;
+import cn.sky.music.core.model.UserLibraryPlaylist;
+import cn.sky.music.core.model.UserLibraryScratchpad;
 import cn.sky.music.core.pool.ProviderAccountPool;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
@@ -24,7 +28,11 @@ public class MusicPlugin extends BasePlugin {
         ProviderAccountPool.class,
         ServerDefinition.class,
         FeaturedPlaylist.class,
-        ClientConfigExtension.class
+        ClientConfigExtension.class,
+        UserLibraryManifest.class,
+        UserLibraryPlaylist.class,
+        UserLibraryScratchpad.class,
+        UserLibraryNotes.class
     );
 
     private final SchemeManager schemeManager;

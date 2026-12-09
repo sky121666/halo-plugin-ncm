@@ -162,6 +162,7 @@ function mapTrack(providerId: string, raw: BackendTrackDto): UnifiedSong {
     }));
     const albumId = raw.album?.ref?.itemId ?? '';
     const encodedRef = raw.ref ? encodeResourceRef(raw.ref) : '';
+    const coverRef = raw.coverProxyRef ? encodeResourceRef(raw.coverProxyRef) : null;
     return {
         id: itemId,
         name: raw.title ?? '',
@@ -180,6 +181,7 @@ function mapTrack(providerId: string, raw: BackendTrackDto): UnifiedSong {
             providerData: {
                 encodedRef,
                 serverId,
+                ...(coverRef ? { coverRef } : {}),
                 ...(raw.opaqueIds ?? {}),
             },
         },
@@ -260,7 +262,9 @@ function toOnlineAuthError(providerId: string, err: unknown): OnlineProviderErro
     if (err instanceof HaloApiError) {
         const code = err.status === 401 || err.status === 403
             ? 'auth-required'
-            : (err.status >= 500 || err.status === 0 ? 'network' : 'unavailable');
+            : err.status === 410
+                ? 'not-playable'
+                : (err.status >= 500 || err.status === 0 ? 'network' : 'unavailable');
         return new OnlineProviderError(code, err.message, providerId, err, err.status);
     }
     return new OnlineProviderError('network', err instanceof Error ? err.message : String(err), providerId, err);
@@ -653,7 +657,12 @@ export function createHaloOnlineProvider(
                 const serverId = extractServerId(song, defaultServerId);
                 const encoded = makeRef('TRACK', itemId, serverId);
                 const q = encodeURIComponent(mapQualityToBackend(quality));
-                const dto = await haloFetchJson<BackendPlayDto>(`${cfg.apiBase}/play/${encoded}?quality=${q}`);
+                let dto: BackendPlayDto;
+                try {
+                    dto = await haloFetchJson<BackendPlayDto>(`${cfg.apiBase}/play/${encoded}?quality=${q}`);
+                } catch (err) {
+                    throw toOnlineAuthError(providerId, err);
+                }
                 if (!dto.url || (dto.status !== 'FULL' && dto.status !== 'TRIAL')) {
                     throw new OnlineProviderError(
                         dto.status === 'REBIND_REQUIRED' ? 'auth-required' : 'not-playable',
@@ -735,7 +744,7 @@ export function createHaloOnlineProvider(
                 const res = await haloFetchJson<{ tracks?: BackendTrackDto[]; hasMore?: boolean; total?: number }>(
                     `${cfg.apiBase}/catalog/${encoded}?offset=${offset}&limit=${limit}`,
                 );
-                const items = (res.tracks ?? []).map(t => mapTrack(providerId, t));
+                const items = (res.tracks ?? []).map(t => mapTrack(t.ref?.provider || providerId, t));
                 return {
                     items,
                     total: typeof res.total === 'number' ? res.total : items.length,
@@ -751,7 +760,7 @@ export function createHaloOnlineProvider(
             getAlbumTracks: async (id, _limit, offset, collection) => {
                 const encoded = makeRef('ALBUM', String(id), extractServerId(collection, defaultServerId));
                 const res = await haloFetchJson<{ tracks?: BackendTrackDto[] }>(`${cfg.apiBase}/catalog/${encoded}`);
-                const items = (res.tracks ?? []).map(t => mapTrack(providerId, t));
+                const items = (res.tracks ?? []).map(t => mapTrack(t.ref?.provider || providerId, t));
                 const baseOffset = offset ?? 0;
                 return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
             },

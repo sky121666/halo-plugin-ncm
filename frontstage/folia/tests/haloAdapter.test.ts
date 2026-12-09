@@ -1,10 +1,18 @@
+import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     assertExportScopeStable,
+    buildOwnerScopeTag,
+    buildProviderScopeTag,
     buildScopeTag,
+    buildScopeTagFromDescriptors,
+    classifyCacheKeyTier,
     enableHaloPrivacyScope,
     getActivePrivacyScope,
+    getScopedDatabaseName,
+    getScopedLocalStorageKey,
     resetHaloPrivacyScopeForTests,
+    resolveOwnerKeyFromDescriptors,
     restoreQueueIfScopeMatches,
     setActivePrivacyScope,
     toScopedCacheKey,
@@ -24,8 +32,60 @@ import {
 import { decodeResourceRef, encodeResourceRef } from '../../../src/halo/resourceRef';
 import { sanitizeLocalFoliaConfig } from '../../../src/halo/haloConfigSync';
 import { parseHaloMusicPathname } from '../../../src/halo/haloDirectAndSession';
-import { diffRevokedProviders } from '../../../src/halo/haloAuthRevocation';
+import {
+    diffRevokedProviders,
+    purgeOwnerEphemeralIndexedDbCache,
+    purgeProviderIndexedDbCache,
+} from '../../../src/halo/haloAuthRevocation';
 import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
+import {
+    canonicalCloudPlaylistId,
+    initHaloLibrarySyncDriver,
+    mergeRemotePlaylistEntriesWithLocal,
+    mergeRemoteScratchpadWithLocal,
+    noteShardForKey,
+    resetHaloLibrarySyncForTests,
+    sanitizeCoverUrlForCloud,
+    serializeNotesShardForCloud,
+    serializePlaylistEntriesForCloud,
+    serializeScratchpadEntriesForCloud,
+    serializeSongToLibraryTrack,
+    triggerHaloLibrarySyncNow,
+} from '../../../src/halo/haloLibrarySync';
+import { resolveSmartLandingTarget } from '../../../src/halo/haloFeaturedStore';
+import {
+    importGuestStashIntoCurrentOwner,
+    inspectGuestStash,
+} from '../../../src/halo/HaloGuestImportPrompt';
+import { appDatabase } from '../../../src/services/appDatabase';
+import {
+    clearBrowserCacheByCategory,
+    getBrowserCacheUsageByCategory,
+    getCacheKeysByPrefix,
+    putCacheEntry,
+    readCacheEntry,
+    removeCacheEntriesByPrefix,
+} from '../../../src/services/repositories/cacheRepository';
+import {
+    foliaPlaylistsDatabase,
+    syncFoliaPlaylistsDatabaseScope,
+} from '../../../src/services/foliaPlaylist/foliaPlaylistDatabase';
+import {
+    appendEntryRows,
+    createPlaylistRows,
+    readEntryRows,
+    readPlaylistRows,
+    resetFoliaPlaylistStorage,
+    writeFoliaPlaylists,
+} from '../../../src/services/foliaPlaylist/foliaPlaylistStorage';
+import {
+    songNotesDatabase,
+    syncSongNotesDatabaseScope,
+} from '../../../src/components/song-notes/songNotesDatabase';
+import { addSongComment, addSongTag } from '../../../src/components/song-notes/songNotesService';
+import { useScratchpadStore } from '../../../src/stores/useScratchpadStore';
+import { OnlineProviderError } from '../../../src/types/onlineMusic';
+import type { SongResult } from '../../../src/types';
 import {
     defaultFlowFieldValues,
     formatCompactFlowLabel,
@@ -77,7 +137,9 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
 
     afterEach(() => {
         resetHaloPrivacyScopeForTests();
+        resetHaloLibrarySyncForTests();
         enableHaloNavidromeGuard(false);
+        vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });
 
@@ -104,18 +166,28 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
     it('isolates personal queue and lyric cache across Halo user switch, binding rotation, and mid-export switch', () => {
         enableHaloPrivacyScope(true);
 
-        // 1. Alice binds NetEase & Subsonic and saves queue + lyrics
+        // 1. Alice binds NetEase & Subsonic and saves queue + lyrics + Tier-1 user artifacts
         setActivePrivacyScope('alice', {
             netease: { bindingId: 'bind-a1', authzEpoch: 1, serverId: null },
             subsonic: { bindingId: 'bind-s1', authzEpoch: 1, serverId: 'srv-1' },
         });
-        const aliceLyricKey = toScopedCacheKey('lyric_online:subsonic:trk-secret');
-        const aliceAudioKey = toScopedCacheKey('audio_online:subsonic:trk-secret');
+        const aliceNcmLyricKey = toScopedCacheKey('lyric_online:netease:trk-ncm');
+        const aliceSubLyricKey = toScopedCacheKey('lyric_online:subsonic:trk-secret');
+        const aliceSubAudioKey = toScopedCacheKey('audio_online:subsonic:trk-secret');
+        const aliceLyricOffsetKey = toScopedCacheKey('lyric_online:netease:trk-ncm_state');
+        const aliceLastSongKey = toScopedCacheKey('last_song');
+        const aliceDualThemeKey = toScopedCacheKey('dual_theme_online:netease:trk-ncm');
+        const aliceLyricSegKey = toScopedCacheKey('lyricSeg_online:netease:trk-ncm');
+        const alicePlCoverKey = toScopedCacheKey('local_collection_cover_playlist:pl-1');
+        const deviceLocalCoverKey = toScopedCacheKey('cover_local_flac-1');
         const aliceQueue = wrapQueueForCurrentScope(['trk-secret', 'trk-2'], 0, 42.5);
 
-        expect(aliceLyricKey).not.toBe('lyric_online:subsonic:trk-secret');
-        expect(unwrapScopedCacheKey(aliceLyricKey)).toBe('lyric_online:subsonic:trk-secret');
-        expect(unwrapScopedCacheKey(aliceAudioKey)).toBe('audio_online:subsonic:trk-secret');
+        expect(aliceSubLyricKey).toContain(buildProviderScopeTag('subsonic'));
+        expect(aliceLastSongKey).toContain(buildOwnerScopeTag());
+        expect(aliceLyricOffsetKey).toContain(buildOwnerScopeTag());
+        expect(deviceLocalCoverKey).toBe('cover_local_flac-1');
+        expect(unwrapScopedCacheKey(aliceSubLyricKey)).toBe('lyric_online:subsonic:trk-secret');
+        expect(unwrapScopedCacheKey(aliceSubAudioKey)).toBe('audio_online:subsonic:trk-secret');
         expect(restoreQueueIfScopeMatches(aliceQueue)?.items).toEqual(['trk-secret', 'trk-2']);
 
         // Unscoped bare legacy lyric keys must never leak in Halo mode
@@ -126,23 +198,46 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const aliceTag = buildScopeTag();
         expect(() => assertExportScopeStable(aliceGen, aliceTag)).not.toThrow();
 
-        // 2. Switch Halo user to Bob -> Alice's queue & lyric cache are invisible, mid-export aborts!
+        // 2. Switch Halo user to Bob -> ALL of Alice's Tier-1 & Tier-2 data is invisible, mid-export aborts!
         const sw = setActivePrivacyScope('bob', {
             netease: { bindingId: 'bind-b1', authzEpoch: 1, serverId: null },
         });
         expect(sw.changed).toBe(true);
-        expect(unwrapScopedCacheKey(aliceLyricKey)).toBeNull();
-        expect(unwrapScopedCacheKey(aliceAudioKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceSubLyricKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceSubAudioKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceLastSongKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceLyricOffsetKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceDualThemeKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceLyricSegKey)).toBeNull();
+        expect(unwrapScopedCacheKey(alicePlCoverKey)).toBeNull();
+        // Tier-3 device key stays visible across Halo accounts
+        expect(unwrapScopedCacheKey(deviceLocalCoverKey)).toBe('cover_local_flac-1');
         expect(restoreQueueIfScopeMatches(aliceQueue)).toBeNull();
         expect(() => assertExportScopeStable(aliceGen, aliceTag)).toThrow(/HALO_SCOPE_CHANGED/);
 
-        // 3. Even switching back to Alice after admin revocation (authzEpoch bumped 1 -> 2) rejects old data!
+        // 3. Back to Alice after ONLY netease authzEpoch bumps 1 -> 2:
+        //    - netease Tier-2 cache is rejected;
+        //    - subsonic Tier-2 cache AND ALL Tier-1 owner artifacts SURVIVE!
         setActivePrivacyScope('alice', {
             netease: { bindingId: 'bind-a1', authzEpoch: 2, serverId: null },
             subsonic: { bindingId: 'bind-s1', authzEpoch: 1, serverId: 'srv-1' },
         });
-        expect(unwrapScopedCacheKey(aliceLyricKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceNcmLyricKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceSubLyricKey)).toBe('lyric_online:subsonic:trk-secret');
+        expect(unwrapScopedCacheKey(aliceLastSongKey)).toBe('last_song');
+        expect(unwrapScopedCacheKey(aliceLyricOffsetKey)).toBe('lyric_online:netease:trk-ncm_state');
+        expect(unwrapScopedCacheKey(aliceDualThemeKey)).toBe('dual_theme_online:netease:trk-ncm');
+        expect(unwrapScopedCacheKey(aliceLyricSegKey)).toBe('lyricSeg_online:netease:trk-ncm');
+        expect(unwrapScopedCacheKey(alicePlCoverKey)).toBe('local_collection_cover_playlist:pl-1');
         expect(restoreQueueIfScopeMatches(aliceQueue)).toBeNull();
+
+        // 4. When subsonic itself rotates binding/epoch, subsonic Tier-2 cache is rejected too!
+        setActivePrivacyScope('alice', {
+            netease: { bindingId: 'bind-a1', authzEpoch: 2, serverId: null },
+            subsonic: { bindingId: 'bind-s2', authzEpoch: 2, serverId: 'srv-1' },
+        });
+        expect(unwrapScopedCacheKey(aliceSubLyricKey)).toBeNull();
+        expect(unwrapScopedCacheKey(aliceLastSongKey)).toBe('last_song');
     });
 
     it('enforces single-tab exclusive audio ownership between Folia and theme mini-player', () => {
@@ -412,6 +507,8 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(parseHaloMusicPathname('/music/')).toEqual({ kind: 'home' });
         expect(parseHaloMusicPathname('/music/settings')).toEqual({ kind: 'section', section: 'settings' });
         expect(parseHaloMusicPathname('/music/search')).toEqual({ kind: 'section', section: 'search' });
+        expect(parseHaloMusicPathname('/music/explore')).toEqual({ kind: 'section', section: 'explore' });
+        expect(parseHaloMusicPathname('/music/library')).toEqual({ kind: 'section', section: 'library' });
 
         const pl = parseHaloMusicPathname('/music/netease/playlist/123456');
         expect(pl.kind).toBe('resource');
@@ -576,5 +673,621 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         // Direct startHaloBindingWithRetry check
         const retried = await startHaloBindingWithRetry('subsonic', { flowId: 'apikey', serverId: 'srv-1' });
         expect(retried.opId).toBe('op-nas-2');
+    });
+
+    it('partitions DB names & localStorage keys by owner and keeps logged-in user ownerKey when 0 providers are enabled', () => {
+        enableHaloPrivacyScope(true);
+        setActivePrivacyScope('guest', {});
+        expect(getScopedDatabaseName('FoliaPlaylistsDB')).toBe('FoliaPlaylistsDB');
+        expect(getScopedDatabaseName('FoliaSongNotesDB')).toBe('FoliaSongNotesDB');
+        expect(getScopedLocalStorageKey('folia_scratchpad_entries')).toBe('folia_scratchpad_entries');
+        expect(getScopedLocalStorageKey('halo_music_config_pending_v1')).toBe('halo_music_config_pending_v1');
+
+        setActivePrivacyScope('alice@example.com', {});
+        expect(getScopedDatabaseName('FoliaPlaylistsDB')).toBe('FoliaPlaylistsDB::alice%40example.com');
+        expect(getScopedDatabaseName('FoliaSongNotesDB')).toBe('FoliaSongNotesDB::alice%40example.com');
+        expect(getScopedLocalStorageKey('folia_scratchpad_entries')).toBe('folia_scratchpad_entries::alice%40example.com');
+        expect(getScopedLocalStorageKey('folia_recent_plays')).toBe('folia_recent_plays::alice%40example.com');
+        expect(getScopedLocalStorageKey('folia_search_history_v1')).toBe('folia_search_history_v1::alice%40example.com');
+        expect(getScopedLocalStorageKey('folia_explore_memory')).toBe('folia_explore_memory::alice%40example.com');
+        expect(getScopedLocalStorageKey('halo_music_config_pending_v1')).toBe('halo_music_config_pending_v1::alice%40example.com');
+        // Unrelated setting keys stay device-level
+        expect(getScopedLocalStorageKey('use_cover_color_bg')).toBe('use_cover_color_bg');
+
+        // 0 enabled audio providers must still keep SSR ownerKey instead of collapsing to 'guest'
+        expect(resolveOwnerKeyFromDescriptors([], 'alice')).toBe('alice');
+        expect(resolveOwnerKeyFromDescriptors([
+            { id: 'netease', enabled: false, playbackSurface: 'audio', effective: { ownerKey: 'guest' } },
+        ], 'alice')).toBe('alice');
+        // Explicit server-reported 'guest' on enabled audio providers overrides stale SSR ownerKey on logout
+        expect(resolveOwnerKeyFromDescriptors([
+            { id: 'netease', enabled: true, playbackSurface: 'audio', effective: { ownerKey: 'guest' } },
+        ], 'alice')).toBe('guest');
+
+        // Classify all three tiers cleanly
+        expect(classifyCacheKeyTier('last_dual_theme')).toEqual({ tier: 'owner' });
+        expect(classifyCacheKeyTier('lyric_online:qq:mid1_state')).toEqual({ tier: 'owner' });
+        expect(classifyCacheKeyTier('cover_v2_online:kugou:abc')).toEqual({ tier: 'provider', providerId: 'kugou' });
+        expect(classifyCacheKeyTier('online_provider_subsonic_user_home_snapshot')).toEqual({ tier: 'provider', providerId: 'subsonic' });
+        expect(classifyCacheKeyTier('local_collection_cover_album:alb1')).toEqual({ tier: 'device' });
+        expect(classifyCacheKeyTier('local_collection_cover_folder:dir1')).toEqual({ tier: 'device' });
+        expect(classifyCacheKeyTier('local_snapshot_v1')).toEqual({ tier: 'device' });
+        expect(classifyCacheKeyTier('automix_profile_local:1')).toEqual({ tier: 'device' });
+    });
+
+    it('surgically purges only the revoked provider in IndexedDB and scopes cacheRepository metrics & clearing', async () => {
+        await Promise.all([
+            appDatabase.api_cache.clear(),
+            appDatabase.user_cache.clear(),
+            appDatabase.media_cache.clear(),
+            appDatabase.metadata_cache.clear(),
+        ]);
+
+        enableHaloPrivacyScope(true);
+        setActivePrivacyScope('alice', {
+            netease: { bindingId: 'b-ncm', authzEpoch: 1, serverId: null },
+            subsonic: { bindingId: 'b-sub', authzEpoch: 1, serverId: 'srv-1' },
+        });
+        await putCacheEntry('last_song', { id: 'keep-me' });
+        await putCacheEntry('lyric_online:netease:s1_state', { offset: 150 });
+        await putCacheEntry('lyric_online:netease:s1', { lines: ['ncm lyric'] });
+        await putCacheEntry('lyric_online:subsonic:s2', { lines: ['sub lyric'] });
+        await putCacheEntry('online_provider_netease_user_home_snapshot', { user: 'a' });
+        await putCacheEntry('online_provider_subsonic_user_home_snapshot', { user: 'a' });
+        await putCacheEntry('cover_online:netease:s1', { backend: 'opfs', mimeType: 'image/jpeg', size: 4096, updatedAt: 1 });
+        await putCacheEntry('cover_local_disk1', { backend: 'opfs', mimeType: 'image/png', size: 2048, updatedAt: 1 });
+
+        // Bob also has his own cached lyrics
+        setActivePrivacyScope('bob', {
+            netease: { bindingId: 'b-bob', authzEpoch: 1, serverId: null },
+        });
+        await putCacheEntry('lyric_online:netease:bob-track', { lines: ['bob secret'] });
+
+        // Check Bob's prefix listing & usage NEVER include Alice's lyrics
+        const bobLyricKeys = await getCacheKeysByPrefix(['lyric_']);
+        expect(bobLyricKeys).toEqual(['lyric_online:netease:bob-track']);
+        const bobUsage = await getBrowserCacheUsageByCategory();
+        expect(bobUsage.lyrics).toBeGreaterThan(0);
+
+        // Switch back to Alice & surgically purge ONLY netease
+        setActivePrivacyScope('alice', {
+            netease: { bindingId: 'b-ncm', authzEpoch: 1, serverId: null },
+            subsonic: { bindingId: 'b-sub', authzEpoch: 1, serverId: 'srv-1' },
+        });
+        const removed = await purgeProviderIndexedDbCache('alice', 'netease');
+        expect(removed).toBe(3); // lyric, user_home_snapshot, cover descriptor for netease
+        expect(await readCacheEntry('lyric_online:netease:s1')).toBeNull();
+        expect(await readCacheEntry('online_provider_netease_user_home_snapshot')).toBeNull();
+        // Subsonic Tier-2, Alice Tier-1, and Tier-3 device cache ALL survived!
+        expect(await readCacheEntry('lyric_online:subsonic:s2')).toEqual({ lines: ['sub lyric'] });
+        expect(await readCacheEntry('online_provider_subsonic_user_home_snapshot')).toEqual({ user: 'a' });
+        expect(await readCacheEntry('last_song')).toEqual({ id: 'keep-me' });
+        expect(await readCacheEntry('lyric_online:netease:s1_state')).toEqual({ offset: 150 });
+        expect(await readCacheEntry('cover_local_disk1')).toMatchObject({ size: 2048 });
+
+        // Alice clears lyrics category -> Bob's lyrics remain untouched!
+        await clearBrowserCacheByCategory('lyrics');
+        expect(await readCacheEntry('lyric_online:subsonic:s2')).toBeNull();
+        setActivePrivacyScope('bob', {
+            netease: { bindingId: 'b-bob', authzEpoch: 1, serverId: null },
+        });
+        expect(await readCacheEntry('lyric_online:netease:bob-track')).toEqual({ lines: ['bob secret'] });
+
+        // Bob removes by prefix -> only removes Bob's matching key
+        await removeCacheEntriesByPrefix(['lyric_online:netease:']);
+        expect(await readCacheEntry('lyric_online:netease:bob-track')).toBeNull();
+
+        // Owner ephemeral purge wipes Alice's remaining Tier-2 (subsonic snapshot) while keeping Tier-1 last_song
+        await purgeOwnerEphemeralIndexedDbCache('alice');
+        setActivePrivacyScope('alice', {
+            netease: { bindingId: 'b-ncm', authzEpoch: 1, serverId: null },
+            subsonic: { bindingId: 'b-sub', authzEpoch: 1, serverId: 'srv-1' },
+        });
+        expect(await readCacheEntry('online_provider_subsonic_user_home_snapshot')).toBeNull();
+        expect(await readCacheEntry('last_song')).toEqual({ id: 'keep-me' });
+    });
+
+    it('computes deterministic FNV-1a 32-bit note shards (0..3) matching Java byte-for-byte', () => {
+        const refFnvShard = (key: string): number => {
+            const bytes = Buffer.from(key, 'utf8');
+            let h = 0x811c9dc5;
+            for (const b of bytes) {
+                h ^= b;
+                h = Math.imul(h, 0x01000193);
+            }
+            return h & 3;
+        };
+        const samples = [
+            'online:netease:186016',
+            'online:subsonic:dir/周杰伦-晴天.flac',
+            'online:qq:0039MnYb0qxYhV',
+            'online:kugou:ABC123456',
+            'online:fnmusic:🎵-track-99',
+            '',
+        ];
+        const seen = new Set<number>();
+        for (const key of samples) {
+            const shard = noteShardForKey(key);
+            expect([0, 1, 2, 3]).toContain(shard);
+            expect(shard).toBe(refFnvShard(key));
+            expect(noteShardForKey(key)).toBe(shard);
+            seen.add(shard);
+        }
+        // Sanity check known ASCII FNV-1a vectors
+        expect(noteShardForKey('')).toBe(0x811c9dc5 & 3); // 1
+        expect(seen.size).toBeGreaterThanOrEqual(2);
+    });
+
+    it('serializes haloLibrarySync tracks cleanly: excludes local:*, preserves local on merge, strips ticket cover URLs, canonicalizes favorites', () => {
+        // Cover URL sanitizer
+        expect(sanitizeCoverUrlForCloud('/music/v1/media/abc123?ticket=expiring-tok')).toBeNull();
+        expect(sanitizeCoverUrlForCloud('https://blog.test/music/v1/media/abc123?w=300&ticket=t1')).toBeNull();
+        expect(sanitizeCoverUrlForCloud('blob:https://blog.test/uuid')).toBeNull();
+        expect(sanitizeCoverUrlForCloud('data:image/png;base64,AAA')).toBeNull();
+        expect(sanitizeCoverUrlForCloud('https://p2.music.126.net/cover.jpg')).toBe('https://p2.music.126.net/cover.jpg');
+
+        // Canonical favorites ID
+        expect(canonicalCloudPlaylistId({ id: 'folia_playlist_123_abc', isFavorite: true })).toBe('favorites');
+        expect(canonicalCloudPlaylistId({ id: 'folia_playlist_456_def', isFavorite: false })).toBe('folia_playlist_456_def');
+        expect(canonicalCloudPlaylistId({ id: 'folia_playlist_789_ghi' })).toBe('folia_playlist_789_ghi');
+
+        const localSong = {
+            id: 'loc-1',
+            name: 'Local FLAC',
+            artists: [{ id: 0, name: 'Indie' }],
+            album: { id: 0, name: 'Disk Album' },
+            durationMs: 240000,
+            isLocal: true,
+            localRef: { songId: 'loc-1' },
+            sourceRef: { kind: 'local', mediaId: 'loc-1' },
+        } as SongResult;
+        const nasSong: SongResult = {
+            id: 'nas-42',
+            name: 'NAS Track',
+            artists: [{ id: 'ar-1', name: 'Artist' }],
+            album: { id: 'al-1', name: 'NAS Album', coverUrl: '/music/v1/media/cov42?ticket=temp-123' },
+            durationMs: 185000,
+            sourceRef: {
+                kind: 'online',
+                providerId: 'subsonic',
+                mediaId: 'nas-42',
+                providerData: {
+                    serverId: 'srv-1',
+                    coverRef: 'cover-ref-token',
+                    customOpaque: 'v1',
+                },
+            },
+        };
+        const pubSong: SongResult = {
+            id: 'pub-9',
+            name: 'Public Track',
+            artists: [{ id: 'ar-2', name: 'Singer' }],
+            album: { id: 'al-2', name: 'Pop', coverUrl: 'https://cdn.example.com/9.jpg' },
+            durationMs: 210000,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'pub-9' },
+        };
+
+        expect(serializeSongToLibraryTrack('local:loc-1', localSong)).toBeNull();
+        const nasTrack = serializeSongToLibraryTrack('online:subsonic:nas-42', nasSong);
+        expect(nasTrack).not.toBeNull();
+        expect(nasTrack?.coverUrl).toBeNull();
+        expect(nasTrack?.coverRef).toBe('cover-ref-token');
+        expect(nasTrack?.opaqueIds).toEqual({ customOpaque: 'v1' });
+        expect(decodeResourceRef(nasTrack!.encodedRef)).toEqual({
+            provider: 'subsonic',
+            serverId: 'srv-1',
+            kind: 'TRACK',
+            itemId: 'nas-42',
+        });
+
+        const existingRows = [
+            { playlistId: 'pl-1', key: 'local:loc-1', pos: 1000, addedAt: 1, localSongId: 'loc-1', song: localSong },
+            { playlistId: 'pl-1', key: 'online:subsonic:nas-42', pos: 2000, addedAt: 2, song: nasSong },
+            { playlistId: 'pl-1', key: 'online:netease:pub-9', pos: 3000, addedAt: 3, song: pubSong },
+        ];
+        const uploaded = serializePlaylistEntriesForCloud(existingRows);
+        expect(uploaded.map(e => e.key)).toEqual(['online:subsonic:nas-42', 'online:netease:pub-9']);
+        expect(uploaded[0]?.track.coverUrl).toBeNull();
+        expect(uploaded[1]?.track.coverUrl).toBe('https://cdn.example.com/9.jpg');
+
+        // Remote Device B removed `pub-9` and only has `nas-42` -> Device A preserves `local:loc-1`!
+        const merged = mergeRemotePlaylistEntriesWithLocal(existingRows, [uploaded[0]!]);
+        expect(merged.map(e => e.key)).toEqual(['local:loc-1', 'online:subsonic:nas-42']);
+
+        // Scratchpad merge preserves local:*
+        const scratchExisting = [
+            { key: 'local:loc-1', song: localSong, addedAt: 10 },
+            { key: 'online:netease:pub-9', song: pubSong, addedAt: 20 },
+        ];
+        const scratchCloud = serializeScratchpadEntriesForCloud(scratchExisting);
+        expect(scratchCloud.map(e => e.key)).toEqual(['online:netease:pub-9']);
+        const scratchMerged = mergeRemoteScratchpadWithLocal(scratchExisting, []);
+        expect(scratchMerged.map(e => e.key)).toEqual(['local:loc-1']);
+
+        // Notes shard serialization excludes local:*
+        const shard = noteShardForKey('online:netease:pub-9');
+        const serializedNotes = serializeNotesShardForCloud(
+            shard,
+            [
+                { key: 'local:loc-1', song: localSong, tags: ['flac'], tagAddedAt: { flac: 1 }, commentCount: 0, timedCount: 0, updatedAt: 1 },
+                { key: 'online:netease:pub-9', song: pubSong, tags: ['chill'], tagAddedAt: { chill: 2 }, commentCount: 1, timedCount: 1, updatedAt: 2 },
+            ],
+            [{ id: 'c1', songKey: 'online:netease:pub-9', text: 'Great chorus', at: 42.5, createdAt: 2 }],
+        );
+        expect(serializedNotes).toHaveLength(1);
+        expect(serializedNotes[0]?.key).toBe('online:netease:pub-9');
+        expect(serializedNotes[0]?.comments[0]?.at).toBe(42.5);
+    });
+
+    it('performs initial upload when cloud manifestRevision is 0 and recovers cleanly from HTTP 409 conflict', async () => {
+        resetHaloLibrarySyncForTests();
+        const mem = new MemoryStorage();
+        vi.stubGlobal('localStorage', mem);
+        vi.stubGlobal('window', {
+            localStorage: mem,
+            addEventListener: () => {},
+            setTimeout,
+            clearTimeout,
+        });
+
+        enableHaloPrivacyScope(true);
+        setActivePrivacyScope('sync-user', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+        useScratchpadStore.setState({ entries: [] });
+
+        const localSong = {
+            id: 'disk-7',
+            name: 'Disk Only',
+            artists: [{ id: 0, name: 'Local' }],
+            album: { id: 0, name: 'Disk' },
+            durationMs: 120000,
+            isLocal: true,
+            localRef: { songId: 'disk-7' },
+            sourceRef: { kind: 'local', mediaId: 'disk-7' },
+        } as SongResult;
+        const onlineSong: SongResult = {
+            id: 'trk-100',
+            name: 'Cloud Song',
+            artists: [{ id: 'a1', name: 'Singer' }],
+            album: { id: 'al1', name: 'Alb', coverUrl: '/music/v1/media/x?ticket=secret' },
+            durationMs: 190000,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'trk-100' },
+        };
+        const remoteWinnerSong: SongResult = {
+            id: 'trk-200',
+            name: 'Remote Winner',
+            artists: [{ id: 'a2', name: 'Other' }],
+            album: { id: 'al2', name: 'Alb2', coverUrl: 'https://cdn.example.com/200.jpg' },
+            durationMs: 205000,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'trk-200' },
+        };
+
+        await appDatabase.local_music.put({
+            id: 'disk-7',
+            title: 'Disk Only',
+            fileName: 'disk-7.flac',
+            titleOrigin: 'import',
+            importedMetadata: { title: 'Disk Only', artistNames: ['Local'], albumName: 'Disk' },
+            duration: 120000,
+        } as any);
+        await writeFoliaPlaylists(async write => {
+            const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
+            await appendEntryRows(write, fav, [
+                { key: 'local:disk-7', song: localSong, addedAt: 10 },
+                { key: 'online:netease:trk-100', song: onlineSong, addedAt: 20 },
+            ]);
+        });
+
+        const calls: Array<{ method: string; url: string; body?: any }> = [];
+        let manifestRev = 0;
+        let favRev = 0;
+        let forceFavConflict = false;
+
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = (init?.method ?? 'GET').toUpperCase();
+            const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+            calls.push({ method, url, body });
+
+            if (url.endsWith('/library/status/me')) {
+                return new Response(JSON.stringify({
+                    enabled: true,
+                    allowed: true,
+                    audience: 'AUTHENTICATED',
+                    maxPlaylists: 50,
+                    maxTracksPerPlaylist: 1000,
+                    maxBytes: 1024 * 1024,
+                    usedBytes: 512,
+                    playlistCount: favRev > 0 ? 1 : 0,
+                    manifestRevision: manifestRev,
+                    scratchpadRevision: 0,
+                    notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 },
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/playlists/favorites/doc') && method === 'PUT') {
+                if (forceFavConflict) {
+                    forceFavConflict = false;
+                    return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 });
+                }
+                favRev += 1;
+                return new Response(JSON.stringify({
+                    id: 'favorites',
+                    revision: favRev,
+                    name: body.name,
+                    isFavorite: true,
+                    rank: body.rank,
+                    updatedAt: body.updatedAt,
+                    origin: null,
+                    entries: body.entries,
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/playlists/favorites/doc') && method === 'GET') {
+                const winnerTrack = serializeSongToLibraryTrack('online:netease:trk-200', remoteWinnerSong)!;
+                return new Response(JSON.stringify({
+                    id: 'favorites',
+                    revision: 5,
+                    name: 'Liked Songs',
+                    isFavorite: true,
+                    rank: -1,
+                    updatedAt: 999,
+                    origin: null,
+                    entries: [{ key: 'online:netease:trk-200', pos: 1000, addedAt: 999, track: winnerTrack }],
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/manifest/doc') && method === 'PUT') {
+                manifestRev += 1;
+                return new Response(JSON.stringify({
+                    revision: manifestRev,
+                    updatedAt: new Date().toISOString(),
+                    playlists: body.playlists,
+                    tags: body.tags,
+                    scratchpadRevision: 0,
+                    notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 },
+                    usedBytes: 1024,
+                }), { status: 200 });
+            }
+            if (url.endsWith('/library/scratchpad/doc') && method === 'PUT') {
+                return new Response(JSON.stringify({ revision: 1, updatedAt: Date.now(), entries: [] }), { status: 200 });
+            }
+            if (/\/library\/notes\/[0-3]\/doc$/.test(url) && method === 'PUT') {
+                return new Response(JSON.stringify({ shard: 0, revision: 1, updatedAt: Date.now(), songs: [] }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        // 1. Initial upload when cloud manifestRevision === 0
+        await initHaloLibrarySyncDriver();
+        const favPut = calls.find(c => c.method === 'PUT' && c.url.endsWith('/library/playlists/favorites/doc'));
+        expect(favPut).toBeDefined();
+        expect(favPut?.body.expectedRevision).toBe(0);
+        expect(favPut?.body.isFavorite).toBe(true);
+        // Only online song uploaded; local:disk-7 excluded and ticket cover stripped!
+        expect(favPut?.body.entries.map((e: any) => e.key)).toEqual(['online:netease:trk-100']);
+        expect(favPut?.body.entries[0].track.coverUrl).toBeNull();
+
+        // 2. Simulate local online change + HTTP 409 conflict on PUT -> pulls remote winner AND keeps local:disk-7!
+        await writeFoliaPlaylists(async write => {
+            const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
+            await appendEntryRows(write, fav, [
+                {
+                    key: 'online:netease:trk-101',
+                    song: { ...onlineSong, id: 'trk-101', sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'trk-101' } },
+                    addedAt: 30,
+                },
+            ]);
+        });
+        forceFavConflict = true;
+        await triggerHaloLibrarySyncNow();
+
+        const favAfter = (await readPlaylistRows()).find(r => r.isFavorite)!;
+        const rowsAfter = await readEntryRows(favAfter.id);
+        expect(rowsAfter.map(r => r.key).sort()).toEqual(['local:disk-7', 'online:netease:trk-200']);
+        await appDatabase.local_music.delete('disk-7');
+        await foliaPlaylistsDatabase.delete();
+        await songNotesDatabase().delete();
+        resetHaloLibrarySyncForTests();
+    });
+
+    it('keeps mini-player & entry.ts scope tags consistent when disabled or non-audio providers exist', () => {
+        const descriptors = [
+            { id: 'kugou', enabled: false, playbackSurface: 'audio', effective: { ownerKey: 'alice', bindingId: 'k1', authzEpoch: 9, serverId: null } },
+            { id: 'bilibili', enabled: true, playbackSurface: 'embed', effective: { ownerKey: 'alice', bindingId: 'bv1', authzEpoch: 1, serverId: null } },
+            { id: 'subsonic', enabled: true, playbackSurface: 'audio', effective: { ownerKey: 'alice', bindingId: 's1', authzEpoch: 2, serverId: 'srv-1' } },
+            { id: 'netease', enabled: true, playbackSurface: 'audio', effective: { ownerKey: 'alice', bindingId: 'n1', authzEpoch: 1, serverId: null } },
+        ];
+        const withDisabledRemoved = descriptors.filter(d => d.enabled && d.playbackSurface === 'audio');
+        const tagWithAll = buildScopeTagFromDescriptors(descriptors);
+        const tagActiveOnly = buildScopeTagFromDescriptors(withDisabledRemoved);
+        expect(tagWithAll).toBe(tagActiveOnly);
+
+        // Mirrors mini-player/index.ts `computeScopeTag` exact algorithm
+        const miniTag = (() => {
+            const active = descriptors
+                .filter(p => p.enabled !== false && (!p.playbackSurface || p.playbackSurface === 'audio'))
+                .slice()
+                .sort((a, b) => (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)));
+            const owner = active.find(p => p.effective?.ownerKey && p.effective.ownerKey !== 'guest')?.effective?.ownerKey ?? 'guest';
+            const parts = active.map(p => `${p.id}=${p.effective?.bindingId ?? '-'}:${p.effective?.authzEpoch ?? 0}:${p.effective?.serverId ?? '-'}`);
+            return `${encodeURIComponent(owner)}__${encodeURIComponent(parts.join('|') || 'none')}`;
+        })();
+        expect(miniTag).toBe(tagWithAll);
+    });
+
+    it('preserves per-track providerId in getPlaylistTracks and maps playback HaloApiError (401/410) to OnlineProviderError', async () => {
+        const desc: HaloProviderDescriptorDto = {
+            id: 'netease',
+            displayName: 'NetEase',
+            badge: { glyph: 'N', color: '#E60026' },
+            order: 10,
+            enabled: true,
+            playbackSurface: 'audio',
+            accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
+            serverModel: 'FIXED_UPSTREAM',
+            capabilities: ['CATALOG', 'PLAYBACK'],
+            authFlows: [],
+            lyricFormats: ['lrc'],
+            supportsGuestPreflight: true,
+            effective: { canPublicRead: true, canBind: true, bound: true, canWrite: false },
+        };
+        const provider = createHaloOnlineProvider(desc);
+
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.includes('/catalog/')) {
+                return new Response(JSON.stringify({
+                    total: 2,
+                    hasMore: false,
+                    tracks: [
+                        { ref: { provider: 'subsonic', serverId: 'srv-1', kind: 'TRACK', itemId: 'nas-9' }, title: 'Cross Track' },
+                        { ref: { provider: 'netease', serverId: null, kind: 'TRACK', itemId: 'ncm-1' }, title: 'Native Track' },
+                    ],
+                }), { status: 200 });
+            }
+            if (url.includes('expired')) {
+                return new Response(JSON.stringify({ message: 'Expired' }), { status: 410 });
+            }
+            return new Response(JSON.stringify({ message: 'Rebind required' }), { status: 401 });
+        }));
+
+        const page = await provider.catalog!.getPlaylistTracks!('pl-1', 50, 0);
+        expect(page.items[0]?.sourceRef).toMatchObject({ kind: 'online', providerId: 'subsonic', mediaId: 'nas-9' });
+        expect(page.items[1]?.sourceRef).toMatchObject({ kind: 'online', providerId: 'netease', mediaId: 'ncm-1' });
+
+        const testTrack: SongResult = {
+            id: 'auth-song',
+            name: 'x',
+            artists: [],
+            album: { id: 'a', name: '' },
+            durationMs: 0,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'auth-song' },
+        };
+        await expect(provider.playback!.getAudioSource(testTrack, 'high')).rejects.toMatchObject({
+            name: 'OnlineProviderError',
+            code: 'auth-required',
+        });
+        try {
+            await provider.playback!.getAudioSource(testTrack, 'high');
+        } catch (err) {
+            expect(err).toBeInstanceOf(OnlineProviderError);
+        }
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ message: 'Gone' }), { status: 410 })));
+        await expect(provider.playback!.getAudioSource(testTrack, 'high')).rejects.toMatchObject({
+            name: 'OnlineProviderError',
+            code: 'not-playable',
+        });
+    });
+
+    it('resolves smart first-visit homepage landing without blocking on login wall or overriding manual choices', () => {
+        // First visit with featured playlists -> 'featured'
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: false, userPickedInSession: false, currentTab: 'playlist',
+            hasFeatured: true, hasBoundProvider: false, activeSupportsExplore: true,
+        })).toBe('featured');
+        // First visit without featured, unbound, EXPLORE supported -> 'explore'
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: false, userPickedInSession: false, currentTab: 'playlist',
+            hasFeatured: false, hasBoundProvider: false, activeSupportsExplore: true,
+        })).toBe('explore');
+        // Returning unbound visitor stuck on 'playlist' login wall -> 'explore'
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: true, userPickedInSession: false, currentTab: 'playlist',
+            hasFeatured: false, hasBoundProvider: false, activeSupportsExplore: true,
+        })).toBe('explore');
+        // Returning unbound visitor on 'local' stays on 'local'
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: true, userPickedInSession: false, currentTab: 'local',
+            hasFeatured: true, hasBoundProvider: false, activeSupportsExplore: true,
+        })).toBe('keep');
+        // Returning bound visitor on 'playlist' stays on 'playlist'
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: true, userPickedInSession: false, currentTab: 'playlist',
+            hasFeatured: true, hasBoundProvider: true, activeSupportsExplore: true,
+        })).toBe('keep');
+        // Manual pick in current session is never overridden
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: false, userPickedInSession: true, currentTab: 'playlist',
+            hasFeatured: true, hasBoundProvider: false, activeSupportsExplore: true,
+        })).toBe('keep');
+    });
+
+    it('imports guest stash into logged-in owner account with deduplication and wipes owner::guest', async () => {
+        const mem = new MemoryStorage();
+        vi.stubGlobal('localStorage', mem);
+        vi.stubGlobal('window', { localStorage: mem });
+        enableHaloPrivacyScope(true);
+
+        // Seed guest stash
+        setActivePrivacyScope('guest', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+
+        const demoSong: SongResult = {
+            id: 'g-1',
+            name: 'Guest Gem',
+            artists: [{ id: 'a', name: 'Indie' }],
+            album: { id: 'al', name: 'EP' },
+            durationMs: 180000,
+            sourceRef: { kind: 'online', providerId: 'netease', mediaId: 'g-1' },
+        };
+        await writeFoliaPlaylists(async write => {
+            const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
+            await appendEntryRows(write, fav, [{ key: 'online:netease:g-1', song: demoSong, addedAt: 1 }]);
+            await createPlaylistRows(write, {
+                id: 'guest-pl-1',
+                name: 'Late Night',
+                createdAt: 1,
+                updatedAt: 2,
+                entries: [{ key: 'online:netease:g-1', song: demoSong, addedAt: 2 }],
+            });
+        });
+        await addSongTag(demoSong, 'night', 5);
+        await addSongComment(demoSong, { text: 'great intro', at: 12 }, 6);
+        mem.setItem('folia_scratchpad_entries', JSON.stringify({
+            version: 1,
+            entries: [{ key: 'online:netease:g-1', song: demoSong, addedAt: 7 }],
+        }));
+
+        // Switch to logged-in user `carol`
+        setActivePrivacyScope('carol', {});
+        syncFoliaPlaylistsDatabaseScope();
+        syncSongNotesDatabaseScope();
+        await resetFoliaPlaylistStorage();
+        await songNotesDatabase().delete();
+        await songNotesDatabase().open();
+        useScratchpadStore.setState({ entries: [] });
+
+        const found = await inspectGuestStash();
+        expect(found).toEqual({
+            playlistCount: 1,
+            favoriteEntriesCount: 1,
+            songNotesCount: 1,
+            scratchpadCount: 1,
+            totalItems: 4,
+        });
+
+        expect(await importGuestStashIntoCurrentOwner()).toBe(true);
+
+        // Guest stash is completely wiped!
+        expect(await inspectGuestStash()).toBeNull();
+        expect(mem.getItem('folia_scratchpad_entries')).toBeNull();
+
+        // Carol received favorite, custom playlist, note + tag, and scratchpad entry
+        const carolPlaylists = await readPlaylistRows();
+        expect(carolPlaylists.some(p => p.name === 'Late Night')).toBe(true);
+        const carolFav = carolPlaylists.find(p => p.isFavorite)!;
+        expect((await readEntryRows(carolFav.id)).map(e => e.key)).toEqual(['online:netease:g-1']);
+        expect(await songNotesDatabase().songs.count()).toBe(1);
+        expect(await songNotesDatabase().comments.count()).toBe(1);
+        expect(useScratchpadStore.getState().entries.map(e => e.key)).toEqual(['online:netease:g-1']);
+
+        await foliaPlaylistsDatabase.delete();
+        await songNotesDatabase().delete();
     });
 });

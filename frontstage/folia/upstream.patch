@@ -127,17 +127,52 @@
          try {
              const res = await fetchSubsonic<Record<string, never>>(config, 'scrobble', {
                  id: songId,
+--- a/src/services/repositories/cacheUsage.ts
++++ b/src/services/repositories/cacheUsage.ts
+@@ -63,6 +63,16 @@
+ 
+ export const emptyCacheUsage = (): CacheUsage => ({ playlist: 0, lyrics: 0, cover: 0, media: 0, analysis: 0, volumeBalance: 0, mediaCount: 0 });
+ 
++const getCoverDescriptorSize = (data: unknown): number => {
++  if (!data || typeof data !== 'object') return 0;
++  const candidate = data as { backend?: unknown; size?: unknown };
++  return (candidate.backend === 'opfs' || candidate.backend === 'electron')
++    && typeof candidate.size === 'number'
++    && Number.isFinite(candidate.size)
++    ? candidate.size
++    : 0;
++};
++
+ export const countCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry): void => {
+   const size = getEntrySize(entry);
+   if (matchesCategory(entry.key, 'playlist') || USER_CACHE_KEYS.has(entry.key)) usage.playlist += size;
+@@ -75,3 +85,8 @@
+     if (entry.key.startsWith('audio_')) usage.mediaCount += 1;
+   }
+ };
++
++export const countScopedCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry, logicalKey: string): void => {
++  countCacheEntry(usage, { ...entry, key: logicalKey });
++  if (matchesCategory(logicalKey, 'cover')) usage.cover += getCoverDescriptorSize(entry.data);
++};
 --- a/src/services/repositories/cacheRepository.ts
 +++ b/src/services/repositories/cacheRepository.ts
-@@ -13,6 +13,7 @@
+@@ -8,11 +8,14 @@
+ } from '../appDatabase';
+ import {
+   countCacheEntry,
++  countScopedCacheEntry,
+   emptyCacheUsage,
+   matchesCategory,
    USER_CACHE_KEYS,
    type CacheUsage,
  } from './cacheUsage';
-+import { isHaloPrivacyScopeEnabled, toScopedCacheKey, unwrapScopedCacheKey } from '../../halo/haloPrivacyScope';
++import { removeCoverAsset } from '../binaryAssetStore';
++import { getActivePrivacyScope, isHaloPrivacyScopeEnabled, toScopedCacheKey, unwrapScopedCacheKey } from '../../halo/haloPrivacyScope';
  
  // src/services/repositories/cacheRepository.ts
  // Centralizes cache routing, legacy user-cache migration, prefix operations, cleanup, and usage metrics.
-@@ -61,13 +62,15 @@
+@@ -61,13 +64,15 @@
  const getTable = (name: CacheTableName): Table<StoredCacheEntry, string> => appDatabase.table(name);
  
  export const putCacheEntry = async (key: string, data: unknown): Promise<void> => {
@@ -155,7 +190,7 @@
  
    // Found where it used to live and moved on the way past. That is the whole migration: no version
    // bump, no startup sweep, and a key nobody reads again is still cleared with its category like
-@@ -107,7 +110,10 @@
+@@ -107,7 +112,10 @@
  ): Promise<Array<{ key: string; data: T; timestamp: number }>> => {
    const perTable = await Promise.all(tableNames.map(async name => {
      const table = getTable(name);
@@ -167,7 +202,7 @@
      const rows: StoredCacheEntry[] = [];
      for (let start = 0; start < keys.length; start += ROWS_PER_READ) {
        if (start > 0) await new Promise(resolve => setTimeout(resolve, 0));
-@@ -118,8 +124,10 @@
+@@ -118,8 +126,10 @@
    }));
    const byKey = new Map<string, { key: string; data: T; timestamp: number }>();
    perTable.flat().forEach(entry => {
@@ -180,7 +215,31 @@
        data: entry.data as T,
        timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : 0,
      });
-@@ -145,7 +153,7 @@
+@@ -130,13 +140,21 @@
+ export const getCacheKeysByPrefix = async (prefixes: string[]): Promise<string[]> => {
+   if (prefixes.length === 0) return [];
+   const entries = await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).toCollection().primaryKeys()));
+-  return Array.from(new Set(entries.flat().map(String).filter(key => prefixes.some(prefix => key.startsWith(prefix)))));
++  const matched: string[] = [];
++  for (const rawKey of entries.flat().map(String)) {
++    const logical = unwrapScopedCacheKey(rawKey);
++    if (logical !== null && prefixes.some(prefix => logical.startsWith(prefix))) {
++      matched.push(logical);
++    }
++  }
++  return Array.from(new Set(matched));
+ };
+ 
+ export const removeCacheEntries = async (keys: string[]): Promise<void> => {
+   if (keys.length === 0) return;
++  const scopedKeys = keys.map(key => toScopedCacheKey(key));
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+-    await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).bulkDelete(keys)));
++    await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).bulkDelete(scopedKeys)));
+   });
+ };
+ 
+@@ -145,7 +163,7 @@
  };
  
  export const removeCacheEntry = async (key: string): Promise<void> => {
@@ -189,6 +248,377 @@
  };
  
  // The user's own playlists live in api_cache beside the caches (services/foliaPlaylist/foliaPlaylistRows.ts:
+@@ -159,14 +177,23 @@
+     LOCAL_LIBRARY_BOOTSTRAP_MARKER_KEY,
+     LOCAL_LIBRARY_ARTIST_SPLIT_MARKER_KEY,
+   ]);
++  const removedCoverKeys: string[] = [];
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
+       const table = getTable(name);
+       const keys = await table.toCollection().primaryKeys();
+-      const deletedKeys = keys.map(String).filter(key => !preserved.has(key) && !isUserPlaylistKey(key));
++      const deletedKeys = keys.map(String).filter(rawKey => {
++        const logical = unwrapScopedCacheKey(rawKey);
++        if (logical === null || preserved.has(logical) || isUserPlaylistKey(logical)) return false;
++        if (name === 'media_cache' && logical.startsWith('cover_')) removedCoverKeys.push(rawKey);
++        return true;
++      });
+       await table.bulkDelete(deletedKeys);
+     }));
+   });
++  if (isHaloPrivacyScopeEnabled() && removedCoverKeys.length > 0) {
++    await Promise.all(removedCoverKeys.map(rawKey => removeCoverAsset(rawKey).catch(() => undefined)));
++  }
+ };
+ 
+ // The count reads every row back and measures it: on a used install tens of megabytes, which held
+@@ -191,7 +218,11 @@
+       worker.terminate();
+       reject(new Error(event.message || 'worker error'));
+     };
+-    worker.postMessage({ databaseName: appDatabase.name, tableNames: CACHE_TABLE_NAMES });
++    worker.postMessage({
++      databaseName: appDatabase.name,
++      tableNames: CACHE_TABLE_NAMES,
++      haloScope: isHaloPrivacyScopeEnabled() ? getActivePrivacyScope() : null,
++    });
+   });
+ };
+ 
+@@ -205,17 +236,35 @@
+     }
+   }
+   const usage = emptyCacheUsage();
++  const haloEnabled = isHaloPrivacyScopeEnabled();
+   const entries = (await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).toArray()))).flat();
+-  entries.forEach(entry => countCacheEntry(usage, entry));
++  entries.forEach(entry => {
++    if (!haloEnabled) {
++      countCacheEntry(usage, entry);
++      return;
++    }
++    const logical = unwrapScopedCacheKey(entry.key);
++    if (logical !== null) countScopedCacheEntry(usage, entry, logical);
++  });
+   return usage;
+ };
+ 
+ export const clearBrowserCacheByCategory = async (category: CacheCategory): Promise<void> => {
++  const removedCoverKeys: string[] = [];
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
+       const table = getTable(name);
+-      const keys = (await table.toCollection().primaryKeys()).map(String).filter(key => matchesCategory(key, category));
++      const keys = (await table.toCollection().primaryKeys()).map(String).filter(rawKey => {
++        const logical = unwrapScopedCacheKey(rawKey);
++        return logical !== null && matchesCategory(logical, category);
++      });
++      if (category === 'cover' && name === 'media_cache' && keys.length > 0) {
++        removedCoverKeys.push(...keys);
++      }
+       await table.bulkDelete(keys);
+     }));
+   });
+-};
++  if (isHaloPrivacyScopeEnabled() && removedCoverKeys.length > 0) {
++    await Promise.all(removedCoverKeys.map(rawKey => removeCoverAsset(rawKey).catch(() => undefined)));
++  }
++};
+--- a/src/workers/cacheUsage.worker.ts
++++ b/src/workers/cacheUsage.worker.ts
+@@ -10,7 +10,8 @@
+  * Response: { usage: CacheUsage } | { error: string }
+  */
+ 
+-import { countCacheEntry, emptyCacheUsage, type CacheUsage } from '../services/repositories/cacheUsage';
++import { countCacheEntry, countScopedCacheEntry, emptyCacheUsage, type CacheUsage } from '../services/repositories/cacheUsage';
++import { unwrapScopedCacheKeyForSnapshot, type HaloPrivacySnapshot } from '../halo/haloPrivacyScope';
+ 
+ // Opened without a version: the page's connection owns the schema, and an open while the page is
+ // upgrading waits for the upgrade to finish. A database that is not there is not created from here
+@@ -24,13 +25,18 @@
+ 
+ // One row at a time, so the rows are not all held at once. One transaction per table, so a write the
+ // page makes to a small table does not wait for the count of the big one.
+-const countStore = (db: IDBDatabase, name: string, usage: CacheUsage) => new Promise<void>((resolve, reject) => {
++const countStore = (db: IDBDatabase, name: string, usage: CacheUsage, haloScope?: HaloPrivacySnapshot | null) => new Promise<void>((resolve, reject) => {
+     const transaction = db.transaction(name, 'readonly');
+     const request = transaction.objectStore(name).openCursor();
+     request.onsuccess = () => {
+         const cursor = request.result;
+         if (!cursor) return;
+-        countCacheEntry(usage, cursor.value);
++        if (haloScope) {
++            const logical = unwrapScopedCacheKeyForSnapshot(String(cursor.value?.key ?? ''), haloScope);
++            if (logical !== null) countScopedCacheEntry(usage, cursor.value, logical);
++        } else {
++            countCacheEntry(usage, cursor.value);
++        }
+         cursor.continue();
+     };
+     transaction.oncomplete = () => resolve();
+@@ -39,7 +45,11 @@
+ });
+ 
+ /** The usage, or null when there is no such database (the page then counts it itself). */
+-export const countCacheUsageIn = async (databaseName: string, tableNames: readonly string[]): Promise<CacheUsage | null> => {
++export const countCacheUsageIn = async (
++    databaseName: string,
++    tableNames: readonly string[],
++    haloScope?: HaloPrivacySnapshot | null,
++): Promise<CacheUsage | null> => {
+     const db = await openExisting(databaseName);
+     if (!db) return null;
+     // A newer schema opened by the page must not wait on this connection longer than the count.
+@@ -48,7 +58,7 @@
+     try {
+         // Every transaction is made before the first await, so a close from onversionchange cannot
+         // land between them.
+-        await Promise.all(tableNames.filter(name => db.objectStoreNames.contains(name)).map(name => countStore(db, name, usage)));
++        await Promise.all(tableNames.filter(name => db.objectStoreNames.contains(name)).map(name => countStore(db, name, usage, haloScope)));
+     } finally {
+         db.close();
+     }
+@@ -56,9 +66,9 @@
+ };
+ 
+ if (typeof self !== 'undefined') {
+-    self.onmessage = async (event: MessageEvent<{ databaseName: string; tableNames: string[] }>) => {
++    self.onmessage = async (event: MessageEvent<{ databaseName: string; tableNames: string[]; haloScope?: HaloPrivacySnapshot | null }>) => {
+         try {
+-            const usage = await countCacheUsageIn(event.data.databaseName, event.data.tableNames);
++            const usage = await countCacheUsageIn(event.data.databaseName, event.data.tableNames, event.data.haloScope);
+             self.postMessage(usage ? { usage } : { error: `no database ${event.data.databaseName} seen from the worker` });
+         } catch (error) {
+             self.postMessage({ error: String(error) });
+--- a/src/services/binaryAssetStore.ts
++++ b/src/services/binaryAssetStore.ts
+@@ -1,4 +1,5 @@
+ import { isBlob } from '../utils/blobGuards';
++import { toScopedCacheKey } from '../halo/haloPrivacyScope';
+ 
+ // src/services/binaryAssetStore.ts
+ // Stores rebuildable binary assets outside IndexedDB and validates every payload at the storage boundary.
+@@ -63,7 +64,7 @@
+   }
+ };
+ 
+-const getAssetFileName = async (key: string): Promise<string> => `${await hashAssetKey(key)}.bin`;
++const getAssetFileName = async (key: string): Promise<string> => `${await hashAssetKey(toScopedCacheKey(key))}.bin`;
+ 
+ const electronEntryToBlob = (entry: ElectronBinaryCacheEntry): Blob | null => {
+   if (!entry?.found || !entry.data || !entry.mimeType?.startsWith('image/')) return null;
+--- a/src/services/db.ts
++++ b/src/services/db.ts
+@@ -30,6 +30,7 @@
+ import { clearSessionValues, putSessionValue, readSession } from './repositories/sessionRepository';
+ import { readThemeRegistryEntries, writeThemeRegistryEntries } from './repositories/themeRegistryRepository';
+ import { clearCoverAssets, getCoverAssetUsage } from './binaryAssetStore';
++import { isHaloPrivacyScopeEnabled } from '../halo/haloPrivacyScope';
+ import { clearLocalCoverBinaries } from './localCoverBinaryStore';
+ import { resetFoliaPlaylistStorage } from './foliaPlaylist/foliaPlaylistStorage';
+ import {
+@@ -146,7 +147,7 @@
+     if (hasElectronAudioCacheBridge() && !preserveKeys.some(key => key.startsWith('audio_'))) {
+       await window.electron!.clearAudioCache();
+     }
+-    if (!preserveKeys.some(key => key.startsWith('cover_'))) await clearCoverAssets();
++    if (!isHaloPrivacyScopeEnabled() && !preserveKeys.some(key => key.startsWith('cover_'))) await clearCoverAssets();
+   } catch (error) {
+     console.error('Clear cache failed', error);
+   }
+@@ -170,7 +171,7 @@
+     } else if (hasElectronAudioCacheBridge()) {
+       usage.media += await window.electron!.getAudioCacheUsage();
+     }
+-    usage.cover += await getCoverAssetUsage();
++    if (!isHaloPrivacyScopeEnabled()) usage.cover += await getCoverAssetUsage();
+     return usage;
+   } catch {
+     return { playlist: 0, lyrics: 0, cover: 0, media: 0, analysis: 0, volumeBalance: 0, mediaCount: 0 };
+@@ -183,7 +184,7 @@
+     if (category === 'media' && hasElectronAudioCacheBridge()) {
+       await window.electron!.clearAudioCache();
+     }
+-    if (category === 'cover') await clearCoverAssets();
++    if (category === 'cover' && !isHaloPrivacyScopeEnabled()) await clearCoverAssets();
+   } catch (error) {
+     console.error('Failed to clear cache by category', error);
+   }
+--- a/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
++++ b/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
+@@ -1,5 +1,6 @@
+ import Dexie, { type Table } from 'dexie';
+ import type { FoliaPlaylistEntry, FoliaPlaylistInfo } from '../../types/foliaPlaylist';
++import { getScopedDatabaseName } from '../../halo/haloPrivacyScope';
+ 
+ // src/services/foliaPlaylist/foliaPlaylistDatabase.ts
+ // Folia 聚合歌单自己的数据库（IndexedDB，名字 FoliaPlaylistsDB），按条目存：
+@@ -62,4 +63,12 @@
+     }
+ }
+ 
+-export const foliaPlaylistsDatabase = new FoliaPlaylistsDatabase();
++export let foliaPlaylistsDatabase = new FoliaPlaylistsDatabase(getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME));
++
++export const syncFoliaPlaylistsDatabaseScope = (): boolean => {
++    const targetName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME);
++    if (foliaPlaylistsDatabase.name === targetName) return false;
++    foliaPlaylistsDatabase.close();
++    foliaPlaylistsDatabase = new FoliaPlaylistsDatabase(targetName);
++    return true;
++};
+--- a/src/services/foliaPlaylist/foliaPlaylistStorage.ts
++++ b/src/services/foliaPlaylist/foliaPlaylistStorage.ts
+@@ -23,6 +23,7 @@
+ } from './foliaPlaylistRows';
+ import { LEGACY_LOCAL_PLAYLISTS_CACHE_KEY, convertLegacyLocalPlaylists } from './localPlaylistMigration';
+ import { getDuplicateImportSongKey } from './localSongDuplicates';
++import { isHaloPrivacyScopeEnabled } from '../../halo/haloPrivacyScope';
+ 
+ // src/services/foliaPlaylist/foliaPlaylistStorage.ts
+ // Folia 聚合歌单在 FoliaPlaylistsDB 里的读写（表的形状见 foliaPlaylistDatabase.ts）。上面一层的
+@@ -208,6 +209,10 @@
+ };
+ 
+ const importLegacyStructure = async (): Promise<void> => {
++    if (isHaloPrivacyScopeEnabled()) {
++        await db.transaction('rw', db.playlists, db.entries, db.meta, async () => putImportedMark('nothing', 0));
++        return;
++    }
+     const cache = appDatabase.api_cache;
+     const metaRow = await cache.get(FOLIA_PLAYLISTS_META_KEY);
+     const oldMeta = parseFoliaPlaylistsMeta(metaRow?.data);
+--- a/src/components/song-notes/songNotesDatabase.ts
++++ b/src/components/song-notes/songNotesDatabase.ts
+@@ -1,5 +1,6 @@
+ import Dexie, { type Table } from 'dexie';
+ import type { SongNoteComment, SongNoteRow, SongNoteTag } from './songNotesModel';
++import { getScopedDatabaseName } from '../../halo/haloPrivacyScope';
+ 
+ // src/components/song-notes/songNotesDatabase.ts
+ // 歌曲评论自己的数据库（IndexedDB，名字 FoliaSongNotesDB）：
+@@ -28,14 +29,34 @@
+ }
+ 
+ let database: SongNotesDatabase | null = null;
++let customDatabaseForTest = false;
+ 
+ /** 用到时才开库。单测经 setSongNotesDatabaseForTest 换一个进来。 */
+ export const songNotesDatabase = (): SongNotesDatabase => {
++    if (!customDatabaseForTest) {
++        const targetName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME);
++        if (database && database.name !== targetName) {
++            database.close();
++            database = null;
++        }
++        database ??= new SongNotesDatabase(targetName);
++        return database;
++    }
+     database ??= new SongNotesDatabase();
+     return database;
+ };
+ 
++export const syncSongNotesDatabaseScope = (): boolean => {
++    if (customDatabaseForTest) return false;
++    const targetName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME);
++    if (database && database.name === targetName) return false;
++    database?.close();
++    database = null;
++    return true;
++};
++
+ /** 单测用：换一个库（null：下次用到时按缺省的名字重开）。 */
+ export const setSongNotesDatabaseForTest = (next: SongNotesDatabase | null): void => {
++    customDatabaseForTest = next !== null;
+     database = next;
+ };
+--- a/src/stores/storagePrimitives.ts
++++ b/src/stores/storagePrimitives.ts
+@@ -1,3 +1,5 @@
++import { getScopedLocalStorageKey } from '../halo/haloPrivacyScope';
++
+ // src/stores/storagePrimitives.ts
+ // The localStorage read/write primitives every settings store shares.
+ //
+@@ -21,7 +23,7 @@
+ 
+ export const setStoredString = (key: string, value: string) => {
+     if (typeof window !== 'undefined') {
+-        localStorage.setItem(key, value);
++        localStorage.setItem(getScopedLocalStorageKey(key), value);
+     }
+ };
+ 
+@@ -31,7 +33,7 @@
+         return null;
+     }
+     try {
+-        return localStorage.getItem(key);
++        return localStorage.getItem(getScopedLocalStorageKey(key));
+     } catch {
+         return null;
+     }
+@@ -42,7 +44,7 @@
+         return fallback;
+     }
+ 
+-    return localStorage.getItem(key) || fallback;
++    return localStorage.getItem(getScopedLocalStorageKey(key)) || fallback;
+ };
+ 
+ /** Every stored key that starts with one of `prefixes` (Folium 2.0: a source's own keys, for its "clear data"). */
+@@ -60,6 +62,6 @@
+ 
+ export const removeStoredKey = (key: string) => {
+     if (typeof window !== 'undefined') {
+-        localStorage.removeItem(key);
++        localStorage.removeItem(getScopedLocalStorageKey(key));
+     }
+ };
+--- a/src/components/app/home/explore/recentPlays.ts
++++ b/src/components/app/home/explore/recentPlays.ts
+@@ -1,6 +1,7 @@
+ import type { SongResult, UnifiedSong } from '../../../../types';
+ import type { OnlineProviderId } from '../../../../types/onlineMusic';
+ import { getPlaybackSongKey, getPlaybackSourceRef, normalizePlaybackSongSource } from '../../../../utils/appPlaybackGuards';
++import { getScopedLocalStorageKey } from '../../../../halo/haloPrivacyScope';
+ 
+ // src/components/app/home/explore/recentPlays.ts
+ // Folia's own record of the songs played here: each song once, with when it was last played and
+@@ -103,7 +104,7 @@
+ // ahead of the clock, which was set back since, holds nothing back.)
+ const goesOn = (play: Play, now: number, lengthMs: number) => now >= play.heardAt && now - play.heardAt < lengthMs;
+ const store = (plays: Kept): void => {
+-    try { storage()?.setItem(STORAGE_KEY, JSON.stringify(plays)); } catch { /* kept for the session */ }
++    try { storage()?.setItem(getScopedLocalStorageKey(STORAGE_KEY), JSON.stringify(plays)); } catch { /* kept for the session */ }
+ };
+ // A play as it is kept, from one that was stored: its times no later than `now`, and of its
+ // listenings what has the shape written here. A record of before listenings were kept by day has
+@@ -126,7 +127,7 @@
+     const plays: Kept = {};
+     let isRetimed = false;
+     try {
+-        const stored: unknown = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? 'null');
++        const stored: unknown = JSON.parse(storage()?.getItem(getScopedLocalStorageKey(STORAGE_KEY)) ?? 'null');
+         if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return plays;
+         for (const [scope, entries] of Object.entries(stored)) {
+             if (!Array.isArray(entries)) continue;
+@@ -185,9 +186,12 @@
+ };
+ 
+ /** Forgets what was read from storage, so that the next call reads it again, and what was set right this run. */
+-export const resetRecentPlays = (): void => {
++export const resetRecentPlays = (notify = false): void => {
+     kept = null;
+     setRightTo.clear();
++    if (notify) {
++        for (const watcher of watchers) watcher();
++    }
+ };
+ 
+ /** Calls `watcher` whenever a play changes the list of an account. */
 --- a/src/services/lyricExport/collectOnlineLyrics.ts
 +++ b/src/services/lyricExport/collectOnlineLyrics.ts
 @@ -3,6 +3,7 @@
@@ -441,23 +871,155 @@
    const bridge = getSegmentationBridge();
    if (bridge?.segmentLyrics) {
      return bridge.segmentLyrics(lines);
+--- a/src/library/suites/grid/home/Grid3DHomeTabs.tsx
++++ b/src/library/suites/grid/home/Grid3DHomeTabs.tsx
+@@ -66,8 +66,16 @@
+                 })}
+                 {extraTabs?.map(tab => (
+                     <button key={tab.id} type="button" onClick={tab.select}
+-                        className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium whitespace-nowrap ${inactiveText}`}>
+-                        {tab.label}
++                        aria-current={tab.active ? 'page' : undefined}
++                        className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-colors duration-300 whitespace-nowrap ${tab.active ? activeText : inactiveText}`}>
++                        {tab.active && (
++                            <motion.span
++                                layoutId={HIGHLIGHT_LAYOUT_ID}
++                                className="absolute inset-0 rounded-full bg-white shadow-sm"
++                                transition={{ type: 'spring', stiffness: 460, damping: 36, mass: 0.9 }}
++                            />
++                        )}
++                        <span className="relative z-10">{tab.label}</span>
+                     </button>
+                 ))}
+                 {stage.enabled && (
 --- a/src/library/suites/grid/home/Grid3D.tsx
 +++ b/src/library/suites/grid/home/Grid3D.tsx
 @@ -41,6 +41,10 @@
  import { openSettings } from '../../../../stores/useSettingsModalStore';
  import { useUpdateIndicator } from '../../../../hooks/useUpdateIndicator';
  import { useIsBottomLayoutCompact } from '../../../../stores/useBottomDockStore';
-+import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
++import { getHaloRuntimeConfig, hasHaloRuntimeConfig } from '../../../../halo/haloApi';
 +import { saveHaloSharedPlaybackSnapshot } from '../../../../halo/haloDirectAndSession';
-+import { HaloFeaturedStrip } from '../../../../halo/HaloFeaturedStrip';
++import { canHaloProviderPublicExplore, HALO_FEATURED_TAB_ID, HaloFeaturedView, useHaloFeaturedHome } from '../../../../halo/HaloFeaturedView';
 +import { HaloBrandMark, HaloNavActions } from '../../../../halo/HaloNavActions';
  
  // src/library/suites/grid/home/Grid3D.tsx
  // Glassmorphic interactive desktop home view replacing the legacy 3D carousel.
-@@ -532,6 +536,15 @@
+@@ -173,6 +177,14 @@
+         folia: true,
+     });
+     const { tab: homeViewTab, setTab: setHomeViewTab, isOnlineTab, online, tabs: homeTabs, groups: homeGroups, noOnlineSources } = homeSources;
++    const haloFeatured = useHaloFeaturedHome();
++    const mergedExtraTabs = haloFeatured.extraTab
++        ? [haloFeatured.extraTab, ...(props.extraTabs ?? [])]
++        : props.extraTabs;
++    const displayHomeGroups = haloFeatured.isActive
++        ? homeGroups.map(group => ({ ...group, active: false }))
++        : homeGroups;
++    const haloBrandTitle = hasHaloRuntimeConfig() ? getHaloRuntimeConfig().title : 'Folia';
+     const onlineGroup = homeGroups.find(group => group.key === 'online');
+     const activeProviderId = online.providerId;
+     const activeProviderLabel = online.providerLabel;
+@@ -220,7 +232,9 @@
+     /** 紧凑档把页签收成了一颗菜单按钮：点开展开页签列表，再点（或选一个页签、点外面）收起。 */
+     const [isCompactTabsOpen, setIsCompactTabsOpen] = useState(false);
+     /** 紧凑档页头正中的标题：当前一级页签（组）的名字，二级页签在下面的小胶囊里看得到；万一对不上任何组，退回 Folia。 */
+-    const compactTabTitle = homeGroups.find(group => group.active)?.label ?? 'Folia';
++    const compactTabTitle = haloFeatured.isActive
++        ? '精选'
++        : (homeGroups.find(group => group.active)?.label ?? haloBrandTitle);
+ 
+     // Reset focused index when switching tabs.
+     useEffect(() => {
+@@ -302,6 +316,7 @@
+             const target = homeTabs.find(candidate => candidate.key === tab);
+             // 不可用的页不让选，除非它是某个组的落点（在线组一页都不可用时仍要进得去，见 resolveHomeGroups）。
+             if (!target || (target.disabledReason && !homeGroups.some(group => group.target === tab))) return false;
++            haloFeatured.deactivate();
+             props.onNativeTabSelected?.();
+             setHomeViewTab(tab);
+             return true;
+@@ -375,13 +390,15 @@
+     // Its host disables this native surface while the page is open, so subsequent Tab stays inside the page.
+     const navigationTabs = [
+         ...homeTabs.map(tab => ({ id: tab.key, enabled: !tab.disabledReason, select: () => {
++            haloFeatured.deactivate();
+             setHomeViewTab(tab.key);
+             focusActiveSlider();
+         } })),
+-        ...(props.extraTabs ?? []).map(tab => ({ ...tab, enabled: true })),
++        ...(mergedExtraTabs ?? []).map(tab => ({ ...tab, enabled: true })),
+     ];
+     // 一级那一排：点一个组去它记住的那一页（在线组是上次停的那一页）。
+     const selectHomeTab = (tab: LibraryHomeTabKey) => {
++        haloFeatured.deactivate();
+         setHomeViewTab(tab);
+         focusActiveSlider();
+     };
+@@ -394,11 +411,12 @@
+     const onlineTabs = noOnlineSources ? [] : buildOnlineGridTabs(onlineGroup, homeViewTab, selectHomeTab);
+     const onlineTabsLabel = t('home.onlineTabsLabel', { source: onlineGroup?.label ?? '' });
+ 
++    const activeNavTabId = haloFeatured.isActive ? HALO_FEATURED_TAB_ID : homeViewTab;
+     useGrid3DTabKeys({
+         isActive: isInteractive,
+         onCycleTab: delta => {
+-            const next = cycleIndex(navigationTabs, navigationTabs.findIndex(tab => tab.id === homeViewTab), delta, tab => tab.enabled);
+-            if (next < 0 || navigationTabs[next].id === homeViewTab) return;
++            const next = cycleIndex(navigationTabs, navigationTabs.findIndex(tab => tab.id === activeNavTabId), delta, tab => tab.enabled);
++            if (next < 0 || navigationTabs[next].id === activeNavTabId) return;
+             // 键盘循环换页签时把紧凑档菜单也收起：不然它会浮在已经换过的页面上。
+             setIsCompactTabsOpen(false);
+             navigationTabs[next].select();
+@@ -435,7 +453,7 @@
+                             最左侧的一颗菜单按钮：这里留下菜单、设置与队列拼贴。桌面档照旧。 */}
+                         {!isCompact && (
+                             <h1 className="text-2xl font-bold tracking-tight opacity-90 flex items-center gap-3">
+-                                Folia
++                                {haloBrandTitle}
+                             </h1>
+                         )}
+                         {isCompact && (
+@@ -464,7 +482,7 @@
+                                             className="absolute left-0 top-full z-40 mt-2 max-h-[calc(100vh-6rem)] w-56 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border p-1.5 shadow-xl backdrop-blur-2xl theme-glass-panel"
+                                         >
+                                             {/* 菜单里是一级页签（组），和桌面档的胶囊一致；点一个组去它记住的那一页。 */}
+-                                            {homeGroups.map(group => (
++                                            {displayHomeGroups.map(group => (
+                                                 <button
+                                                     key={group.key}
+                                                     type="button"
+@@ -486,17 +504,23 @@
+                                                     )}
+                                                 </button>
+                                             ))}
+-                                            {props.extraTabs?.map(tab => (
++                                            {mergedExtraTabs?.map(tab => (
+                                                 <button
+                                                     key={tab.id}
+                                                     type="button"
++                                                    aria-current={tab.active ? 'page' : undefined}
+                                                     onClick={() => {
+                                                         tab.select();
+                                                         setIsCompactTabsOpen(false);
+                                                     }}
+-                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors ${navPillInactiveText}`}
++                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors ${tab.active
++                                                        ? (isDaylight ? 'bg-black/10 text-black' : 'bg-white/15 text-white')
++                                                        : navPillInactiveText}`}
+                                                 >
+                                                     <span className="min-w-0 flex-1 truncate">{tab.label}</span>
++                                                    {tab.active && (
++                                                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isDaylight ? 'bg-black/70' : 'bg-white/80'}`} />
++                                                    )}
+                                                 </button>
+                                             ))}
+                                             {stageEnabled && (
+@@ -531,6 +555,15 @@
+                                     )}
                                  </AnimatePresence>
                              </div>
-                         )}
++                        )}
 +                        {hasHaloRuntimeConfig() && (
 +                            <span className={`inline-flex shrink-0 items-center gap-1 ${isCompact ? '' : 'ml-3'}`}>
 +                                <HaloBrandMark className="h-5 w-5 shrink-0 rounded object-contain opacity-90" />
@@ -466,32 +1028,89 @@
 +                                    onBeforeLeave={() => saveHaloSharedPlaybackSnapshot(true)}
 +                                />
 +                            </span>
-+                        )}
+                         )}
                          <button
                              onClick={() => onOpenSettings?.('help')}
-                             className={`relative flex items-center gap-1.5 p-2 rounded-full hover:bg-white/10 transition-all ${isCompact ? '' : 'ml-4'} ${showUpdateIndicator
-@@ -823,6 +836,10 @@
-                 )}
-                 </div>
-             </div>
-+
-+            {hasHaloRuntimeConfig() && (
-+                <HaloFeaturedStrip onOpenCollection={onOpenGridView} isDaylight={isDaylight} />
-+            )}
- 
+@@ -632,9 +665,9 @@
+                             </h1>
+                         ) : (
+                             <Grid3DHomeTabs
+-                                groups={homeGroups}
++                                groups={displayHomeGroups}
+                                 onSelectGroup={selectHomeGroup}
+-                                extraTabs={props.extraTabs}
++                                extraTabs={mergedExtraTabs}
+                                 isDaylight={isDaylight}
+                                 stage={{ enabled: stageEnabled, active: stageIsActive, open: onOpenStagePlayer }}
+                                 lattice={onOpenLattice && (opensExploreWall ? hasExploreWall : currentTrack)
+@@ -827,10 +860,20 @@
              {/* Desktop Canvas Surface */}
              <div className="flex-1 min-h-0 flex flex-col items-center justify-center relative">
+                 {/* 没有卡片列表的在线页（探索、未登录、无账户、没有音源）：二级页签单独画在同一个位置。 */}
+-                {isOnlineTab && !showOnlineList && (
++                {!haloFeatured.isActive && isOnlineTab && !showOnlineList && (
+                     <OnlineGridTabsRow tabs={onlineTabs} isDaylight={isDaylight} label={onlineTabsLabel} />
+                 )}
+-                {homeViewTab === 'folia' ? (
++                {haloFeatured.isActive ? (
++                    <HaloFeaturedView
++                        items={haloFeatured.items}
++                        theme={theme}
++                        isDaylight={isDaylight}
++                        isInteractive={isInteractive}
++                        hasFloatingPlayer={Boolean(currentTrack)}
++                        onOpenGridView={onOpenGridView}
++                        declaredHomeActions={declaredActions}
++                    />
++                ) : homeViewTab === 'folia' ? (
+                     // Folia 组：聚合歌单的卡片（不设二级页签）；新建、排序、导入、打开速记簿在右上角。
+                     <div className="w-full h-full flex-1" data-testid="home-folia">
+                         <FoliaGrid3DView
+@@ -875,21 +918,19 @@
+                     <div className="flex flex-1 w-full items-center justify-center" aria-busy="true">
+                         <Loader2 className="animate-spin opacity-30" size={28} />
+                     </div>
++                ) : homeViewTab === 'explore' && online.canUseExplore && (activeAccountView !== 'guest' || (hasHaloRuntimeConfig() && canHaloProviderPublicExplore(activeProviderId))) ? (
++                    <ExploreSurface
++                        // Another platform or account starts from its own: how far a section was opened is not carried over.
++                        key={`${activeProviderId}:${activeUser?.id ?? ''}`}
++                        providerId={activeProviderId}
++                        accountId={String(activeUser?.id ?? '')}
++                        scope={`${activeUser?.id ?? ''}:${i18n.language}`}
++                        onPlaySong={(song, queue) => onPlaySong(song, queue, false)}
++                        onOpenCollection={collection => onOpenGridView?.(createOnlineGridViewCollection(collection, activeProviderId))}
++                    />
+                 ) : isOnlineTab && activeAccountView === 'guest' ? (
+                     // One button: it opens the sign-in window, where the platform is chosen.
+                     <HomeLoginPanel account={account} />
+-                ) : homeViewTab === 'explore' ? (
+-                    online.canUseExplore && (
+-                        <ExploreSurface
+-                            // Another platform or account starts from its own: how far a section was opened is not carried over.
+-                            key={`${activeProviderId}:${activeUser?.id ?? ''}`}
+-                            providerId={activeProviderId}
+-                            accountId={String(activeUser?.id ?? '')}
+-                            scope={`${activeUser?.id ?? ''}:${i18n.language}`}
+-                            onPlaySong={(song, queue) => onPlaySong(song, queue, false)}
+-                            onOpenCollection={collection => onOpenGridView?.(createOnlineGridViewCollection(collection, activeProviderId))}
+-                        />
+-                    )
+                 ) : showOnlineList ? (
+                     <DesktopGrid3DSurface
+                         focusMemoryScope={JSON.stringify(['online', activeProviderId, activeUser?.id ?? null, homeViewTab])}
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -134,6 +134,7 @@
+@@ -134,6 +134,9 @@
  import { usePlaybackReporter } from './components/app/playback/bridges/usePlaybackReporter';
  import { useRecentPlaysRecorder } from './components/app/home/explore/useRecentPlaysRecorder';
  import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
++import { hasHaloRuntimeConfig } from './halo/haloApi';
 +import { useHaloRuntimeBridge } from './halo/haloDirectAndSession';
++import { HaloGuestImportPrompt } from './halo/HaloGuestImportPrompt';
  import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
  import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
  import { usePlaybackVisualizerBridge } from './components/app/playback/bridges/usePlaybackVisualizerBridge';
-@@ -1049,6 +1050,13 @@
+@@ -1049,6 +1052,13 @@
          lastAudioRecoverySourceRef,
          getDisplaySong,
          endHeldTransition,
@@ -505,6 +1124,14 @@
      });
      const handleSearchResultArtistOpen = useCallback(async (
          track: UnifiedSong,
+@@ -2988,6 +2998,7 @@
+             <PlaybackEntryViewPrompt theme={theme} />
+             <LocalFolderAccessPrompt theme={theme} />
+             <QishuiRetiredPrompt />
++            {hasHaloRuntimeConfig() && <HaloGuestImportPrompt isDaylight={isDaylight} />}
+             {/* With 自动 AI 分词 on, segments a song that has no saved split by itself (issue #960). */}
+             <AutoLyricSegmentationHost visualizerMode={visualizerMode} isLyricsLoading={isLyricsLoading} save={lyricSegmentationActions.save} />
+             <TrackEndCountdownHost enabled={stageTrackPillOnScreen && nextUpTrack !== null} duration={displayDuration} />
 --- a/src/components/login/LoginHost.tsx
 +++ b/src/components/login/LoginHost.tsx
 @@ -8,6 +8,7 @@

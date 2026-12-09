@@ -5,6 +5,7 @@ import type { OnlineGridViewCollectionDescriptor } from '../library/core/collect
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
+import { useSearchNavigationStore } from '../stores/useSearchNavigationStore';
 import { openSettings } from '../stores/useSettingsModalStore';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 import { PlayerState, type SongResult } from '../types';
@@ -15,6 +16,7 @@ import {
     haloFetchJson,
     hasHaloRuntimeConfig,
 } from './haloApi';
+import { noteHaloUserSelectedTab, setHaloFeaturedTabActive } from './haloFeaturedStore';
 import { buildScopeTag, getActivePrivacyScope } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
 
@@ -424,9 +426,9 @@ export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
                     if (raw) {
                         const saved = JSON.parse(raw) as Partial<SharedPlaybackSession>;
                         const fresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt < 3_600_000;
-                        const scopeOk = !saved.scopeTag
-                            || saved.scopeTag === buildScopeTag()
-                            || (!saved.playlistPersonal && !(saved.queue ?? []).some(t => t?.personal));
+                        const hasPersonal = Boolean(saved.playlistPersonal) || (saved.queue ?? []).some(t => t?.personal);
+                        const scopeOk = !hasPersonal
+                            || (typeof saved.scopeTag === 'string' && saved.scopeTag.length > 0 && saved.scopeTag === buildScopeTag());
                         if (saved.source === 'mini-player' && fresh && scopeOk && Array.isArray(saved.queue) && saved.queue.length > 0) {
                             const songs = saved.queue
                                 .map(sharedTrackToSongResult)
@@ -484,6 +486,14 @@ export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
                     openSettings('options');
                 } else if (route.section === 'search') {
                     latestRef.current.navigateToSearch();
+                } else if (route.section === 'explore') {
+                    setHaloFeaturedTabActive(false);
+                    noteHaloUserSelectedTab();
+                    useSearchNavigationStore.getState().setHomeViewTab('explore');
+                } else if (route.section === 'library') {
+                    setHaloFeaturedTabActive(false);
+                    noteHaloUserSelectedTab();
+                    useSearchNavigationStore.getState().setHomeViewTab('folia');
                 }
                 return;
             }

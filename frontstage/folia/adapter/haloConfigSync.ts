@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import policy from './foliaConfigPolicy.json';
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
+import { getActivePrivacyScope, getScopedLocalStorageKey } from './haloPrivacyScope';
 
 export interface HaloConfigResponse {
     client: string;
@@ -202,6 +203,7 @@ function readSyncEnabled(): boolean {
 
 let driver: FoliaConfigDriverHooks | null = null;
 let driverUnsub: (() => void) | null = null;
+let onlineListenerInstalled = false;
 let applyingRemote = false;
 let debounceTimer: number | null = null;
 let lastSyncedConfig: Record<string, unknown> = {};
@@ -235,10 +237,14 @@ function updateSnapshot(patch: Partial<HaloConfigSyncSnapshot>): void {
     });
 }
 
-function readPendingDraft(): Record<string, unknown> | null {
+function pendingDraftKey(ownerKey?: string): string {
+    return getScopedLocalStorageKey(PENDING_DRAFT_KEY, ownerKey);
+}
+
+function readPendingDraft(ownerKey?: string): Record<string, unknown> | null {
     if (typeof window === 'undefined') return null;
     try {
-        const raw = window.localStorage.getItem(PENDING_DRAFT_KEY);
+        const raw = window.localStorage.getItem(pendingDraftKey(ownerKey));
         if (!raw) return null;
         const parsed = JSON.parse(raw) as unknown;
         return parsed && typeof parsed === 'object' ? sanitizeLocalFoliaConfig(parsed as Record<string, unknown>, false) : null;
@@ -247,13 +253,21 @@ function readPendingDraft(): Record<string, unknown> | null {
     }
 }
 
-function writePendingDraft(cfg: Record<string, unknown> | null): void {
+function writePendingDraft(cfg: Record<string, unknown> | null, ownerKey?: string): void {
     if (typeof window === 'undefined') return;
     try {
-        if (cfg) window.localStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(cfg));
-        else window.localStorage.removeItem(PENDING_DRAFT_KEY);
+        const key = pendingDraftKey(ownerKey);
+        if (cfg) window.localStorage.setItem(key, JSON.stringify(cfg));
+        else window.localStorage.removeItem(key);
     } catch {
         // ignore
+    }
+}
+
+function cancelPendingDebounce(): void {
+    if (debounceTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(debounceTimer);
+        debounceTimer = null;
     }
 }
 
@@ -282,14 +296,15 @@ export function useHaloConfigSync(): HaloConfigSyncSnapshot {
 
 async function flushPersonalPush(forceOverwrite = false): Promise<void> {
     if (!driver || !snapshot.authenticated || !snapshot.syncEnabled) return;
+    const ownerAtStart = getActivePrivacyScope().ownerKey;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         const cur = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
-        writePendingDraft(cur);
+        writePendingDraft(cur, ownerAtStart);
         updateSnapshot({ status: 'offline', message: '离线状态，本机修改将在联网后自动同步。' });
         return;
     }
     const current = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
-    if (!forceOverwrite && shallowConfigEqual(current, lastSyncedConfig) && !readPendingDraft()) {
+    if (!forceOverwrite && shallowConfigEqual(current, lastSyncedConfig) && !readPendingDraft(ownerAtStart)) {
         updateSnapshot({ status: 'saved', message: '已与云端同步。' });
         return;
     }
@@ -298,12 +313,14 @@ async function flushPersonalPush(forceOverwrite = false): Promise<void> {
         let rev = snapshot.personalRevision;
         if (forceOverwrite) {
             const latest = await loadMyFoliaConfig();
+            if (getActivePrivacyScope().ownerKey !== ownerAtStart) return;
             if (latest) rev = latest.revision;
         }
         const saved = await saveMyFoliaConfig(current, rev);
+        if (getActivePrivacyScope().ownerKey !== ownerAtStart) return;
         const nextRev = typeof saved.revision === 'number' ? saved.revision : rev + 1;
         lastSyncedConfig = saved.config ? sanitizeLocalFoliaConfig(saved.config, false) : current;
-        writePendingDraft(null);
+        writePendingDraft(null, ownerAtStart);
         updateSnapshot({
             status: 'saved',
             message: '已与云端同步。',
@@ -311,7 +328,8 @@ async function flushPersonalPush(forceOverwrite = false): Promise<void> {
             hasPersonalCloud: nextRev > 0,
         });
     } catch (err) {
-        writePendingDraft(current);
+        if (getActivePrivacyScope().ownerKey !== ownerAtStart) return;
+        writePendingDraft(current, ownerAtStart);
         if (err instanceof HaloApiError && err.status === 409) {
             updateSnapshot({
                 status: 'conflict',
@@ -337,19 +355,19 @@ function schedulePersonalPush(): void {
         updateSnapshot({});
         return;
     }
-    if (debounceTimer !== null && typeof window !== 'undefined') {
-        window.clearTimeout(debounceTimer);
-    }
+    cancelPendingDebounce();
+    const ownerAtSchedule = getActivePrivacyScope().ownerKey;
     const cur = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
     if (shallowConfigEqual(cur, lastSyncedConfig)) {
         updateSnapshot({});
         return;
     }
-    writePendingDraft(cur);
+    writePendingDraft(cur, ownerAtSchedule);
     updateSnapshot({ status: 'pending', message: '已保存在本机，等待同步…' });
     if (typeof window !== 'undefined') {
         debounceTimer = window.setTimeout(() => {
             debounceTimer = null;
+            if (getActivePrivacyScope().ownerKey !== ownerAtSchedule) return;
             void flushPersonalPush(false);
         }, 800);
     }
@@ -423,7 +441,8 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
         schedulePersonalPush();
     });
 
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && !onlineListenerInstalled) {
+        onlineListenerInstalled = true;
         window.addEventListener('online', () => {
             if (readPendingDraft() && snapshot.authenticated && snapshot.syncEnabled) {
                 void flushPersonalPush(false);
@@ -438,13 +457,103 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
     return { defaults: siteRes.config, personal: personalRes };
 }
 
+/**
+ * Cancels any pending push timer from `prevOwner`, re-applies `siteDefaults` on logout to `guest`,
+ * or hydrates the new logged-in owner's personal cloud config & owner-scoped pending draft.
+ */
+export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Promise<void> {
+    cancelPendingDebounce();
+    lastSyncedConfig = {};
+    const normalized = (nextOwnerKey || 'guest').trim() || 'guest';
+    if (normalized === 'guest') {
+        const defaults = Object.keys(snapshot.siteDefaults).length > 0
+            ? snapshot.siteDefaults
+            : (await loadFoliaSiteDefaultsWithMeta()).config;
+        if (getActivePrivacyScope().ownerKey !== 'guest') return;
+        if (Object.keys(defaults).length > 0) {
+            applyWithoutLoop(defaults);
+        }
+        updateSnapshot({
+            authenticated: false,
+            isAdmin: false,
+            personalRevision: 0,
+            hasPersonalCloud: false,
+            status: 'local',
+            message: '未登录 Halo，设置保存在当前浏览器。',
+            siteDefaults: defaults,
+        });
+        return;
+    }
+
+    if (!driver) {
+        updateSnapshot({
+            authenticated: true,
+            personalRevision: 0,
+            hasPersonalCloud: false,
+            status: 'local',
+        });
+        return;
+    }
+
+    const syncEnabled = readSyncEnabled();
+    updateSnapshot({
+        authenticated: true,
+        syncEnabled,
+        personalRevision: 0,
+        hasPersonalCloud: false,
+        status: syncEnabled ? 'loading' : 'local',
+        message: syncEnabled ? '正在切换账号配置…' : '云同步已关闭，本机修改不会上传。',
+    });
+
+    const [siteRes, personalRes] = await Promise.all([
+        loadFoliaSiteDefaultsWithMeta(),
+        loadMyFoliaConfig(),
+    ]);
+    if (getActivePrivacyScope().ownerKey !== normalized) return;
+
+    const isAuthed = personalRes !== null;
+    const pending = readPendingDraft(normalized);
+    if (Object.keys(siteRes.config).length > 0 && (!isAuthed || !syncEnabled || !personalRes || personalRes.revision === 0)) {
+        applyWithoutLoop(siteRes.config);
+    }
+    if (isAuthed && syncEnabled && personalRes) {
+        const merged = { ...siteRes.config, ...personalRes.config };
+        if (pending) {
+            applyWithoutLoop({ ...merged, ...pending });
+            lastSyncedConfig = sanitizeLocalFoliaConfig(merged, false);
+        } else {
+            applyWithoutLoop(merged);
+            lastSyncedConfig = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
+        }
+    }
+    updateSnapshot({
+        authenticated: isAuthed,
+        syncEnabled,
+        personalRevision: personalRes?.revision ?? 0,
+        hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
+        status: isAuthed && syncEnabled ? (pending ? 'pending' : 'saved') : 'local',
+        message: !isAuthed
+            ? '未登录 Halo，设置保存在当前浏览器。'
+            : !syncEnabled
+                ? '云同步已关闭，本机修改不会上传。'
+                : pending
+                    ? '检测到未上传的本机修改，正在重试…'
+                    : (personalRes?.revision ?? 0) > 0
+                        ? '已与云端同步。'
+                        : '已继承站点默认设置，修改后将自动同步。',
+        siteRevision: siteRes.revision,
+        siteHasPrevious: siteRes.hasPrevious,
+        siteDefaults: siteRes.config,
+    });
+    if (isAuthed && syncEnabled && pending) {
+        void flushPersonalPush(false);
+    }
+}
+
 export function setHaloConfigSyncEnabled(enabled: boolean): void {
     try { window.localStorage.setItem(SYNC_ENABLED_KEY, String(enabled)); } catch { /* ignore */ }
     if (!enabled) {
-        if (debounceTimer !== null && typeof window !== 'undefined') {
-            window.clearTimeout(debounceTimer);
-            debounceTimer = null;
-        }
+        cancelPendingDebounce();
         writePendingDraft(null);
         updateSnapshot({
             syncEnabled: false,

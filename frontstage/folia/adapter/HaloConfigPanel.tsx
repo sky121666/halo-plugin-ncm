@@ -1,4 +1,4 @@
-// AGPL-3.0 · Halo preference cloud sync & admin site-default publish panel (Settings → Integration)
+// AGPL-3.0 · Halo preference sync, personal library storage & admin site-default publish panel (Settings → Integration)
 
 import React from 'react';
 import { Button, Group, Row, Status, Toggle, type SettingsGroupDef } from '../components/modal/settings/kit';
@@ -11,13 +11,27 @@ import {
     setHaloConfigSyncEnabled,
     useHaloConfigSync,
 } from './haloConfigSync';
+import {
+    clearHaloCloudLibrary,
+    setHaloLibrarySyncEnabled,
+    triggerHaloLibrarySyncNow,
+    useHaloLibrarySync,
+} from './haloLibrarySync';
 
 const SYNC_GROUP: SettingsGroupDef = { id: 'haloConfigSync', titleKey: 'Halo 配置同步' };
+const LIBRARY_GROUP: SettingsGroupDef = { id: 'haloLibrarySync', titleKey: '个人资料库存储' };
 const SITE_GROUP: SettingsGroupDef = { id: 'haloSiteDefaults', titleKey: '站点默认配置（管理员）' };
+
+function formatKiB(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0';
+    return String(Math.max(1, Math.round(bytes / 1024)));
+}
 
 export const HaloConfigPanel: React.FC = () => {
     const state = useHaloConfigSync();
+    const lib = useHaloLibrarySync();
     const busy = state.status === 'loading' || state.status === 'saving';
+    const libBusy = lib.status === 'loading' || lib.status === 'syncing';
     const siteBusy = state.siteStatus === 'loading' || state.siteStatus === 'saving';
 
     const tone = state.status === 'saved'
@@ -27,6 +41,22 @@ export const HaloConfigPanel: React.FC = () => {
             : state.status === 'error'
                 ? 'error'
                 : undefined;
+
+    const libTone = lib.status === 'synced'
+        ? 'ok'
+        : lib.status === 'pending' || lib.status === 'offline' || lib.status === 'conflict'
+            ? 'warn'
+            : lib.status === 'error'
+                ? 'error'
+                : undefined;
+
+    const libQuotaText = lib.authenticated && lib.allowed && lib.maxBytes > 0
+        ? `${lib.playlistCount}/${lib.maxPlaylists} 歌单 · ${formatKiB(lib.usedBytes)}/${formatKiB(lib.maxBytes)} KiB`
+        : '';
+
+    const libHint = libQuotaText
+        ? (lib.message ? `${libQuotaText} · ${lib.message}` : libQuotaText)
+        : lib.message;
 
     return (
         <>
@@ -83,6 +113,55 @@ export const HaloConfigPanel: React.FC = () => {
                                     清除个人云端配置
                                 </Button>
                             )}
+                        </span>
+                    </Row>
+                )}
+            </Group>
+
+            <Group def={LIBRARY_GROUP}>
+                <Row
+                    label="自动保存歌单与笔记到站点"
+                    hint="仅同步在线曲目（本机磁盘文件留在当前设备），换设备登录 Halo 自动恢复。"
+                    disabled={!lib.authenticated || !lib.allowed}
+                >
+                    <Toggle
+                        checked={lib.authenticated && lib.allowed && lib.syncEnabled}
+                        onChange={setHaloLibrarySyncEnabled}
+                    />
+                </Row>
+                <Row label="备份状态" hint={libHint}>
+                    <Status tone={libTone}>
+                        {!lib.authenticated
+                            ? '仅本机'
+                            : !lib.allowed
+                                ? '未开通'
+                                : !lib.syncEnabled
+                                    ? '仅本机'
+                                    : lib.status === 'synced'
+                                        ? '已同步'
+                                        : lib.status === 'syncing' || lib.status === 'loading'
+                                            ? '同步中…'
+                                            : lib.status === 'pending'
+                                                ? '待同步'
+                                                : lib.status === 'offline'
+                                                    ? '离线'
+                                                    : lib.status === 'cleared'
+                                                        ? '已清空'
+                                                        : '异常'}
+                    </Status>
+                </Row>
+                {lib.authenticated && lib.allowed && (
+                    <Row
+                        label="存储操作"
+                        hint="清空站点备份不会删除当前浏览器中已保存的歌单与笔记。"
+                    >
+                        <span className="flex flex-wrap items-center gap-2">
+                            <Button disabled={libBusy} onClick={() => void triggerHaloLibrarySyncNow()}>
+                                立即同步
+                            </Button>
+                            <Button variant="quiet" disabled={libBusy} onClick={() => void clearHaloCloudLibrary()}>
+                                清空站点备份
+                            </Button>
                         </span>
                     </Row>
                 )}

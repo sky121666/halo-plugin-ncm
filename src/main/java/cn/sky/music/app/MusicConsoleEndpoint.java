@@ -8,12 +8,14 @@ import static cn.sky.music.app.OpenApiSupport.writeHeader;
 
 import cn.sky.music.app.dto.MusicApiDtos;
 
+import cn.sky.music.core.GenerationLabels;
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
 import cn.sky.music.core.featured.PreflightJobService;
 import cn.sky.music.core.http.SafeHttpClientImpl;
 import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
+import cn.sky.music.core.model.UserLibraryManifest;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.AccountPoolService.PolicyUpdate;
 import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
@@ -69,8 +71,8 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
     private final RequestGuard guard;
     private final MusicProvider.MusicClock clock;
     private final SafeHttpClientImpl safeHttpClient;
+    private final MusicSettings settings;
 
-    @org.springframework.beans.factory.annotation.Autowired
     public MusicConsoleEndpoint(
         ProviderRegistry registry,
         AccountPoolService poolService,
@@ -82,6 +84,41 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         MusicProvider.MusicClock clock,
         org.springframework.beans.factory.ObjectProvider<SafeHttpClientImpl> safeHttpClientProvider
     ) {
+        this(registry, poolService, secretStore, client, access, preflight, guard, clock,
+            safeHttpClientProvider == null ? null : safeHttpClientProvider.getIfAvailable(),
+            new MusicSettings(null));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public MusicConsoleEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        PreflightJobService preflight,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        org.springframework.beans.factory.ObjectProvider<SafeHttpClientImpl> safeHttpClientProvider,
+        org.springframework.beans.factory.ObjectProvider<MusicSettings> settingsProvider
+    ) {
+        this(registry, poolService, secretStore, client, access, preflight, guard, clock,
+            safeHttpClientProvider == null ? null : safeHttpClientProvider.getIfAvailable(),
+            settingsProvider == null ? null : settingsProvider.getIfAvailable());
+    }
+
+    public MusicConsoleEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        PreflightJobService preflight,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        SafeHttpClientImpl safeHttpClient,
+        MusicSettings settings
+    ) {
         this.registry = registry;
         this.poolService = poolService;
         this.secretStore = secretStore;
@@ -90,7 +127,8 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         this.preflight = preflight;
         this.guard = guard;
         this.clock = clock;
-        this.safeHttpClient = safeHttpClientProvider == null ? null : safeHttpClientProvider.getIfAvailable();
+        this.safeHttpClient = safeHttpClient;
+        this.settings = settings == null ? new MusicSettings(null) : settings;
     }
 
     @Override
@@ -188,6 +226,9 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             .DELETE("/preflight-jobs/{jobId}", this::cancelPreflight, b -> okJson(
                 writeHeader(pathParam(b.operationId("CancelConsolePreflightJob").tag(TAG).description("取消预检任务"), "jobId", "预检任务 ID")),
                 MusicApiDtos.CancelResultResponse.class))
+            .GET("/library-sync/status", this::librarySyncStatus, b -> okJson(
+                b.operationId("GetConsoleLibrarySyncStatus").tag(TAG).description("读取个人资料库云端存储配置与全站用量汇总（只读）"),
+                MusicApiDtos.LibrarySyncConsoleStatusResponse.class))
             .build();
     }
 
@@ -849,6 +890,33 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                 .flatMap(c -> HttpSupport.okJson(Map.of("canceled", preflight.cancel(jobId), "jobId", jobId),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> librarySyncStatus(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .then(settings.librarySync())
+            .flatMap(cfg -> client.listAll(UserLibraryManifest.class, ListOptions.builder().build(), Sort.unsorted())
+                .filter(m -> m.getMetadata() != null
+                    && m.getMetadata().getDeletionTimestamp() == null
+                    && GenerationLabels.isOwnedV1(m.getMetadata().getLabels())
+                    && m.getSpec() != null)
+                .collectList()
+                .map(list -> {
+                    long totalBytes = 0L;
+                    for (UserLibraryManifest m : list) {
+                        totalBytes += Math.max(0L, m.getSpec().getUsedBytes());
+                    }
+                    return new MusicApiDtos.LibrarySyncConsoleStatusResponse(
+                        cfg.enabled(),
+                        cfg.audience(),
+                        cfg.maxPlaylistsPerUser(),
+                        cfg.maxTracksPerPlaylist(),
+                        cfg.maxLibraryKiBPerUser(),
+                        list.size(),
+                        totalBytes);
+                }))
+            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
     }
 
     private static AudiencePolicy.Mode parseMode(Object raw, AudiencePolicy.Mode def) {

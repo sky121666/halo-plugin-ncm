@@ -1,30 +1,65 @@
 // AGPL-3.0 · Thin Halo bootstrap entry mounted from src/bootstrap.tsx (Seam 2)
 
 import i18n from '../i18n/config';
+import { resetRecentPlays } from '../components/app/home/explore/recentPlays';
+import { syncSongNotesDatabaseScope } from '../components/song-notes/songNotesDatabase';
+import { emitSongNotesChange } from '../components/song-notes/songNotesService';
+import { syncFoliaPlaylistsDatabaseScope } from '../services/foliaPlaylist/foliaPlaylistDatabase';
+import { resetFoliaPlaylistStorage } from '../services/foliaPlaylist/foliaPlaylistStorage';
+import { omni } from '../services/onlineMusic/omni';
 import {
     listOnlineMusicProviders,
     registerOnlineMusicProvider,
     unregisterOnlineMusicProvider,
 } from '../services/onlineMusic/providerRegistry';
 import { getSyncConfig, saveSyncConfig, setSyncStatus } from '../services/sync/syncConfig';
+import { resetExploreMemory } from '../stores/exploreFeedMemory';
+import { getStoredString } from '../stores/storagePrimitives';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
+import { useExploreFeedStore } from '../stores/useExploreFeedStore';
+import { useFoliaPlaylistsStore } from '../stores/useFoliaPlaylistsStore';
+import {
+    SCRATCHPAD_STORAGE_KEY,
+    parseStoredScratchpad,
+    useScratchpadStore,
+} from '../stores/useScratchpadStore';
+import { useSearchNavigationStore } from '../stores/useSearchNavigationStore';
 import { useStageSettingsStore } from '../stores/useStageSettingsStore';
 import { useThemeSettingsStore } from '../stores/useThemeSettingsStore';
 import { useVisualizerSettingsStore } from '../stores/useVisualizerSettingsStore';
-import { fetchHaloProviders, hasHaloRuntimeConfig, type HaloProviderDescriptorDto } from './haloApi';
+import { sanitizeSearchHistory } from '../utils/searchHistory';
+import {
+    fetchHaloProviders,
+    getHaloRuntimeConfig,
+    hasHaloRuntimeConfig,
+    type HaloProviderDescriptorDto,
+} from './haloApi';
 import { createAudioOwnershipCoordinator, type AudioOwnershipHandle } from './haloAudioOwnership';
+import { setHaloProviderDescriptors } from './haloAuthFlows';
 import {
     broadcastHaloAuthChange,
     clearRevokedPlaybackState,
     diffRevokedProviders,
     installHaloCrossTabAuthWatch,
 } from './haloAuthRevocation';
-import { initHaloConfigSyncDriver } from './haloConfigSync';
+import { handleHaloConfigSyncOwnerChange, initHaloConfigSyncDriver } from './haloConfigSync';
 import { enforceHaloDiagnosticsPolicy } from './haloDiagnostics';
+import { parseHaloMusicPathname } from './haloDirectAndSession';
+import {
+    hasHaloUserSelectedTab,
+    loadHaloFeaturedPlaylists,
+    noteHaloUserSelectedTab,
+    resolveSmartLandingTarget,
+    setHaloFeaturedTabActive,
+} from './haloFeaturedStore';
+import { handleHaloLibrarySyncOwnerChange, initHaloLibrarySyncDriver } from './haloLibrarySync';
 import { refreshHaloAiStatus, resetHaloAiAvailability } from './haloMusicAi';
 import { enableHaloNavidromeGuard } from './haloNavidromeBridge';
 import {
     enableHaloPrivacyScope,
+    filterEnabledAudioProviders,
+    getActivePrivacyScope,
+    resolveOwnerKeyFromDescriptors,
     setActivePrivacyScope,
     type ProviderBindingEpoch,
 } from './haloPrivacyScope';
@@ -36,7 +71,6 @@ import {
     subscribeFollowSiteTheme,
     type HaloThemeChoice,
 } from './haloSiteTheme';
-import { setHaloProviderDescriptors } from './haloAuthFlows';
 import { createHaloOnlineProvider } from './haloSourceAdapter';
 
 declare global {
@@ -49,9 +83,14 @@ declare global {
     }
 }
 
+const LAST_OWNER_KEY = 'halo_music_last_owner_v1';
+const SEARCH_HISTORY_KEY = 'folia_search_history_v1';
+const LAST_HOME_VIEW_TAB_KEY = 'last_home_view_tab';
+
 let audioLockInstalled = false;
 let visibilityWatchInstalled = false;
 let initialScopeHydrated = false;
+let runtimeOwnerInvalidated = false;
 
 function pauseAllHtmlAudioElements(): void {
     if (typeof document === 'undefined') return;
@@ -62,6 +101,73 @@ function pauseAllHtmlAudioElements(): void {
             // ignore
         }
     });
+}
+
+function recordLastKnownOwner(ownerKey: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+        window.localStorage.setItem(LAST_OWNER_KEY, ownerKey);
+    } catch {
+        // ignore storage errors
+    }
+}
+
+/** Overrides the upstream `Folia` home tab label to `我的歌单` without patching locale files. */
+function applyHaloI18nOverrides(): void {
+    try {
+        i18n.addResourceBundle('zh-CN', 'translation', { home: { foliaTab: '我的歌单' } }, true, true);
+        i18n.addResourceBundle('zh-TW', 'translation', { home: { foliaTab: '我的歌單' } }, true, true);
+        i18n.addResourceBundle('en', 'translation', { home: { foliaTab: 'My Playlists' } }, true, true);
+    } catch {
+        // ignore i18n resource merge error in restricted test setups
+    }
+}
+
+/**
+ * Re-points Tier-1 owner-partitioned IndexedDB databases and localStorage-backed Zustand stores
+ * to the currently active Halo `ownerKey`.
+ */
+export async function repointHaloOwnerStores(): Promise<void> {
+    try {
+        const playlistDbSwitched = syncFoliaPlaylistsDatabaseScope();
+        if (playlistDbSwitched) {
+            await resetFoliaPlaylistStorage({ keepData: true });
+        }
+        void useFoliaPlaylistsStore.getState().refresh();
+    } catch {
+        // ignore IndexedDB errors in restricted contexts
+    }
+
+    try {
+        syncSongNotesDatabaseScope();
+        emitSongNotesChange('all');
+    } catch {
+        // ignore
+    }
+
+    try {
+        useScratchpadStore.setState({
+            entries: parseStoredScratchpad(getStoredString(SCRATCHPAD_STORAGE_KEY, '')),
+        });
+    } catch {
+        // ignore
+    }
+
+    try {
+        const raw = getStoredString(SEARCH_HISTORY_KEY, '');
+        const nextHistory = raw ? sanitizeSearchHistory(JSON.parse(raw)) : [];
+        useSearchNavigationStore.setState({ searchHistory: nextHistory, searchCache: {} });
+    } catch {
+        useSearchNavigationStore.setState({ searchHistory: [], searchCache: {} });
+    }
+
+    try {
+        resetRecentPlays(true);
+        resetExploreMemory();
+        useExploreFeedStore.getState().clear();
+    } catch {
+        // ignore
+    }
 }
 
 /**
@@ -196,30 +302,30 @@ function createFoliaStoreDriver() {
     };
 }
 
-async function refreshHaloProviders(): Promise<void> {
+async function refreshHaloProviders(): Promise<HaloProviderDescriptorDto[]> {
     try {
         const descriptors = await fetchHaloProviders();
         syncProvidersAndScope(descriptors);
+        return descriptors;
     } catch (err) {
         console.warn('[HaloMusic] Failed to refresh /music/v1/providers:', err);
+        return [];
     }
 }
 
-function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
-    let ownerKey = 'guest';
+function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): HaloProviderDescriptorDto[] {
+    const fallbackOwner = runtimeOwnerInvalidated ? 'guest' : (getHaloRuntimeConfig().ownerKey || 'guest');
+    const sorted = filterEnabledAudioProviders(descriptors)
+        .slice()
+        .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+
+    const ownerKey = resolveOwnerKeyFromDescriptors(sorted, fallbackOwner);
     const epochs: Record<string, ProviderBindingEpoch> = {};
     const wantedIds = new Set<string>();
-
-    const sorted = descriptors
-        .filter(d => d.enabled && d.playbackSurface === 'audio')
-        .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
 
     setHaloProviderDescriptors(sorted);
 
     for (const d of sorted) {
-        if (d.effective?.ownerKey && d.effective.ownerKey !== 'guest') {
-            ownerKey = d.effective.ownerKey;
-        }
         epochs[d.id] = {
             bindingId: d.effective?.bindingId ?? null,
             authzEpoch: typeof d.effective?.authzEpoch === 'number' ? d.effective.authzEpoch : 0,
@@ -229,6 +335,8 @@ function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
     }
 
     const { changed, prev, next } = setActivePrivacyScope(ownerKey, epochs);
+    recordLastKnownOwner(next.ownerKey);
+
     if (changed && initialScopeHydrated) {
         const { ownerChanged, revoked } = diffRevokedProviders(prev, next);
         if (ownerChanged || revoked.size > 0) {
@@ -241,6 +349,12 @@ function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
                     : '音乐账号已退出或换绑，已立即停止并清理旧音源。',
             });
             if (ownerChanged) {
+                if (next.ownerKey === 'guest') {
+                    runtimeOwnerInvalidated = true;
+                }
+                void repointHaloOwnerStores();
+                void handleHaloConfigSyncOwnerChange(next.ownerKey);
+                void handleHaloLibrarySyncOwnerChange(next.ownerKey);
                 resetHaloAiAvailability();
                 void refreshHaloAiStatus();
             }
@@ -264,6 +378,53 @@ function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
                 await refreshHaloProviders();
             },
         }));
+    }
+    return sorted;
+}
+
+function applyInitialSmartLanding(
+    hadStoredTab: boolean,
+    sortedProviders: readonly HaloProviderDescriptorDto[],
+    featuredCount: number,
+): void {
+    if (typeof window === 'undefined') return;
+    const route = parseHaloMusicPathname(window.location.pathname);
+    if (route.kind === 'section') {
+        if (route.section === 'explore') {
+            setHaloFeaturedTabActive(false);
+            noteHaloUserSelectedTab();
+            useSearchNavigationStore.getState().setHomeViewTab('explore');
+        } else if (route.section === 'library') {
+            setHaloFeaturedTabActive(false);
+            noteHaloUserSelectedTab();
+            useSearchNavigationStore.getState().setHomeViewTab('folia');
+        }
+        return;
+    }
+    if (route.kind !== 'home') return;
+
+    const hasBoundProvider = sortedProviders.some(p => Boolean(p.effective?.bound));
+    const activeProviderId = omni.getActiveProviderSummary()?.providerId || sortedProviders[0]?.id || '';
+    const activeDesc = sortedProviders.find(p => p.id === activeProviderId) ?? sortedProviders[0];
+    const activeSupportsExplore = Boolean(
+        activeDesc
+        && activeDesc.effective?.canPublicRead !== false
+        && (activeDesc.capabilities ?? []).includes('EXPLORE'),
+    );
+
+    const target = resolveSmartLandingTarget({
+        hadStoredTab,
+        userPickedInSession: hasHaloUserSelectedTab(),
+        currentTab: useSearchNavigationStore.getState().homeViewTab,
+        hasFeatured: featuredCount > 0,
+        hasBoundProvider,
+        activeSupportsExplore,
+    });
+    if (target === 'featured') {
+        setHaloFeaturedTabActive(true);
+    } else if (target === 'explore') {
+        setHaloFeaturedTabActive(false);
+        useSearchNavigationStore.setState({ homeViewTab: 'explore', homeOnlineTab: 'explore' });
     }
 }
 
@@ -289,6 +450,15 @@ function installAudioOwnershipLock(): void {
  */
 export async function bootHaloFrontstage(): Promise<boolean> {
     if (!hasHaloRuntimeConfig()) return false;
+    const runtimeCfg = getHaloRuntimeConfig();
+    let hadStoredTab = false;
+    try {
+        hadStoredTab = typeof window !== 'undefined' && window.localStorage.getItem(LAST_HOME_VIEW_TAB_KEY) !== null;
+    } catch {
+        hadStoredTab = false;
+    }
+
+    applyHaloI18nOverrides();
     disableDesktopStageAndLegacySync();
     enforceHaloDiagnosticsPolicy();
     installHaloSiteThemeSync();
@@ -296,18 +466,62 @@ export async function bootHaloFrontstage(): Promise<boolean> {
     enableHaloNavidromeGuard(true);
     installAudioOwnershipLock();
 
-    try {
-        const descriptors = await fetchHaloProviders();
-        syncProvidersAndScope(descriptors);
-    } catch (err) {
-        console.warn('[HaloMusic] Failed to load /music/v1/providers on boot:', err);
+    // Seed ownerKey immediately from SSR runtime config so logged-in users with 0 enabled audio providers
+    // are never misclassified as 'guest' and Tier-1 DBs open under the right owner partition on first query.
+    const initialOwner = (runtimeCfg.ownerKey || 'guest').trim() || 'guest';
+    setActivePrivacyScope(initialOwner, {});
+    recordLastKnownOwner(initialOwner);
+    await repointHaloOwnerStores();
+
+    let activeProviders: HaloProviderDescriptorDto[] = [];
+    const [providersResult, featuredResult] = await Promise.allSettled([
+        fetchHaloProviders(),
+        loadHaloFeaturedPlaylists(),
+    ]);
+
+    if (providersResult.status === 'fulfilled') {
+        activeProviders = syncProvidersAndScope(providersResult.value);
+        // If server-reported ownerKey differed from initial SSR config, re-point Tier-1 stores before render.
+        if (activeProviders.length > 0 || initialScopeHydrated) {
+            const resolvedOwner = resolveOwnerKeyFromDescriptors(activeProviders, initialOwner);
+            if (resolvedOwner !== initialOwner) {
+                await repointHaloOwnerStores();
+            }
+        }
+    } else {
+        console.warn('[HaloMusic] Failed to load /music/v1/providers on boot:', providersResult.reason);
+        initialScopeHydrated = true;
     }
 
+    const featuredCount = featuredResult.status === 'fulfilled' ? featuredResult.value.length : 0;
+    applyInitialSmartLanding(hadStoredTab, activeProviders, featuredCount);
+
     installHaloCrossTabAuthWatch((ev) => {
-        if (ev.action === 'unbound' || ev.action === 'logout' || ev.action === 'rebind') {
+        if (ev.action === 'logout') {
+            runtimeOwnerInvalidated = true;
+            const prev = getActivePrivacyScope();
+            const switchedFromUser = prev.ownerKey !== 'guest';
+            if (switchedFromUser) {
+                setActivePrivacyScope('guest', {});
+                recordLastKnownOwner('guest');
+            }
             clearRevokedPlaybackState({
-                fullReset: ev.action === 'logout' || !ev.providerId,
+                fullReset: true,
+                prevScope: prev,
+                notice: '检测到其他标签页已退出登录，已立即停止并清理旧账号音源与缓存。',
+            });
+            if (switchedFromUser) {
+                void repointHaloOwnerStores();
+                void handleHaloConfigSyncOwnerChange('guest');
+                void handleHaloLibrarySyncOwnerChange('guest');
+                resetHaloAiAvailability();
+                void refreshHaloAiStatus();
+            }
+        } else if (ev.action === 'unbound' || ev.action === 'rebind') {
+            clearRevokedPlaybackState({
+                fullReset: !ev.providerId,
                 revokedProviders: ev.providerId ? new Set([ev.providerId]) : undefined,
+                prevScope: getActivePrivacyScope(),
                 notice: '检测到其他标签页退出或换绑了音乐账号，已停止并清理旧音源。',
             });
         }
@@ -319,6 +533,7 @@ export async function bootHaloFrontstage(): Promise<boolean> {
         window.__HALO_MUSIC_CONFIG_SNAPSHOT__ = res;
     });
 
+    void initHaloLibrarySyncDriver();
     void refreshHaloAiStatus();
 
     if (!visibilityWatchInstalled && typeof document !== 'undefined') {

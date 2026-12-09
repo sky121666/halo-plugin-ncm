@@ -118,6 +118,38 @@ public class MusicSettings {
         }
     }
 
+    public record LibrarySync(
+        boolean enabled,
+        AudiencePolicy.Mode audience,
+        Set<String> allowedRoles,
+        int maxPlaylistsPerUser,
+        int maxTracksPerPlaylist,
+        int maxLibraryKiBPerUser
+    ) {
+        public static final LibrarySync DEFAULT = new LibrarySync(
+            true, AudiencePolicy.Mode.ADMIN_ONLY, Set.of(), 50, 500, 1024);
+
+        public LibrarySync {
+            if (audience == null) {
+                audience = AudiencePolicy.Mode.ADMIN_ONLY;
+            } else if (audience == AudiencePolicy.Mode.ALL) {
+                audience = AudiencePolicy.Mode.AUTHENTICATED;
+            }
+            allowedRoles = allowedRoles == null ? Set.of() : Set.copyOf(allowedRoles);
+            maxPlaylistsPerUser = clamp(maxPlaylistsPerUser, 1, 200);
+            maxTracksPerPlaylist = clamp(maxTracksPerPlaylist, 50, 1000);
+            maxLibraryKiBPerUser = clamp(maxLibraryKiBPerUser, 128, 4096);
+        }
+
+        public long maxBytes() {
+            return (long) maxLibraryKiBPerUser * 1024L;
+        }
+
+        public AudiencePolicy.AudienceRule toAudienceRule() {
+            return new AudiencePolicy.AudienceRule(audience, allowedRoles);
+        }
+    }
+
     private final ReactiveSettingFetcher fetcher;
     private final ReactiveExtensionClient extensionClient;
 
@@ -262,6 +294,20 @@ public class MusicSettings {
             .onErrorReturn(Ai.DEFAULT);
     }
 
+    public Mono<LibrarySync> librarySync() {
+        if (fetcher == null) return Mono.just(LibrarySync.DEFAULT);
+        return fetcher.getSettingValue("librarySync")
+            .map(n -> new LibrarySync(
+                n.path("enabled").asBoolean(true),
+                parseLibrarySyncAudience(n.path("audience").asString("ADMIN_ONLY")),
+                parseStringSet(n.path("allowedRoles")),
+                clamp(n.path("maxPlaylistsPerUser").asInt(50), 1, 200),
+                clamp(n.path("maxTracksPerPlaylist").asInt(500), 50, 1000),
+                clamp(n.path("maxLibraryKiBPerUser").asInt(1024), 128, 4096)))
+            .defaultIfEmpty(LibrarySync.DEFAULT)
+            .onErrorReturn(LibrarySync.DEFAULT);
+    }
+
     /**
      * fail-closed 解析客户端 IP：仅在显式开启 {@code trustProxyHeaders} 且配置了至少一条
      * {@code trustedProxies} CIDR，且当前 TCP 对端命中白名单时，才采信 {@code X-Forwarded-For}。
@@ -302,6 +348,16 @@ public class MusicSettings {
             case "ADMIN_ONLY" -> AudiencePolicy.Mode.ADMIN_ONLY;
             case "DISABLED" -> AudiencePolicy.Mode.DISABLED;
             default -> AudiencePolicy.Mode.AUTHENTICATED;
+        };
+    }
+
+    private static AudiencePolicy.Mode parseLibrarySyncAudience(String raw) {
+        if (raw == null || raw.isBlank()) return AudiencePolicy.Mode.ADMIN_ONLY;
+        return switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "ALL", "AUTHENTICATED" -> AudiencePolicy.Mode.AUTHENTICATED;
+            case "ROLE_ALLOWLIST" -> AudiencePolicy.Mode.ROLE_ALLOWLIST;
+            case "DISABLED" -> AudiencePolicy.Mode.DISABLED;
+            default -> AudiencePolicy.Mode.ADMIN_ONLY;
         };
     }
 

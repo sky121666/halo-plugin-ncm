@@ -1,0 +1,83 @@
+package cn.sky.music.core.model;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import lombok.Data;
+import lombok.EqualsAndHashCode;
+import run.halo.app.extension.AbstractExtension;
+import run.halo.app.extension.GVK;
+
+/**
+ * 个人资料库总清单头对象（内部 Extension，严禁在 {@code role-templates.yaml} 直接暴露）。
+ */
+@Data
+@EqualsAndHashCode(callSuper = true)
+@GVK(
+    group = "music.5ee.net",
+    version = "v1alpha1",
+    kind = "MusicUserLibraryManifest",
+    plural = "musicuserlibrarymanifests",
+    singular = "musicuserlibrarymanifest"
+)
+public class UserLibraryManifest extends AbstractExtension {
+
+    @Schema(requiredMode = Schema.RequiredMode.REQUIRED)
+    private Spec spec = new Spec();
+
+    public static String extensionName(String ownerHash) {
+        return "music-v1-lib-head-" + ownerHash;
+    }
+
+    public static UserLibraryManifest create(String ownerKey, String ownerHash) {
+        UserLibraryManifest ext = new UserLibraryManifest();
+        ext.setMetadata(UserLibraryData.buildMetadata(
+            extensionName(ownerHash), ownerHash, "library-manifest"));
+        Spec s = new Spec();
+        s.setOwnerKey(ownerKey);
+        s.setSchemaVersion(1);
+        s.setRevision(0L);
+        s.setNotesRevisions(UserLibraryData.emptyNotesRevisions());
+        ext.setSpec(s);
+        return ext;
+    }
+
+    @Data
+    public static class PlaylistHeader {
+        private String id;
+        private String name = "";
+        private boolean favorite;
+        private double rank = 1024;
+        private int trackCount;
+        private long revision;
+        private long createdAt;
+        private long updatedAt;
+        private String coverUrl;
+        private UserLibraryData.PlaylistOrigin origin;
+    }
+
+    @Data
+    public static class TagDef {
+        private String key;
+        private String name = "";
+        private int order;
+        private long createdAt;
+    }
+
+    @Data
+    public static class Spec {
+        private String ownerKey;
+        private int schemaVersion = 1;
+        private long revision;
+        private Long updatedAt;
+        private List<PlaylistHeader> playlists = new ArrayList<>();
+        private List<TagDef> tags = new ArrayList<>();
+        private long scratchpadRevision;
+        private Map<String, Long> notesRevisions = UserLibraryData.emptyNotesRevisions();
+        /** 各独立分片（pl:{id} / scratchpad / notes:{0..3}）最近一次保存的 UTF-8 JSON 字节数。 */
+        private Map<String, Long> shardBytes = new LinkedHashMap<>();
+        private long usedBytes;
+    }
+}

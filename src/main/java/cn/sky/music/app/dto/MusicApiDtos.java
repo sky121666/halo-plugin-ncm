@@ -5,6 +5,8 @@ import cn.sky.music.core.pool.ProviderAccountPool;
 import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.model.AuthModels;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.util.List;
@@ -674,6 +676,228 @@ public final class MusicApiDtos {
     @Schema(name = "MusicUcResetDeviceResponse")
     public record UcResetDeviceResponse(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean cleared
+    ) {
+    }
+
+    // ---------- Console & UC: Personal Library Cloud Storage ----------
+
+    @Schema(name = "MusicLibrarySyncConsoleStatusResponse")
+    public record LibrarySyncConsoleStatusResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean enabled,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) AudiencePolicy.Mode audience,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxPlaylistsPerUser,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxTracksPerPlaylist,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxLibraryKiBPerUser,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int activeUsers,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long totalUsedBytes
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryArtistRef")
+    public record LibraryArtistRef(
+        String id,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryAlbumRef")
+    public record LibraryAlbumRef(
+        String id,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String title
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryTrackItem")
+    public record LibraryTrackItem(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String key,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String encodedRef,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String provider,
+        String serverId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String mediaId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String title,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryArtistRef> artists,
+        LibraryAlbumRef album,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long durationMs,
+        String coverUrl,
+        String coverRef,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, String> opaqueIds
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryPlaylistOrigin")
+    public record LibraryPlaylistOrigin(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String sourceId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String collectionId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String collectionType
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryStatusResponse")
+    public record LibraryStatusResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean enabled,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean allowed,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) AudiencePolicy.Mode audience,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxPlaylists,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxTracksPerPlaylist,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long maxBytes,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long usedBytes,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int playlistCount,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long manifestRevision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long scratchpadRevision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Long> notesRevisions
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryPlaylistHeaderView")
+    public record LibraryPlaylistHeaderView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String id,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name,
+        @JsonProperty("isFavorite") @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean isFavorite,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) double rank,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int trackCount,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long createdAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long updatedAt,
+        String coverUrl,
+        LibraryPlaylistOrigin origin
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryTagDef")
+    public record LibraryTagDef(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String key,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int order,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long createdAt
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryManifestView")
+    public record LibraryManifestView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
+        Long updatedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryPlaylistHeaderView> playlists,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryTagDef> tags,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long scratchpadRevision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Long> notesRevisions,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long usedBytes
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryManifestPutRequest")
+    public record LibraryManifestPutRequest(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryPlaylistHeaderView> playlists,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryTagDef> tags
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryPlaylistEntryView")
+    public record LibraryPlaylistEntryView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String key,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) double pos,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long addedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean fromOrigin,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) LibraryTrackItem track
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryPlaylistView")
+    public record LibraryPlaylistView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String id,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name,
+        @JsonProperty("isFavorite") @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean isFavorite,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) double rank,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long updatedAt,
+        LibraryPlaylistOrigin origin,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryPlaylistEntryView> entries,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Long manifestRevision
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryPlaylistPutRequest")
+    public record LibraryPlaylistPutRequest(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name,
+        @JsonProperty("isFavorite") Boolean isFavorite,
+        Double rank,
+        Long updatedAt,
+        LibraryPlaylistOrigin origin,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryPlaylistEntryView> entries
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryScratchpadEntryView")
+    public record LibraryScratchpadEntryView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String key,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long addedAt,
+        String originLabel,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) LibraryTrackItem track
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryScratchpadView")
+    public record LibraryScratchpadView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long updatedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryScratchpadEntryView> entries,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Long manifestRevision
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryScratchpadPutRequest")
+    public record LibraryScratchpadPutRequest(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
+        Long updatedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryScratchpadEntryView> entries
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryNoteCommentView")
+    public record LibraryNoteCommentView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String id,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String text,
+        Double at,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long createdAt,
+        Long editedAt
+    ) {
+    }
+
+    @Schema(name = "MusicLibrarySongNoteView")
+    public record LibrarySongNoteView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String key,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<String> tags,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Long> tagAddedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long updatedAt,
+        LibraryTrackItem track,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryNoteCommentView> comments
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryNotesView")
+    public record LibraryNotesView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int shard,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long updatedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibrarySongNoteView> songs,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Long manifestRevision
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryNotesPutRequest")
+    public record LibraryNotesPutRequest(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
+        Long updatedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibrarySongNoteView> songs
+    ) {
+    }
+
+    @Schema(name = "MusicLibraryDeleteResponse")
+    public record LibraryDeleteResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean deleted,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Long manifestRevision
     ) {
     }
 }

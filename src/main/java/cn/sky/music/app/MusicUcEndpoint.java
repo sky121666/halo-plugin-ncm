@@ -79,6 +79,25 @@ public class MusicUcEndpoint implements CustomEndpoint {
     private final MusicSettings settings;
     private final RateLimiter limiter;
     private final byte[] riskTokenHmacKey;
+    private final UserLibraryService libraryService;
+
+    public MusicUcEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        String musicNodeId,
+        MusicSettings settings,
+        RateLimiter limiter,
+        byte[] riskTokenHmacKey
+    ) {
+        this(registry, poolService, secretStore, client, access, guard, clock,
+            musicNodeId, settings, limiter, riskTokenHmacKey,
+            new UserLibraryService(client, registry, access, settings, clock));
+    }
 
     @Autowired
     public MusicUcEndpoint(
@@ -92,7 +111,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
         @Qualifier("musicNodeId") String musicNodeId,
         MusicSettings settings,
         RateLimiter limiter,
-        @Qualifier("riskTokenHmacKey") byte[] riskTokenHmacKey
+        @Qualifier("riskTokenHmacKey") byte[] riskTokenHmacKey,
+        UserLibraryService libraryService
     ) {
         this.registry = registry;
         this.poolService = poolService;
@@ -105,6 +125,9 @@ public class MusicUcEndpoint implements CustomEndpoint {
         this.settings = settings;
         this.limiter = limiter;
         this.riskTokenHmacKey = riskTokenHmacKey == null ? new byte[32] : riskTokenHmacKey.clone();
+        this.libraryService = libraryService != null
+            ? libraryService
+            : new UserLibraryService(client, registry, access, settings, clock);
     }
 
     @Override
@@ -164,6 +187,50 @@ public class MusicUcEndpoint implements CustomEndpoint {
                 jsonBody(writeHeader(pathParam(pathParam(b.operationId("DeleteUcLibraryMutation").tag(TAG).description("个人曲库写操作（DELETE）"),
                     "p", "音源 ID"), "action", "写操作名")), Map.class, false),
                 Map.class))
+            // ---------- 个人资料库云端分片存储 ----------
+            .GET("/library/status/me", this::libraryStatus, b -> okJson(
+                b.operationId("GetUcLibrarySyncStatus").tag(TAG).description("查询当前用户个人资料库云端存储开关、受众资格、配额与各分片 revision"),
+                MusicApiDtos.LibraryStatusResponse.class))
+            .GET("/library/manifest/doc", this::getLibraryManifest, b -> okJson(
+                b.operationId("GetUcLibraryManifest").tag(TAG).description("读取当前用户个人资料库总清单"),
+                MusicApiDtos.LibraryManifestView.class))
+            .PUT("/library/manifest/doc", this::putLibraryManifest, b -> okJson(
+                jsonBody(writeHeader(b.operationId("PutUcLibraryManifest").tag(TAG).description("保存个人资料库总清单（乐观锁 CAS）")),
+                    MusicApiDtos.LibraryManifestPutRequest.class, true),
+                MusicApiDtos.LibraryManifestView.class))
+            .DELETE("/library/manifest/doc", this::deleteLibraryManifest, b -> okJson(
+                writeHeader(b.operationId("DeleteUcLibraryAll").tag(TAG).description("自助清空当前用户的全部云端资料库分片（即使权限被撤回仍允许）")),
+                MusicApiDtos.LibraryDeleteResponse.class))
+            .GET("/library/playlists/{id}/doc", this::getLibraryPlaylist, b -> okJson(
+                pathParam(b.operationId("GetUcLibraryPlaylist").tag(TAG).description("读取单个个人歌单分片"), "id", "歌单 ID（favorites 或 [a-zA-Z0-9_-]{1,48}）"),
+                MusicApiDtos.LibraryPlaylistView.class))
+            .PUT("/library/playlists/{id}/doc", this::putLibraryPlaylist, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("PutUcLibraryPlaylist").tag(TAG).description("保存单个个人歌单分片并同步总清单（乐观锁 CAS）"), "id", "歌单 ID")),
+                    MusicApiDtos.LibraryPlaylistPutRequest.class, true),
+                MusicApiDtos.LibraryPlaylistView.class))
+            .DELETE("/library/playlists/{id}/doc", this::deleteLibraryPlaylist, b -> okJson(
+                writeHeader(pathParam(b.operationId("DeleteUcLibraryPlaylist").tag(TAG).description("删除单个个人歌单分片（即使权限被撤回仍允许）"), "id", "歌单 ID")),
+                MusicApiDtos.LibraryDeleteResponse.class))
+            .GET("/library/scratchpad/doc", this::getLibraryScratchpad, b -> okJson(
+                b.operationId("GetUcLibraryScratchpad").tag(TAG).description("读取个人暂存列表分片"),
+                MusicApiDtos.LibraryScratchpadView.class))
+            .PUT("/library/scratchpad/doc", this::putLibraryScratchpad, b -> okJson(
+                jsonBody(writeHeader(b.operationId("PutUcLibraryScratchpad").tag(TAG).description("保存个人暂存列表分片（乐观锁 CAS）")),
+                    MusicApiDtos.LibraryScratchpadPutRequest.class, true),
+                MusicApiDtos.LibraryScratchpadView.class))
+            .DELETE("/library/scratchpad/doc", this::deleteLibraryScratchpad, b -> okJson(
+                writeHeader(b.operationId("DeleteUcLibraryScratchpad").tag(TAG).description("清空个人暂存列表分片（即使权限被撤回仍允许）")),
+                MusicApiDtos.LibraryDeleteResponse.class))
+            .GET("/library/notes/{shard}/doc", this::getLibraryNotes, b -> okJson(
+                pathParam(b.operationId("GetUcLibraryNotes").tag(TAG).description("读取歌曲笔记分片（0..3）"), "shard", "分片编号 0..3"),
+                MusicApiDtos.LibraryNotesView.class))
+            .PUT("/library/notes/{shard}/doc", this::putLibraryNotes, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("PutUcLibraryNotes").tag(TAG).description("保存歌曲笔记分片（乐观锁 CAS + FNV-1a 校验）"), "shard", "分片编号 0..3")),
+                    MusicApiDtos.LibraryNotesPutRequest.class, true),
+                MusicApiDtos.LibraryNotesView.class))
+            .DELETE("/library/notes/{shard}/doc", this::deleteLibraryNotes, b -> okJson(
+                writeHeader(pathParam(b.operationId("DeleteUcLibraryNotes").tag(TAG).description("删除歌曲笔记分片（即使权限被撤回仍允许）"), "shard", "分片编号 0..3")),
+                MusicApiDtos.LibraryDeleteResponse.class))
             .build();
     }
 
@@ -701,6 +768,152 @@ public class MusicUcEndpoint implements CustomEndpoint {
             }
             return Mono.empty();
         });
+    }
+
+    private Mono<Void> enforceLibraryRateLimit(RequestGuard.ResolvedCaller caller, boolean write) {
+        if (settings == null || limiter == null) return Mono.empty();
+        return settings.network().flatMap(net -> {
+            int limit = write ? Math.min(60, net.rateLimitUserPerMinute()) : net.rateLimitUserPerMinute();
+            String key = (write ? "uc:lib-write:" : "uc:lib-read:") + caller.ownerKey();
+            if (!limiter.tryAcquire(key, limit)) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
+            }
+            return Mono.empty();
+        });
+    }
+
+    // ---------- 个人资料库云端分片路由处理 ----------
+
+    private Mono<ServerResponse> libraryStatus(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .flatMap(caller -> enforceLibraryRateLimit(caller, false)
+                .then(libraryService.getStatus(caller)))
+            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getLibraryManifest(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .flatMap(caller -> enforceLibraryRateLimit(caller, false)
+                .then(libraryService.getManifest(caller)))
+            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putLibraryManifest(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
+                    .flatMap(body -> libraryService.putManifest(caller, body)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteLibraryManifest(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(libraryService.deleteAll(caller)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getLibraryPlaylist(ServerRequest req) {
+        return Mono.defer(() -> {
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, false)
+                    .then(libraryService.getPlaylist(caller, id)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putLibraryPlaylist(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
+                    .flatMap(body -> libraryService.putPlaylist(caller, id, body)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteLibraryPlaylist(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(libraryService.deletePlaylist(caller, id)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getLibraryScratchpad(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .flatMap(caller -> enforceLibraryRateLimit(caller, false)
+                .then(libraryService.getScratchpad(caller)))
+            .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putLibraryScratchpad(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
+                    .flatMap(body -> libraryService.putScratchpad(caller, body)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteLibraryScratchpad(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(libraryService.deleteScratchpad(caller)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> getLibraryNotes(ServerRequest req) {
+        return Mono.defer(() -> {
+            String shard = req.pathVariable("shard");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, false)
+                    .then(libraryService.getNotes(caller, shard)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> putLibraryNotes(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String shard = req.pathVariable("shard");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
+                    .flatMap(body -> libraryService.putNotes(caller, shard, body)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> deleteLibraryNotes(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String shard = req.pathVariable("shard");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(libraryService.deleteNotes(caller, shard)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private static Mono<ServerResponse> bindingJsonResponse(String providerId, Binding b) {

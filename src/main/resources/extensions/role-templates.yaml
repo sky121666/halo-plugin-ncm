@@ -134,6 +134,33 @@ rules:
     resources: [ "providers/me" ]
     resourceNames: [ "*/subscribe" ]
     verbs: [ "create", "delete" ]
+  # UC 个人资料库云端存储（按 Halo v2.27.0 RequestInfoFactory 的 seg1/seg3 与 seg2/seg4 映射；服务端复查 librarySync 受众，DELETE 始终允许本人自助清除）
+  # GET /library/status/me -> resource=library/me, name=status
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "library/me" ]
+    resourceNames: [ "status" ]
+    verbs: [ "get" ]
+  # GET|PUT|DELETE /library/manifest/doc -> resource=library/doc, name=manifest
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "library/doc" ]
+    resourceNames: [ "manifest" ]
+    verbs: [ "get", "update", "delete" ]
+  # GET|PUT|DELETE /library/playlists/{id}/doc -> resource=library/{id}, name=playlists/doc
+  # Halo RbacRequestEvaluation 不支持 library/* 前缀通配，故在 uc.api.music.5ee.net 组内以精确 resourceName=playlists/doc 隔离
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "*" ]
+    resourceNames: [ "playlists/doc" ]
+    verbs: [ "get", "update", "delete" ]
+  # GET|PUT|DELETE /library/scratchpad/doc -> resource=library/doc, name=scratchpad
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "library/doc" ]
+    resourceNames: [ "scratchpad" ]
+    verbs: [ "get", "update", "delete" ]
+  # GET|PUT|DELETE /library/notes/{0..3}/doc -> resource=library/{0..3}, name=notes/doc
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "library/0", "library/1", "library/2", "library/3" ]
+    resourceNames: [ "notes/doc" ]
+    verbs: [ "get", "update", "delete" ]
 ---
 apiVersion: v1alpha1
 kind: Role
@@ -226,3 +253,7 @@ rules:
     resources: [ "providers/denylist" ]
     resourceNames: [ "*/remove" ]
     verbs: [ "create" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "library-sync" ]
+    resourceNames: [ "status" ]
+    verbs: [ "get" ]

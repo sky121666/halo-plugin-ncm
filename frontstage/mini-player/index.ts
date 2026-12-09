@@ -133,6 +133,7 @@ const SHARED_SESSION_KEY = 'halo_music_shared_playback_v1'
 const LEGACY_SESSION_KEY = 'halo_music_mini_state_v1'
 const POS_PREF_KEY = 'halo_music_mini_pos_v1'
 const LAST_PLAYLIST_KEY = 'halo_music_last_playlist_v1'
+const LAST_OWNER_KEY = 'halo_music_last_owner_v1'
 const API_BASE = '/music/v1'
 const UC_BASE = '/apis/uc.api.music.5ee.net/v1alpha1'
 const PAGE_SIZE = 100
@@ -149,6 +150,7 @@ interface PlayDto {
 interface ProviderDto {
   id: string
   enabled: boolean
+  playbackSurface?: string
   capabilities?: string[]
   effective?: {
     canPublicRead?: boolean
@@ -282,15 +284,35 @@ function decodeTrackRef(encoded: string): { provider: string; serverId: string |
   }
 }
 
-function computeScopeTag(items: ProviderDto[]): string {
+function filterActiveAudioProviders(items: ProviderDto[]): ProviderDto[] {
+  return items
+    .filter(p => p.enabled !== false && (!p.playbackSurface || p.playbackSurface === 'audio'))
+    .slice()
+    .sort((a, b) => (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)))
+}
+
+function resolveScopeOwner(items: ProviderDto[]): { owner: string; hasExplicitOwner: boolean } {
+  const active = filterActiveAudioProviders(items)
+  let hasExplicitOwner = false
   let owner = 'guest'
+  for (const p of active) {
+    const candidate = p.effective?.ownerKey?.trim()
+    if (candidate) {
+      hasExplicitOwner = true
+      if (candidate !== 'guest' && owner === 'guest') {
+        owner = candidate
+      }
+    }
+  }
+  return { owner, hasExplicitOwner }
+}
+
+function computeScopeTag(items: ProviderDto[]): string {
+  const sorted = filterActiveAudioProviders(items)
+  const { owner } = resolveScopeOwner(sorted)
   const parts: string[] = []
-  const sorted = items.slice().sort((a, b) => a.id.localeCompare(b.id))
   for (const p of sorted) {
     const eff = p.effective
-    if (eff?.ownerKey && eff.ownerKey !== 'guest' && owner === 'guest') {
-      owner = eff.ownerKey
-    }
     parts.push(`${p.id}=${eff?.bindingId ?? '-'}:${eff?.authzEpoch ?? 0}:${eff?.serverId ?? '-'}`)
   }
   return `${encodeURIComponent(owner)}__${encodeURIComponent(parts.join('|') || 'none')}`
@@ -693,6 +715,28 @@ function initMiniPlayer(): MusicPlayerApi {
       providersCache = items
       currentScopeTag = computeScopeTag(items)
       providersLoaded = true
+
+      // Proactive cross-tab Halo logout / account-switch detection so background /music tabs halt immediately
+      try {
+        const { owner, hasExplicitOwner } = resolveScopeOwner(items)
+        if (hasExplicitOwner) {
+          const prevOwner = localStorage.getItem(LAST_OWNER_KEY)
+          if (prevOwner !== null && prevOwner !== owner) {
+            const payload = {
+              kind: 'auth-change',
+              action: owner === 'guest' ? 'logout' : 'rebind',
+              tabId,
+              ts: Date.now(),
+            }
+            try { authChannel?.postMessage(payload) } catch { /* ignore */ }
+            try { localStorage.setItem(AUTH_STORAGE, JSON.stringify(payload)) } catch { /* ignore */ }
+          }
+          localStorage.setItem(LAST_OWNER_KEY, owner)
+        }
+      } catch {
+        // ignore storage errors in restricted contexts
+      }
+
       if (checkRevocation && prevLoaded && prevScope !== currentScopeTag) {
         revokeAudioAndPrivateSession('账号状态已变更，已停止旧音源播放')
       }
@@ -703,8 +747,9 @@ function initMiniPlayer(): MusicPlayerApi {
 
   const handleAuthChangeMessage = (raw: unknown) => {
     if (!raw || typeof raw !== 'object') return
-    const msg = raw as { kind?: string; providerId?: string; action?: string }
+    const msg = raw as { kind?: string; providerId?: string; action?: string; tabId?: string }
     if (msg.kind !== 'auth-change') return
+    if (msg.tabId && msg.tabId === tabId) return
     if (msg.action === 'unbound' || msg.action === 'logout' || msg.action === 'rebind') {
       revokeAudioAndPrivateSession('账号已退出或解绑，已清理旧音源', msg.providerId)
     }
@@ -975,7 +1020,7 @@ function initMiniPlayer(): MusicPlayerApi {
       if (typeof saved.savedAt === 'number' && Date.now() - saved.savedAt > 3_600_000) return false
       // Strict privacy guard (#11): never restore personal tracks across user/binding changes
       const hasPersonal = Boolean(saved.playlistPersonal) || saved.queue.some(t => t?.personal)
-      if (saved.scopeTag && saved.scopeTag !== currentScopeTag && hasPersonal) {
+      if (hasPersonal && (!saved.scopeTag || saved.scopeTag !== currentScopeTag)) {
         sessionStorage.removeItem(SHARED_SESSION_KEY)
         return false
       }

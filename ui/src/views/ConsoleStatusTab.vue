@@ -21,10 +21,13 @@ import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiRefreshLine from '~icons/ri/refresh-line'
 import {
   formatApiError,
+  formatBytes,
   MUSIC_WRITE_HEADER,
+  musicConsoleApi,
   musicPublicApi,
   type MusicAiStatusResponse,
   type MusicConfigDefaultsView,
+  type MusicLibrarySyncConsoleStatusResponse,
   type MusicProviderView,
 } from '@/api'
 import { formatAudienceMode } from './musicLabels'
@@ -38,6 +41,7 @@ const snapshotOpen = ref(false)
 const aiStatus = ref<MusicAiStatusResponse | null>(null)
 const providers = ref<MusicProviderView[]>([])
 const siteDefaults = ref<MusicConfigDefaultsView | null>(null)
+const libSyncStatus = ref<MusicLibrarySyncConsoleStatusResponse | null>(null)
 
 const enabledCount = computed(() => providers.value.filter((p) => p.enabled).length)
 const aiUsagePct = computed(() => {
@@ -59,14 +63,16 @@ async function loadStatus() {
   loading.value = true
   loadError.value = ''
   try {
-    const [aiRes, provRes, cfgRes] = await Promise.all([
+    const [aiRes, provRes, cfgRes, libRes] = await Promise.all([
       musicPublicApi.getMusicAiStatus(),
       musicPublicApi.listMusicProviders(),
       musicPublicApi.getMusicConfigDefaults({ client: 'folia' }),
+      musicConsoleApi.getConsoleLibrarySyncStatus().catch(() => null),
     ])
     aiStatus.value = aiRes.data
     providers.value = (provRes.data.items ?? []).slice().sort((a, b) => a.order - b.order)
     siteDefaults.value = cfgRes.data
+    libSyncStatus.value = libRes?.data ?? null
   } catch (e) {
     loadError.value = formatApiError(e, '加载失败')
   } finally {
@@ -183,6 +189,24 @@ onMounted(() => void loadStatus())
               <span>{{ formatAudienceMode(aiStatus.audience) }}</span>
               <VTag v-for="r in aiStatus.allowedRoles" :key="r">{{ r }}</VTag>
             </VSpace>
+          </VDescriptionItem>
+          <VDescriptionItem v-if="libSyncStatus" label="资料库存储">
+            <div class="wb-row wb-row--between" style="width: 100%">
+              <div class="wb-row">
+                <span
+                  class="wb-dot"
+                  :class="libSyncStatus.enabled ? 'wb-dot--ok' : ''"
+                />
+                <span>{{ libSyncStatus.enabled ? '已启用' : '已关闭' }}</span>
+                <span class="wb-soft">· {{ formatAudienceMode(libSyncStatus.audience) }}</span>
+              </div>
+              <span class="wb-mono">
+                {{ libSyncStatus.activeUsers }} 用户 · {{ formatBytes(libSyncStatus.totalUsedBytes) }}
+                <span class="wb-soft">
+                  （上限 {{ libSyncStatus.maxPlaylistsPerUser }} 歌单 / {{ libSyncStatus.maxLibraryKiBPerUser }} KiB）
+                </span>
+              </span>
+            </div>
           </VDescriptionItem>
           <VDescriptionItem v-if="siteDefaults" label="站点偏好">
             <div class="wb-row wb-row--between" style="width: 100%">

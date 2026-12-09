@@ -14,6 +14,7 @@ import cn.sky.music.core.config.ClientConfigPolicy;
 import cn.sky.music.core.model.ClientConfigExtension;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.security.AudiencePolicy;
+import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
@@ -64,6 +65,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private final ReactiveExtensionClient client;
     private final MusicSettings settings;
     private final ExtensionGetter extensionGetter;
+    private final RateLimiter limiter;
     private final Map<String, ClientConfigPolicy> policies = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> dailyAiUsage = new ConcurrentHashMap<>();
 
@@ -75,10 +77,12 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         RequestGuard guard,
         ReactiveExtensionClient client,
         MusicSettings settings,
-        ObjectProvider<ExtensionGetter> extensionGetterProvider
+        ObjectProvider<ExtensionGetter> extensionGetterProvider,
+        ObjectProvider<RateLimiter> limiterProvider
     ) {
         this(registry, poolService, access, guard, client, settings,
-            extensionGetterProvider == null ? null : extensionGetterProvider.getIfAvailable());
+            extensionGetterProvider == null ? null : extensionGetterProvider.getIfAvailable(),
+            limiterProvider == null ? null : limiterProvider.getIfAvailable());
     }
 
     public MusicPublicEndpoint(
@@ -90,6 +94,19 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         MusicSettings settings,
         ExtensionGetter extensionGetter
     ) {
+        this(registry, poolService, access, guard, client, settings, extensionGetter, null);
+    }
+
+    public MusicPublicEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        MusicAccessService access,
+        RequestGuard guard,
+        ReactiveExtensionClient client,
+        MusicSettings settings,
+        ExtensionGetter extensionGetter,
+        RateLimiter limiter
+    ) {
         this.registry = registry;
         this.poolService = poolService;
         this.access = access;
@@ -97,6 +114,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         this.client = client;
         this.settings = settings;
         this.extensionGetter = extensionGetter;
+        this.limiter = limiter;
         loadBundledPolicy("folia");
     }
 
@@ -245,6 +263,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                             fresh.getSpec().setPayloadJson(sanitized.accepted().toString());
                             return client.create(fresh);
                         }))
+                        .onErrorMap(UserLibraryService::isConcurrencyConflict,
+                            e -> new MusicException(MusicErrorCode.CONFLICT, "Config revision conflict"))
                         .flatMap(saved -> HttpSupport.okJson(Map.of(
                             "client", clientId,
                             "schemaVersion", policy.schemaVersion(),
@@ -278,6 +298,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
                     existing.getSpec().setUpdatedAt(Instant.now());
                     return client.update(existing)
+                        .onErrorMap(UserLibraryService::isConcurrencyConflict,
+                            e -> new MusicException(MusicErrorCode.CONFLICT, "Config revision conflict"))
                         .flatMap(saved -> HttpSupport.okJson(Map.of(
                             "client", clientId,
                             "schemaVersion", policy.schemaVersion(),
@@ -293,8 +315,10 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         String clientId = req.pathVariable("client");
         ClientConfigPolicy policy = requirePolicy(clientId);
         return guard.requireAuthenticated(req)
+            .flatMap(caller -> enforceUserConfigRateLimit(caller, false).thenReturn(caller))
             .flatMap(caller -> client.fetch(ClientConfigExtension.class,
                     ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey())))
+                .flatMap(ext -> verifyConfigOwnership(ext, caller.ownerKey()))
                 .map(ext -> {
                     Map<String, Object> body = new LinkedHashMap<>();
                     body.put("client", clientId);
@@ -318,6 +342,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String clientId = req.pathVariable("client");
             ClientConfigPolicy policy = requirePolicy(clientId);
             return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceUserConfigRateLimit(caller, true).thenReturn(caller))
                 .flatMap(caller -> req.bodyToMono(String.class).defaultIfEmpty("{}")
                     .flatMap(raw -> {
                         if (raw.getBytes(StandardCharsets.UTF_8).length > policy.maxBytes() + 1024) {
@@ -335,6 +360,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                         var sanitized = policy.validateAndFilter(configJson, false);
                         String extName = ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey()));
                         return client.fetch(ClientConfigExtension.class, extName)
+                            .flatMap(existing -> verifyConfigOwnership(existing, caller.ownerKey()))
                             .flatMap(existing -> {
                                 if (expectedRev != null && existing.getSpec().getRevision() != expectedRev) {
                                     return Mono.error(new MusicException(MusicErrorCode.CONFLICT,
@@ -355,6 +381,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 fresh.getSpec().setPayloadJson(sanitized.accepted().toString());
                                 return client.create(fresh);
                             }))
+                            .onErrorMap(UserLibraryService::isConcurrencyConflict,
+                                e -> new MusicException(MusicErrorCode.CONFLICT, "Config revision conflict"))
                             .flatMap(saved -> HttpSupport.okJson(Map.of(
                                 "client", clientId,
                                 "schemaVersion", policy.schemaVersion(),
@@ -372,9 +400,11 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String clientId = req.pathVariable("client");
             requirePolicy(clientId);
             return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceUserConfigRateLimit(caller, true).thenReturn(caller))
                 .flatMap(caller -> {
                     String extName = ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey()));
                     return client.fetch(ClientConfigExtension.class, extName)
+                        .flatMap(existing -> verifyConfigOwnership(existing, caller.ownerKey()))
                         .flatMap(existing -> client.delete(existing).thenReturn(true))
                         .defaultIfEmpty(false)
                         .flatMap(deleted -> HttpSupport.okJson(Map.of(
@@ -391,6 +421,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
+                .flatMap(caller -> enforceLinkResolveRateLimit(req, caller))
                 .then(req.bodyToMono(String.class).defaultIfEmpty("{}"))
                 .flatMap(raw -> {
                     final JsonNode payload;
@@ -644,6 +675,40 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to load config policy for " + clientId, e);
         }
+    }
+
+    private Mono<Void> enforceUserConfigRateLimit(RequestGuard.ResolvedCaller caller, boolean write) {
+        if (settings == null || limiter == null) return Mono.empty();
+        return settings.network().flatMap(net -> {
+            int limit = write ? Math.min(60, net.rateLimitUserPerMinute()) : net.rateLimitUserPerMinute();
+            String bucket = (write ? "pub:cfg-write:" : "pub:cfg-read:") + caller.ownerKey();
+            if (!limiter.tryAcquire(bucket, limit)) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
+            }
+            return Mono.empty();
+        });
+    }
+
+    private Mono<Void> enforceLinkResolveRateLimit(ServerRequest req, RequestGuard.ResolvedCaller caller) {
+        if (settings == null || limiter == null) return Mono.empty();
+        return settings.network().flatMap(net -> {
+            String ip = MusicSettings.resolveClientIp(req, net);
+            if (!limiter.tryAcquire("pub:link-ip:" + ip, net.rateLimitPublicPerMinute())) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "IP rate limit exceeded"));
+            }
+            if (!limiter.tryAcquire("pub:link-user:" + caller.ownerKey(), net.rateLimitUserPerMinute())) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
+            }
+            return Mono.empty();
+        });
+    }
+
+    private static Mono<ClientConfigExtension> verifyConfigOwnership(ClientConfigExtension ext, String callerOwnerKey) {
+        String storedOwner = ext.getSpec() == null ? null : ext.getSpec().getOwnerKey();
+        if (storedOwner != null && !storedOwner.equals(callerOwnerKey)) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Config ownership mismatch"));
+        }
+        return Mono.just(ext);
     }
 
     private static String sha256Short(String input) {

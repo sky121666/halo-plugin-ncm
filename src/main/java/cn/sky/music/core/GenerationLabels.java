@@ -16,6 +16,7 @@ public final class GenerationLabels {
     public static final String GENERATION_V1 = "v1";
     public static final String LABEL_PURPOSE = "music.5ee.net/purpose";
     public static final String LABEL_PROVIDER = "music.5ee.net/provider";
+    public static final String LABEL_OWNER_HASH = "music.5ee.net/owner-hash";
     public static final String LABEL_EPHEMERAL = "music.5ee.net/ephemeral";
 
     public static final String ANNOTATION_OP_ID = "music.5ee.net/op-id";

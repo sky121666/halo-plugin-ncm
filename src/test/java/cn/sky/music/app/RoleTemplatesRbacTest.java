@@ -43,8 +43,11 @@ class RoleTemplatesRbacTest {
                     List<String> verbs = (List<String>) rule.get("verbs");
                     assertThat(rule).doesNotContainKey("nonResourceURLs");
 
-                    // 绝不暴露内部 Pool 或 Secret
-                    assertThat(resources).doesNotContain("provideraccountpools", "secrets", "serverdefinitions");
+                    // 绝不暴露内部 Pool、Secret 或个人资料库内部 Extension
+                    assertThat(resources).doesNotContain(
+                        "provideraccountpools", "secrets", "serverdefinitions",
+                        "musicuserlibrarymanifests", "musicuserplaylists",
+                        "musicuserscratchpads", "musicusersongnotes");
 
                     if (resourceNames != null) {
                         assertThat(resourceNames)
@@ -88,6 +91,74 @@ class RoleTemplatesRbacTest {
         assertThat(matchesHaloResourceName("*/poll", "qq/poll")).isTrue();
         assertThat(matchesHaloResourceName("*/poll", "qq/status")).isFalse();
         assertThat(matchesHaloResourceName("*/status", "qq")).isFalse();
+
+        // 模拟 Halo v2.27.0 RequestInfoFactory (seg1/seg3, seg2/seg4) 验证新增资料库路由精确放行且无越权重叠
+        List<Map<String, Object>> authRules = loadRoleRules("plugin-music-v1-role-authenticated");
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/status/me")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "update", "library/status/me")).isFalse();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/manifest/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "update", "library/manifest/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "delete", "library/manifest/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/playlists/favorites/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "update", "library/playlists/My_List-01/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "delete", "library/playlists/My_List-01/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/playlists/favorites/other")).isFalse();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/scratchpad/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "update", "library/scratchpad/doc")).isTrue();
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "delete", "library/scratchpad/doc")).isTrue();
+        for (int shard = 0; shard < 4; shard++) {
+            assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/notes/" + shard + "/doc")).isTrue();
+            assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "update", "library/notes/" + shard + "/doc")).isTrue();
+            assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "delete", "library/notes/" + shard + "/doc")).isTrue();
+        }
+        assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/notes/4/doc")).isFalse();
+        assertThat(haloRuleAllows(authRules, "music.5ee.net", "get", "musicuserplaylists/x")).isFalse();
+        assertThat(haloRuleAllows(authRules, "console.api.music.5ee.net", "get", "library-sync/status")).isFalse();
+
+        List<Map<String, Object>> manageRules = loadRoleRules("plugin-music-v1-role-manage-providers");
+        assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "get", "library-sync/status")).isTrue();
+        assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "update", "library-sync/status")).isFalse();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> loadRoleRules(String roleName) throws Exception {
+        Yaml yaml = new Yaml();
+        try (InputStream in = getClass().getResourceAsStream("/extensions/role-templates.yaml")) {
+            for (Object doc : yaml.loadAll(in)) {
+                if (!(doc instanceof Map<?, ?> map)) continue;
+                Map<String, Object> md = (Map<String, Object>) map.get("metadata");
+                if (md != null && roleName.equals(md.get("name"))) {
+                    return (List<Map<String, Object>>) map.get("rules");
+                }
+            }
+        }
+        throw new AssertionError("Role not found: " + roleName);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean haloRuleAllows(List<Map<String, Object>> rules, String group, String verb, String suffixPath) {
+        String[] parts = suffixPath.split("/");
+        String resource = parts.length >= 1 ? parts[0] : "";
+        String name = parts.length >= 2 ? parts[1] : "";
+        String subresource = parts.length >= 3 ? parts[2] : "";
+        String subName = parts.length >= 4 ? parts[3] : "";
+        String combinedResource = subresource.isEmpty() ? resource : resource + "/" + subresource;
+        String combinedName = subName.isEmpty() ? name : name + "/" + subName;
+
+        for (Map<String, Object> rule : rules) {
+            List<String> groups = (List<String>) rule.get("apiGroups");
+            List<String> verbs = (List<String>) rule.get("verbs");
+            List<String> resources = (List<String>) rule.get("resources");
+            List<String> resourceNames = (List<String>) rule.get("resourceNames");
+            if (groups == null || (!groups.contains("*") && !groups.contains(group))) continue;
+            if (verbs == null || (!verbs.contains("*") && !verbs.contains(verb))) continue;
+            if (resources == null || (!resources.contains("*") && !resources.contains(combinedResource))) continue;
+            if (resourceNames == null || resourceNames.isEmpty()
+                || matchesHaloResourceName(resourceNames.get(0), combinedName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matchesHaloResourceName(String pattern, String target) {

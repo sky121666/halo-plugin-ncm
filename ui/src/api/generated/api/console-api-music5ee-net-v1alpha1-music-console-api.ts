@@ -44,6 +44,8 @@ import type { MusicFeaturedReorderRequest } from '../models';
 // @ts-ignore
 import type { MusicFeaturedReorderResponse } from '../models';
 // @ts-ignore
+import type { MusicLibrarySyncConsoleStatusResponse } from '../models';
+// @ts-ignore
 import type { MusicNasServerCreateRequest } from '../models';
 // @ts-ignore
 import type { MusicNasServerListResponse } from '../models';
@@ -372,6 +374,43 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiAxiosParamCreator = fun
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 读取个人资料库云端存储配置与全站用量汇总（只读）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getConsoleLibrarySyncStatus: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/apis/console.api.music.5ee.net/v1alpha1/library-sync/status`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
 
     
@@ -1357,6 +1396,17 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp = function(configura
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * 读取个人资料库云端存储配置与全站用量汇总（只读）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getConsoleLibrarySyncStatus(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibrarySyncConsoleStatusResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getConsoleLibrarySyncStatus(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi.getConsoleLibrarySyncStatus']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 查询预检任务进度
          * @param {string} jobId 预检任务 ID
          * @param {*} [options] Override http request option.
@@ -1666,6 +1716,14 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFactory = function (con
          */
         deleteConsoleShowcase(requestParameters: ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiDeleteConsoleShowcaseRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicShowcaseDisableResponse> {
             return localVarFp.deleteConsoleShowcase(requestParameters.p, requestParameters.serverId, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 读取个人资料库云端存储配置与全站用量汇总（只读）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getConsoleLibrarySyncStatus(options?: RawAxiosRequestConfig): AxiosPromise<MusicLibrarySyncConsoleStatusResponse> {
+            return localVarFp.getConsoleLibrarySyncStatus(options).then((request) => request(axios, basePath));
         },
         /**
          * 查询预检任务进度
@@ -2442,6 +2500,16 @@ export class ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi extends BaseAPI {
      */
     public deleteConsoleShowcase(requestParameters: ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiDeleteConsoleShowcaseRequest, options?: RawAxiosRequestConfig) {
         return ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp(this.configuration).deleteConsoleShowcase(requestParameters.p, requestParameters.serverId, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 读取个人资料库云端存储配置与全站用量汇总（只读）
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi
+     */
+    public getConsoleLibrarySyncStatus(options?: RawAxiosRequestConfig) {
+        return ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp(this.configuration).getConsoleLibrarySyncStatus(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
