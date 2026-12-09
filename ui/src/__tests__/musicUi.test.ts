@@ -80,8 +80,19 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(providersSrc).toContain('VSwitch')
     expect(providersSrc).toContain('wb-matrix')
     expect(providersSrc).toContain('wb-dirty-bar')
+    expect(providersSrc).toContain('wb-server-pill')
+    expect(providersSrc).toContain('ProviderServerModals')
+    expect(providersSrc).toContain('registerServer')
+    expect(providersSrc).not.toContain('fnmusic')
+    expect(providersSrc).not.toContain('subsonic')
     expect(providersSrc).not.toContain('SHOWCASE_FLOW_OPTIONS')
     expect(providersSrc).not.toContain('max="5000"')
+
+    const serverModalsSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/providers/ProviderServerModals.vue'),
+      'utf8',
+    )
+    expect(serverModalsSrc).toContain('wb-advanced-btn')
     const bindBlock = providersSrc.match(/BIND_AUDIENCE_OPTIONS[\s\S]*?\]/)?.[0] ?? ''
     expect(bindBlock).not.toContain('.All')
 

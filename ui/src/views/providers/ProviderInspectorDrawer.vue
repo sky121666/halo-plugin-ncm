@@ -48,6 +48,9 @@ import ProviderServerModals from './ProviderServerModals.vue'
 const props = defineProps<{
   provider: MusicProviderView | null
   quota: MusicProviderQuotaView | null
+  initialTab?: 'accounts' | 'servers' | 'metrics'
+  openNonce?: number
+  refreshKey?: number
 }>()
 
 const emit = defineEmits<{
@@ -57,6 +60,7 @@ const emit = defineEmits<{
 
 const loading = ref(false)
 const tab = ref<'accounts' | 'servers' | 'metrics'>('accounts')
+const userPickedTab = ref(false)
 const poolSub = ref<'bindings' | 'reservations' | 'denylist'>('bindings')
 const query = ref('')
 const statusFilter = ref('ALL')
@@ -186,6 +190,14 @@ async function load() {
     showcases.value = supportsShowcase.value
       ? ((await musicConsoleApi.getConsoleShowcase({ p })).data.items ?? [])
       : []
+    if (
+      isManaged.value &&
+      !props.initialTab &&
+      !userPickedTab.value &&
+      servers.value.filter((s) => !s.retired).length === 0
+    ) {
+      tab.value = 'servers'
+    }
   } catch (e) {
     Toast.error(formatApiError(e, '加载详情失败'))
   } finally {
@@ -290,15 +302,27 @@ watch([poolSub, query, statusFilter], () => {
 })
 
 watch(
-  () => props.provider?.id,
-  (id) => {
+  [() => props.provider?.id, () => props.openNonce],
+  ([id]) => {
     query.value = ''
     statusFilter.value = 'ALL'
     poolSub.value = 'bindings'
-    tab.value = 'accounts'
+    userPickedTab.value = false
+    const wantTab = props.initialTab
+    tab.value =
+      wantTab === 'servers' && !isManaged.value ? 'accounts' : (wantTab ?? 'accounts')
     if (id) void load()
   },
   { immediate: true },
+)
+
+watch(
+  () => props.refreshKey,
+  (n) => {
+    if (n && props.provider?.id) {
+      void load()
+    }
+  },
 )
 
 onMounted(() => window.addEventListener('keydown', onEsc))
@@ -353,7 +377,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
             :active-id="tab"
             :items="drawerTabs"
             type="outline"
-            @update:active-id="(id) => (tab = id as 'accounts' | 'servers' | 'metrics')"
+            @update:active-id="
+              (id) => {
+                userPickedTab = true
+                tab = id as 'accounts' | 'servers' | 'metrics'
+              }
+            "
           />
         </div>
 
@@ -548,8 +577,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
               </VButton>
             </div>
 
-            <div v-if="servers.length === 0" class="wb-quiet-empty">
-              尚未注册服务器
+            <div v-if="servers.length === 0" class="wb-quiet-empty wb-stack" style="align-items: center">
+              <span>尚未注册服务器</span>
+              <VButton size="xs" type="secondary" @click="createServerOpen = true">
+                <template #icon><RiAddLine /></template>
+                注册服务器
+              </VButton>
             </div>
 
             <div v-else class="wb-list-rows" style="max-height: none">

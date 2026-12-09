@@ -2,6 +2,7 @@
 import { submitForm } from '@formkit/core'
 import { Toast, VButton, VDescription, VDescriptionItem, VModal, VSpace } from '@halo-dev/components'
 import { computed, ref, watch } from 'vue'
+import RiArrowDownSLine from '~icons/ri/arrow-down-s-line'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,
@@ -29,6 +30,7 @@ const emit = defineEmits<{
 }>()
 
 const busy = ref(false)
+const advancedOpen = ref(false)
 const supportsRelay = computed(() => Boolean(props.provider.supportsRelayDiscovery))
 const showcaseFlows = computed<MusicAuthFlowView[]>(() => props.provider.showcaseAuthFlows ?? [])
 const showcaseFlowOptions = computed(() =>
@@ -72,6 +74,7 @@ watch(
   () => props.createOpen,
   (open) => {
     if (open) {
+      advancedOpen.value = false
       createForm.value = {
         displayName: '',
         baseUrl: '',
@@ -217,7 +220,7 @@ async function submitShowcase() {
   <VModal
     :visible="props.createOpen"
     :width="520"
-    title="注册服务器"
+    :title="`${props.provider.displayName} · 注册服务器`"
     @update:visible="(v: boolean) => emit('update:createOpen', v)"
   >
     <div class="music-scope wb-modal-body">
@@ -227,26 +230,16 @@ async function submitShowcase() {
         :actions="false"
         :config="{ validationVisibility: 'submit' }"
         @submit="submitCreate"
+        @submit-invalid="advancedOpen = true"
       >
-        <div class="wb-grid-2">
-          <FormKit
-            v-model="createForm.displayName"
-            type="text"
-            name="displayName"
-            label="名称"
-            placeholder="家用音乐库"
-            validation="length:0,60"
-          />
-          <FormKit
-            v-model="createForm.maxConcurrentStreams"
-            type="number"
-            name="maxConcurrentStreams"
-            label="最大并发流"
-            min="1"
-            max="64"
-            validation="required|number|min:1|max:64"
-          />
-        </div>
+        <FormKit
+          v-model="createForm.displayName"
+          type="text"
+          name="displayName"
+          label="名称"
+          placeholder="家用音乐库"
+          validation="length:0,60"
+        />
         <FormKit
           v-model="createForm.baseUrl"
           type="url"
@@ -262,9 +255,8 @@ async function submitShowcase() {
           type="text"
           name="fnId"
           label="中继短 ID"
-          placeholder="可选"
+          placeholder="可选 · 填写后可留空地址"
         />
-        <DualPinEditor v-model="createForm.spkiPins" :disabled="busy" />
         <FormKit v-model="createForm.allowLan" type="switch" name="allowLan" label="允许内网" />
         <StringListInput
           v-if="createForm.allowLan"
@@ -274,6 +266,40 @@ async function submitShowcase() {
           required
           :disabled="busy"
         />
+
+        <div class="wb-advanced-box">
+          <button
+            type="button"
+            class="wb-advanced-btn"
+            :aria-expanded="advancedOpen"
+            @click="advancedOpen = !advancedOpen"
+          >
+            <span>高级设置</span>
+            <span class="wb-row wb-soft wb-num">
+              <span>
+                {{ createForm.maxConcurrentStreams || '8' }} 并发 ·
+                {{ createForm.spkiPins.length > 0 ? `${createForm.spkiPins.length} Pin` : '未设 Pin' }}
+              </span>
+              <RiArrowDownSLine
+                class="wb-advanced-chevron"
+                :class="{ 'wb-advanced-chevron--open': advancedOpen }"
+                aria-hidden="true"
+              />
+            </span>
+          </button>
+          <div v-show="advancedOpen" class="wb-advanced-body">
+            <FormKit
+              v-model="createForm.maxConcurrentStreams"
+              type="number"
+              name="maxConcurrentStreams"
+              label="最大并发流"
+              min="1"
+              max="64"
+              validation="required|number|min:1|max:64"
+            />
+            <DualPinEditor v-model="createForm.spkiPins" :disabled="busy" />
+          </div>
+        </div>
       </FormKit>
     </div>
     <template #footer>
@@ -290,7 +316,7 @@ async function submitShowcase() {
   <VModal
     :visible="Boolean(props.editServer)"
     :width="520"
-    title="编辑服务器"
+    :title="`${props.provider.displayName} · 编辑服务器`"
     @update:visible="(v: boolean) => { if (!v) emit('update:editServer', null) }"
   >
     <div v-if="props.editServer" class="music-scope wb-modal-body">
@@ -344,7 +370,7 @@ async function submitShowcase() {
   <VModal
     :visible="Boolean(props.showcaseServerId)"
     :width="460"
-    title="只读展柜"
+    :title="`${props.provider.displayName} · 只读展柜`"
     @update:visible="(v: boolean) => { if (!v) emit('update:showcaseServerId', null) }"
   >
     <div v-if="props.showcaseServerId" class="music-scope wb-modal-body">

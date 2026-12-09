@@ -1022,7 +1022,14 @@ export function useHaloLoginPane(params: {
                                         ready
                                         fullWidth={false}
                                         label="添加服务器"
-                                        onClick={() => { window.open(cfg.consoleUrl, '_blank', 'noopener,noreferrer'); }}
+                                        onClick={() => {
+                                            const sep = cfg.consoleUrl.includes('?') ? '&' : '?';
+                                            window.open(
+                                                `${cfg.consoleUrl}${sep}tab=providers&registerServer=${encodeURIComponent(providerId)}`,
+                                                '_blank',
+                                                'noopener,noreferrer',
+                                            );
+                                        }}
                                     />
                                 </div>
                             )}
