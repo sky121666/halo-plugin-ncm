@@ -30,17 +30,18 @@ diff --git a/src/App.tsx b/src/App.tsx
 index 8b83d91..66d09fa 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -134,6 +134,9 @@ import { useNavidromeScrobbleReporter } from './hooks/useNavidromeScrobbleReport
+@@ -134,6 +134,10 @@ import { useNavidromeScrobbleReporter } from './hooks/useNavidromeScrobbleReport
  import { usePlaybackReporter } from './components/app/playback/bridges/usePlaybackReporter';
  import { useRecentPlaysRecorder } from './components/app/home/explore/useRecentPlaysRecorder';
  import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
 +import { hasHaloRuntimeConfig } from './halo/haloApi';
 +import { useHaloRuntimeBridge } from './halo/haloDirectAndSession';
++import { useHaloEmbeddedPlayback } from './halo/haloEmbeddedPlayback';
 +import { HaloGuestImportPrompt } from './halo/HaloGuestImportPrompt';
  import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
  import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
  import { usePlaybackVisualizerBridge } from './components/app/playback/bridges/usePlaybackVisualizerBridge';
-@@ -1050,6 +1053,13 @@ export default function App() {
+@@ -1050,6 +1054,14 @@ export default function App() {
          getDisplaySong,
          endHeldTransition,
      });
@@ -49,12 +50,34 @@ index 8b83d91..66d09fa 100644
 +        pendingResumeTimeRef,
 +        navigateToCollection,
 +        navigateToSearch,
++        navigateToPlaybackView,
 +        playSong,
 +    });
      const handleSearchResultArtistOpen = useCallback(async (
          track: UnifiedSong,
          artistName: string,
-@@ -2988,6 +2998,7 @@ export default function App() {
+@@ -2091,6 +2103,20 @@ export default function App() {
+         stageLyricsClockRef,
+         syncStageLyricsClock,
+     ]);
++    useHaloEmbeddedPlayback({
++        audioRef,
++        pendingResumeTimeRef,
++        playSong,
++        resumePlayback,
++        pausePlayback,
++        togglePlay,
++        handleNextTrack,
++        handlePrevTrack,
++        seekMainAudio,
++        navigateToPlaybackView,
++        navigateToCollection,
++        navigateToSearch,
++    });
+ 
+     // Folium services (folium.playback / folium.ui) call through to these App handlers.
+     useFoliumHostActions({
+@@ -2988,6 +3014,7 @@ export default function App() {
              <PlaybackEntryViewPrompt theme={theme} />
              <LocalFolderAccessPrompt theme={theme} />
              <QishuiRetiredPrompt />

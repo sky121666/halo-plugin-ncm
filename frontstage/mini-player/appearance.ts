@@ -156,6 +156,9 @@ function installSiteSchemeObserver(): void {
   const sync = () => {
     rafId = 0
     const next = detectSiteScheme()
+    if (document.documentElement.getAttribute('data-ncm-site-color-scheme') !== next) {
+      document.documentElement.setAttribute('data-ncm-site-color-scheme', next)
+    }
     publishSiteScheme(next)
     document.dispatchEvent(new CustomEvent('halo-music:site-scheme', { detail: { scheme: next } }))
   }

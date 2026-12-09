@@ -555,4 +555,54 @@ class QqMqttAndChannelTest {
             .isInstanceOf(MusicException.class)
             .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.INVALID_REF);
     }
+
+    @Test
+    void getProfileReadsInfoLogoAndFallsBackToHomepageAndAcceptsQlogoProxy() {
+        List<String> urls = new ArrayList<>();
+        SafeHttpClient stubPrimary = req -> {
+            urls.add(req.url());
+            assertThat(String.join("; ", req.headers().getOrDefault("Cookie", List.of())))
+                .contains("qm_keyst=mk-1", "qqmusic_key=mk-1", "uin=121303867", "qqmusic_uin=121303867");
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            assertThat(body).contains("\"music.UserInfo.userInfoServer\"", "\"GetLoginUserInfo\"");
+            String json = "{\"req\":{\"code\":0,\"data\":{\"info\":{\"nick\":\"真实昵称\",\"logo\":\"http://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140\",\"vip\":1}}}}";
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+        };
+        QqProvider provider = new QqProvider(stubPrimary, () -> Instant.parse("2026-12-09T00:00:00Z"), null);
+        CallerContext user = CallerContext.user("u1", "b1", null, null, null,
+            Map.of("uin", "121303867", "musickey", "mk-1"), Map.of());
+        var prof = provider.getProfile(user).block();
+        assertThat(prof).isNotNull();
+        assertThat(prof.nickname()).isEqualTo("真实昵称");
+        assertThat(prof.avatarUrl()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
+        assertThat(prof.vip()).isTrue();
+        assertThat(urls).hasSize(1);
+
+        // Fallback to c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg when GetLoginUserInfo lacks nick/logo
+        SafeHttpClient stubFallback = req -> {
+            if (req.url().contains("musicu.fcg")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"req\":{\"code\":0,\"data\":{}}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().startsWith("https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")) {
+                String json = "{\"code\":0,\"data\":{\"creator\":{\"nick\":\"主页昵称\",\"headpic\":\"http://y.gtimg.cn/avatar/121.jpg\"}}}";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+        QqProvider fallbackProvider = new QqProvider(stubFallback, () -> Instant.parse("2026-12-09T00:00:00Z"), null);
+        var hpProf = fallbackProvider.getProfile(user).block();
+        assertThat(hpProf).isNotNull();
+        assertThat(hpProf.nickname()).isEqualTo("主页昵称");
+        assertThat(hpProf.avatarUrl()).isEqualTo("https://y.gtimg.cn/avatar/121.jpg");
+
+        // thirdqq.qlogo.cn is accepted by QQ MediaProxyCapability for same-origin avatar delivery
+        String qlogoB64 = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140".getBytes(StandardCharsets.UTF_8));
+        var proxyReq = provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            new ResourceRef("qq", null, ResourceKind.COVER, "u:" + qlogoB64), null, null, null).block();
+        assertThat(proxyReq).isNotNull();
+        assertThat(proxyReq.expectImage()).isTrue();
+        assertThat(proxyReq.url()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
+    }
 }

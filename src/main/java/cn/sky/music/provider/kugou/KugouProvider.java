@@ -143,7 +143,9 @@ public class KugouProvider implements
 
     @Override
     public Mono<AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
-        return androidPost(ctx, "/v1/album_audio/lite", Map.of(), Map.of("album_id", albumId, "page", 1, "pagesize", 200))
+        return androidPost(ctx, "/v1/album_audio/lite", Map.of(),
+            Map.of("album_id", albumId, "page", 1, "pagesize", 200),
+            Map.of("x-router", List.of("openapi.kugou.com"), "kg-tid", List.of("255")))
             .map(root -> {
                 JsonNode songs = root.path("data").path("songs");
                 List<Track> tracks = new ArrayList<>();
@@ -157,7 +159,8 @@ public class KugouProvider implements
 
     @Override
     public Mono<ArtistDetail> getArtist(CallerContext ctx, String artistId) {
-        return androidGet(ctx, "/openapi/kmr/v1/author", Map.of("author_id", artistId))
+        return androidGet(ctx, "/kmr/v3/author", Map.of("author_id", artistId),
+            Map.of("x-router", List.of("openapi.kugou.com"), "kg-tid", List.of("36")))
             .map(root -> {
                 JsonNode d = root.path("data");
                 String avatar = fixCover(d.path("sizable_avatar").asText(null));
@@ -170,21 +173,32 @@ public class KugouProvider implements
 
     @Override
     public Mono<PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+        int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(1, Math.min(limit, 200));
-        int page = (Math.max(0, offset) / safeLimit) + 1;
-        return androidPost(ctx, "/pubsongs/v2/get_other_list_file_nofilt", Map.of(), Map.of(
-            "global_collection_id", playlistId, "page", page, "pagesize", safeLimit))
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("area_code", "1");
+        params.put("begin_idx", String.valueOf(safeOffset));
+        params.put("plat", "1");
+        params.put("type", "1");
+        params.put("mode", "1");
+        params.put("personal_switch", "1");
+        params.put("extend_fields", "abtags,hot_cmt,popularization");
+        params.put("pagesize", String.valueOf(safeLimit));
+        params.put("global_collection_id", playlistId);
+        return androidGet(ctx, "/pubsongs/v2/get_other_list_file_nofilt", params)
             .map(root -> {
                 JsonNode d = root.path("data");
-                int total = d.path("count").asInt(0);
+                JsonNode trackArr = d.has("songs") && d.path("songs").isArray() ? d.path("songs") : d.path("list");
                 List<Track> tracks = new ArrayList<>();
-                for (JsonNode s : d.path("songs")) tracks.add(mapTrack(s));
-                String pic = fixCover(d.path("pic").asText(null));
+                for (JsonNode s : trackArr) tracks.add(mapTrack(s));
+                int total = d.path("count").asInt(d.path("total").asInt(tracks.size()));
+                String pic = fixCover(firstNonBlank(d.path("pic").asText(""), d.path("info").path("pic").asText("")));
                 PlaylistSummary summary = new PlaylistSummary(
                     new ResourceRef(ID, null, ResourceKind.PLAYLIST, playlistId),
-                    d.path("name").asText(playlistId), "", pic, coverProxyRefForUrl(pic),
+                    firstNonBlank(d.path("name").asText(""), d.path("info").path("name").asText(""), playlistId),
+                    "", pic, coverProxyRefForUrl(pic),
                     "", "", total, false, false, String.valueOf(d.path("list_ver").asLong(0L)));
-                return new PlaylistDetail(summary, tracks, offset + tracks.size() < total, total);
+                return new PlaylistDetail(summary, tracks, safeOffset + tracks.size() < total, total);
             });
     }
 
@@ -203,7 +217,15 @@ public class KugouProvider implements
             case ARTIST -> "/v1/search/author";
             case PLAYLIST -> "/v1/search/special";
         };
-        return androidGet(ctx, path, Map.of("keyword", query, "page", String.valueOf(page), "pagesize", String.valueOf(safeLimit)))
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("keyword", query);
+        params.put("page", String.valueOf(page));
+        params.put("pagesize", String.valueOf(safeLimit));
+        params.put("platform", "AndroidFilter");
+        params.put("iscorrection", "1");
+        params.put("albumhide", "0");
+        params.put("nocollect", "0");
+        return androidGet(ctx, path, params, Map.of("x-router", List.of("complexsearch.kugou.com")))
             .map(root -> {
                 JsonNode d = root.path("data");
                 int total = d.path("total").asInt(0);
@@ -274,11 +296,24 @@ public class KugouProvider implements
     @Override
     public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
         String quality = (requestedQuality == null || requestedQuality.isBlank()) ? "128" : requestedQuality;
+        String lowerHash = trackId.toLowerCase(Locale.ROOT);
         String mid = ctx.deviceCredentials().getOrDefault("mid", KugouCrypto.randomMid());
         String uid = ctx.identityKind() == IdentityKind.USER ? ctx.credentials().getOrDefault("userid", "0") : "0";
-        String key = KugouCrypto.md5Hex(trackId.toLowerCase() + "57ae12eb6890223e355ccfcb74edf70d" + APP_ID + mid + uid);
-        return androidGet(ctx, "/v5/url", Map.of(
-            "hash", trackId, "key", key, "quality", quality, "free_part", "1", "pid", "2", "behavior", "play"))
+        String key = KugouCrypto.md5Hex(lowerHash + "57ae12eb6890223e355ccfcb74edf70d" + APP_ID + mid + uid);
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("hash", lowerHash);
+        params.put("key", key);
+        params.put("quality", quality);
+        params.put("free_part", "1");
+        params.put("pid", "2");
+        params.put("behavior", "play");
+        params.put("area_code", "1");
+        params.put("version", "11040");
+        params.put("cmd", "26");
+        params.put("pidversion", "3001");
+        params.put("cdnBackup", "1");
+        params.put("kcard", "0");
+        return androidGet(ctx, "/v5/url", params, Map.of("x-router", List.of("trackercdn.kugou.com")))
             .map(root -> {
                 JsonNode urls = root.path("url");
                 String raw = urls.isArray() && !urls.isEmpty() ? urls.get(0).asText("") : root.path("backupUrl").path(0).asText("");
@@ -568,27 +603,74 @@ public class KugouProvider implements
     @Override
     public Mono<UserProfile> getProfile(CallerContext ctx) {
         String uid = ctx.credentials().getOrDefault("userid", "");
-        if (uid.isBlank()) return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing KuGou userid"));
-        return androidPost(ctx, "/v3/get_my_info", Map.of(), Map.of("userid", uid))
+        String token = ctx.credentials().getOrDefault("token", "");
+        if (uid.isBlank() || token.isBlank()) {
+            return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing KuGou userid or token"));
+        }
+        long tsSec = clock.now().getEpochSecond();
+        Map<String, Object> pPayload = new LinkedHashMap<>();
+        pPayload.put("token", token);
+        pPayload.put("clienttime", tsSec);
+        final String pk;
+        try {
+            pk = KugouCrypto.rsaEncryptLogin(MAPPER.writeValueAsString(pPayload)).toUpperCase(Locale.ROOT);
+        } catch (Exception e) {
+            return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Failed to encode KuGou profile payload", e));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("visit_time", tsSec);
+        body.put("usertype", 1);
+        body.put("p", pk);
+        body.put("userid", uid.matches("^\\d+$") ? Long.parseLong(uid) : uid);
+        return androidPost(ctx, "/v3/get_my_info", Map.of("plat", "1"), body,
+            Map.of("x-router", List.of("usercenter.kugou.com")))
             .map(r -> {
                 JsonNode d = r.path("data");
-                return new UserProfile(uid, d.path("nickname").asText("KG-" + uid), fixCover(d.path("pic").asText(null)),
-                    d.path("is_vip").asInt(0) > 0, Map.of());
+                String nick = firstNonBlank(d.path("nickname").asText(""), d.path("username").asText(""), "KG-" + uid);
+                String pic = fixCover(d.path("pic").asText(null));
+                boolean vip = d.path("is_vip").asInt(0) > 0
+                    || d.path("vip_type").asInt(0) > 0
+                    || d.path("m_type").asInt(0) > 0
+                    || d.path("y_type").asInt(0) > 0;
+                return new UserProfile(uid, nick, pic, vip, Map.of());
             });
     }
 
     @Override
     public Mono<List<PlaylistSummary>> getUserPlaylists(CallerContext ctx) {
-        return androidPost(ctx, "/v7/get_all_list", Map.of(), Map.of("page", 1, "pagesize", 200))
+        String uid = ctx.credentials().getOrDefault("userid", "");
+        String token = ctx.credentials().getOrDefault("token", "");
+        if (uid.isBlank() || token.isBlank()) {
+            return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing KuGou userid or token"));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("userid", uid);
+        body.put("token", token);
+        body.put("total_ver", 979);
+        body.put("type", 2);
+        body.put("page", 1);
+        body.put("pagesize", 200);
+        return androidPost(ctx, "/v7/get_all_list", Map.of("plat", "1"), body,
+            Map.of("x-router", List.of("cloudlist.service.kugou.com")))
             .map(r -> {
                 List<PlaylistSummary> out = new ArrayList<>();
                 for (JsonNode p : r.path("data").path("info")) {
+                    String gid = firstNonBlank(p.path("global_collection_id").asText(""), p.path("listid").asText(""));
+                    String name = p.path("name").asText("");
+                    if (gid.isBlank() || name.isBlank()) {
+                        continue;
+                    }
+                    String creatorUid = p.path("list_create_userid").asText("");
+                    boolean owned = creatorUid.isBlank() || "0".equals(creatorUid) || creatorUid.equals(uid);
                     String pic = fixCover(p.path("pic").asText(null));
                     out.add(new PlaylistSummary(
-                        new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("global_collection_id").asText(p.path("listid").asText())),
-                        p.path("name").asText(""), p.path("intro").asText(""), pic, coverProxyRefForUrl(pic),
-                        "", ctx.credentials().getOrDefault("userid", ""), p.path("count").asInt(0),
-                        true, p.path("is_pri").asInt(0) == 1, String.valueOf(p.path("list_ver").asLong(0L))));
+                        new ResourceRef(ID, null, ResourceKind.PLAYLIST, gid),
+                        name, p.path("intro").asText(""), pic, coverProxyRefForUrl(pic),
+                        p.path("list_create_username").asText(""),
+                        creatorUid.isBlank() ? uid : creatorUid,
+                        p.path("count").asInt(0),
+                        owned, p.path("is_pri").asInt(0) == 1,
+                        String.valueOf(p.path("list_ver").asLong(0L))));
                 }
                 return out;
             });
@@ -596,19 +678,34 @@ public class KugouProvider implements
 
     @Override
     public Mono<Void> setTrackLiked(CallerContext ctx, String trackId, boolean liked) {
-        String path = liked ? "/v4/add_song" : "/v4/del_song";
-        return androidPost(ctx, path, Map.of(), Map.of("listid", 2, "data", List.of(Map.of("hash", trackId)))).then();
+        String path = liked ? "/v4/add_song" : "/v4/delete_songs";
+        return androidPost(ctx, path, Map.of(), Map.of("listid", 2, "data", List.of(Map.of("hash", trackId))),
+            Map.of("x-router", List.of("cloudlist.service.kugou.com"))).then();
     }
 
     private Mono<JsonNode> androidGet(CallerContext ctx, String path, Map<String, String> extra) {
-        return androidGet(GATEWAY, ctx, path, extra);
+        return androidGet(GATEWAY, ctx, path, extra, Map.of());
+    }
+
+    private Mono<JsonNode> androidGet(
+        CallerContext ctx, String path, Map<String, String> extra, Map<String, List<String>> extraHeaders
+    ) {
+        return androidGet(GATEWAY, ctx, path, extra, extraHeaders);
     }
 
     private Mono<JsonNode> androidGet(String baseUrl, CallerContext ctx, String path, Map<String, String> extra) {
+        return androidGet(baseUrl, ctx, path, extra, Map.of());
+    }
+
+    private Mono<JsonNode> androidGet(
+        String baseUrl, CallerContext ctx, String path, Map<String, String> extra, Map<String, List<String>> extraHeaders
+    ) {
         Map<String, String> params = baseParams(ctx, extra);
         params.put("signature", KugouCrypto.signatureAndroidParams(params, "", false));
         String url = baseUrl + path + "?" + encodeParams(params);
-        return http.execute(SafeHttpClient.Request.get(url, baseHeaders(ctx), null)).map(KugouProvider::parseJson);
+        Map<String, List<String>> headers = new LinkedHashMap<>(baseHeaders(ctx));
+        if (extraHeaders != null) headers.putAll(extraHeaders);
+        return http.execute(SafeHttpClient.Request.get(url, headers, null)).map(KugouProvider::parseJson);
     }
 
     private Mono<JsonNode> webGet(String baseUrl, CallerContext ctx, String path, Map<String, String> extra) {
@@ -627,6 +724,13 @@ public class KugouProvider implements
 
     private Mono<JsonNode> androidPost(CallerContext ctx, String path, Map<String, String> extra, Map<String, Object> body) {
         return androidPost(GATEWAY, ctx, path, extra, body, Map.of());
+    }
+
+    private Mono<JsonNode> androidPost(
+        CallerContext ctx, String path, Map<String, String> extra, Map<String, Object> body,
+        Map<String, List<String>> extraHeaders
+    ) {
+        return androidPost(GATEWAY, ctx, path, extra, body, extraHeaders);
     }
 
     private Mono<JsonNode> androidPost(
@@ -690,13 +794,47 @@ public class KugouProvider implements
     }
 
     private static Track mapTrack(JsonNode s) {
-        String hash = s.path("FileHash").asText(s.path("hash").asText(""));
-        String mixSongId = s.path("MixSongID").asText(s.path("album_audio_id").asText(""));
+        String hash = firstNonBlank(s.path("FileHash").asText(""), s.path("hash").asText(""));
+        String mixSongId = firstNonBlank(s.path("MixSongID").asText(""), s.path("album_audio_id").asText(""));
         String emix = s.path("EMixSongID").asText("");
-        String title = s.path("SongName").asText(s.path("name").asText(s.path("filename").asText("")));
-        String singer = s.path("SingerName").asText(s.path("author_name").asText(""));
-        String cover = fixCover(s.path("Image").asText(s.path("sizable_cover").asText(null)));
-        long durSec = s.path("Duration").asLong(s.path("duration").asLong(0L));
+        String rawSongName = s.path("SongName").asText("");
+        String rawName = s.path("name").asText("");
+        String rawFilename = s.path("filename").asText("");
+        String title = firstNonBlank(rawSongName, rawName, rawFilename);
+        List<ArtistSummary> artists = new ArrayList<>();
+        JsonNode singerInfo = s.path("singerinfo");
+        if (singerInfo.isArray() && !singerInfo.isEmpty()) {
+            for (JsonNode sg : singerInfo) {
+                String sName = sg.path("name").asText("").trim();
+                if (!sName.isEmpty()) {
+                    artists.add(new ArtistSummary(
+                        new ResourceRef(ID, null, ResourceKind.ARTIST, sg.path("id").asText("0")),
+                        sName, null, null));
+                }
+            }
+        }
+        if (artists.isEmpty()) {
+            String singer = firstNonBlank(s.path("SingerName").asText(""), s.path("author_name").asText(""));
+            if (singer.isEmpty() && rawSongName.isBlank() && title.contains(" - ")) {
+                int dash = title.indexOf(" - ");
+                String left = title.substring(0, dash).trim();
+                String right = title.substring(dash + 3).trim();
+                if (!left.isEmpty() && !right.isEmpty()) {
+                    singer = left;
+                    title = right;
+                }
+            }
+            if (!singer.isEmpty()) {
+                artists.add(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, "0"), singer, null, null));
+            }
+        }
+        String rawCover = firstNonBlank(
+            s.path("Image").asText(""),
+            s.path("sizable_cover").asText(""),
+            s.path("cover").asText(""),
+            s.path("trans_param").path("union_cover").asText(""));
+        String cover = fixCover(rawCover.isBlank() ? null : rawCover);
+        long durSec = s.path("Duration").asLong(s.path("duration").asLong(s.path("timelen").asLong(0L)));
         long durMs = durSec > 10_000L ? durSec : durSec * 1000L;
         int priv = s.path("Privilege").asInt(s.path("privilege").asInt(0));
         AvailabilityHint hint = priv >= 10 ? AvailabilityHint.VIP_OR_PAID : AvailabilityHint.FREE_FULL;
@@ -707,7 +845,7 @@ public class KugouProvider implements
         return new Track(
             new ResourceRef(ID, null, ResourceKind.TRACK, hash.isEmpty() ? mixSongId : hash),
             title,
-            singer.isEmpty() ? List.of() : List.of(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, "0"), singer, null, null)),
+            artists,
             null,
             durMs,
             cover,
@@ -771,6 +909,7 @@ public class KugouProvider implements
             String lower = host.toLowerCase(Locale.ROOT);
             boolean allowed = lower.endsWith(".kugou.com")
                 || lower.endsWith(".kgimg.com")
+                || lower.endsWith(".kugou.net")
                 || "imge.kugou.com".equals(lower)
                 || "singerimg.kugou.com".equals(lower);
             return allowed ? uri.toString() : null;
@@ -823,6 +962,15 @@ public class KugouProvider implements
             return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.ALBUM, album.group(1)));
         }
         return java.util.Optional.empty();
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String c : candidates) {
+            if (c != null && !c.isBlank()) {
+                return c.trim();
+            }
+        }
+        return "";
     }
 
     private static String enc(String s) {

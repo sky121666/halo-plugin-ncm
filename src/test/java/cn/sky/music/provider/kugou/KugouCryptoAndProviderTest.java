@@ -202,4 +202,93 @@ class KugouCryptoAndProviderTest {
             .isInstanceOf(MusicException.class)
             .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.INVALID_REF);
     }
+
+    @Test
+    void authenticatedEndpointsSendXRouterHeadersAndParseProfilePlaylists() {
+        List<SafeHttpClient.Request> requests = new ArrayList<>();
+        SafeHttpClient stubHttp = req -> {
+            requests.add(req);
+            if (req.url().contains("/v3/get_my_info")) {
+                assertThat(req.method()).isEqualTo("POST");
+                assertThat(req.url()).contains("plat=1");
+                assertThat(req.headers()).containsEntry("x-router", List.of("usercenter.kugou.com"));
+                String body = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(body).contains("\"visit_time\":", "\"usertype\":1", "\"p\":\"", "\"userid\":123456");
+                String json = """
+                    {"status":1,"errcode":0,"data":{"nickname":"酷狗测试号","pic":"http://imge.kugou.com/avatar/{size}/u.jpg","is_vip":1}}""";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().contains("/v7/get_all_list")) {
+                assertThat(req.method()).isEqualTo("POST");
+                assertThat(req.url()).contains("plat=1");
+                assertThat(req.headers()).containsEntry("x-router", List.of("cloudlist.service.kugou.com"));
+                String body = new String(req.body(), StandardCharsets.UTF_8);
+                assertThat(body).contains("\"total_ver\":979", "\"type\":2", "\"token\":\"tok-kg\"");
+                String json = """
+                    {"status":1,"errcode":0,"data":{"info":[
+                      {"global_collection_id":"collection_3_123456_2","listid":2,"name":"我喜欢","pic":"http://imge.kugou.com/stdmusic/{size}/like.jpg","count":18,"list_create_userid":"123456","list_create_username":"酷狗测试号","is_pri":0,"list_ver":11},
+                      {"global_collection_id":"","listid":"","name":""},
+                      {"global_collection_id":"collection_2_999_1","listid":1,"name":"他人的歌单","count":5,"list_create_userid":"999999","is_pri":0,"list_ver":3}
+                    ]}}""";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().contains("/pubsongs/v2/get_other_list_file_nofilt")) {
+                assertThat(req.method()).isEqualTo("GET");
+                assertThat(req.url()).contains("area_code=1", "plat=1", "global_collection_id=collection_3_123456_2");
+                String json = """
+                    {"status":1,"errcode":0,"data":{"name":"我喜欢","count":1,"pic":"http://imge.kugou.com/stdmusic/{size}/like.jpg","list":[{
+                      "hash":"FEDCBA9876543210FEDCBA9876543210",
+                      "name":"晴天",
+                      "singerinfo":[{"id":"88","name":"周杰伦"}],
+                      "trans_param":{"union_cover":"http://imge.kugou.com/stdmusic/{size}/song.jpg"},
+                      "timelen":269000,
+                      "privilege":0
+                    }]}}""";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().contains("/v3/search/song")) {
+                assertThat(req.headers()).containsEntry("x-router", List.of("complexsearch.kugou.com"));
+                assertThat(req.url()).contains("platform=AndroidFilter");
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), "{\"errcode\":0,\"data\":{\"total\":0,\"lists\":[]}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().contains("/v5/url")) {
+                assertThat(req.headers()).containsEntry("x-router", List.of("trackercdn.kugou.com"));
+                assertThat(req.url()).contains("hash=fedcba9876543210fedcba9876543210", "cmd=26");
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"status\":1,\"url\":[\"http://fs.w.kugou.com/test.mp3\"],\"extName\":\"mp3\",\"bitRate\":128000}".getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+
+        KugouProvider provider = new KugouProvider(stubHttp, () -> Instant.parse("2026-12-09T00:00:00Z"));
+        CallerContext user = CallerContext.user("u1", "b1", null, null, null,
+            Map.of("userid", "123456", "token", "tok-kg"),
+            Map.of("mid", "m-kg", "dfid", "dfid-kg"));
+
+        var profile = provider.getProfile(user).block();
+        assertThat(profile).isNotNull();
+        assertThat(profile.nickname()).isEqualTo("酷狗测试号");
+        assertThat(profile.avatarUrl()).isEqualTo("https://imge.kugou.com/avatar/480/u.jpg");
+        assertThat(profile.vip()).isTrue();
+
+        var playlists = provider.getUserPlaylists(user).block();
+        assertThat(playlists).hasSize(2);
+        assertThat(playlists.get(0).title()).isEqualTo("我喜欢");
+        assertThat(playlists.get(0).ownedByCaller()).isTrue();
+        assertThat(playlists.get(1).ownedByCaller()).isFalse();
+
+        var detail = provider.getPlaylist(user, "collection_3_123456_2", 0, 50).block();
+        assertThat(detail).isNotNull();
+        assertThat(detail.tracks()).hasSize(1);
+        assertThat(detail.tracks().get(0).artists().get(0).name()).isEqualTo("周杰伦");
+        assertThat(detail.tracks().get(0).durationMs()).isEqualTo(269_000L);
+        assertThat(detail.tracks().get(0).coverUrl()).isEqualTo("https://imge.kugou.com/stdmusic/480/song.jpg");
+
+        var sr = provider.search(CallerContext.guest(Map.of()), "晴天", cn.sky.music.spi.model.MusicModels.SearchScope.TRACK, 0, 10).block();
+        assertThat(sr).isNotNull();
+
+        var play = provider.resolvePlay(user, "FEDCBA9876543210FEDCBA9876543210", "128").block();
+        assertThat(play).isNotNull();
+        assertThat(requests).hasSize(5);
+    }
 }

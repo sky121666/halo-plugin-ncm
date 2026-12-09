@@ -91,6 +91,31 @@ let audioLockInstalled = false;
 let visibilityWatchInstalled = false;
 let initialScopeHydrated = false;
 let runtimeOwnerInvalidated = false;
+let bootReadyPromise: Promise<boolean> | null = null;
+let bootReadyResolve: ((ready: boolean) => void) | null = null;
+
+function notifyOwningFoliaFrameIdentityChanged(): void {
+    if (typeof window === 'undefined') return;
+    try {
+        const frame = window.frameElement;
+        if (frame?.matches('iframe[data-ncm-folia-frame]')) {
+            frame.dispatchEvent(new Event('ncm:playback-identity'));
+        }
+    } catch {
+        // ignore cross-origin frame access
+    }
+}
+
+export function whenHaloFrontstageReady(): Promise<boolean> {
+    if (!hasHaloRuntimeConfig()) return Promise.resolve(false);
+    if (initialScopeHydrated) return Promise.resolve(true);
+    if (!bootReadyPromise) {
+        bootReadyPromise = new Promise<boolean>(resolve => {
+            bootReadyResolve = resolve;
+        });
+    }
+    return bootReadyPromise;
+}
 
 function pauseAllHtmlAudioElements(): void {
     if (typeof document === 'undefined') return;
@@ -355,6 +380,7 @@ function syncProvidersAndScope(
                     ? '登录身份已切换，已立即停止并清理旧账号音源与缓存。'
                     : '音乐账号已退出或换绑，已立即停止并清理旧音源。',
             });
+            notifyOwningFoliaFrameIdentityChanged();
             if (ownerChanged) {
                 if (next.ownerKey === 'guest') {
                     runtimeOwnerInvalidated = true;
@@ -442,8 +468,21 @@ function applyInitialSmartLanding(
 function installAudioOwnershipLock(): void {
     if (audioLockInstalled || typeof window === 'undefined') return;
     audioLockInstalled = true;
+    let frameOwner: string | undefined;
+    try {
+        const frame = window.frameElement;
+        if (frame?.matches('iframe[data-ncm-folia-frame]')) {
+            const candidate = (frame as { ncmDocumentOwner?: string }).ncmDocumentOwner;
+            if (typeof candidate === 'string' && candidate.trim()) {
+                frameOwner = candidate.trim();
+            }
+        }
+    } catch {
+        frameOwner = undefined;
+    }
     const handle = createAudioOwnershipCoordinator({
         source: 'folia',
+        tabId: frameOwner,
         onYield: () => pauseAllHtmlAudioElements(),
     });
     window.__HALO_MUSIC_AUDIO_LOCK__ = handle;
@@ -460,7 +499,16 @@ function installAudioOwnershipLock(): void {
  * Returns `false` in standalone upstream tests so upstream behavior stays intact.
  */
 export async function bootHaloFrontstage(): Promise<boolean> {
-    if (!hasHaloRuntimeConfig()) return false;
+    if (!hasHaloRuntimeConfig()) {
+        bootReadyResolve?.(false);
+        bootReadyResolve = null;
+        return false;
+    }
+    if (!bootReadyPromise) {
+        bootReadyPromise = new Promise<boolean>(resolve => {
+            bootReadyResolve = resolve;
+        });
+    }
     const runtimeCfg = getHaloRuntimeConfig();
     let hadStoredTab = false;
     try {
@@ -506,6 +554,8 @@ export async function bootHaloFrontstage(): Promise<boolean> {
 
     const featuredCount = featuredResult.status === 'fulfilled' ? featuredResult.value.length : 0;
     applyInitialSmartLanding(hadStoredTab, activeProviders, featuredCount);
+    bootReadyResolve?.(true);
+    bootReadyResolve = null;
 
     installHaloCrossTabAuthWatch((ev) => {
         if (ev.action === 'logout') {
@@ -521,6 +571,7 @@ export async function bootHaloFrontstage(): Promise<boolean> {
                 prevScope: prev,
                 notice: '检测到其他标签页已退出登录，已立即停止并清理旧账号音源与缓存。',
             });
+            notifyOwningFoliaFrameIdentityChanged();
             if (switchedFromUser) {
                 resetHaloAiAvailability();
                 void refreshHaloAiStatus();
@@ -539,6 +590,7 @@ export async function bootHaloFrontstage(): Promise<boolean> {
                 prevScope: getActivePrivacyScope(),
                 notice: '检测到其他标签页退出或换绑了音乐账号，已停止并清理旧音源。',
             });
+            notifyOwningFoliaFrameIdentityChanged();
         }
         void refreshHaloProviders();
     });

@@ -37,7 +37,11 @@ import {
     pullMyCloudConfig,
     sanitizeLocalFoliaConfig,
 } from '../../../src/halo/haloConfigSync';
-import { parseHaloMusicPathname } from '../../../src/halo/haloDirectAndSession';
+import { whenHaloFrontstageReady } from '../../../src/halo/entry';
+import {
+    parseHaloMusicPathname,
+    sharedTrackToSongResult,
+} from '../../../src/halo/haloDirectAndSession';
 import {
     diffRevokedProviders,
     purgeOwnerEphemeralIndexedDbCache,
@@ -1944,5 +1948,142 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const ncmTab = browsingUnloggedTabs.find(t => t.providerId === 'netease')!;
         expect(ncmTab.active).toBe(true);
         expect(ncmTab.dotColor).toBeUndefined();
+    });
+
+    it('whenHaloFrontstageReady resolves false immediately when #halo-music-config is absent', async () => {
+        await expect(whenHaloFrontstageReady()).resolves.toBe(false);
+    });
+
+    it('sharedTrackToSongResult maps explicit fields, decodes ResourceRef-only tracks, and rejects invalid refs', () => {
+        const explicitRef = encodeResourceRef({ provider: 'netease', serverId: null, kind: 'TRACK', itemId: '186016' });
+        const explicit = sharedTrackToSongResult({
+            ref: explicitRef,
+            provider: 'netease',
+            itemId: '186016',
+            title: '晴天',
+            artist: '周杰伦 / 叶惠美',
+            coverUrl: 'https://example.com/cover.jpg',
+            durationMs: 269000,
+        });
+        expect(explicit).toEqual({
+            id: '186016',
+            name: '晴天',
+            artists: [
+                { id: '186016-a0', name: '周杰伦' },
+                { id: '186016-a1', name: '叶惠美' },
+            ],
+            album: {
+                id: 'unknown',
+                name: '',
+                coverUrl: 'https://example.com/cover.jpg',
+            },
+            durationMs: 269000,
+            sourceRef: {
+                kind: 'online',
+                providerId: 'netease',
+                mediaId: '186016',
+                providerData: {
+                    encodedRef: explicitRef,
+                    serverId: null,
+                },
+            },
+        });
+
+        const nasRef = encodeResourceRef({
+            provider: 'subsonic',
+            serverId: 'nas-home',
+            kind: 'TRACK',
+            itemId: 'tr-42',
+        });
+        const decodedOnly = sharedTrackToSongResult({
+            ref: nasRef,
+            title: 'Night Drive',
+        });
+        expect(decodedOnly).toEqual({
+            id: 'tr-42',
+            name: 'Night Drive',
+            artists: [{ id: 'unknown', name: '未知歌手' }],
+            album: {
+                id: 'unknown',
+                name: '',
+                coverUrl: '',
+            },
+            durationMs: 0,
+            sourceRef: {
+                kind: 'online',
+                providerId: 'subsonic',
+                mediaId: 'tr-42',
+                providerData: {
+                    encodedRef: nasRef,
+                    serverId: 'nas-home',
+                },
+            },
+        });
+
+        expect(sharedTrackToSongResult({ ref: 'invalid!!!', title: 'Bad' })).toBeNull();
+        expect(sharedTrackToSongResult({ ref: '', title: 'Missing Provider & Id' })).toBeNull();
+    });
+
+    it('createAudioOwnershipCoordinator responds to probe with claim only while owned and broadcasts release', () => {
+        const bus = new MemoryBus();
+        const storage = new MemoryStorage();
+        const peerMessages: unknown[] = [];
+
+        const yielded: string[] = [];
+        const owner = createAudioOwnershipCoordinator({
+            source: 'folia',
+            tabId: 'folia:tab-1',
+            onYield: w => yielded.push(w.tabId),
+            channel: bus.createChannel(),
+            storage,
+        });
+        const peerChannel = bus.createChannel();
+        const onPeerMessage = (ev: { data: unknown }) => {
+            peerMessages.push(ev.data);
+        };
+        peerChannel.addEventListener('message', onPeerMessage);
+
+        // While NOT owned, probing must produce no claim reply
+        peerChannel.postMessage({ kind: 'probe', tabId: 'mini-player:tab-2' });
+        expect(peerMessages).toEqual([]);
+
+        // Claim ownership broadcasts initial claim
+        owner.claim();
+        expect(peerMessages).toHaveLength(1);
+        expect(peerMessages[0]).toMatchObject({
+            kind: 'claim',
+            tabId: 'folia:tab-1',
+            source: 'folia',
+        });
+        peerMessages.length = 0;
+
+        // While owned, probing from another tab emits a claim reply
+        peerChannel.postMessage({ kind: 'probe', tabId: 'mini-player:tab-2' });
+        expect(peerMessages).toHaveLength(1);
+        expect(peerMessages[0]).toMatchObject({
+            kind: 'claim',
+            tabId: 'folia:tab-1',
+            source: 'folia',
+        });
+
+        // Releasing ownership broadcasts release and stops subsequent probe replies
+        peerMessages.length = 0;
+        owner.release();
+        expect(owner.isOwner()).toBe(false);
+        expect(peerMessages).toHaveLength(1);
+        expect(peerMessages[0]).toMatchObject({
+            kind: 'release',
+            tabId: 'folia:tab-1',
+            source: 'folia',
+        });
+
+        peerMessages.length = 0;
+        peerChannel.postMessage({ kind: 'probe', tabId: 'mini-player:tab-2' });
+        expect(peerMessages).toEqual([]);
+        expect(yielded).toEqual([]);
+
+        peerChannel.removeEventListener('message', onPeerMessage);
+        peerChannel.close();
+        owner.dispose();
     });
 });

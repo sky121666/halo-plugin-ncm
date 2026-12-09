@@ -887,9 +887,93 @@ public class QqProvider implements
     public Mono<UserProfile> getProfile(CallerContext ctx) {
         String uin = ctx.credentials().getOrDefault("uin", "");
         if (uin.isBlank()) return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing QQ uin"));
-        return musicu(ctx, "req", "music.UserInfo.userInfoServer", "GetLoginUserInfo", Map.of("uin", uin))
-            .map(d -> new UserProfile(uin, d.path("nick").asText("QQ-" + uin),
-                upgradeHttps(d.path("headurl").asText(null)), d.path("vip").asInt(0) > 0, Map.of()));
+        Mono<UserProfile> primary = musicu(ctx, "req", "music.UserInfo.userInfoServer", "GetLoginUserInfo", Map.of())
+            .map(d -> {
+                JsonNode info = d.path("info");
+                String nick = firstNonBlank(
+                    info.path("nick").asText(""),
+                    info.path("nickname").asText(""),
+                    d.path("nick").asText(""),
+                    d.path("nickname").asText(""));
+                String avatar = upgradeHttps(firstNonBlankOrNull(
+                    info.path("logo").asText(""),
+                    info.path("headurl").asText(""),
+                    info.path("headpic").asText(""),
+                    d.path("logo").asText(""),
+                    d.path("headurl").asText(""),
+                    d.path("headpic").asText("")));
+                boolean vip = info.path("vip").asInt(0) > 0
+                    || info.path("is_vip").asInt(0) > 0
+                    || d.path("vip").asInt(0) > 0
+                    || d.path("is_vip").asInt(0) > 0;
+                return new UserProfile(uin, nick, avatar, vip, Map.of());
+            })
+            .onErrorResume(err -> {
+                if (err instanceof MusicException me && me.errorCode() == MusicErrorCode.REBIND_REQUIRED) {
+                    return Mono.error(me);
+                }
+                return Mono.just(new UserProfile(uin, "", null, false, Map.of()));
+            });
+
+        return primary.flatMap(p -> {
+            if (!p.nickname().isBlank() && p.avatarUrl() != null && !p.avatarUrl().isBlank()) {
+                return Mono.just(p);
+            }
+            return fetchProfileHomepage(ctx, uin)
+                .map(hp -> {
+                    String mergedNick = firstNonBlank(p.nickname(), hp.nickname(), "QQ-" + uin);
+                    String mergedAvatar = (p.avatarUrl() != null && !p.avatarUrl().isBlank())
+                        ? p.avatarUrl()
+                        : hp.avatarUrl();
+                    boolean mergedVip = p.vip() || hp.vip();
+                    return new UserProfile(uin, mergedNick, mergedAvatar, mergedVip, p.extras());
+                })
+                .onErrorResume(err -> {
+                    if (err instanceof MusicException me && me.errorCode() == MusicErrorCode.REBIND_REQUIRED) {
+                        return Mono.error(me);
+                    }
+                    String fallbackNick = p.nickname().isBlank() ? "QQ-" + uin : p.nickname();
+                    return Mono.just(new UserProfile(uin, fallbackNick, p.avatarUrl(), p.vip(), p.extras()));
+                });
+        });
+    }
+
+    private Mono<UserProfile> fetchProfileHomepage(CallerContext ctx, String uin) {
+        String musickey = ctx.credentials().getOrDefault("musickey", "");
+        String url = "https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"
+            + "?g_tk=" + hash33(musickey, 5381)
+            + "&format=json&inCharset=utf-8&outCharset=utf-8&notice=0&cid=205360838&needNewCode=0"
+            + "&loginUin=" + enc(uin)
+            + "&hostUin=0&userid=" + enc(uin)
+            + "&reqfrom=1&reqtype=0";
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        headers.put("Referer", List.of("https://y.qq.com/"));
+        headers.put("User-Agent", List.of(USER_AGENT));
+        if (!musickey.isBlank()) {
+            headers.put("Cookie", List.of(
+                "uin=" + uin + "; qqmusic_uin=" + uin + "; qm_keyst=" + musickey + "; qqmusic_key=" + musickey));
+        }
+        return http.execute(SafeHttpClient.Request.get(url, headers, null))
+            .map(resp -> {
+                if (resp.status() != 200) {
+                    return new UserProfile(uin, "", null, false, Map.of());
+                }
+                try {
+                    JsonNode root = MAPPER.readTree(resp.bodyUtf8());
+                    if (root.path("code").asInt(-1) != 0) {
+                        return new UserProfile(uin, "", null, false, Map.of());
+                    }
+                    JsonNode creator = root.path("data").path("creator");
+                    String nick = creator.path("nick").asText("").trim();
+                    String avatar = upgradeHttps(creator.path("headpic").asText(null));
+                    boolean vip = creator.path("vip").asInt(0) > 0
+                        || creator.path("is_vip").asInt(0) > 0
+                        || creator.path("vipinfo").path("is_vip").asInt(0) > 0;
+                    return new UserProfile(uin, nick, avatar, vip, Map.of());
+                } catch (Exception e) {
+                    return new UserProfile(uin, "", null, false, Map.of());
+                }
+            });
     }
 
     @Override
@@ -1134,8 +1218,13 @@ public class QqProvider implements
         headers.put("Referer", List.of("https://y.qq.com/"));
         headers.put("User-Agent", List.of(USER_AGENT));
         if (ctx.identityKind() == IdentityKind.USER) {
-            headers.put("Cookie", List.of("uin=" + ctx.credentials().getOrDefault("uin", "")
-                + "; qm_keyst=" + ctx.credentials().getOrDefault("musickey", "")));
+            String cookieUin = ctx.credentials().getOrDefault("uin", "");
+            String musickey = ctx.credentials().getOrDefault("musickey", "");
+            headers.put("Cookie", List.of(
+                "uin=" + cookieUin
+                    + "; qqmusic_uin=" + cookieUin
+                    + "; qm_keyst=" + musickey
+                    + "; qqmusic_key=" + musickey));
         }
         final byte[] bodyBytes;
         try {
@@ -1195,10 +1284,30 @@ public class QqProvider implements
     }
 
     static String upgradeHttps(String url) {
-        if (url != null && url.startsWith("http://")) {
-            return "https://" + url.substring("http://".length());
+        if (url == null) return null;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.startsWith("//")) {
+            return "https:" + trimmed;
         }
-        return url;
+        if (trimmed.startsWith("http://")) {
+            return "https://" + trimmed.substring("http://".length());
+        }
+        return trimmed;
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String c : candidates) {
+            if (c != null && !c.isBlank()) {
+                return c.trim();
+            }
+        }
+        return "";
+    }
+
+    private static String firstNonBlankOrNull(String... candidates) {
+        String val = firstNonBlank(candidates);
+        return val.isEmpty() ? null : val;
     }
 
     @Override
@@ -1305,7 +1414,9 @@ public class QqProvider implements
             String lower = host.toLowerCase(Locale.ROOT);
             boolean allowed = "y.gtimg.cn".equals(lower)
                 || lower.endsWith(".gtimg.cn")
-                || lower.endsWith(".qpic.cn");
+                || lower.endsWith(".qpic.cn")
+                || "q.qlogo.cn".equals(lower)
+                || lower.endsWith(".qlogo.cn");
             return allowed ? uri.toString() : null;
         } catch (IllegalArgumentException e) {
             return null;

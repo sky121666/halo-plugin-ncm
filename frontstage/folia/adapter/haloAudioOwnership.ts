@@ -62,6 +62,22 @@ export function createAudioOwnershipCoordinator(options: {
     const handleIncoming = (raw: unknown): void => {
         if (!raw || typeof raw !== 'object') return;
         const msg = raw as Partial<AudioOwnerClaim> & { kind?: string };
+        if (msg.kind === 'probe') {
+            if (owned && typeof msg.tabId === 'string' && msg.tabId !== tabId) {
+                try {
+                    channel?.postMessage({
+                        kind: 'claim',
+                        tabId,
+                        source: options.source,
+                        claimedAt: lastClaimAt,
+                        seq: globalSeq,
+                    });
+                } catch {
+                    // ignore closed channel
+                }
+            }
+            return;
+        }
         if (msg.kind !== 'claim' || typeof msg.tabId !== 'string' || msg.tabId === tabId) return;
         const incomingAt = typeof msg.claimedAt === 'number' ? msg.claimedAt : 0;
         const incomingSeq = typeof msg.seq === 'number' ? msg.seq : 0;
@@ -113,7 +129,20 @@ export function createAudioOwnershipCoordinator(options: {
             return { tabId, source: options.source, claimedAt: now, seq: globalSeq };
         },
         release: () => {
+            const wasOwned = owned;
             owned = false;
+            if (wasOwned) {
+                try {
+                    channel?.postMessage({
+                        kind: 'release',
+                        tabId,
+                        source: options.source,
+                        releasedAt: Date.now(),
+                    });
+                } catch {
+                    // ignore closed channel
+                }
+            }
             try {
                 const raw = storage?.getItem(STORAGE_KEY);
                 if (raw) {

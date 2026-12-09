@@ -647,7 +647,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     LibraryReadCapability cap = auth.provider().capability(LibraryReadCapability.class)
                         .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no library read"));
                     Mono<?> data = switch (view) {
-                        case "profile" -> cap.getProfile(auth.callerContext());
+                        case "profile" -> cap.getProfile(auth.callerContext())
+                            .map(prof -> access.withAvatarUrl(auth, prof));
                         case "playlists" -> cap.getUserPlaylists(auth.callerContext())
                             .map(items -> Map.of("items", items.stream().map(pl -> access.withCoverUrl(auth, pl)).toList()));
                         case "likes" -> cap.getLikedTrackIds(auth.callerContext()).map(ids -> Map.of("ids", ids));

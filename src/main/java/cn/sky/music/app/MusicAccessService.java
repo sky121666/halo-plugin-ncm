@@ -37,9 +37,14 @@ import cn.sky.music.spi.model.MusicModels.PlaylistDetail;
 import cn.sky.music.spi.model.MusicModels.PlaylistSummary;
 import cn.sky.music.spi.model.MusicModels.SearchResult;
 import cn.sky.music.spi.model.MusicModels.Track;
+import cn.sky.music.spi.model.MusicModels.UserProfile;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -362,6 +367,55 @@ public class MusicAccessService {
         if (Objects.equals(cover, p.coverUrl())) return p;
         return new PlaylistSummary(p.ref(), p.title(), p.description(), cover, p.coverProxyRef(),
             p.creatorName(), p.creatorId(), p.trackCount(), p.ownedByCaller(), p.isPrivate(), p.revision());
+    }
+
+    /** 为需要防盗链/CORS 代理的 QQ / 酷狗用户头像按需签发同源 {@code /music/v1/media/{ref}} URL。 */
+    public UserProfile withAvatarUrl(AuthorizedContext auth, UserProfile profile) {
+        if (auth == null || profile == null || profile.avatarUrl() == null || profile.avatarUrl().isBlank()) {
+            return profile;
+        }
+        String providerId = auth.provider().descriptor().id();
+        if ((!"qq".equals(providerId) && !"kugou".equals(providerId))
+            || auth.provider().capability(MusicProvider.MediaProxyCapability.class).isEmpty()) {
+            return profile;
+        }
+        String raw = profile.avatarUrl().trim();
+        String norm = raw.startsWith("//")
+            ? "https:" + raw
+            : (raw.startsWith("http://") ? "https://" + raw.substring("http://".length()) : raw);
+        try {
+            URI uri = URI.create(norm);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null) {
+                return profile;
+            }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                return profile;
+            }
+            String host = uri.getHost();
+            if (host == null) {
+                return profile;
+            }
+            String lower = host.toLowerCase(Locale.ROOT);
+            boolean hostAllowed = "qq".equals(providerId)
+                ? ("y.gtimg.cn".equals(lower) || lower.endsWith(".gtimg.cn")
+                    || lower.endsWith(".qpic.cn") || "q.qlogo.cn".equals(lower) || lower.endsWith(".qlogo.cn"))
+                : (lower.endsWith(".kugou.com") || lower.endsWith(".kgimg.com") || lower.endsWith(".kugou.net"));
+            if (!hostAllowed) {
+                return profile;
+            }
+            byte[] urlBytes = uri.toString().getBytes(StandardCharsets.UTF_8);
+            if (urlBytes.length > 360) {
+                return profile;
+            }
+            ResourceRef proxyRef = new ResourceRef(
+                providerId, null, ResourceKind.COVER,
+                "u:" + Base64.getUrlEncoder().withoutPadding().encodeToString(urlBytes));
+            String proxied = resolveCoverUrl(auth, profile.avatarUrl(), proxyRef);
+            return new UserProfile(profile.accountId(), profile.nickname(), proxied, profile.vip(), profile.extras());
+        } catch (IllegalArgumentException e) {
+            return profile;
+        }
     }
 
     public AlbumDetail withCoverUrls(AuthorizedContext auth, AlbumDetail al) {

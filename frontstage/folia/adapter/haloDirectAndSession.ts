@@ -5,10 +5,16 @@ import type { OnlineGridViewCollectionDescriptor } from '../library/core/collect
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
-import { useSearchNavigationStore } from '../stores/useSearchNavigationStore';
+import { currentTime } from '../stores/motionSignals';
+import {
+    useSearchNavigationStore,
+    type SearchReturnView,
+    type SearchSource,
+} from '../stores/useSearchNavigationStore';
 import { openSettings } from '../stores/useSettingsModalStore';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 import { PlayerState, type SongResult } from '../types';
+import { whenHaloFrontstageReady } from './entry';
 import {
     fetchHaloFeatured,
     fetchHaloProviders,
@@ -19,6 +25,25 @@ import {
 import { noteHaloUserSelectedTab, setHaloFeaturedTabActive } from './haloFeaturedStore';
 import { buildScopeTag, getActivePrivacyScope } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
+
+export interface FoliaFrameLike extends HTMLIFrameElement {
+    ncmPlayback?: unknown;
+    ncmReturnToBlog?: () => void;
+    ncmDocumentOwner?: string;
+}
+
+export function owningFoliaFrame(): FoliaFrameLike | null {
+    if (typeof window === 'undefined') return null;
+    try {
+        const frame = window.frameElement;
+        if (frame?.matches('iframe[data-ncm-folia-frame]')) {
+            return frame as FoliaFrameLike;
+        }
+    } catch {
+        // cross-origin frame access
+    }
+    return null;
+}
 
 const SHARED_SESSION_KEY = 'halo_music_shared_playback_v1';
 const LAST_PLAYLIST_KEY = 'halo_music_last_playlist_v1';
@@ -134,7 +159,7 @@ function songToSharedTrack(song: SongResult): SharedMiniTrack | null {
     };
 }
 
-function sharedTrackToSongResult(t: SharedMiniTrack): SongResult | null {
+export function sharedTrackToSongResult(t: SharedMiniTrack): SongResult | null {
     let provider = t.provider;
     let itemId = t.itemId;
     let serverId = t.serverId ?? null;
@@ -314,7 +339,7 @@ interface CardResp {
     trackCount?: number;
 }
 
-function mapRawCatalogTracks(tracks: NonNullable<CatalogPlaylistResp['tracks']>, fallbackCover?: string | null): SongResult[] {
+export function mapRawCatalogTracks(tracks: NonNullable<CatalogPlaylistResp['tracks']>, fallbackCover?: string | null): SongResult[] {
     const out: SongResult[] = [];
     for (const raw of tracks) {
         if (!raw.ref?.provider || !raw.ref?.itemId) continue;
@@ -349,7 +374,13 @@ export interface HaloRuntimeBridgeOptions {
     audioRef: React.RefObject<HTMLAudioElement | null>;
     pendingResumeTimeRef: React.MutableRefObject<number | null>;
     navigateToCollection: (collection: OnlineGridViewCollectionDescriptor, origin: 'home' | 'search' | 'player') => void;
-    navigateToSearch: (source?: any, query?: string) => void;
+    navigateToSearch: (args: {
+        query: string;
+        sourceTab: SearchSource;
+        replace?: boolean;
+        returnView?: SearchReturnView;
+    }) => void;
+    navigateToPlaybackView?: () => void;
     playSong: (
         song: SongResult,
         queue?: SongResult[],
@@ -358,12 +389,236 @@ export interface HaloRuntimeBridgeOptions {
     ) => Promise<void> | void;
 }
 
+export async function restoreHaloSharedPlaybackSession(
+    opts: Pick<HaloRuntimeBridgeOptions, 'audioRef' | 'pendingResumeTimeRef' | 'playSong' | 'navigateToPlaybackView'>,
+    autoplay: boolean | 'auto' = 'auto',
+    options?: { shouldNavigateToPlayer?: boolean; isCancelled?: () => boolean },
+): Promise<boolean> {
+    if (typeof window === 'undefined' || !hasHaloRuntimeConfig()) return false;
+    const cfg = getHaloRuntimeConfig();
+    if (!cfg.resumeAcrossPages) return false;
+    try {
+        const raw = window.sessionStorage.getItem(SHARED_SESSION_KEY);
+        if (!raw) return false;
+        const saved = JSON.parse(raw) as Partial<SharedPlaybackSession>;
+        if (saved.source !== 'mini-player' && saved.source !== 'folia') return false;
+        const fresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt < 3_600_000;
+        if (!fresh || !Array.isArray(saved.queue) || saved.queue.length === 0) return false;
+        const hasPersonal = Boolean(saved.playlistPersonal) || saved.queue.some(t => t?.personal);
+        const scopeOk = !hasPersonal
+            || (typeof saved.scopeTag === 'string' && saved.scopeTag.length > 0 && saved.scopeTag === buildScopeTag());
+        if (!scopeOk) {
+            window.sessionStorage.removeItem(SHARED_SESSION_KEY);
+            return false;
+        }
+        const songs = saved.queue
+            .map(sharedTrackToSongResult)
+            .filter((s): s is SongResult => s !== null);
+        if (songs.length === 0 || options?.isCancelled?.()) return false;
+
+        const idx = Math.max(0, Math.min(songs.length - 1, saved.index ?? 0));
+        const audioSettings = useAudioSettingsStore.getState();
+        if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
+            audioSettings.handleSetVolume(saved.volume);
+        }
+        if (saved.loopMode === 'off' || saved.loopMode === 'all' || saved.loopMode === 'one') {
+            audioSettings.handleSetLoopMode(saved.loopMode);
+        }
+        const resumeSec = typeof saved.positionSec === 'number' && saved.positionSec > 0.5
+            ? saved.positionSec : 0;
+        if (resumeSec > 0) {
+            opts.pendingResumeTimeRef.current = resumeSec;
+        }
+
+        const shouldPlay = autoplay === 'auto' ? Boolean(saved.playing) : autoplay;
+        if (shouldPlay) {
+            await opts.playSong(songs[idx], songs, false, {
+                shouldNavigateToPlayer: Boolean(options?.shouldNavigateToPlayer),
+            });
+            if (resumeSec > 0 && opts.audioRef.current) {
+                const el = opts.audioRef.current;
+                const applyTime = () => {
+                    if (Number.isFinite(el.duration) && resumeSec < el.duration - 0.8) {
+                        el.currentTime = resumeSec;
+                    }
+                };
+                if (el.readyState >= 1) applyTime();
+                else el.addEventListener('loadedmetadata', applyTime, { once: true });
+            }
+        } else {
+            const durSec = songs[idx].durationMs ? songs[idx].durationMs / 1000 : 0;
+            usePlaybackStore.setState({
+                currentSong: songs[idx],
+                playQueue: songs,
+                playerState: PlayerState.PAUSED,
+                duration: durSec,
+            });
+            currentTime.set(resumeSec);
+            if (options?.shouldNavigateToPlayer) {
+                opts.navigateToPlaybackView?.();
+            }
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export async function playHaloEntryPlaylist(
+    opts: Pick<HaloRuntimeBridgeOptions, 'playSong'>,
+    options?: { autoplay?: boolean; shouldNavigateToPlayer?: boolean; isCancelled?: () => boolean },
+): Promise<void | 'binding-required' | 'empty'> {
+    if (!hasHaloRuntimeConfig()) return 'empty';
+    const cfg = getHaloRuntimeConfig();
+    try {
+        const providers = await fetchHaloProviders();
+        if (options?.isCancelled?.()) return;
+        const bound = providers.find(
+            p => p.enabled && p.effective?.bound && p.capabilities?.includes('LIBRARY_READ') && getOnlineMusicProvider(p.id),
+        );
+        let targetRef: string | null = null;
+        let isPersonal = false;
+
+        if (bound) {
+            try {
+                const rawLast = window.localStorage.getItem(LAST_PLAYLIST_KEY);
+                if (rawLast) {
+                    const parsed = JSON.parse(rawLast) as { scopeTag?: string; ref?: string; personal?: boolean };
+                    if (parsed.scopeTag === buildScopeTag() && parsed.ref) {
+                        targetRef = parsed.ref;
+                        isPersonal = Boolean(parsed.personal);
+                    }
+                }
+            } catch { /* ignore */ }
+            if (!targetRef) {
+                const pls = await haloFetchJson<{
+                    items?: Array<{ ref?: HaloResourceRef; trackCount?: number }>;
+                }>(`${cfg.ucBase}/providers/${encodeURIComponent(bound.id)}/me/playlists`, { cache: 'no-store' }).catch(() => null);
+                if (options?.isCancelled?.()) return;
+                const picked = (pls?.items ?? []).find(x => (x.trackCount ?? 1) > 0 && x.ref)
+                    ?? (pls?.items ?? []).find(x => x.ref);
+                if (picked?.ref) {
+                    targetRef = encodeResourceRef(picked.ref);
+                    isPersonal = true;
+                }
+            }
+        }
+
+        if (!targetRef) {
+            const featured = await fetchHaloFeatured().catch(() => []);
+            if (options?.isCancelled?.()) return;
+            const picked = featured.find(f => f.guestDefaultPlayer && f.encodedRef) ?? featured.find(f => f.encodedRef);
+            if (picked?.encodedRef) targetRef = picked.encodedRef;
+        }
+
+        if (!targetRef) {
+            const needsBind = !bound && providers.some(p => p.enabled && p.capabilities?.includes('AUTH'));
+            return needsBind ? 'binding-required' : 'empty';
+        }
+        const page = await haloFetchJson<CatalogPlaylistResp>(
+            `${cfg.apiBase}/catalog/${encodeURIComponent(targetRef)}?offset=0&limit=${PAGE_SIZE}`,
+        );
+        if (options?.isCancelled?.()) return;
+        const songs = mapRawCatalogTracks(page.tracks ?? [], page.summary?.coverUrl);
+        if (songs.length === 0) return 'empty';
+        rememberHaloPlayedPlaylist(targetRef, isPersonal);
+        if (options?.autoplay !== false) {
+            await opts.playSong(songs[0], songs, false, {
+                shouldNavigateToPlayer: Boolean(options?.shouldNavigateToPlayer),
+            });
+        } else {
+            const durSec = songs[0].durationMs ? songs[0].durationMs / 1000 : 0;
+            usePlaybackStore.setState({
+                currentSong: songs[0],
+                playQueue: songs,
+                playerState: PlayerState.PAUSED,
+                duration: durSec,
+            });
+            currentTime.set(0);
+        }
+    } catch {
+        return 'empty';
+    }
+}
+
+export async function handleHaloDirectRoute(
+    pathname: string,
+    opts: Pick<HaloRuntimeBridgeOptions, 'navigateToCollection' | 'navigateToSearch' | 'playSong'>,
+    isCancelled?: () => boolean,
+): Promise<boolean> {
+    if (!hasHaloRuntimeConfig()) return false;
+    const cfg = getHaloRuntimeConfig();
+    const route = parseHaloMusicPathname(pathname);
+    if (route.kind === 'section') {
+        if (route.section === 'settings') {
+            openSettings('options');
+        } else if (route.section === 'search') {
+            const sourceTab = useSearchNavigationStore.getState().searchSourceTab || 'local';
+            opts.navigateToSearch({ query: '', sourceTab, returnView: 'home' });
+        } else if (route.section === 'explore') {
+            setHaloFeaturedTabActive(false);
+            noteHaloUserSelectedTab();
+            useSearchNavigationStore.getState().setHomeViewTab('explore');
+        } else if (route.section === 'library') {
+            setHaloFeaturedTabActive(false);
+            noteHaloUserSelectedTab();
+            useSearchNavigationStore.getState().setHomeViewTab('folia');
+        }
+        return true;
+    }
+
+    if (route.kind === 'resource') {
+        const { ref, encodedRef } = route;
+        try {
+            if (ref.kind === 'TRACK') {
+                const card = await haloFetchJson<CardResp>(`${cfg.apiBase}/cards/${encodeURIComponent(encodedRef)}`);
+                if (isCancelled?.()) return true;
+                const song: SongResult = {
+                    id: ref.itemId,
+                    name: card.title || '未命名曲目',
+                    artists: Array.isArray(card.artists) && card.artists.length > 0
+                        ? card.artists.map((name, i) => ({ id: `${ref.itemId}-a${i}`, name }))
+                        : [{ id: 'unknown', name: '未知歌手' }],
+                    album: { id: 'unknown', name: card.album || '', coverUrl: card.coverUrl || '' },
+                    durationMs: typeof card.durationMs === 'number' ? card.durationMs : 0,
+                    sourceRef: {
+                        kind: 'online',
+                        providerId: ref.provider,
+                        mediaId: ref.itemId,
+                        providerData: { encodedRef, serverId: ref.serverId },
+                    },
+                };
+                await opts.playSong(song, [song], false, { shouldNavigateToPlayer: true });
+                return true;
+            }
+            const catalog = await haloFetchJson<CatalogPlaylistResp>(
+                `${cfg.apiBase}/catalog/${encodeURIComponent(encodedRef)}?offset=0&limit=1`,
+            ).catch(() => null);
+            if (isCancelled?.()) return true;
+            const desc = buildOnlineCollectionDescriptor(ref, {
+                title: catalog?.summary?.title,
+                coverUrl: catalog?.summary?.coverUrl,
+                description: catalog?.summary?.description,
+                trackCount: catalog?.total ?? catalog?.summary?.trackCount,
+                encodedRef,
+            });
+            opts.navigateToCollection(desc, 'home');
+        } catch {
+            if (!isCancelled?.()) {
+                setStatusMessage({ type: 'error', text: '无法打开该分享链接，资源可能已下架或需要绑定对应音源账号。' });
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 /**
  * Mounted once inside App.tsx when running under Halo `/music`:
- * 1. Resolves direct share URLs (`/music/r/{ref}`, `/music/{provider}/{kind}/{id}`, `/music/{section}`).
- * 2. Restores seamless same-tab playback handed off from `mini-player` (up to 300 tracks, scope-checked).
- * 3. Continuously snapshots playback back to `sessionStorage` so returning to `/` keeps music flowing.
- * 4. Seeds identity-appropriate default playlist (bound personal playlist first, else guest featured) when `autoPlayOnEnter` is on.
+ * 1. Continuously snapshots playback back to `sessionStorage` so returning to `/` keeps music flowing.
+ * 2. When standalone (not inside `<dialog><iframe>`), restores seamless same-tab playback,
+ *    resolves direct share routes (`/music/r/{ref}`, `/music/{provider}/{kind}/{id}`, `/music/{section}`),
+ *    and seeds identity-appropriate default playlist when `autoPlayOnEnter` is on.
  */
 export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
     const initializedRef = useRef(false);
@@ -408,200 +663,41 @@ export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
         };
     }, []);
 
-    // One-time startup: direct route -> seamless mini-player handoff -> identity entry playlist
+    // One-time startup: standalone direct route -> seamless handoff -> identity entry playlist
     useEffect(() => {
         if (initializedRef.current || !hasHaloRuntimeConfig()) return;
         initializedRef.current = true;
+        if (owningFoliaFrame()) return;
         let cancelled = false;
 
         const run = async () => {
+            await whenHaloFrontstageReady();
+            if (cancelled) return;
             const cfg = getHaloRuntimeConfig();
             const route = parseHaloMusicPathname(window.location.pathname);
+            const wantsLyrics = new URLSearchParams(window.location.search).get('view') === 'lyrics';
 
-            // A. Seamless handoff from blog mini-player (`source === 'mini-player'`)
-            let handedOff = false;
-            if (cfg.resumeAcrossPages) {
-                try {
-                    const raw = window.sessionStorage.getItem(SHARED_SESSION_KEY);
-                    if (raw) {
-                        const saved = JSON.parse(raw) as Partial<SharedPlaybackSession>;
-                        const fresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt < 3_600_000;
-                        const hasPersonal = Boolean(saved.playlistPersonal) || (saved.queue ?? []).some(t => t?.personal);
-                        const scopeOk = !hasPersonal
-                            || (typeof saved.scopeTag === 'string' && saved.scopeTag.length > 0 && saved.scopeTag === buildScopeTag());
-                        if (saved.source === 'mini-player' && fresh && scopeOk && Array.isArray(saved.queue) && saved.queue.length > 0) {
-                            const songs = saved.queue
-                                .map(sharedTrackToSongResult)
-                                .filter((s): s is SongResult => s !== null);
-                            if (songs.length > 0 && !cancelled) {
-                                const idx = Math.max(0, Math.min(songs.length - 1, saved.index ?? 0));
-                                const audioSettings = useAudioSettingsStore.getState();
-                                if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
-                                    audioSettings.handleSetVolume(saved.volume);
-                                }
-                                if (saved.loopMode === 'off' || saved.loopMode === 'all' || saved.loopMode === 'one') {
-                                    audioSettings.handleSetLoopMode(saved.loopMode);
-                                }
-                                const resumeSec = typeof saved.positionSec === 'number' && saved.positionSec > 0.5
-                                    ? saved.positionSec : 0;
-                                if (resumeSec > 0) {
-                                    latestRef.current.pendingResumeTimeRef.current = resumeSec;
-                                }
-                                if (saved.playing) {
-                                    handedOff = true;
-                                    await latestRef.current.playSong(songs[idx], songs, false, {
-                                        shouldNavigateToPlayer: route.kind === 'home',
-                                    });
-                                    if (resumeSec > 0 && latestRef.current.audioRef.current) {
-                                        const el = latestRef.current.audioRef.current;
-                                        const applyTime = () => {
-                                            if (Number.isFinite(el.duration) && resumeSec < el.duration - 0.8) {
-                                                el.currentTime = resumeSec;
-                                            }
-                                        };
-                                        if (el.readyState >= 1) applyTime();
-                                        else el.addEventListener('loadedmetadata', applyTime, { once: true });
-                                    }
-                                } else {
-                                    handedOff = true;
-                                    usePlaybackStore.setState({
-                                        currentSong: songs[idx],
-                                        playQueue: songs,
-                                        playerState: PlayerState.PAUSED,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                } catch {
-                    // ignore corrupted sessionStorage
-                }
-            }
-
+            const handedOff = await restoreHaloSharedPlaybackSession(latestRef.current, 'auto', {
+                shouldNavigateToPlayer: route.kind === 'home' && wantsLyrics,
+                isCancelled: () => cancelled,
+            });
             if (cancelled) return;
 
-            // B. Direct URL routes (/music/r/{ref}, /music/{provider}/{kind}/{id}, /music/{section})
-            if (route.kind === 'section') {
-                if (route.section === 'settings') {
-                    openSettings('options');
-                } else if (route.section === 'search') {
-                    latestRef.current.navigateToSearch();
-                } else if (route.section === 'explore') {
-                    setHaloFeaturedTabActive(false);
-                    noteHaloUserSelectedTab();
-                    useSearchNavigationStore.getState().setHomeViewTab('explore');
-                } else if (route.section === 'library') {
-                    setHaloFeaturedTabActive(false);
-                    noteHaloUserSelectedTab();
-                    useSearchNavigationStore.getState().setHomeViewTab('folia');
-                }
-                return;
-            }
+            const handledRoute = await handleHaloDirectRoute(window.location.pathname, latestRef.current, () => cancelled);
+            if (handledRoute || cancelled) return;
 
-            if (route.kind === 'resource') {
-                const { ref, encodedRef } = route;
-                try {
-                    if (ref.kind === 'TRACK') {
-                        const card = await haloFetchJson<CardResp>(`${cfg.apiBase}/cards/${encodeURIComponent(encodedRef)}`);
-                        if (cancelled) return;
-                        const song: SongResult = {
-                            id: ref.itemId,
-                            name: card.title || '未命名曲目',
-                            artists: Array.isArray(card.artists) && card.artists.length > 0
-                                ? card.artists.map((name, i) => ({ id: `${ref.itemId}-a${i}`, name }))
-                                : [{ id: 'unknown', name: '未知歌手' }],
-                            album: { id: 'unknown', name: card.album || '', coverUrl: card.coverUrl || '' },
-                            durationMs: typeof card.durationMs === 'number' ? card.durationMs : 0,
-                            sourceRef: {
-                                kind: 'online',
-                                providerId: ref.provider,
-                                mediaId: ref.itemId,
-                                providerData: { encodedRef, serverId: ref.serverId },
-                            },
-                        };
-                        await latestRef.current.playSong(song, [song], false, { shouldNavigateToPlayer: true });
-                        return;
-                    }
-                    const catalog = await haloFetchJson<CatalogPlaylistResp>(
-                        `${cfg.apiBase}/catalog/${encodeURIComponent(encodedRef)}?offset=0&limit=1`,
-                    ).catch(() => null);
-                    if (cancelled) return;
-                    const desc = buildOnlineCollectionDescriptor(ref, {
-                        title: catalog?.summary?.title,
-                        coverUrl: catalog?.summary?.coverUrl,
-                        description: catalog?.summary?.description,
-                        trackCount: catalog?.total ?? catalog?.summary?.trackCount,
-                        encodedRef,
-                    });
-                    latestRef.current.navigateToCollection(desc, 'home');
-                } catch {
-                    if (!cancelled) {
-                        setStatusMessage({ type: 'error', text: '无法打开该分享链接，资源可能已下架或需要绑定对应音源账号。' });
-                    }
-                }
-                return;
-            }
-
-            // C. Identity-aware entry playlist auto-seed when empty and autoPlayOnEnter is enabled (#6)
             if (!handedOff && cfg.autoPlayOnEnter && !usePlaybackStore.getState().currentSong) {
-                try {
-                    const providers = await fetchHaloProviders();
-                    const bound = providers.find(
-                        p => p.enabled && p.effective?.bound && p.capabilities?.includes('LIBRARY_READ') && getOnlineMusicProvider(p.id),
-                    );
-                    let targetRef: string | null = null;
-                    let isPersonal = false;
-
-                    if (bound) {
-                        try {
-                            const rawLast = window.localStorage.getItem(LAST_PLAYLIST_KEY);
-                            if (rawLast) {
-                                const parsed = JSON.parse(rawLast) as { scopeTag?: string; ref?: string; personal?: boolean };
-                                if (parsed.scopeTag === buildScopeTag() && parsed.ref) {
-                                    targetRef = parsed.ref;
-                                    isPersonal = Boolean(parsed.personal);
-                                }
-                            }
-                        } catch { /* ignore */ }
-                        if (!targetRef) {
-                            const pls = await haloFetchJson<{
-                                items?: Array<{ ref?: HaloResourceRef; trackCount?: number }>;
-                            }>(`${cfg.ucBase}/providers/${encodeURIComponent(bound.id)}/me/playlists`, { cache: 'no-store' }).catch(() => null);
-                            const picked = (pls?.items ?? []).find(x => (x.trackCount ?? 1) > 0 && x.ref) ?? (pls?.items ?? []).find(x => x.ref);
-                            if (picked?.ref) {
-                                targetRef = encodeResourceRef(picked.ref);
-                                isPersonal = true;
-                            }
-                        }
-                    }
-
-                    if (!targetRef) {
-                        const featured = await fetchHaloFeatured().catch(() => []);
-                        const picked = featured.find(f => f.guestDefaultPlayer && f.encodedRef) ?? featured.find(f => f.encodedRef);
-                        if (picked?.encodedRef) targetRef = picked.encodedRef;
-                    }
-
-                    if (targetRef && !cancelled) {
-                        const page = await haloFetchJson<CatalogPlaylistResp>(
-                            `${cfg.apiBase}/catalog/${encodeURIComponent(targetRef)}?offset=0&limit=${PAGE_SIZE}`,
-                        );
-                        const songs = mapRawCatalogTracks(page.tracks ?? [], page.summary?.coverUrl);
-                        if (songs.length > 0 && !cancelled && !usePlaybackStore.getState().currentSong) {
-                            rememberHaloPlayedPlaylist(targetRef, isPersonal);
-                            await latestRef.current.playSong(songs[0], songs, false, { shouldNavigateToPlayer: false });
-                        }
-                    }
-                } catch {
-                    // non-fatal autoplay fallback
-                }
+                await playHaloEntryPlaylist(latestRef.current, {
+                    autoplay: true,
+                    shouldNavigateToPlayer: wantsLyrics,
+                    isCancelled: () => cancelled,
+                });
             }
         };
 
-        // Wait one tick so bootHaloFrontstage providers & Folia state finish hydrating
-        const timer = window.setTimeout(() => { void run(); }, 180);
+        void run();
         return () => {
             cancelled = true;
-            window.clearTimeout(timer);
         };
     }, []);
 }

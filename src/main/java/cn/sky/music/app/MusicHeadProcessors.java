@@ -92,7 +92,7 @@ public final class MusicHeadProcessors {
 
                     Map<String, String> css = new LinkedHashMap<>();
                     css.put("rel", "stylesheet");
-                    css.put("href", ASSETS + "mini-player/mini-player.css" + v);
+                    css.put("href", ASSETS + "mini-player/theme.css" + v);
                     model.add(f.createStandaloneElementTag("link", css, AttributeValueQuotes.DOUBLE, false, true));
 
                     Map<String, String> js = new LinkedHashMap<>();
