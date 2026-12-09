@@ -1,14 +1,15 @@
-// AGPL-3.0 · Unified in-page multi-method provider login pane for Folia's native LoginWindow
+// AGPL-3.0 · Low-noise multi-method provider login pane integrated into Folia's native LoginWindow
 // Supports QR, 2-step SMS, PASSWORD, and ADMIN_MANAGED_SERVER forms dynamically from backend authFlows.
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ExternalLink, Eye, EyeOff, KeyRound, Loader2, QrCode, RefreshCw, Smartphone } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { ChevronDown, Eye, EyeOff, Loader2, RefreshCw, Server, ShieldCheck } from 'lucide-react';
 import type { LibraryLoginCompletion } from '../library/core/account/account.contract';
 import type { LoginCaseKind } from '../types/loginFailure';
 import type { OnlineProviderId } from '../types/onlineMusic';
 import type { LoginScene } from '../components/login/window/loginView';
-import { Button, FIELD_CLASS, Segmented, Select, Toggle } from '../components/modal/settings/kit';
-import { useKitReducedMotion } from '../components/modal/settings/kit/motion';
+import { Toggle } from '../components/modal/settings/kit';
+import { kitTransition, useKitReducedMotion } from '../components/modal/settings/kit/motion';
 import { getHaloRuntimeConfig, HaloApiError } from './haloApi';
 import {
     cancelHaloBinding,
@@ -18,11 +19,11 @@ import {
     formatCompactFlowLabel,
     formatHaloAuthFieldLabel,
     formatHaloAuthFieldPlaceholder,
+    formatQrHeadline,
     getFlowConfirmFields,
     getFlowStartFields,
     getHaloProviderDescriptor,
     getHaloProviderDescriptorVersion,
-    hasVerboseFlowHint,
     isHaloCountryCodeField,
     isHaloPhoneField,
     isHaloSensitiveField,
@@ -40,6 +41,8 @@ import {
 
 export interface HaloLoginPaneResult {
     active: boolean;
+    /** Hide the 200x200 left placeholder slab on form / notice views so content centers cleanly. */
+    hideTile: boolean;
     tileScene: LoginScene;
     rings: boolean;
     codeImage: string;
@@ -55,11 +58,20 @@ const SMS_COOLDOWN_SEC = 60;
 
 type QrPhase = 'idle' | 'loading' | 'waiting' | 'scanned' | 'confirming' | 'expired' | 'error';
 
-function flowIcon(kind: string): React.ReactNode {
-    if (kind === 'QR') return <QrCode size={13} className="shrink-0 opacity-80" />;
-    if (kind === 'SMS') return <Smartphone size={13} className="shrink-0 opacity-80" />;
-    return <KeyRound size={13} className="shrink-0 opacity-80" />;
-}
+const GLASS_FIELD_CLASS = [
+    'flex h-11 w-full items-center rounded-xl border border-[var(--st-line)]',
+    'bg-[color-mix(in_srgb,var(--st-fill)_74%,transparent)]',
+    'transition-[border-color,background-color,box-shadow] duration-150',
+    'focus-within:border-[color-mix(in_srgb,var(--login-pc)_72%,transparent)]',
+    'focus-within:bg-[var(--st-fill)]',
+    'focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--login-pc)_16%,transparent)]',
+].join(' ');
+
+const RAW_INPUT_CLASS = [
+    'h-full min-w-0 flex-1 bg-transparent text-[13.5px] text-[color:var(--st-t1)]',
+    'outline-none placeholder:text-[color:var(--st-t3)]',
+    'disabled:cursor-not-allowed disabled:opacity-50',
+].join(' ');
 
 function formatErrorMessage(err: unknown, fallback: string): string {
     if (err instanceof HaloApiError) {
@@ -80,19 +92,120 @@ function classifyFailureKind(err: unknown): LoginCaseKind {
     return 'B';
 }
 
+const FlowTabs: React.FC<{
+    flows: readonly HaloAuthFlowDto[];
+    value: string;
+    fill?: boolean;
+    disabled?: boolean;
+    onChange: (flowId: string) => void;
+}> = ({ flows, value, fill = false, disabled = false, onChange }) => {
+    const tabMarkId = useId();
+    const reduced = useKitReducedMotion();
+    const compact = flows.length >= 4;
+
+    return (
+        <div
+            role="tablist"
+            aria-label="登录方式"
+            className={[
+                fill ? 'flex w-full' : 'inline-flex max-w-full',
+                'flex-nowrap items-center overflow-x-auto rounded-xl border border-[var(--st-line)]',
+                'bg-[color-mix(in_srgb,var(--st-fill)_68%,transparent)] p-[3px]',
+                '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+                disabled ? 'pointer-events-none opacity-50' : '',
+            ].join(' ')}
+        >
+            {flows.map(flow => {
+                const selected = flow.id === value;
+                const text = formatCompactFlowLabel(flow, flows);
+                return (
+                    <button
+                        key={flow.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        disabled={disabled}
+                        onClick={() => { if (!selected) onChange(flow.id); }}
+                        className={[
+                            'relative h-7 shrink-0 whitespace-nowrap rounded-[9px] transition-colors duration-150',
+                            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--login-pc)]',
+                            fill ? 'min-w-0 flex-1 px-2' : (compact ? 'px-2.5' : 'px-3.5'),
+                            compact ? 'text-[12px]' : 'text-[12.5px]',
+                            selected
+                                ? 'font-medium text-[color:var(--st-t1)]'
+                                : 'font-normal text-[color:var(--st-t3)] hover:text-[color:var(--st-t2)]',
+                        ].join(' ')}
+                    >
+                        {selected && (
+                            <motion.span
+                                layoutId={tabMarkId}
+                                layoutDependency={value}
+                                transition={kitTransition('move', reduced)}
+                                className="absolute inset-0 rounded-[9px] bg-[var(--st-raise)]"
+                                style={{
+                                    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.22), inset 0 0.5px 0 rgba(255, 255, 255, 0.08)',
+                                }}
+                            />
+                        )}
+                        <span className="relative block truncate tracking-[-0.005em]">{text}</span>
+                    </button>
+                );
+            })}
+        </div>
+    );
+};
+
+const BrandActionButton: React.FC<{
+    ready: boolean;
+    busy?: boolean;
+    label: string;
+    fullWidth?: boolean;
+    onClick: () => void;
+    buttonRef?: React.Ref<HTMLButtonElement>;
+    icon?: React.ReactNode;
+}> = ({ ready, busy = false, label, fullWidth = true, onClick, buttonRef, icon }) => {
+    const reduced = useKitReducedMotion();
+    const active = ready && !busy;
+
+    return (
+        <button
+            ref={buttonRef}
+            type="button"
+            disabled={!active}
+            onClick={onClick}
+            style={active ? {
+                background: 'var(--login-pc)',
+                color: 'var(--login-on-pc)',
+                boxShadow: '0 10px 24px -10px color-mix(in srgb, var(--login-pc) 70%, transparent)',
+            } : undefined}
+            className={[
+                'inline-flex items-center justify-center gap-1.5 rounded-xl font-medium tracking-[0.01em]',
+                'transition-[transform,filter,background-color,color,box-shadow,border-color] duration-150',
+                fullWidth ? 'h-11 w-full text-[13.5px]' : 'h-9 px-4 text-[13px]',
+                active
+                    ? 'cursor-pointer hover:brightness-110 active:scale-[0.985]'
+                    : 'cursor-not-allowed border border-[var(--st-line)] bg-[color-mix(in_srgb,var(--st-fill)_68%,transparent)] text-[color:var(--st-t3)]',
+            ].join(' ')}
+        >
+            {busy ? <Loader2 size={14} className={reduced ? undefined : 'animate-spin'} /> : icon}
+            <span>{label}</span>
+        </button>
+    );
+};
+
 export function useHaloLoginPane(params: {
     enabled: boolean;
     isOpen: boolean;
     done: boolean;
     providerId: OnlineProviderId | null;
     providerLabel: string;
+    tileAnchorRef?: (el: HTMLElement | null) => void;
     onComplete: (providerId: OnlineProviderId, values: Record<string, string>) => Promise<LibraryLoginCompletion>;
 }): HaloLoginPaneResult | null {
-    const { enabled, isOpen, done, providerId, providerLabel, onComplete } = params;
+    const { enabled, isOpen, done, providerId, providerLabel, tileAnchorRef, onComplete } = params;
     const reduced = useKitReducedMotion();
     const riskLabelId = useId();
 
-    // Re-render whenever entry.ts refreshes /music/v1/providers descriptors.
     const descVersion = useSyncExternalStore(
         subscribeHaloProviderDescriptors,
         getHaloProviderDescriptorVersion,
@@ -119,17 +232,14 @@ export function useHaloLoginPane(params: {
     const isQr = currentFlow?.kind === 'QR';
     const isSms = currentFlow?.kind === 'SMS';
 
-    // Managed NAS servers
     const [servers, setServers] = useState<HaloUcNasServerDto[]>([]);
     const [serversLoading, setServersLoading] = useState(false);
     const [serverId, setServerId] = useState('');
 
-    // Form fields & security flags
     const [values, setValues] = useState<Record<string, string>>({});
     const [revealed, setRevealed] = useState<Record<string, boolean>>({});
     const [riskAck, setRiskAck] = useState(false);
 
-    // QR state
     const [qrPhase, setQrPhase] = useState<QrPhase>('idle');
     const [qrImage, setQrImage] = useState('');
     const [qrNickname, setQrNickname] = useState<string | null>(null);
@@ -137,7 +247,6 @@ export function useHaloLoginPane(params: {
     const [qrFailedKind, setQrFailedKind] = useState<LoginCaseKind | null>(null);
     const [qrNonce, setQrNonce] = useState(0);
 
-    // SMS / Password / Server form state
     const [smsOpId, setSmsOpId] = useState<string | null>(null);
     const [smsNotice, setSmsNotice] = useState<string | null>(null);
     const [smsCooldownUntil, setSmsCooldownUntil] = useState(0);
@@ -146,7 +255,6 @@ export function useHaloLoginPane(params: {
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
 
-    // Active reservation tracking for strict cleanup on switch/close/unmount
     const activeOpRef = useRef<{ providerId: string; opId: string } | null>(null);
     const pollTimerRef = useRef<number | null>(null);
     const turnRef = useRef(0);
@@ -185,7 +293,6 @@ export function useHaloLoginPane(params: {
         setFormError(null);
     }, [releaseActiveOp]);
 
-    // Reset when dialog closes or provider changes (never disturb the post-login flood animation)
     useEffect(() => {
         if (done) return;
         turnRef.current += 1;
@@ -224,21 +331,18 @@ export function useHaloLoginPane(params: {
         }
     }, [active, done, providerId, desc?.id, desc?.serverModel, canBind, clearTransientState]);
 
-    // Cleanup on unmount
     useEffect(() => () => {
         turnRef.current += 1;
         releaseActiveOp();
     }, [releaseActiveOp]);
 
-    // SMS resend countdown tick
     useEffect(() => {
         if (smsCooldownUntil <= Date.now()) {
             setSmsSecondsLeft(0);
             return undefined;
         }
         const update = () => {
-            const left = Math.max(0, Math.ceil((smsCooldownUntil - Date.now()) / 1000));
-            setSmsSecondsLeft(left);
+            setSmsSecondsLeft(Math.max(0, Math.ceil((smsCooldownUntil - Date.now()) / 1000)));
         };
         update();
         const timer = window.setInterval(update, 1000);
@@ -254,14 +358,13 @@ export function useHaloLoginPane(params: {
         const completion = await onComplete(pid, { __haloConfirmedBindingId: bindingId });
         if (turnRef.current !== myTurn) return;
         if (completion.outcome === 'refresh-failed') {
-            setFormError('已绑定成功，但读取账号资料失败，请稍后刷新页面。');
+            setFormError('已绑定成功，读取账号资料失败，请刷新页面。');
             setQrPhase('error');
-            setQrHint('已绑定成功，但读取账号资料失败，请稍后刷新。');
+            setQrHint('已绑定成功，读取账号资料失败。');
             setQrFailedKind('D');
         }
     }, [onComplete, stopPolling]);
 
-    // Switch flow tab
     const handleSelectFlow = useCallback((flowId: string) => {
         if (flowId === currentFlow?.id || submitting || sendingSms) return;
         turnRef.current += 1;
@@ -270,7 +373,6 @@ export function useHaloLoginPane(params: {
         clearTransientState(nextFlow);
     }, [currentFlow?.id, flows, submitting, sendingSms, clearTransientState]);
 
-    // Auto-start QR when selecting a fixed-upstream QR flow (or refreshing)
     const startQrFlow = useCallback(async (pid: OnlineProviderId, flow: HaloAuthFlowDto, srvId?: string) => {
         const myTurn = ++turnRef.current;
         releaseActiveOp();
@@ -294,7 +396,7 @@ export function useHaloLoginPane(params: {
                 return;
             }
             if (!started.opId) {
-                throw new HaloApiError(500, 'INVALID_RESPONSE', '服务端未返回登录会话 ID');
+                throw new HaloApiError(500, 'INVALID_RESPONSE', '未返回登录会话');
             }
             activeOpRef.current = { providerId: pid, opId: started.opId };
 
@@ -306,7 +408,7 @@ export function useHaloLoginPane(params: {
             }
             if (turnRef.current !== myTurn) return;
             if (!dataUrl) {
-                throw new HaloApiError(500, 'INVALID_RESPONSE', '未获取到有效二维码');
+                throw new HaloApiError(500, 'INVALID_RESPONSE', '未获取到二维码');
             }
             setQrImage(dataUrl);
             setQrPhase('waiting');
@@ -327,7 +429,7 @@ export function useHaloLoginPane(params: {
                         }
                         if (res.state === 'SCANNED') {
                             setQrPhase('scanned');
-                            setQrHint(res.nickname ? `${res.nickname} · 请在手机上确认` : '请在手机上确认登录');
+                            setQrHint(null);
                             return;
                         }
                         if (res.state === 'CONFIRMED') {
@@ -344,7 +446,7 @@ export function useHaloLoginPane(params: {
                                 void cancelHaloBinding(pid, opId);
                                 setQrPhase('error');
                                 setQrFailedKind(classifyFailureKind(err));
-                                setQrHint(formatErrorMessage(err, '确认登录失败'));
+                                setQrHint(formatErrorMessage(err, '确认失败'));
                             }
                             return;
                         }
@@ -353,7 +455,7 @@ export function useHaloLoginPane(params: {
                             activeOpRef.current = null;
                             setQrPhase('expired');
                             setQrFailedKind('A');
-                            setQrHint(res.failureHint || res.message || '二维码已过期，请刷新');
+                            setQrHint(null);
                             return;
                         }
                         if (res.state === 'TRANSIENT_ERROR') {
@@ -364,7 +466,7 @@ export function useHaloLoginPane(params: {
                         activeOpRef.current = null;
                         setQrPhase('error');
                         setQrFailedKind('C');
-                        setQrHint(res.failureHint || res.message || '登录未完成，请重试');
+                        setQrHint(res.failureHint || res.message || '登录未完成');
                     })
                     .catch(err => {
                         if (turnRef.current !== myTurn) return;
@@ -373,7 +475,7 @@ export function useHaloLoginPane(params: {
                             activeOpRef.current = null;
                             setQrPhase('expired');
                             setQrFailedKind('A');
-                            setQrHint('二维码已过期，请刷新');
+                            setQrHint(null);
                         }
                     })
                     .finally(() => {
@@ -409,7 +511,7 @@ export function useHaloLoginPane(params: {
     const handleSendSms = useCallback(async () => {
         if (!providerId || !currentFlow || sendingSms || submitting || smsSecondsLeft > 0) return;
         if (needsServer && !serverId) {
-            setFormError('请先选择服务器');
+            setFormError('请选择服务器');
             return;
         }
         const startFields = getFlowStartFields(currentFlow);
@@ -438,16 +540,16 @@ export function useHaloLoginPane(params: {
                 return;
             }
             if (!started.opId) {
-                throw new HaloApiError(500, 'INVALID_RESPONSE', '服务端未返回验证码会话 ID');
+                throw new HaloApiError(500, 'INVALID_RESPONSE', '未返回验证码会话');
             }
             activeOpRef.current = { providerId, opId: started.opId };
             setSmsOpId(started.opId);
-            setSmsNotice(started.message || '验证码已发送');
+            setSmsNotice('验证码已发送');
             setSmsCooldownUntil(Date.now() + SMS_COOLDOWN_SEC * 1000);
         } catch (err) {
             if (turnRef.current !== myTurn) return;
             setSmsOpId(null);
-            setFormError(formatErrorMessage(err, '发送验证码失败'));
+            setFormError(formatErrorMessage(err, '发送失败'));
         } finally {
             if (turnRef.current === myTurn) setSendingSms(false);
         }
@@ -457,14 +559,13 @@ export function useHaloLoginPane(params: {
         ev?.preventDefault();
         if (!providerId || !currentFlow || submitting || sendingSms) return;
         if (needsServer && !serverId) {
-            setFormError('请先选择服务器');
+            setFormError('请选择服务器');
             return;
         }
         if (currentFlow.requiresUpstreamServer && !riskAck) {
-            setFormError('请先同意加密托管凭据');
+            setFormError('请先开启托管授权');
             return;
         }
-
         const allFields = currentFlow.fields ?? [];
         const input: Record<string, string> = {};
         for (const f of allFields) {
@@ -475,9 +576,8 @@ export function useHaloLoginPane(params: {
             }
             input[f] = val;
         }
-
         if (isSms && !smsOpId) {
-            setFormError('请先点击发送验证码');
+            setFormError('请先获取验证码');
             return;
         }
 
@@ -503,7 +603,7 @@ export function useHaloLoginPane(params: {
                     return;
                 }
                 if (!started.opId) {
-                    throw new HaloApiError(500, 'INVALID_RESPONSE', '服务端未返回登录会话 ID');
+                    throw new HaloApiError(500, 'INVALID_RESPONSE', '未返回登录会话');
                 }
                 createdOpId = started.opId;
                 activeOpRef.current = { providerId, opId: started.opId };
@@ -524,8 +624,7 @@ export function useHaloLoginPane(params: {
             if (isSms) {
                 setSmsOpId(null);
                 setSmsNotice(null);
-                const rawMsg = formatErrorMessage(err, '验证码登录失败');
-                setFormError(`${rawMsg}（请重新获取验证码后再试）`);
+                setFormError(`${formatErrorMessage(err, '验证失败')}，请重新获取验证码`);
             } else {
                 setFormError(formatErrorMessage(err, '登录失败'));
             }
@@ -539,50 +638,47 @@ export function useHaloLoginPane(params: {
     if (done) {
         return {
             active: true,
+            hideTile: !isQr,
             tileScene: 'reading',
             rings: false,
             codeImage: qrImage,
             failedKind: null,
             scanned: Boolean(isQr),
             confirmed: true,
-            message: null,
+            message: !isQr
+                ? <div className="flex min-h-[220px] flex-1 items-center justify-center"><span ref={tileAnchorRef} className="h-1 w-1" /></div>
+                : null,
         };
     }
 
-    const ucUrl = `/uc/music?provider=${encodeURIComponent(providerId)}`;
     const loginRedirectUrl = `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)}`;
 
-    const flowSwitcher = flows.length > 1 && canBind ? (
-        <div className="mb-3.5 max-w-full">
-            <Segmented
-                value={currentFlow?.id ?? ''}
-                disabled={submitting || sendingSms || qrPhase === 'confirming'}
-                options={flows.map(f => ({
-                    value: f.id,
-                    label: formatCompactFlowLabel(f),
-                    icon: flowIcon(f.kind),
-                }))}
-                onChange={handleSelectFlow}
-            />
+    const renderServerSelect = (disabled: boolean) => (
+        <div className={`${GLASS_FIELD_CLASS} relative px-3`}>
+            <Server size={14} className="mr-2 shrink-0 text-[color:var(--st-t3)]" aria-hidden="true" />
+            <select
+                aria-label="服务器"
+                value={serverId}
+                disabled={disabled || serversLoading}
+                onChange={e => { setServerId(e.target.value); setFormError(null); }}
+                className="h-full min-w-0 flex-1 appearance-none bg-transparent pr-6 text-[13.5px] text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+                {serversLoading && <option value="">加载服务器…</option>}
+                {servers.map(s => (
+                    <option key={s.serverId} value={s.serverId} className="bg-[var(--st-win)] text-[color:var(--st-t1)]">
+                        {s.hostHint && s.hostHint !== s.displayName ? `${s.displayName} · ${s.hostHint}` : s.displayName}
+                    </option>
+                ))}
+            </select>
+            <ChevronDown size={14} className="pointer-events-none absolute right-3 text-[color:var(--st-t3)]" aria-hidden="true" />
         </div>
-    ) : null;
-
-    const ucFooterLink = (
-        <a
-            href={ucUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="st-t-fast ml-auto inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-[color:var(--st-t3)] transition-colors hover:bg-[var(--st-fill)] hover:text-[color:var(--st-t1)]"
-        >
-            个人中心
-            <ExternalLink size={12} />
-        </a>
     );
 
     // 1. Descriptor still loading
     if (!desc) {
         return {
             active: true,
+            hideTile: false,
             tileScene: 'preparing',
             rings: false,
             codeImage: '',
@@ -591,16 +687,17 @@ export function useHaloLoginPane(params: {
             confirmed: false,
             message: (
                 <div className="flex min-h-[200px] min-w-0 flex-1 flex-col justify-center">
-                    <h3 className="text-lg font-semibold text-[color:var(--st-t1)]">正在加载音源信息…</h3>
+                    <h3 className="text-[19px] font-semibold tracking-[-0.02em] text-[color:var(--st-t1)]">加载中…</h3>
                 </div>
             ),
         };
     }
 
-    // 2. Guest (unauthenticated on Halo)
+    // 2. Unauthenticated guest on Halo
     if (!isAuthenticated) {
         return {
             active: true,
+            hideTile: true,
             tileScene: 'form',
             rings: false,
             codeImage: '',
@@ -608,27 +705,28 @@ export function useHaloLoginPane(params: {
             scanned: false,
             confirmed: false,
             message: (
-                <div className="flex min-h-[200px] min-w-0 flex-1 flex-col">
-                    <div className="min-w-0 flex-1">
-                        <h3 className="text-xl font-semibold leading-7">请先登录站点账号</h3>
-                        <p className="mt-1.5 text-[13px] leading-5 text-[color:var(--st-t2)]">
-                            登录 Halo 后即可在此使用扫码、手机验证码或账号密码绑定 {providerLabel}。
-                        </p>
-                    </div>
-                    <div className="mt-4 flex flex-wrap items-center gap-2">
-                        <Button variant="primary" onClick={() => { window.location.assign(loginRedirectUrl); }}>
-                            前往登录
-                        </Button>
+                <div className="mx-auto flex min-h-[220px] w-full max-w-[312px] flex-col items-center justify-center text-center">
+                    <h3 className="text-[19px] font-semibold tracking-[-0.02em] text-[color:var(--st-t1)]">先登录站点账号</h3>
+                    <p className="mt-1.5 text-[13px] leading-5 text-[color:var(--st-t3)]">
+                        登录后即可连接 {providerLabel}
+                    </p>
+                    <div className="mt-5 w-full">
+                        <BrandActionButton
+                            ready
+                            label="前往登录"
+                            onClick={() => { window.location.assign(loginRedirectUrl); }}
+                        />
                     </div>
                 </div>
             ),
         };
     }
 
-    // 3. Authenticated but no bind permission
+    // 3. Authenticated without bind permission
     if (!canBind || flows.length === 0 || !currentFlow) {
         return {
             active: true,
+            hideTile: true,
             tileScene: 'form',
             rings: false,
             codeImage: '',
@@ -636,31 +734,29 @@ export function useHaloLoginPane(params: {
             scanned: false,
             confirmed: false,
             message: (
-                <div className="flex min-h-[200px] min-w-0 flex-1 flex-col">
-                    <div className="min-w-0 flex-1">
-                        <h3 className="text-xl font-semibold leading-7">
-                            {flows.length === 0 ? '暂不支持绑定' : '暂无绑定权限'}
-                        </h3>
-                        <p className="mt-1.5 text-[13px] leading-5 text-[color:var(--st-t2)]">
-                            {flows.length === 0
-                                ? `${providerLabel} 未声明可用的登录方式。`
-                                : '管理员当前未对你的角色开放该音源的个人账号绑定。'}
-                        </p>
-                    </div>
-                    <div className="mt-4 flex flex-wrap items-center gap-2">
-                        {cfg.isAdmin && (
-                            <Button onClick={() => { window.open(cfg.consoleUrl, '_blank', 'noopener,noreferrer'); }}>
-                                后台配置
-                            </Button>
-                        )}
-                        {ucFooterLink}
-                    </div>
+                <div className="mx-auto flex min-h-[220px] w-full max-w-[312px] flex-col items-center justify-center text-center">
+                    <h3 className="text-[19px] font-semibold tracking-[-0.02em] text-[color:var(--st-t1)]">
+                        {flows.length === 0 ? '暂不支持连接' : '未开放绑定'}
+                    </h3>
+                    <p className="mt-1.5 text-[13px] leading-5 text-[color:var(--st-t3)]">
+                        {flows.length === 0 ? '当前音源未提供登录方式' : '当前角色暂无此音源绑定权限'}
+                    </p>
+                    {cfg.isAdmin && flows.length > 0 && (
+                        <div className="mt-5">
+                            <BrandActionButton
+                                ready
+                                fullWidth={false}
+                                label="前往配置"
+                                onClick={() => { window.open(cfg.consoleUrl, '_blank', 'noopener,noreferrer'); }}
+                            />
+                        </div>
+                    )}
                 </div>
             ),
         };
     }
 
-    // 4. QR flow (reuses Folia's native 200x200 LoginTile + concentric rings)
+    // 4. QR flow (keeps Folia's signature 200x200 LoginTile + radial rings)
     if (isQr) {
         const tileScene: LoginScene = qrPhase === 'loading' || qrPhase === 'idle'
             ? (needsServer ? 'form' : 'preparing')
@@ -671,14 +767,15 @@ export function useHaloLoginPane(params: {
                     : qrPhase === 'confirming'
                         ? 'reading'
                         : 'failed';
+
         const refreshQr = () => {
             if (needsServer) {
                 if (!serverId) {
-                    setFormError('请先选择服务器');
+                    setFormError('请选择服务器');
                     return;
                 }
                 if (currentFlow.requiresUpstreamServer && !riskAck) {
-                    setFormError('请先同意加密托管凭据');
+                    setFormError('请先开启托管授权');
                     return;
                 }
                 void startQrFlow(providerId, currentFlow, serverId);
@@ -688,21 +785,28 @@ export function useHaloLoginPane(params: {
         };
 
         const headline = qrPhase === 'loading'
-            ? '正在获取二维码…'
+            ? '正在生成…'
             : qrPhase === 'scanned'
-                ? '已扫码，请在手机确认'
+                ? '请在手机确认'
                 : qrPhase === 'confirming'
-                    ? '正在完成登录…'
+                    ? '正在登录…'
                     : qrPhase === 'expired'
                         ? '二维码已过期'
                         : qrPhase === 'error'
-                            ? '二维码获取失败'
-                            : qrPhase === 'idle'
-                                ? formatCompactFlowLabel(currentFlow)
-                                : `使用${formatCompactFlowLabel(currentFlow)}`;
+                            ? '获取失败'
+                            : formatQrHeadline(currentFlow, flows);
+
+        const subtitle = qrPhase === 'waiting'
+            ? '打开对应 App 扫一扫'
+            : qrPhase === 'scanned' && qrNickname
+                ? qrNickname
+                : qrPhase === 'expired'
+                    ? '点击刷新重新获取'
+                    : null;
 
         return {
             active: true,
+            hideTile: false,
             tileScene,
             rings: qrPhase === 'waiting',
             codeImage: qrImage,
@@ -711,81 +815,88 @@ export function useHaloLoginPane(params: {
             scanned: qrPhase === 'scanned',
             confirmed: qrPhase === 'confirming',
             message: (
-                <div className="flex min-h-[200px] min-w-0 flex-1 flex-col">
-                    {flowSwitcher}
-                    <div className="login-in min-w-0 flex-1">
-                        <h3 className="text-xl font-semibold leading-7 [overflow-wrap:anywhere]">{headline}</h3>
-                        {hasVerboseFlowHint(currentFlow) && qrPhase !== 'error' && qrPhase !== 'expired' && (
-                            <p className="mt-1 text-xs leading-5 text-[color:var(--st-t3)]">{currentFlow.label}</p>
-                        )}
-                        {qrNickname && qrPhase === 'scanned' && (
-                            <p className="mt-1.5 text-[13px] leading-5 text-[color:var(--st-t1)]">{qrNickname}</p>
-                        )}
-                        {qrHint && (qrPhase === 'error' || qrPhase === 'expired' || qrPhase === 'waiting') && (
-                            <div
-                                className={`mt-3 rounded-lg px-2.5 py-2 text-xs leading-[18px] [overflow-wrap:anywhere] ${
-                                    qrPhase === 'error'
-                                        ? 'border border-[color:var(--st-err)]/40 bg-[color-mix(in_srgb,var(--st-err)_12%,transparent)] text-[color:var(--st-err)]'
-                                        : 'bg-[var(--st-fill)] text-[color:var(--st-t2)]'
-                                }`}
-                            >
-                                {qrHint}
-                            </div>
-                        )}
-                        {flows.length > 1 && qrPhase === 'error' && (
-                            <p className="mt-2 text-xs text-[color:var(--st-t3)]">
-                                也可点击上方切换其他登录方式。
-                            </p>
-                        )}
-                        {needsServer && (
-                            <div className="mt-3 space-y-2.5">
-                                <Select
-                                    value={serverId}
-                                    name="服务器"
-                                    disabled={serversLoading || qrPhase === 'loading'}
-                                    options={servers.map(s => ({
-                                        value: s.serverId,
-                                        label: s.hostHint && s.hostHint !== s.displayName ? `${s.displayName} (${s.hostHint})` : s.displayName,
-                                    }))}
-                                    onChange={setServerId}
+                <div className="flex min-h-[200px] min-w-0 flex-1 flex-col justify-between py-0.5">
+                    <div>
+                        {flows.length > 1 && (
+                            <div className="mb-4">
+                                <FlowTabs
+                                    flows={flows}
+                                    value={currentFlow.id}
+                                    disabled={qrPhase === 'confirming'}
+                                    onChange={handleSelectFlow}
                                 />
-                                {currentFlow.requiresUpstreamServer && (
-                                    <div className="flex items-center gap-2.5">
-                                        <Toggle checked={riskAck} onChange={setRiskAck} labelledBy={riskLabelId} />
-                                        <span id={riskLabelId} className="text-xs text-[color:var(--st-t2)]">
-                                            同意加密保存凭据且仅本人可用
-                                        </span>
-                                    </div>
-                                )}
                             </div>
                         )}
-                        {formError && (
-                            <div className="mt-2.5 rounded-lg border border-[color:var(--st-err)]/40 bg-[color-mix(in_srgb,var(--st-err)_12%,transparent)] px-2.5 py-1.5 text-xs text-[color:var(--st-err)]">
-                                {formError}
-                            </div>
-                        )}
+                        <div key={`${currentFlow.id}:${qrPhase}`} className="login-in min-w-0">
+                            <h3 className="text-[19px] font-semibold leading-7 tracking-[-0.02em] text-[color:var(--st-t1)]">
+                                {headline}
+                            </h3>
+                            {subtitle && (
+                                <p className="mt-1 text-[13px] leading-5 text-[color:var(--st-t3)]">
+                                    {subtitle}
+                                </p>
+                            )}
+                            {qrHint && (
+                                <p
+                                    className={[
+                                        'mt-3 rounded-xl px-3 py-2 text-xs leading-[18px] [overflow-wrap:anywhere]',
+                                        qrPhase === 'error'
+                                            ? 'border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] text-[color:var(--st-err)]'
+                                            : 'bg-[var(--st-fill)] text-[color:var(--st-t2)]',
+                                    ].join(' ')}
+                                >
+                                    {qrHint}
+                                </p>
+                            )}
+                            {needsServer && (
+                                <div className="mt-3 space-y-2.5">
+                                    {renderServerSelect(qrPhase === 'loading')}
+                                    {currentFlow.requiresUpstreamServer && (
+                                        <div className="flex items-center justify-between gap-3 px-0.5 pt-0.5">
+                                            <span id={riskLabelId} className="inline-flex items-center gap-1.5 text-xs text-[color:var(--st-t2)]">
+                                                <ShieldCheck size={13} className="text-[color:var(--st-t3)]" />
+                                                同意加密托管凭据
+                                            </span>
+                                            <Toggle checked={riskAck} onChange={setRiskAck} labelledBy={riskLabelId} />
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                            {formError && (
+                                <p className="mt-2.5 rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-1.5 text-xs text-[color:var(--st-err)]">
+                                    {formError}
+                                </p>
+                            )}
+                        </div>
                     </div>
-                    <div className="mt-4 flex min-h-8 flex-wrap items-center gap-2">
+
+                    <div className="mt-4 flex min-h-9 items-center gap-2">
                         {(qrPhase === 'expired' || qrPhase === 'error' || (needsServer && qrPhase === 'idle')) && (
-                            <Button variant="primary" onClick={refreshQr}>
-                                <RefreshCw size={13} />
-                                {qrPhase === 'idle' ? '获取二维码' : '刷新二维码'}
-                            </Button>
+                            <BrandActionButton
+                                ready
+                                fullWidth={false}
+                                icon={<RefreshCw size={13} />}
+                                label={qrPhase === 'idle' ? '获取二维码' : '刷新二维码'}
+                                onClick={refreshQr}
+                            />
                         )}
                         {qrPhase === 'waiting' && (
-                            <Button variant="quiet" onClick={refreshQr}>
-                                <RefreshCw size={13} />
+                            <button
+                                type="button"
+                                onClick={refreshQr}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-[color:var(--st-t3)] transition-colors hover:bg-[var(--st-fill)] hover:text-[color:var(--st-t1)]"
+                            >
+                                <RefreshCw size={12} />
                                 刷新
-                            </Button>
+                            </button>
                         )}
-                        {ucFooterLink}
                     </div>
                 </div>
             ),
         };
     }
 
-    // 5. SMS / PASSWORD / SERVER_FORM flows
+    // 5. Centered low-noise glass form (SMS / PASSWORD / SERVER_FORM) — zero dead left box!
     const allFields = currentFlow.fields ?? [];
     const countryField = allFields.find(isHaloCountryCodeField);
     const phoneField = allFields.find(isHaloPhoneField);
@@ -814,6 +925,7 @@ export function useHaloLoginPane(params: {
 
     return {
         active: true,
+        hideTile: true,
         tileScene: submitting ? 'reading' : 'form',
         rings: false,
         codeImage: '',
@@ -821,86 +933,71 @@ export function useHaloLoginPane(params: {
         scanned: false,
         confirmed: submitting,
         message: (
-            <form
-                onSubmit={ev => { void handleFormSubmit(ev); }}
-                className="flex min-h-[200px] min-w-0 flex-1 flex-col"
-            >
-                <button type="submit" hidden aria-hidden="true" disabled={!canSubmitForm} />
-                {flowSwitcher}
-                {noServers ? (
-                    <div className="min-w-0 flex-1">
-                        <h3 className="text-lg font-semibold leading-7">暂无可用服务器</h3>
-                        <p className="mt-1.5 text-[13px] leading-5 text-[color:var(--st-t2)]">
-                            需先由管理员在后台注册托管服务器后才能连接。
-                        </p>
-                        <div className="mt-4 flex items-center gap-2">
-                            {cfg.isAdmin && (
-                                <Button variant="primary" onClick={() => { window.open(cfg.consoleUrl, '_blank', 'noopener,noreferrer'); }}>
-                                    前往添加
-                                </Button>
-                            )}
-                            {ucFooterLink}
-                        </div>
-                    </div>
-                ) : (
-                    <>
-                        <div className="w-full max-w-[360px] flex-1 space-y-2.5">
-                            {flows.length === 1 && (
-                                <h3 className="text-lg font-semibold leading-6">{formatCompactFlowLabel(currentFlow)}</h3>
-                            )}
-                            {hasVerboseFlowHint(currentFlow) && (
-                                <p className="text-xs leading-4 text-[color:var(--st-t3)]">{currentFlow.label}</p>
-                            )}
+            <div className="flex min-h-[224px] w-full flex-1 items-center justify-center sm:-mt-5">
+                <form
+                    onSubmit={ev => { void handleFormSubmit(ev); }}
+                    className="flex w-full max-w-[344px] flex-col gap-3"
+                >
+                    <button type="submit" hidden aria-hidden="true" disabled={!canSubmitForm} />
 
-                            {needsServer && (
-                                <div className="block text-xs text-[color:var(--st-t2)]">
-                                    <span className="mb-1 block">服务器</span>
-                                    <Select
-                                        value={serverId}
-                                        name="服务器"
-                                        disabled={serversLoading || submitting || sendingSms}
-                                        options={servers.map(s => ({
-                                            value: s.serverId,
-                                            label: s.hostHint && s.hostHint !== s.displayName
-                                                ? `${s.displayName} (${s.hostHint})`
-                                                : s.displayName,
-                                        }))}
-                                        onChange={setServerId}
+                    {flows.length > 1 && (
+                        <FlowTabs
+                            fill
+                            flows={flows}
+                            value={currentFlow.id}
+                            disabled={submitting || sendingSms}
+                            onChange={handleSelectFlow}
+                        />
+                    )}
+
+                    {noServers ? (
+                        <div className="py-5 text-center">
+                            <p className="text-[15px] font-medium text-[color:var(--st-t1)]">暂无可用服务器</p>
+                            <p className="mt-1 text-xs text-[color:var(--st-t3)]">需先由管理员注册托管地址</p>
+                            {cfg.isAdmin && (
+                                <div className="mt-4">
+                                    <BrandActionButton
+                                        ready
+                                        fullWidth={false}
+                                        label="添加服务器"
+                                        onClick={() => { window.open(cfg.consoleUrl, '_blank', 'noopener,noreferrer'); }}
                                     />
                                 </div>
                             )}
+                        </div>
+                    ) : (
+                        <div key={currentFlow.id} className="login-in flex flex-col gap-2.5 pt-0.5">
+                            {needsServer && renderServerSelect(submitting || sendingSms)}
 
                             {pairPhoneRow && countryField && phoneField && (
-                                <div className="block text-xs text-[color:var(--st-t2)]">
-                                    <span className="mb-1 block">{formatHaloAuthFieldLabel(phoneField)}</span>
-                                    <div className="flex items-center gap-2">
-                                        <div className={`${FIELD_CLASS} flex w-[76px] shrink-0 items-center px-2`}>
-                                            <span className="mr-0.5 select-none text-[color:var(--st-t3)]">+</span>
-                                            <input
-                                                type="text"
-                                                inputMode="numeric"
-                                                aria-label={formatHaloAuthFieldLabel(countryField)}
-                                                value={values[countryField] ?? '86'}
-                                                onChange={e => setFieldValue(countryField, e.target.value)}
-                                                disabled={submitting || sendingSms}
-                                                spellCheck={false}
-                                                autoComplete="tel-country-code"
-                                                className="w-full min-w-0 bg-transparent text-[13px] text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed"
-                                            />
-                                        </div>
+                                <div className={GLASS_FIELD_CLASS}>
+                                    <div className="flex h-full w-[66px] shrink-0 items-center justify-center pl-2.5 pr-1.5">
+                                        <span className="select-none text-[13px] text-[color:var(--st-t3)]">+</span>
                                         <input
-                                            type="tel"
-                                            inputMode="tel"
-                                            aria-label={formatHaloAuthFieldLabel(phoneField)}
-                                            value={values[phoneField] ?? ''}
-                                            onChange={e => setFieldValue(phoneField, e.target.value)}
-                                            placeholder={formatHaloAuthFieldPlaceholder(phoneField)}
+                                            type="text"
+                                            inputMode="numeric"
+                                            aria-label={formatHaloAuthFieldLabel(countryField)}
+                                            value={values[countryField] ?? '86'}
+                                            onChange={e => setFieldValue(countryField, e.target.value)}
                                             disabled={submitting || sendingSms}
                                             spellCheck={false}
-                                            autoComplete="tel-national"
-                                            className={`${FIELD_CLASS} min-w-0 flex-1 px-2.5 disabled:cursor-not-allowed disabled:opacity-40`}
+                                            autoComplete="tel-country-code"
+                                            className="w-8 bg-transparent text-center text-[13.5px] tabular-nums text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed"
                                         />
                                     </div>
+                                    <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--st-line2)]" />
+                                    <input
+                                        type="tel"
+                                        inputMode="tel"
+                                        aria-label={formatHaloAuthFieldLabel(phoneField)}
+                                        value={values[phoneField] ?? ''}
+                                        onChange={e => setFieldValue(phoneField, e.target.value)}
+                                        placeholder={formatHaloAuthFieldPlaceholder(phoneField)}
+                                        disabled={submitting || sendingSms}
+                                        spellCheck={false}
+                                        autoComplete="tel-national"
+                                        className={`${RAW_INPUT_CLASS} px-3`}
+                                    />
                                 </div>
                             )}
 
@@ -909,118 +1006,113 @@ export function useHaloLoginPane(params: {
                                 const isShown = Boolean(revealed[field]);
                                 const isPhone = isHaloPhoneField(field);
                                 return (
-                                    <label key={field} className="block text-xs text-[color:var(--st-t2)]">
-                                        <span className="mb-1 block">{formatHaloAuthFieldLabel(field)}</span>
-                                        {sensitive ? (
-                                            <div className={`${FIELD_CLASS} flex w-full items-center pr-1`}>
-                                                <input
-                                                    type={isShown ? 'text' : 'password'}
-                                                    value={values[field] ?? ''}
-                                                    onChange={e => setFieldValue(field, e.target.value)}
-                                                    placeholder={formatHaloAuthFieldPlaceholder(field)}
-                                                    disabled={submitting || sendingSms}
-                                                    spellCheck={false}
-                                                    autoComplete="off"
-                                                    className="h-full min-w-0 flex-1 bg-transparent px-2.5 text-[13px] text-[color:var(--st-t1)] outline-none placeholder:text-[color:var(--st-t3)] disabled:cursor-not-allowed"
-                                                />
-                                                <button
-                                                    type="button"
-                                                    tabIndex={-1}
-                                                    aria-label={isShown ? '隐藏' : '显示'}
-                                                    onClick={() => setRevealed(prev => ({ ...prev, [field]: !prev[field] }))}
-                                                    className="grid h-6 w-6 shrink-0 place-items-center rounded text-[color:var(--st-t3)] hover:text-[color:var(--st-t1)]"
-                                                >
-                                                    {isShown ? <EyeOff size={13} /> : <Eye size={13} />}
-                                                </button>
-                                            </div>
-                                        ) : (
-                                            <input
-                                                type={isPhone ? 'tel' : 'text'}
-                                                inputMode={isPhone ? 'tel' : undefined}
-                                                value={values[field] ?? ''}
-                                                onChange={e => setFieldValue(field, e.target.value)}
-                                                placeholder={formatHaloAuthFieldPlaceholder(field)}
-                                                disabled={submitting || sendingSms}
-                                                spellCheck={false}
-                                                autoComplete={isPhone ? 'tel' : 'off'}
-                                                className={`${FIELD_CLASS} w-full px-2.5 disabled:cursor-not-allowed disabled:opacity-40`}
-                                            />
+                                    <div key={field} className={GLASS_FIELD_CLASS}>
+                                        <input
+                                            type={sensitive ? (isShown ? 'text' : 'password') : (isPhone ? 'tel' : 'text')}
+                                            inputMode={isPhone ? 'tel' : undefined}
+                                            aria-label={formatHaloAuthFieldLabel(field)}
+                                            value={values[field] ?? ''}
+                                            onChange={e => setFieldValue(field, e.target.value)}
+                                            placeholder={formatHaloAuthFieldPlaceholder(field)}
+                                            disabled={submitting || sendingSms}
+                                            spellCheck={false}
+                                            autoComplete={isPhone ? 'tel' : 'off'}
+                                            className={`${RAW_INPUT_CLASS} ${sensitive ? 'pl-3 pr-1' : 'px-3'}`}
+                                        />
+                                        {sensitive && (
+                                            <button
+                                                type="button"
+                                                tabIndex={-1}
+                                                aria-label={isShown ? '隐藏' : '显示'}
+                                                onClick={() => setRevealed(prev => ({ ...prev, [field]: !prev[field] }))}
+                                                className="mr-1.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[color:var(--st-t3)] transition-colors hover:text-[color:var(--st-t1)]"
+                                            >
+                                                {isShown ? <EyeOff size={15} /> : <Eye size={15} />}
+                                            </button>
                                         )}
-                                    </label>
+                                    </div>
                                 );
                             })}
 
                             {isSms && smsConfirmFields.map((field, idx) => (
-                                <label key={field} className="block text-xs text-[color:var(--st-t2)]">
-                                    <span className="mb-1 block">{formatHaloAuthFieldLabel(field)}</span>
-                                    <div className="flex items-center gap-2">
-                                        <input
-                                            type="text"
-                                            inputMode="numeric"
-                                            value={values[field] ?? ''}
-                                            onChange={e => setFieldValue(field, e.target.value)}
-                                            placeholder={formatHaloAuthFieldPlaceholder(field)}
-                                            disabled={submitting}
-                                            spellCheck={false}
-                                            autoComplete="one-time-code"
-                                            className={`${FIELD_CLASS} min-w-0 flex-1 px-2.5 tabular-nums disabled:cursor-not-allowed disabled:opacity-40`}
-                                        />
-                                        {idx === 0 && (
-                                            <Button
+                                <div key={field} className={GLASS_FIELD_CLASS}>
+                                    <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        aria-label={formatHaloAuthFieldLabel(field)}
+                                        value={values[field] ?? ''}
+                                        onChange={e => setFieldValue(field, e.target.value)}
+                                        placeholder={formatHaloAuthFieldPlaceholder(field)}
+                                        disabled={submitting}
+                                        spellCheck={false}
+                                        autoComplete="one-time-code"
+                                        className={`${RAW_INPUT_CLASS} px-3 tabular-nums tracking-[0.04em]`}
+                                    />
+                                    {idx === 0 && (
+                                        <>
+                                            <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--st-line2)]" />
+                                            <button
+                                                type="button"
                                                 disabled={!canSendSms}
                                                 onClick={() => { void handleSendSms(); }}
+                                                style={canSendSms ? { color: 'var(--login-pc)' } : undefined}
+                                                className={[
+                                                    'inline-flex h-full shrink-0 items-center justify-center gap-1 px-3.5 text-[12.5px] font-medium tabular-nums',
+                                                    'transition-opacity duration-150',
+                                                    canSendSms
+                                                        ? 'cursor-pointer hover:opacity-80 active:opacity-65'
+                                                        : 'cursor-not-allowed text-[color:var(--st-t3)] opacity-60',
+                                                ].join(' ')}
                                             >
-                                                {sendingSms && <Loader2 size={13} className={reduced ? undefined : 'animate-spin'} />}
-                                                {smsSecondsLeft > 0 ? `${smsSecondsLeft}s` : smsOpId ? '重发' : '发送验证码'}
-                                            </Button>
-                                        )}
-                                    </div>
-                                </label>
+                                                {sendingSms && <Loader2 size={12} className={reduced ? undefined : 'animate-spin'} />}
+                                                {smsSecondsLeft > 0 ? `${smsSecondsLeft}s` : smsOpId ? '重发' : '获取验证码'}
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
                             ))}
 
-                            {currentFlow.requiresUpstreamServer ? (
-                                <div className="flex items-center gap-2.5 pt-1">
+                            {currentFlow.requiresUpstreamServer && (
+                                <div className="flex items-center justify-between gap-3 px-0.5 pt-1">
+                                    <span id={riskLabelId} className="inline-flex items-center gap-1.5 text-xs text-[color:var(--st-t2)]">
+                                        <ShieldCheck size={13} className="text-[color:var(--st-t3)]" />
+                                        同意加密托管凭据
+                                    </span>
                                     <Toggle
                                         checked={riskAck}
                                         onChange={setRiskAck}
                                         disabled={submitting || sendingSms}
                                         labelledBy={riskLabelId}
                                     />
-                                    <span id={riskLabelId} className="text-xs leading-4 text-[color:var(--st-t2)]">
-                                        同意加密保存凭据且仅本人可用
-                                    </span>
                                 </div>
-                            ) : (
-                                <p className="pt-0.5 text-[11px] leading-4 text-[color:var(--st-t3)]">
-                                    凭据由站点加密保存，仅本人可用。
+                            )}
+
+                            {formError && (
+                                <p className="rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-2 text-xs leading-[18px] text-[color:var(--st-err)] [overflow-wrap:anywhere]">
+                                    {formError}
                                 </p>
                             )}
 
                             {smsNotice && !formError && (
-                                <p className="text-xs leading-4 text-[color:var(--st-t2)]">{smsNotice}</p>
+                                <p className="flex items-center gap-1.5 px-1 text-xs text-[color:var(--st-t2)]">
+                                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: 'var(--login-pc)' }} />
+                                    {smsNotice}
+                                </p>
                             )}
 
-                            {formError && (
-                                <div className="rounded-lg border border-[color:var(--st-err)]/40 bg-[color-mix(in_srgb,var(--st-err)_12%,transparent)] px-2.5 py-2 text-xs leading-[18px] text-[color:var(--st-err)] [overflow-wrap:anywhere]">
-                                    {formError}
-                                </div>
-                            )}
+                            <div className="pt-1.5">
+                                <BrandActionButton
+                                    buttonRef={tileAnchorRef}
+                                    ready={canSubmitForm}
+                                    busy={submitting}
+                                    label={submitting ? '登录中…' : '登录'}
+                                    onClick={() => { void handleFormSubmit(); }}
+                                />
+                            </div>
                         </div>
-
-                        <div className="mt-4 flex min-h-8 flex-wrap items-center gap-2">
-                            <Button
-                                variant="primary"
-                                disabled={!canSubmitForm}
-                                onClick={() => { void handleFormSubmit(); }}
-                            >
-                                {submitting && <Loader2 size={14} className={reduced ? undefined : 'animate-spin'} />}
-                                {submitting ? '登录中…' : '登录'}
-                            </Button>
-                            {ucFooterLink}
-                        </div>
-                    </>
-                )}
-            </form>
+                    )}
+                </form>
+            </div>
         ),
     };
 }

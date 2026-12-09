@@ -108,17 +108,17 @@ const FIELD_LABEL_MAP: Record<string, string> = {
 };
 
 const FIELD_PLACEHOLDER_MAP: Record<string, string> = {
-    phone: '请输入手机号',
-    cellphone: '请输入手机号',
+    phone: '手机号',
+    cellphone: '手机号',
     countrycode: '86',
-    password: '请输入密码',
-    captcha: '请输入验证码',
-    code: '请输入验证码',
-    username: '请输入用户名',
-    apikey: '请输入 API Key',
-    token: '请输入令牌',
-    cookie: '请粘贴 Cookie',
-    email: '请输入邮箱',
+    password: '密码',
+    captcha: '短信验证码',
+    code: '验证码',
+    username: '用户名',
+    apikey: 'API Key',
+    token: '令牌',
+    cookie: 'Cookie',
+    email: '邮箱',
 };
 
 const SMS_CONFIRM_FIELDS = new Set(['captcha', 'code']);
@@ -183,13 +183,48 @@ export function flowRequiresServer(desc: HaloProviderDescriptorDto, flow: HaloAu
 }
 
 /**
- * Produces a concise segmented-tab label by removing verbose parenthetical protocol suffixes
- * such as `（纯 HTTP 无状态）` or `（MD5 Token）` while preserving the full `flow.label` for subtitles.
+ * Produces an ultra-short single-row segmented-tab label (2–4 chars where unambiguous)
+ * purely from `flow.kind` and `flow.label`, with zero providerId hardcoding.
  */
-export function formatCompactFlowLabel(flow: HaloAuthFlowDto): string {
+export function formatCompactFlowLabel(
+    flow: HaloAuthFlowDto,
+    allFlows?: readonly HaloAuthFlowDto[],
+): string {
     const raw = (flow.label || flow.id).trim();
-    const stripped = raw.replace(/[（(][^）)]*[）)]\s*$/, '').trim();
-    return stripped || raw;
+    const stripped = raw.replace(/[（(][^）)]*[）)]\s*$/, '').trim() || raw;
+    const kindCount = allFlows
+        ? allFlows.filter(f => f.kind === flow.kind).length
+        : 0;
+
+    if (flow.kind === 'SMS' && kindCount <= 1) return '验证码';
+    if (flow.kind === 'PASSWORD' && kindCount <= 1) return '密码';
+    if (flow.kind === 'QR') {
+        if (kindCount === 1) return '扫码';
+        const shortQr = stripped
+            .replace(/\s*App\s*/gi, ' ')
+            .replace(/扫码登录$|扫码$|登录$/g, '')
+            .replace(/^手机\s*(?=.*网页)/, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return shortQr || '扫码';
+    }
+    if (flow.kind === 'SERVER_FORM') {
+        if (/api\s*key/i.test(stripped)) return 'API Key';
+        if (/密码/.test(stripped)) return '密码';
+        return stripped.replace(/登录$/g, '').trim() || stripped;
+    }
+    return stripped.replace(/登录$/g, '').trim() || stripped;
+}
+
+/** Concise human-readable QR headline without protocol parentheticals. */
+export function formatQrHeadline(
+    flow: HaloAuthFlowDto,
+    allFlows: readonly HaloAuthFlowDto[],
+): string {
+    const qrCount = allFlows.filter(f => f.kind === 'QR').length;
+    if (qrCount <= 1) return '扫码登录';
+    const compact = formatCompactFlowLabel(flow, allFlows);
+    return compact.endsWith('扫码') ? compact : `${compact}扫码`;
 }
 
 export function defaultFlowFieldValues(flow: HaloAuthFlowDto): Record<string, string> {
@@ -200,10 +235,6 @@ export function defaultFlowFieldValues(flow: HaloAuthFlowDto): Record<string, st
         }
     }
     return out;
-}
-
-export function hasVerboseFlowHint(flow: HaloAuthFlowDto): boolean {
-    return formatCompactFlowLabel(flow) !== (flow.label || flow.id).trim();
 }
 
 // ---- UC Binding API wrappers ----

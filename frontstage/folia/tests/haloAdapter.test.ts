@@ -29,6 +29,7 @@ import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
 import {
     defaultFlowFieldValues,
     formatCompactFlowLabel,
+    formatQrHeadline,
     getFlowConfirmFields,
     getFlowStartFields,
     normalizeHaloAuthFieldValue,
@@ -477,14 +478,28 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(getFlowStartFields(kugouSms)).toEqual(['phone']);
         expect(getFlowConfirmFields(kugouSms)).toEqual(['code']);
 
-        expect(formatCompactFlowLabel({
-            id: 'wechat',
-            kind: 'QR',
-            label: '微信扫码（纯 HTTP 无状态）',
-            multiReplicaStateless: true,
-            requiresUpstreamServer: false,
-            fields: [],
-        })).toBe('微信扫码');
+        const ncmFlows = [
+            { id: 'qr', kind: 'QR', label: '网易云 App 扫码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
+            smsFlow,
+            { id: 'password', kind: 'PASSWORD', label: '手机号密码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: ['phone', 'countryCode', 'password'] },
+        ];
+        expect(ncmFlows.map(f => formatCompactFlowLabel(f, ncmFlows))).toEqual(['扫码', '验证码', '密码']);
+        expect(formatQrHeadline(ncmFlows[0]!, ncmFlows)).toBe('扫码登录');
+
+        const qqFlows = [
+            { id: 'wechat', kind: 'QR', label: '微信扫码（纯 HTTP 无状态）', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
+            { id: 'ptlogin', kind: 'QR', label: '手机 QQ 网页扫码（纯 HTTP 无状态）', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
+            { id: 'qq', kind: 'QR', label: '手机 QQ 扫码（MQTT 5.0，支持二次验证）', multiReplicaStateless: false, requiresUpstreamServer: false, fields: [] },
+            { id: 'qqmusic', kind: 'QR', label: 'QQ 音乐 App 扫码（MQTT 5.0）', multiReplicaStateless: false, requiresUpstreamServer: false, fields: [] },
+        ];
+        expect(qqFlows.map(f => formatCompactFlowLabel(f, qqFlows))).toEqual(['微信', 'QQ 网页', '手机 QQ', 'QQ 音乐']);
+        expect(formatQrHeadline(qqFlows[0]!, qqFlows)).toBe('微信扫码');
+
+        const subFlows = [
+            { id: 'password', kind: 'SERVER_FORM', label: '账号与密码（MD5 Token）', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['username', 'password'] },
+            { id: 'apikey', kind: 'SERVER_FORM', label: 'OpenSubsonic API Key', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['apiKey'] },
+        ];
+        expect(subFlows.map(f => formatCompactFlowLabel(f, subFlows))).toEqual(['密码', 'API Key']);
     });
 
     it('supports submitLoginForm handoff, 409 stale reservation retry, and NAS risk-ack flow', async () => {

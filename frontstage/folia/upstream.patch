@@ -535,22 +535,24 @@
  import { resolveLoginSessionReportRoute, translateLoginSelfCheck } from '../../../library/core/account/useLibraryAccount';
  import { LOGIN_REPORT_ELSEWHERE_COPY, retryOpensAt } from '../../../library/core/account/accountRules';
  import { providerDisplayName } from '../../../i18n/providerName';
-@@ -109,6 +111,14 @@
+@@ -109,6 +111,16 @@
      const failure: LoginFailure | null = providerId ? login?.failure ?? null : null;
      const shownSetup = setup && setup.providerId === providerId ? setup : null;
      const scene = loginScene({ lead: chosen?.lead ?? null, phase: login?.phase ?? null, inBrowser, failed: Boolean(failure), providerId, setup: shownSetup !== null });
++    const haloTileAnchor = React.useRef<HTMLElement | null>(null);
 +    const haloPane = useHaloLoginPane({
 +        enabled: hasHaloRuntimeConfig() && chosen?.lead === 'sign-in' && shownSetup === null,
 +        isOpen,
 +        done,
 +        providerId,
 +        providerLabel: label,
++        tileAnchorRef: el => { haloTileAnchor.current = el; },
 +        onComplete: onSubmitForm,
 +    });
      // 选中的登录方式自己的说明（浏览器登录的几种方式靠它说清楚差在哪）。
      const methodNote = login?.methods.find(method => method.id === login.selectedMethodId)?.noteKey;
      const texts = login?.texts ?? null;
-@@ -205,12 +215,13 @@
+@@ -205,15 +217,19 @@
  
      // 登录成功的动画：扫码之后那一块画由它画，读到账号之后它铺满窗口，再让窗口走（done/）。动效关着就没有；
      // 窗口关了、或者被跳过了，它当场停（规则在 loginDonePlaying）。
@@ -567,7 +569,13 @@
          read: done,
          onLeave: onDoneLeave,
          onEnd: onDoneEnd,
-@@ -235,7 +246,7 @@
+     });
++    useEffect(() => {
++        if (haloPane?.hideTile) doneParts.current.tile = haloTileAnchor.current;
++    });
+     const colours = useMemo(() => (providerId ? loginDoneColours(providerId, label) : null), [providerId, label]);
+     const shownDone = done && !still && providerId !== null;
+@@ -235,7 +251,7 @@
              closeTip={t('home.closeLogin')}
              providerId={providerId}
              providerLabel={label}
@@ -576,7 +584,14 @@
              origin={origin}
              quiet={shownDone}
              leavesThrough={shownDone}
-@@ -260,19 +271,21 @@
+@@ -254,25 +270,27 @@
+                 />
+             )}
+             column={lie => <PlatformColumn rows={rows} chosenId={providerId} onChoose={row => onChoose(row.providerId)} onInstallSourceMod={onInstallSourceMod} lie={lie} />}
+-            tile={(
++            tile={haloPane?.hideTile ? null : (
+                 <LoginTile
+                     tileRef={element => { doneParts.current.tile = element; }}
                      doneLayer={playing && colours ? (source, onPaper) => (
                          <LoginDoneTile parts={doneParts} surface={colours.surface} source={source} onPaper={onPaper} />
                      ) : undefined}
@@ -604,7 +619,7 @@
                  ? <FormLogin providerId={providerId} onSubmitForm={values => onSubmitForm(providerId, values)} />
                  : (
                      <LoginMessage
-@@ -291,7 +304,7 @@
+@@ -291,7 +309,7 @@
                          steps={stepMarks(scene, inBrowser, login?.checksAfterLogin ?? false)}
                      />
                  )}
