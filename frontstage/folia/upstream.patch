@@ -505,3 +505,111 @@
      });
      const handleSearchResultArtistOpen = useCallback(async (
          track: UnifiedSong,
+--- a/src/components/login/LoginHost.tsx
++++ b/src/components/login/LoginHost.tsx
+@@ -8,6 +8,7 @@
+     useLibraryAccountSelector,
+ } from '../../library/core/account/useLibraryAccount';
+ import { omni } from '../../services/onlineMusic/omni';
++import { hasHaloRuntimeConfig } from '../../halo/haloApi';
+ import { openSettings } from '../../stores/useSettingsModalStore';
+ import { useKitReducedMotion } from '../modal/settings/kit/motion';
+ import { loginDoneLanding, loginDonePlays } from './done/loginDoneFrame';
+@@ -52,7 +53,7 @@
+         login: () => live.current.account.getSnapshot().login,
+         startLogin: providerId => { void live.current.account.startLogin(providerId); },
+         closeLogin: () => { live.current.account.closeLogin(); },
+-        hasLoginForm: providerId => omni.getLoginForm(providerId) !== null,
++        hasLoginForm: providerId => hasHaloRuntimeConfig() || omni.getLoginForm(providerId) !== null,
+         submitForm: (providerId, values) => live.current.account.submitFormLogin(providerId, values),
+         closeWindow: closeLoginWindow,
+         playsDone: () => loginDonePlays(live.current.reducedMotion),
+--- a/src/components/login/window/LoginScreen.tsx
++++ b/src/components/login/window/LoginScreen.tsx
+@@ -1,6 +1,8 @@
+ import React, { useEffect, useMemo, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import type { LibraryLoginCompletion, LibraryLoginSessionSnapshot, LibraryProviderSetupSnapshot } from '../../../library/core/account/account.contract';
++import { hasHaloRuntimeConfig } from '../../../halo/haloApi';
++import { useHaloLoginPane } from '../../../halo/HaloProviderLogin';
+ import { resolveLoginSessionReportRoute, translateLoginSelfCheck } from '../../../library/core/account/useLibraryAccount';
+ import { LOGIN_REPORT_ELSEWHERE_COPY, retryOpensAt } from '../../../library/core/account/accountRules';
+ import { providerDisplayName } from '../../../i18n/providerName';
+@@ -109,6 +111,14 @@
+     const failure: LoginFailure | null = providerId ? login?.failure ?? null : null;
+     const shownSetup = setup && setup.providerId === providerId ? setup : null;
+     const scene = loginScene({ lead: chosen?.lead ?? null, phase: login?.phase ?? null, inBrowser, failed: Boolean(failure), providerId, setup: shownSetup !== null });
++    const haloPane = useHaloLoginPane({
++        enabled: hasHaloRuntimeConfig() && chosen?.lead === 'sign-in' && shownSetup === null,
++        isOpen,
++        done,
++        providerId,
++        providerLabel: label,
++        onComplete: onSubmitForm,
++    });
+     // 选中的登录方式自己的说明（浏览器登录的几种方式靠它说清楚差在哪）。
+     const methodNote = login?.methods.find(method => method.id === login.selectedMethodId)?.noteKey;
+     const texts = login?.texts ?? null;
+@@ -205,12 +215,13 @@
+ 
+     // 登录成功的动画：扫码之后那一块画由它画，读到账号之后它铺满窗口，再让窗口走（done/）。动效关着就没有；
+     // 窗口关了、或者被跳过了，它当场停（规则在 loginDonePlaying）。
+-    const playing = providerId !== null && loginDonePlaying({ open: isOpen, still, scene, done });
++    const effectiveScene = haloPane ? haloPane.tileScene : scene;
++    const playing = providerId !== null && loginDonePlaying({ open: isOpen, still, scene: effectiveScene, done });
+     const doneParts = useLoginDone({
+         playing,
+         providerId,
+-        scanned: login?.phase === 'scanned',
+-        confirmed: login?.phase === 'confirmed' || login?.phase === 'checking',
++        scanned: haloPane ? haloPane.scanned : login?.phase === 'scanned',
++        confirmed: haloPane ? haloPane.confirmed : (login?.phase === 'confirmed' || login?.phase === 'checking'),
+         read: done,
+         onLeave: onDoneLeave,
+         onEnd: onDoneEnd,
+@@ -235,7 +246,7 @@
+             closeTip={t('home.closeLogin')}
+             providerId={providerId}
+             providerLabel={label}
+-            rings={scene === 'code' || scene === 'browser'}
++            rings={haloPane ? haloPane.rings : (scene === 'code' || scene === 'browser')}
+             origin={origin}
+             quiet={shownDone}
+             leavesThrough={shownDone}
+@@ -260,19 +271,21 @@
+                     doneLayer={playing && colours ? (source, onPaper) => (
+                         <LoginDoneTile parts={doneParts} surface={colours.surface} source={source} onPaper={onPaper} />
+                     ) : undefined}
+-                    scene={scene}
++                    scene={effectiveScene}
+                     providerId={providerId}
+                     label={label}
+-                    inBrowser={inBrowser}
+-                    codeImage={login?.codeImage ?? ''}
++                    inBrowser={haloPane ? false : inBrowser}
++                    codeImage={haloPane ? haloPane.codeImage : (login?.codeImage ?? '')}
+                     user={summary?.user ?? null}
+-                    failedKind={failure?.case.kind ?? null}
+-                    onRefreshCode={expiredCode && retryOpen ? retry : undefined}
++                    failedKind={haloPane ? haloPane.failedKind : (failure?.case.kind ?? null)}
++                    onRefreshCode={haloPane ? haloPane.onRefreshCode : (expiredCode && retryOpen ? retry : undefined)}
+                     refreshLabel={retryLabel}
+                     pendingText={t('home.loginMethodPending')}
+                 />
+             )}
+-            message={scene === 'form' && providerId
++            message={haloPane
++                ? haloPane.message
++                : scene === 'form' && providerId
+                 ? <FormLogin providerId={providerId} onSubmitForm={values => onSubmitForm(providerId, values)} />
+                 : (
+                     <LoginMessage
+@@ -291,7 +304,7 @@
+                         steps={stepMarks(scene, inBrowser, login?.checksAfterLogin ?? false)}
+                     />
+                 )}
+-            below={details ? <Unfold open={detailsOpen}>{details}</Unfold> : checklist}
++            below={haloPane ? undefined : (details ? <Unfold open={detailsOpen}>{details}</Unfold> : checklist)}
+         />
+         {shownDone && providerId && <LoginDoneFlight parts={doneParts} providerId={providerId} label={label} user={summary?.user ?? null} />}
+         </>

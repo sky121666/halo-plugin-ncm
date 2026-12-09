@@ -91,6 +91,9 @@ function resetSession() {
   pollState.value = null
   riskToken.value = ''
   clearSensitiveInputs()
+  for (const f of currentFlow.value?.fields ?? []) {
+    if (f.toLowerCase() === 'countrycode') inputFields[f] = '86'
+  }
 }
 
 async function loadServers(pid: string) {
@@ -144,7 +147,8 @@ async function startBinding() {
   }
   const input: Record<string, string> = {}
   for (const f of startFields.value) {
-    const v = (inputFields[f] ?? '').trim()
+    const raw = (inputFields[f] ?? '').trim()
+    const v = f.toLowerCase() === 'countrycode' ? (raw.replace(/^\+/, '').trim() || '86') : raw
     if (!v) {
       Toast.error(`请填写${formatFieldLabel(f)}`)
       return
@@ -168,7 +172,7 @@ async function startBinding() {
     activeStart.value = data
     pollState.value = null
 
-    if (data.immediateConfirmReady) {
+    if (data.immediateConfirmReady && !isSms.value && confirmFields.value.length === 0) {
       await confirmBinding()
       return
     }
@@ -213,7 +217,8 @@ async function confirmBinding() {
   if (!p || !activeStart.value) return
   const input: Record<string, string> = {}
   for (const f of currentFlow.value?.fields ?? []) {
-    const v = (inputFields[f] ?? '').trim()
+    const raw = (inputFields[f] ?? '').trim()
+    const v = f.toLowerCase() === 'countrycode' ? (raw.replace(/^\+/, '').trim() || '86') : raw
     if (v) input[f] = v
   }
   busy.value = true
@@ -234,6 +239,16 @@ async function confirmBinding() {
     emit('bound', pid)
     emit('close')
   } catch (e) {
+    const failedOpId = activeStart.value?.opId
+    if (failedOpId && p) {
+      void musicUcApi.cancelUcBinding({
+        ...MUSIC_WRITE_HEADER,
+        p: p.id,
+        musicUcBindingCancelRequest: { opId: failedOpId },
+      }).catch(() => undefined)
+      activeStart.value = null
+      riskToken.value = ''
+    }
     Toast.error(formatApiError(e, '绑定失败'))
   } finally {
     busy.value = false
@@ -261,9 +276,9 @@ async function cancelAndClose() {
 watch(
   () => props.provider?.id,
   (pid) => {
-    resetSession()
     riskAck.value = false
     selectedFlowId.value = props.provider?.authFlows[0]?.id ?? ''
+    resetSession()
     if (pid) void loadServers(pid)
   },
   { immediate: true },

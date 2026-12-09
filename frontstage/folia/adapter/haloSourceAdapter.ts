@@ -24,6 +24,13 @@ import {
     haloFetchJson,
     type HaloProviderDescriptorDto,
 } from './haloApi';
+import {
+    cancelHaloBinding,
+    confirmHaloBinding,
+    issueHaloRiskAck,
+    renderHaloQrDataUrl,
+    startHaloBindingWithRetry,
+} from './haloAuthFlows';
 import { encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
 
 interface BackendTrackDto {
@@ -248,20 +255,6 @@ export interface HaloOnlineProviderOptions {
     renderQrDataUrl?: (text: string) => Promise<string>;
 }
 
-const DEFAULT_QR_HELPER_PATH = '/plugins/plugin-ncm/assets/static/mini-player/qr.js';
-let qrModulePromise: Promise<{ toDataURL: (text: string, opts?: Record<string, unknown>) => Promise<string> }> | null = null;
-
-async function renderSameOriginQrDataUrl(text: string): Promise<string> {
-    if (!qrModulePromise) {
-        const helperUrl = DEFAULT_QR_HELPER_PATH;
-        qrModulePromise = import(/* @vite-ignore */ helperUrl) as Promise<{
-            toDataURL: (value: string, opts?: Record<string, unknown>) => Promise<string>;
-        }>;
-    }
-    const mod = await qrModulePromise;
-    return await mod.toDataURL(text, { width: 240, margin: 2 });
-}
-
 function toOnlineAuthError(providerId: string, err: unknown): OnlineProviderError {
     if (err instanceof OnlineProviderError) return err;
     if (err instanceof HaloApiError) {
@@ -286,7 +279,7 @@ export function createHaloOnlineProvider(
     const defaultServerId = desc.effective?.serverId ?? null;
     const cfg = getHaloRuntimeConfig();
     const ucProviderBase = `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}`;
-    const qrRenderer = options.renderQrDataUrl ?? renderSameOriginQrDataUrl;
+    const qrRenderer = options.renderQrDataUrl ?? renderHaloQrDataUrl;
 
     let latestBound = Boolean(desc.effective?.bound);
     let latestBindingId: string | null = desc.effective?.bindingId ?? null;
@@ -332,6 +325,61 @@ export function createHaloOnlineProvider(
                 latestBound = false;
                 latestBindingId = null;
                 await options.onBindingChanged?.('unbound', providerId);
+            },
+            submitLoginForm: async (values: Record<string, string>) => {
+                // Fast-path handoff when HaloProviderLogin has already executed /binding/confirm
+                if (Object.prototype.hasOwnProperty.call(values, '__haloConfirmedBindingId')) {
+                    latestBound = true;
+                    const bid = values.__haloConfirmedBindingId;
+                    if (bid) latestBindingId = bid;
+                    await options.onBindingChanged?.('bound', providerId);
+                    return { bindingId: latestBindingId };
+                }
+                const flowId = (values.flowId ?? '').trim()
+                    || (desc.authFlows ?? []).find(f => f.kind !== 'QR')?.id
+                    || '';
+                const flow = (desc.authFlows ?? []).find(f => f.id === flowId);
+                if (!flow || !desc.effective?.canBind) {
+                    throw new OnlineProviderError('unsupported', 'No bindable form flow available', providerId);
+                }
+                const serverId = (values.serverId ?? '').trim() || undefined;
+                const input: Record<string, string> = {};
+                for (const key of flow.fields ?? []) {
+                    const val = (values[key] ?? '').trim();
+                    if (val) input[key] = val;
+                }
+                let createdOpId: string | null = (values.opId ?? '').trim() || null;
+                try {
+                    let riskToken = (values.riskToken ?? '').trim() || undefined;
+                    if (flow.requiresUpstreamServer && !riskToken) {
+                        riskToken = await issueHaloRiskAck(providerId);
+                    }
+                    if (!createdOpId) {
+                        const started = await startHaloBindingWithRetry(providerId, {
+                            flowId: flow.id,
+                            serverId,
+                            input,
+                        });
+                        if (!started.opId) {
+                            throw new OnlineProviderError('invalid-response', 'Missing binding opId', providerId);
+                        }
+                        createdOpId = started.opId;
+                    }
+                    const confirmed = await confirmHaloBinding(providerId, {
+                        opId: createdOpId,
+                        riskToken,
+                        input,
+                    });
+                    latestBound = true;
+                    latestBindingId = confirmed.bindingId ?? latestBindingId;
+                    await options.onBindingChanged?.('bound', providerId);
+                    return confirmed;
+                } catch (err) {
+                    if (createdOpId) {
+                        void cancelHaloBinding(providerId, createdOpId);
+                    }
+                    throw toOnlineAuthError(providerId, err);
+                }
             },
         };
 

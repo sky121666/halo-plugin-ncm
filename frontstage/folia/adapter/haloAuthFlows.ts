@@ -1,0 +1,307 @@
+// AGPL-3.0 · Data-driven multi-method auth flow helpers & descriptor registry for Halo /music frontstage
+// Zero hardcoded providerId branching: every flow (QR / SMS / PASSWORD / SERVER_FORM) is driven solely by
+// backend `ProviderDescriptor.authFlows`, `serverModel`, and `effective.canBind`.
+
+import {
+    getHaloRuntimeConfig,
+    HaloApiError,
+    haloFetchJson,
+    type HaloProviderDescriptorDto,
+} from './haloApi';
+
+export type HaloAuthFlowDto = HaloProviderDescriptorDto['authFlows'][number];
+
+export interface HaloUcNasServerDto {
+    serverId: string;
+    displayName: string;
+    hostHint: string;
+}
+
+export interface HaloBindingStartDto {
+    opId: string;
+    flowId?: string;
+    kind?: string;
+    qrKey?: string;
+    qrUrl?: string;
+    qrImageDataUrl?: string;
+    smsSent?: boolean;
+    immediateConfirmReady?: boolean;
+    slotDeadline?: string;
+    message?: string;
+}
+
+export interface HaloBindingPollDto {
+    opId: string;
+    flowId?: string;
+    state: string;
+    message?: string | null;
+    failureHint?: string | null;
+    nickname?: string | null;
+    avatarUrl?: string | null;
+    switchChannelSuggested?: boolean;
+    slotDeadline?: string;
+}
+
+export interface HaloBindingConfirmDto {
+    bindingId?: string;
+    accountId?: string;
+    serverId?: string | null;
+}
+
+interface HaloBindingStatusDto {
+    activeReservation?: {
+        opId?: string;
+        flowId?: string;
+        slotDeadline?: string;
+    } | null;
+}
+
+interface HaloRiskAckDto {
+    riskToken: string;
+    expiresAt?: string;
+}
+
+// ---- Live descriptor store synchronized from entry.ts ----
+
+const descriptorMap = new Map<string, HaloProviderDescriptorDto>();
+let descriptorVersion = 0;
+const descriptorListeners = new Set<() => void>();
+
+export function setHaloProviderDescriptors(descriptors: readonly HaloProviderDescriptorDto[]): void {
+    descriptorMap.clear();
+    for (const desc of descriptors) {
+        descriptorMap.set(desc.id, desc);
+    }
+    descriptorVersion += 1;
+    descriptorListeners.forEach(listener => listener());
+}
+
+export function getHaloProviderDescriptor(providerId: string): HaloProviderDescriptorDto | null {
+    return descriptorMap.get(providerId) ?? null;
+}
+
+export function getHaloProviderDescriptorVersion(): number {
+    return descriptorVersion;
+}
+
+export function subscribeHaloProviderDescriptors(listener: () => void): () => void {
+    descriptorListeners.add(listener);
+    return () => {
+        descriptorListeners.delete(listener);
+    };
+}
+
+// ---- Field & label classification (zero providerId hardcoding) ----
+
+const FIELD_LABEL_MAP: Record<string, string> = {
+    phone: '手机号',
+    cellphone: '手机号',
+    countrycode: '区号',
+    password: '密码',
+    captcha: '短信验证码',
+    code: '验证码',
+    username: '用户名',
+    apikey: 'API Key',
+    token: '令牌',
+    cookie: 'Cookie',
+    email: '邮箱',
+};
+
+const FIELD_PLACEHOLDER_MAP: Record<string, string> = {
+    phone: '请输入手机号',
+    cellphone: '请输入手机号',
+    countrycode: '86',
+    password: '请输入密码',
+    captcha: '请输入验证码',
+    code: '请输入验证码',
+    username: '请输入用户名',
+    apikey: '请输入 API Key',
+    token: '请输入令牌',
+    cookie: '请粘贴 Cookie',
+    email: '请输入邮箱',
+};
+
+const SMS_CONFIRM_FIELDS = new Set(['captcha', 'code']);
+const PHONE_FIELDS = new Set(['phone', 'cellphone']);
+
+export function formatHaloAuthFieldLabel(field: string): string {
+    return FIELD_LABEL_MAP[field.toLowerCase()] ?? field;
+}
+
+export function formatHaloAuthFieldPlaceholder(field: string): string {
+    return FIELD_PLACEHOLDER_MAP[field.toLowerCase()] ?? `请输入${formatHaloAuthFieldLabel(field)}`;
+}
+
+export function isHaloSensitiveField(field: string): boolean {
+    const k = field.toLowerCase();
+    return k.includes('password')
+        || k.includes('secret')
+        || k.includes('token')
+        || k.includes('cookie')
+        || k.includes('apikey');
+}
+
+export function isHaloSmsConfirmField(field: string): boolean {
+    return SMS_CONFIRM_FIELDS.has(field.toLowerCase());
+}
+
+export function isHaloPhoneField(field: string): boolean {
+    return PHONE_FIELDS.has(field.toLowerCase());
+}
+
+export function isHaloCountryCodeField(field: string): boolean {
+    return field.toLowerCase() === 'countrycode';
+}
+
+export function normalizeHaloAuthFieldValue(field: string, raw: string): string {
+    const trimmed = raw.trim();
+    if (isHaloCountryCodeField(field)) {
+        const cleaned = trimmed.replace(/^\+/, '').replace(/\s+/g, '');
+        return cleaned || '86';
+    }
+    return trimmed;
+}
+
+export function getFlowStartFields(flow: HaloAuthFlowDto): string[] {
+    const fields = flow.fields ?? [];
+    if (flow.kind === 'SMS') {
+        return fields.filter(f => !isHaloSmsConfirmField(f));
+    }
+    return [...fields];
+}
+
+export function getFlowConfirmFields(flow: HaloAuthFlowDto): string[] {
+    const fields = flow.fields ?? [];
+    if (flow.kind === 'SMS') {
+        return fields.filter(f => isHaloSmsConfirmField(f));
+    }
+    return [];
+}
+
+export function flowRequiresServer(desc: HaloProviderDescriptorDto, flow: HaloAuthFlowDto): boolean {
+    return desc.serverModel === 'ADMIN_MANAGED_SERVER' || Boolean(flow.requiresUpstreamServer);
+}
+
+/**
+ * Produces a concise segmented-tab label by removing verbose parenthetical protocol suffixes
+ * such as `（纯 HTTP 无状态）` or `（MD5 Token）` while preserving the full `flow.label` for subtitles.
+ */
+export function formatCompactFlowLabel(flow: HaloAuthFlowDto): string {
+    const raw = (flow.label || flow.id).trim();
+    const stripped = raw.replace(/[（(][^）)]*[）)]\s*$/, '').trim();
+    return stripped || raw;
+}
+
+export function defaultFlowFieldValues(flow: HaloAuthFlowDto): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const f of flow.fields ?? []) {
+        if (isHaloCountryCodeField(f)) {
+            out[f] = '86';
+        }
+    }
+    return out;
+}
+
+export function hasVerboseFlowHint(flow: HaloAuthFlowDto): boolean {
+    return formatCompactFlowLabel(flow) !== (flow.label || flow.id).trim();
+}
+
+// ---- UC Binding API wrappers ----
+
+function ucProviderBase(providerId: string): string {
+    const cfg = getHaloRuntimeConfig();
+    return `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}`;
+}
+
+export async function listHaloManagedServers(providerId: string): Promise<HaloUcNasServerDto[]> {
+    const data = await haloFetchJson<{ items?: HaloUcNasServerDto[] }>(
+        `${ucProviderBase(providerId)}/servers/list`,
+        { cache: 'no-store' },
+    );
+    return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function issueHaloRiskAck(providerId: string): Promise<string> {
+    const data = await haloFetchJson<HaloRiskAckDto>(
+        `${ucProviderBase(providerId)}/binding/risk-ack`,
+        { method: 'POST' },
+    );
+    if (!data.riskToken) {
+        throw new HaloApiError(500, 'INVALID_RESPONSE', '服务端未返回风控确认令牌');
+    }
+    return data.riskToken;
+}
+
+export async function cancelHaloBinding(providerId: string, opId: string): Promise<void> {
+    if (!opId) return;
+    await haloFetchJson(`${ucProviderBase(providerId)}/binding/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ opId }),
+    }).catch(() => undefined);
+}
+
+export async function startHaloBindingWithRetry(
+    providerId: string,
+    params: { flowId: string; serverId?: string; input?: Record<string, string> },
+): Promise<HaloBindingStartDto> {
+    const payload = JSON.stringify({
+        flowId: params.flowId,
+        ...(params.serverId ? { serverId: params.serverId } : {}),
+        input: params.input && Object.keys(params.input).length > 0 ? params.input : {},
+    });
+    const send = () => haloFetchJson<HaloBindingStartDto>(`${ucProviderBase(providerId)}/binding/start`, {
+        method: 'POST',
+        body: payload,
+    });
+    try {
+        return await send();
+    } catch (err) {
+        if (err instanceof HaloApiError && err.status === 409) {
+            const st = await haloFetchJson<HaloBindingStatusDto>(
+                `${ucProviderBase(providerId)}/binding/status`,
+                { cache: 'no-store' },
+            );
+            const staleOpId = st.activeReservation?.opId;
+            if (staleOpId) {
+                await cancelHaloBinding(providerId, staleOpId);
+                return await send();
+            }
+        }
+        throw err;
+    }
+}
+
+export async function pollHaloBinding(providerId: string, opId: string): Promise<HaloBindingPollDto> {
+    return await haloFetchJson<HaloBindingPollDto>(
+        `${ucProviderBase(providerId)}/binding/poll?opId=${encodeURIComponent(opId)}`,
+        { cache: 'no-store' },
+    );
+}
+
+export async function confirmHaloBinding(
+    providerId: string,
+    params: { opId: string; riskToken?: string; input?: Record<string, string> },
+): Promise<HaloBindingConfirmDto> {
+    return await haloFetchJson<HaloBindingConfirmDto>(`${ucProviderBase(providerId)}/binding/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({
+            opId: params.opId,
+            ...(params.riskToken ? { riskToken: params.riskToken } : {}),
+            input: params.input && Object.keys(params.input).length > 0 ? params.input : {},
+        }),
+    });
+}
+
+const DEFAULT_QR_HELPER_PATH = '/plugins/plugin-ncm/assets/static/mini-player/qr.js';
+let qrModPromise: Promise<{ toDataURL: (text: string, opts?: Record<string, unknown>) => Promise<string> }> | null = null;
+
+export async function renderHaloQrDataUrl(text: string): Promise<string> {
+    if (!qrModPromise) {
+        const helperUrl = DEFAULT_QR_HELPER_PATH;
+        qrModPromise = import(/* @vite-ignore */ helperUrl) as Promise<{
+            toDataURL: (value: string, opts?: Record<string, unknown>) => Promise<string>;
+        }>;
+    }
+    const mod = await qrModPromise;
+    return await mod.toDataURL(text, { width: 240, margin: 2 });
+}

@@ -26,6 +26,14 @@ import { sanitizeLocalFoliaConfig } from '../../../src/halo/haloConfigSync';
 import { parseHaloMusicPathname } from '../../../src/halo/haloDirectAndSession';
 import { diffRevokedProviders } from '../../../src/halo/haloAuthRevocation';
 import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
+import {
+    defaultFlowFieldValues,
+    formatCompactFlowLabel,
+    getFlowConfirmFields,
+    getFlowStartFields,
+    normalizeHaloAuthFieldValue,
+    startHaloBindingWithRetry,
+} from '../../../src/halo/haloAuthFlows';
 import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
 
 class MemoryBus {
@@ -448,5 +456,110 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const d2 = diffRevokedProviders(base, { ownerKey: 'guest', generation: 3, providers: {} });
         expect(d2.ownerChanged).toBe(true);
         expect(Array.from(d2.revoked).sort()).toEqual(['netease', 'qq']);
+    });
+
+    it('classifies SMS / PASSWORD / QR flows and normalizes countryCode dynamically without providerId hardcoding', () => {
+        const smsFlow = {
+            id: 'sms',
+            kind: 'SMS',
+            label: '手机短信验证码',
+            multiReplicaStateless: true,
+            requiresUpstreamServer: false,
+            fields: ['phone', 'countryCode', 'captcha'],
+        };
+        expect(getFlowStartFields(smsFlow)).toEqual(['phone', 'countryCode']);
+        expect(getFlowConfirmFields(smsFlow)).toEqual(['captcha']);
+        expect(defaultFlowFieldValues(smsFlow)).toEqual({ countryCode: '86' });
+        expect(normalizeHaloAuthFieldValue('countryCode', '+86 ')).toBe('86');
+        expect(normalizeHaloAuthFieldValue('countryCode', '')).toBe('86');
+
+        const kugouSms = { ...smsFlow, fields: ['phone', 'code'] };
+        expect(getFlowStartFields(kugouSms)).toEqual(['phone']);
+        expect(getFlowConfirmFields(kugouSms)).toEqual(['code']);
+
+        expect(formatCompactFlowLabel({
+            id: 'wechat',
+            kind: 'QR',
+            label: '微信扫码（纯 HTTP 无状态）',
+            multiReplicaStateless: true,
+            requiresUpstreamServer: false,
+            fields: [],
+        })).toBe('微信扫码');
+    });
+
+    it('supports submitLoginForm handoff, 409 stale reservation retry, and NAS risk-ack flow', async () => {
+        const seen: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+        let startCalls = 0;
+
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+            seen.push({ url, method, body });
+            if (url.endsWith('/binding/risk-ack')) {
+                return new Response(JSON.stringify({ riskToken: 'rt-one-time' }), { status: 200 });
+            }
+            if (url.endsWith('/binding/start')) {
+                startCalls += 1;
+                if (startCalls === 1) {
+                    return new Response(JSON.stringify({ message: 'conflict' }), { status: 409 });
+                }
+                return new Response(JSON.stringify({ opId: 'op-nas-2', immediateConfirmReady: true }), { status: 200 });
+            }
+            if (url.endsWith('/binding/status')) {
+                return new Response(JSON.stringify({ activeReservation: { opId: 'op-stale-1' } }), { status: 200 });
+            }
+            if (url.endsWith('/binding/cancel')) {
+                return new Response(JSON.stringify({ canceled: true }), { status: 200 });
+            }
+            if (url.endsWith('/binding/confirm')) {
+                return new Response(JSON.stringify({ bindingId: 'bind-nas-2' }), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        const events: string[] = [];
+        const provider = createHaloOnlineProvider({
+            id: 'subsonic',
+            displayName: 'OpenSubsonic',
+            badge: { glyph: 'S', color: '#2563EB' },
+            order: 20,
+            enabled: true,
+            playbackSurface: 'audio',
+            accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE',
+            serverModel: 'ADMIN_MANAGED_SERVER',
+            capabilities: ['AUTH', 'PLAYBACK'],
+            authFlows: [
+                { id: 'password', kind: 'SERVER_FORM', label: '账号与密码', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['username', 'password'] },
+                { id: 'apikey', kind: 'SERVER_FORM', label: 'API Key', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['apiKey'] },
+            ],
+            lyricFormats: ['lrc'],
+            supportsGuestPreflight: false,
+            effective: { canPublicRead: false, canBind: true, bound: false, canWrite: false },
+        }, {
+            onBindingChanged: (action, pid) => { events.push(`${action}:${pid}`); },
+        });
+
+        await provider.auth!.submitLoginForm!({
+            flowId: 'apikey',
+            serverId: 'srv-1',
+            apiKey: 'secret-key',
+        });
+
+        expect(seen.some(s => s.url.endsWith('/binding/cancel') && s.body?.opId === 'op-stale-1')).toBe(true);
+        const confirmCall = seen.find(s => s.url.endsWith('/binding/confirm'));
+        expect(confirmCall?.body).toEqual({
+            opId: 'op-nas-2',
+            riskToken: 'rt-one-time',
+            input: { apiKey: 'secret-key' },
+        });
+        expect(events).toEqual(['bound:subsonic']);
+
+        // Fast-path completion handoff after in-page SMS / QR / PASSWORD confirm
+        await provider.auth!.submitLoginForm!({ __haloConfirmedBindingId: 'bind-sms-9' });
+        expect(events).toEqual(['bound:subsonic', 'bound:subsonic']);
+        // Direct startHaloBindingWithRetry check
+        const retried = await startHaloBindingWithRetry('subsonic', { flowId: 'apikey', serverId: 'srv-1' });
+        expect(retried.opId).toBe('op-nas-2');
     });
 });

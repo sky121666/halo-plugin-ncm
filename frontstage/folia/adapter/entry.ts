@@ -36,6 +36,7 @@ import {
     subscribeFollowSiteTheme,
     type HaloThemeChoice,
 } from './haloSiteTheme';
+import { setHaloProviderDescriptors } from './haloAuthFlows';
 import { createHaloOnlineProvider } from './haloSourceAdapter';
 
 declare global {
@@ -212,6 +213,8 @@ function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
     const sorted = descriptors
         .filter(d => d.enabled && d.playbackSurface === 'audio')
         .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+
+    setHaloProviderDescriptors(sorted);
 
     for (const d of sorted) {
         if (d.effective?.ownerKey && d.effective.ownerKey !== 'guest') {
