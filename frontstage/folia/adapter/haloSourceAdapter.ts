@@ -4,7 +4,10 @@ import type { SongResult, UnifiedSong } from '../types';
 import {
     OnlineProviderError,
     type AudioQualityPreference,
+    type LoginMethod,
+    type LoginState,
     type MediaId,
+    type OnlineAuthProvider,
     type OnlineMusicProvider,
     type ProviderAudioSource,
     type ProviderCollection,
@@ -14,7 +17,13 @@ import {
     type ProviderPage,
     type ProviderUser,
 } from '../types/onlineMusic';
-import { getHaloRuntimeConfig, haloFetchJson, type HaloProviderDescriptorDto } from './haloApi';
+import {
+    fetchHaloProviders,
+    getHaloRuntimeConfig,
+    HaloApiError,
+    haloFetchJson,
+    type HaloProviderDescriptorDto,
+} from './haloApi';
 import { encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
 
 interface BackendTrackDto {
@@ -206,15 +215,290 @@ function mapAlbum(providerId: string, raw: BackendAlbumSummaryDto): ProviderColl
     };
 }
 
+interface BackendBindingStartDto {
+    opId: string;
+    flowId?: string;
+    qrUrl?: string;
+    qrImageDataUrl?: string;
+    slotDeadline?: string;
+    message?: string;
+}
+
+interface BackendBindingPollDto {
+    opId: string;
+    state: string;
+    message?: string;
+    failureHint?: string;
+}
+
+interface BackendBindingStatusDto {
+    provider: string;
+    bound: boolean;
+    denied: boolean;
+    binding?: { bindingId?: string } | null;
+    activeReservation?: { opId?: string } | null;
+}
+
+interface BackendBindingConfirmDto {
+    bindingId?: string;
+}
+
+export interface HaloOnlineProviderOptions {
+    onBindingChanged?: () => Promise<void> | void;
+    renderQrDataUrl?: (text: string) => Promise<string>;
+}
+
+const DEFAULT_QR_HELPER_PATH = '/plugins/plugin-ncm/assets/static/mini-player/qr.js';
+let qrModulePromise: Promise<{ toDataURL: (text: string, opts?: Record<string, unknown>) => Promise<string> }> | null = null;
+
+async function renderSameOriginQrDataUrl(text: string): Promise<string> {
+    if (!qrModulePromise) {
+        const helperUrl = DEFAULT_QR_HELPER_PATH;
+        qrModulePromise = import(/* @vite-ignore */ helperUrl) as Promise<{
+            toDataURL: (value: string, opts?: Record<string, unknown>) => Promise<string>;
+        }>;
+    }
+    const mod = await qrModulePromise;
+    return await mod.toDataURL(text, { width: 240, margin: 2 });
+}
+
+function toOnlineAuthError(providerId: string, err: unknown): OnlineProviderError {
+    if (err instanceof OnlineProviderError) return err;
+    if (err instanceof HaloApiError) {
+        const code = err.status === 401 || err.status === 403
+            ? 'auth-required'
+            : (err.status >= 500 || err.status === 0 ? 'network' : 'unavailable');
+        return new OnlineProviderError(code, err.message, providerId, err, err.status);
+    }
+    return new OnlineProviderError('network', err instanceof Error ? err.message : String(err), providerId, err);
+}
+
 /**
  * Dynamically wraps any backend `ProviderDescriptor` (`playbackSurface === 'audio'`) as a native
  * Folium 2.0 `OnlineMusicProvider` — zero hardcoded `if (provider === ...)` branching.
  */
-export function createHaloOnlineProvider(desc: HaloProviderDescriptorDto): OnlineMusicProvider {
+export function createHaloOnlineProvider(
+    desc: HaloProviderDescriptorDto,
+    options: HaloOnlineProviderOptions = {},
+): OnlineMusicProvider {
     const providerId = desc.id;
     const caps = new Set(desc.capabilities ?? []);
     const defaultServerId = desc.effective?.serverId ?? null;
     const cfg = getHaloRuntimeConfig();
+    const ucProviderBase = `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}`;
+    const qrRenderer = options.renderQrDataUrl ?? renderSameOriginQrDataUrl;
+
+    let latestBound = Boolean(desc.effective?.bound);
+    let latestBindingId: string | null = desc.effective?.bindingId ?? null;
+    let latestTtlMs = 180_000;
+    const activeQrSessions = new Map<string, { opId: string; qrUrl: string; qrImageDataUrl: string }>();
+
+    const buildAuthProvider = (): OnlineAuthProvider => {
+        const qrFlows = (desc.authFlows ?? []).filter(f => f.kind === 'QR' && !f.requiresUpstreamServer);
+        const canBindQr = Boolean(desc.effective?.canBind) && qrFlows.length > 0;
+        const loginMethods: LoginMethod[] = canBindQr && qrFlows.length > 1
+            ? qrFlows.map((f, idx) => ({
+                id: f.id,
+                labelKey: f.label,
+                iconKey: '',
+                preferred: idx === 0,
+            }))
+            : [];
+
+        const baseAuth: OnlineAuthProvider = {
+            getLoginStatus: async () => {
+                if (!latestBound) return null;
+                try {
+                    const p = await haloFetchJson<{ accountId: string; nickname: string; avatarUrl?: string; vip?: boolean }>(
+                        `${ucProviderBase}/me/profile`,
+                    );
+                    return {
+                        id: p.accountId,
+                        nickname: p.nickname,
+                        avatarUrl: p.avatarUrl,
+                        vipType: p.vip ? 1 : 0,
+                    };
+                } catch {
+                    return null;
+                }
+            },
+            logout: async () => {
+                const bindingId = latestBindingId;
+                if (!bindingId) return;
+                await haloFetchJson(`${ucProviderBase}/binding/unbind`, {
+                    method: 'POST',
+                    body: JSON.stringify({ expectedBindingId: bindingId }),
+                });
+                latestBound = false;
+                latestBindingId = null;
+                await options.onBindingChanged?.();
+            },
+        };
+
+        if (canBindQr) {
+            const startBindingOnce = async (flowId: string): Promise<BackendBindingStartDto> => (
+                await haloFetchJson<BackendBindingStartDto>(`${ucProviderBase}/binding/start`, {
+                    method: 'POST',
+                    body: JSON.stringify({ flowId, input: {} }),
+                })
+            );
+
+            return {
+                ...baseAuth,
+                getLoginMethods: () => loginMethods,
+                getLoginTtlMs: () => latestTtlMs,
+                startLogin: async (methodId?: string) => {
+                    const chosenFlow = (methodId && qrFlows.find(f => f.id === methodId)) || qrFlows[0]!;
+                    try {
+                        let started: BackendBindingStartDto;
+                        try {
+                            started = await startBindingOnce(chosenFlow.id);
+                        } catch (err) {
+                            // If a leftover pending reservation exists for this caller, release it and retry once.
+                            if (err instanceof HaloApiError && err.status === 409) {
+                                const st = await haloFetchJson<BackendBindingStatusDto>(`${ucProviderBase}/binding/status`);
+                                if (st.activeReservation?.opId) {
+                                    await haloFetchJson(`${ucProviderBase}/binding/cancel`, {
+                                        method: 'POST',
+                                        body: JSON.stringify({ opId: st.activeReservation.opId }),
+                                    }).catch(() => undefined);
+                                    started = await startBindingOnce(chosenFlow.id);
+                                } else {
+                                    throw err;
+                                }
+                            } else {
+                                throw err;
+                            }
+                        }
+                        if (!started.opId) {
+                            throw new OnlineProviderError('invalid-response', 'Missing binding opId', providerId);
+                        }
+                        if (started.slotDeadline) {
+                            const remaining = Date.parse(started.slotDeadline) - Date.now();
+                            if (Number.isFinite(remaining) && remaining > 5_000) {
+                                latestTtlMs = Math.min(300_000, Math.max(30_000, remaining));
+                            }
+                        }
+                        activeQrSessions.set(started.opId, {
+                            opId: started.opId,
+                            qrUrl: started.qrUrl ?? '',
+                            qrImageDataUrl: started.qrImageDataUrl ?? '',
+                        });
+                        return started.opId;
+                    } catch (err) {
+                        throw toOnlineAuthError(providerId, err);
+                    }
+                },
+                createQr: async (key: string) => {
+                    const sess = activeQrSessions.get(key);
+                    if (!sess) {
+                        throw new OnlineProviderError('unavailable', 'Login session not found', providerId);
+                    }
+                    if (sess.qrImageDataUrl.startsWith('data:image/')) {
+                        return sess.qrImageDataUrl;
+                    }
+                    if (sess.qrUrl) {
+                        try {
+                            return await qrRenderer(sess.qrUrl);
+                        } catch (err) {
+                            throw toOnlineAuthError(providerId, err);
+                        }
+                    }
+                    throw new OnlineProviderError('invalid-response', 'Provider returned empty QR payload', providerId);
+                },
+                checkLogin: async (key: string): Promise<LoginState> => {
+                    try {
+                        const res = await haloFetchJson<BackendBindingPollDto>(
+                            `${ucProviderBase}/binding/poll?opId=${encodeURIComponent(key)}`,
+                        );
+                        switch (res.state) {
+                            case 'WAITING':
+                                return { state: 'waiting' };
+                            case 'SCANNED':
+                                return { state: 'scanned' };
+                            case 'CONFIRMED': {
+                                const confirmed = await haloFetchJson<BackendBindingConfirmDto>(
+                                    `${ucProviderBase}/binding/confirm`,
+                                    {
+                                        method: 'POST',
+                                        body: JSON.stringify({ opId: key, input: {} }),
+                                    },
+                                );
+                                activeQrSessions.delete(key);
+                                latestBound = true;
+                                latestBindingId = confirmed.bindingId ?? latestBindingId;
+                                await options.onBindingChanged?.();
+                                return { state: 'confirmed' };
+                            }
+                            case 'EXPIRED':
+                                activeQrSessions.delete(key);
+                                return { state: 'expired' };
+                            case 'TRANSIENT_ERROR':
+                                return {
+                                    state: 'error',
+                                    transient: true,
+                                    message: res.message || res.failureHint || undefined,
+                                };
+                            default:
+                                activeQrSessions.delete(key);
+                                return {
+                                    state: 'error',
+                                    message: res.failureHint || res.message || undefined,
+                                };
+                        }
+                    } catch (err) {
+                        if (err instanceof HaloApiError && err.status === 410) {
+                            activeQrSessions.delete(key);
+                            return { state: 'expired' };
+                        }
+                        throw toOnlineAuthError(providerId, err);
+                    }
+                },
+                cancelLogin: async (key: string) => {
+                    activeQrSessions.delete(key);
+                    await haloFetchJson(`${ucProviderBase}/binding/cancel`, {
+                        method: 'POST',
+                        body: JSON.stringify({ opId: key }),
+                    }).catch(() => undefined);
+                },
+            };
+        }
+
+        // Non-QR providers (e.g. NAS password / API key with explicit risk acknowledgement)
+        // and unauthenticated guests complete sign-in/binding in Halo User Center (/uc/music).
+        const ucTargetUrl = `/uc/music?provider=${encodeURIComponent(providerId)}`;
+        return {
+            ...baseAuth,
+            startLogin: async () => `uc-${providerId}-${Date.now()}`,
+            openLoginPage: async () => {
+                if (typeof window === 'undefined') return;
+                const popup = window.open(ucTargetUrl, '_blank', 'noopener,noreferrer');
+                if (!popup) {
+                    throw new OnlineProviderError('unavailable', `请在新标签页打开 ${ucTargetUrl} 完成绑定`, providerId);
+                }
+            },
+            checkLogin: async (): Promise<LoginState> => {
+                try {
+                    const list = await fetchHaloProviders();
+                    const matched = list.find(item => item.id === providerId);
+                    if (matched?.effective?.bound) {
+                        latestBound = true;
+                        latestBindingId = matched.effective.bindingId ?? latestBindingId;
+                        await options.onBindingChanged?.();
+                        return { state: 'confirmed' };
+                    }
+                    return { state: 'waiting' };
+                } catch (err) {
+                    return {
+                        state: 'error',
+                        transient: true,
+                        message: err instanceof Error ? err.message : undefined,
+                    };
+                }
+            },
+            cancelLogin: async () => undefined,
+        };
+    };
 
     const makeRef = (kind: ResourceKindName, itemId: string, serverId: string | null = defaultServerId): string =>
         encodeResourceRef({ provider: providerId, serverId, kind, itemId });
@@ -365,32 +649,7 @@ export function createHaloOnlineProvider(desc: HaloProviderDescriptorDto): Onlin
                 };
             },
         } : undefined,
-        auth: hasAuth ? {
-            getLoginStatus: async () => {
-                if (!desc.effective?.bound) return null;
-                try {
-                    const p = await haloFetchJson<{ accountId: string; nickname: string; avatarUrl?: string; vip?: boolean }>(
-                        `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/profile`,
-                    );
-                    return {
-                        id: p.accountId,
-                        nickname: p.nickname,
-                        avatarUrl: p.avatarUrl,
-                        vipType: p.vip ? 1 : 0,
-                    };
-                } catch {
-                    return null;
-                }
-            },
-            logout: async () => {
-                const bindingId = desc.effective?.bindingId;
-                if (!bindingId) return;
-                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/binding/unbind`, {
-                    method: 'POST',
-                    body: JSON.stringify({ expectedBindingId: bindingId }),
-                });
-            },
-        } : undefined,
+        auth: hasAuth ? buildAuthProvider() : undefined,
         library: hasLibRead ? {
             getUserPlaylists: async (_userId, limit, offset) => {
                 const res = await haloFetchJson<{ items?: BackendPlaylistSummaryDto[] }>(

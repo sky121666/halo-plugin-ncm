@@ -110,8 +110,11 @@ if (!skipFolia) {
 
 if (!skipUi) {
     tasks.named('processResources') {
-        dependsOn ':ui:buildMiniPlayer'
+        dependsOn ':ui:buildMiniPlayer', ':ui:buildQrHelper'
         from(project(':ui').layout.buildDirectory.dir('mini-player')) {
+            into 'static/mini-player'
+        }
+        from(project(':ui').layout.buildDirectory.dir('qr')) {
             into 'static/mini-player'
         }
         from('frontstage/mini-player') {

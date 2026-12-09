@@ -13,6 +13,7 @@ import {
 } from '@halo-dev/components'
 import QRCode from 'qrcode'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiLockLine from '~icons/ri/lock-line'
 import RiMusic2Line from '~icons/ri/music-2-line'
@@ -29,6 +30,7 @@ import {
 } from '@/api'
 import { formatBindingStatus, formatFieldLabel, formatPollState } from './musicLabels'
 
+const route = useRoute()
 const providers = ref<MusicProviderView[]>([])
 const selectedId = ref('')
 const status = ref<MusicUcBindingStatusView | null>(null)
@@ -97,7 +99,9 @@ async function loadProviders() {
       .filter((p) => p.enabled && (p.effective.canBind || p.effective.bound))
       .sort((a, b) => a.order - b.order)
     if (!selectedId.value && providers.value.length > 0) {
-      selectedId.value = providers.value[0]!.id
+      const requested = typeof route.query.provider === 'string' ? route.query.provider : ''
+      const matched = requested ? providers.value.find((p) => p.id === requested) : undefined
+      selectedId.value = (matched ?? providers.value[0]!).id
     }
   } catch (e) {
     loadError.value = formatApiError(e, '加载音源列表失败')

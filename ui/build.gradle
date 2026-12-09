@@ -44,6 +44,16 @@ tasks.register('buildMiniPlayer', PnpmTask) {
         '--outDir', destination.get().asFile.absolutePath]
 }
 
+tasks.register('buildQrHelper', PnpmTask) {
+    group = 'build'
+    description = 'Bundle local MIT node-qrcode ESM helper for same-origin /music QR rendering'
+    dependsOn tasks.named('pnpmInstall')
+    inputs.file(layout.projectDirectory.file('src/qrHelper.ts'))
+    inputs.file(layout.projectDirectory.file('vite.qr.config.ts'))
+    outputs.dir(layout.buildDirectory.dir('qr'))
+    args = ['exec', 'vite', 'build', '--config', 'vite.qr.config.ts']
+}
+
 tasks.named('check') {
     dependsOn tasks.named('pnpmCheck')
 }

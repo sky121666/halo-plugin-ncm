@@ -44,6 +44,9 @@ const POLL_STATE_MAP: Record<string, string> = {
   CONFIRMED: '已确认',
   AUTHORIZED: '已授权',
   EXPIRED: '二维码已过期',
+  REJECTED: '手机端已拒绝登录',
+  TRANSIENT_ERROR: '网络波动，正在重试',
+  CHANNEL_UNAVAILABLE: '当前通道暂不可用',
   FAILED: '登录失败',
   CANCELED: '已取消',
 }

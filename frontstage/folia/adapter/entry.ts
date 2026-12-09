@@ -5,6 +5,8 @@ import {
     registerOnlineMusicProvider,
     unregisterOnlineMusicProvider,
 } from '../services/onlineMusic/providerRegistry';
+import { getSyncConfig, saveSyncConfig, setSyncStatus } from '../services/sync/syncConfig';
+import { useStageSettingsStore } from '../stores/useStageSettingsStore';
 import { fetchHaloProviders, hasHaloRuntimeConfig, type HaloProviderDescriptorDto } from './haloApi';
 import { createAudioOwnershipCoordinator, type AudioOwnershipHandle } from './haloAudioOwnership';
 import { loadFoliaSiteDefaults, loadMyFoliaConfig } from './haloConfigSync';
@@ -40,6 +42,46 @@ function pauseAllHtmlAudioElements(): void {
     });
 }
 
+/**
+ * Suppresses desktop-only local lyric WebSocket stages (localhost:9863 / localhost:8765)
+ * and legacy external Cloudflare Worker sync (folia_sync_config_v1) before React mounts,
+ * because Halo manages preference sync via /apis/api.music.5ee.net/v1alpha1/my-configs/folia.
+ */
+function disableDesktopStageAndLegacySync(): void {
+    if (typeof window === 'undefined') return;
+    try {
+        window.localStorage.setItem('enable_now_playing_stage', 'false');
+        window.localStorage.setItem('enable_playercap_stage', 'false');
+        const stageState = useStageSettingsStore.getState();
+        if (stageState.enableNowPlayingStage || stageState.enablePlayerCapStage) {
+            useStageSettingsStore.setState({
+                enableNowPlayingStage: false,
+                enablePlayerCapStage: false,
+            });
+        }
+    } catch {
+        // ignore storage errors in restricted contexts
+    }
+    try {
+        const syncCfg = getSyncConfig();
+        if (syncCfg.enabled) {
+            saveSyncConfig({ ...syncCfg, enabled: false });
+            setSyncStatus({ state: 'idle', lastError: null });
+        }
+    } catch {
+        // ignore storage errors in restricted contexts
+    }
+}
+
+async function refreshHaloProviders(): Promise<void> {
+    try {
+        const descriptors = await fetchHaloProviders();
+        syncProvidersAndScope(descriptors);
+    } catch (err) {
+        console.warn('[HaloMusic] Failed to refresh /music/v1/providers:', err);
+    }
+}
+
 function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
     let ownerKey = 'guest';
     const epochs: Record<string, ProviderBindingEpoch> = {};
@@ -72,7 +114,9 @@ function syncProvidersAndScope(descriptors: HaloProviderDescriptorDto[]): void {
         }
     }
     for (const d of sorted) {
-        registerOnlineMusicProvider(createHaloOnlineProvider(d));
+        registerOnlineMusicProvider(createHaloOnlineProvider(d, {
+            onBindingChanged: refreshHaloProviders,
+        }));
     }
 }
 
@@ -98,6 +142,7 @@ function installAudioOwnershipLock(): void {
  */
 export async function bootHaloFrontstage(): Promise<boolean> {
     if (!hasHaloRuntimeConfig()) return false;
+    disableDesktopStageAndLegacySync();
     enableHaloPrivacyScope(true);
     enableHaloNavidromeGuard(true);
     installAudioOwnershipLock();

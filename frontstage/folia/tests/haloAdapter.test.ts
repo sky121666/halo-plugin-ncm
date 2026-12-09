@@ -267,4 +267,112 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
 
         expect(sanitizeLocalFoliaConfig({ theme: 'neon', volume: 99 })).toEqual({});
     });
+
+    it('supports in-page QR login lifecycle (start, local qrUrl render, poll, auto-confirm, cancel)', async () => {
+        const calls: Array<{ url: string; method: string; body?: string }> = [];
+        const pollStates = ['WAITING', 'SCANNED', 'TRANSIENT_ERROR', 'CONFIRMED'];
+        let pollIdx = 0;
+        let bindingChangedCount = 0;
+
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const method = init?.method ?? 'GET';
+            calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+            if (url.endsWith('/binding/start')) {
+                return new Response(JSON.stringify({
+                    opId: 'op-qr-1',
+                    flowId: 'qr',
+                    qrUrl: 'https://music.163.com/login?codekey=abc',
+                    qrImageDataUrl: '',
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (url.includes('/binding/poll?opId=op-qr-1')) {
+                const state = pollStates[pollIdx++] ?? 'WAITING';
+                return new Response(JSON.stringify({ opId: 'op-qr-1', state }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            if (url.endsWith('/binding/confirm')) {
+                return new Response(JSON.stringify({ bindingId: 'bind-99' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            if (url.endsWith('/binding/cancel')) {
+                return new Response(JSON.stringify({ canceled: true }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            return new Response('{}', { status: 404 });
+        }));
+
+        const provider = createHaloOnlineProvider({
+            id: 'netease',
+            displayName: '网易云音乐',
+            badge: { glyph: '网', color: '#E60026' },
+            order: 10,
+            enabled: true,
+            playbackSurface: 'audio',
+            accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
+            serverModel: 'FIXED_UPSTREAM',
+            capabilities: ['AUTH', 'PLAYBACK'],
+            authFlows: [{ id: 'qr', kind: 'QR', label: '网易云 App 扫码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] }],
+            lyricFormats: ['lrc'],
+            supportsGuestPreflight: true,
+            effective: { canPublicRead: true, canBind: true, bound: false, canWrite: false },
+        }, {
+            onBindingChanged: () => { bindingChangedCount += 1; },
+            renderQrDataUrl: async (txt) => `data:image/png;base64,MOCK(${txt})`,
+        });
+
+        expect(provider.auth?.getLoginMethods?.()).toEqual([]);
+        const key = await provider.auth!.startLogin!();
+        expect(key).toBe('op-qr-1');
+        expect(await provider.auth!.createQr!(key)).toBe('data:image/png;base64,MOCK(https://music.163.com/login?codekey=abc)');
+        expect(await provider.auth!.checkLogin!(key)).toEqual({ state: 'waiting' });
+        expect(await provider.auth!.checkLogin!(key)).toEqual({ state: 'scanned' });
+        expect(await provider.auth!.checkLogin!(key)).toMatchObject({ state: 'error', transient: true });
+        expect(await provider.auth!.checkLogin!(key)).toEqual({ state: 'confirmed' });
+        expect(bindingChangedCount).toBe(1);
+        expect(calls.some(c => c.url.endsWith('/binding/confirm') && c.method === 'POST')).toBe(true);
+        await provider.auth!.cancelLogin!(key);
+        expect(calls.some(c => c.url.endsWith('/binding/cancel') && c.method === 'POST')).toBe(true);
+    });
+
+    it('falls back to Halo /uc/music browser confirmation for non-QR NAS providers and guests', async () => {
+        let boundNow = false;
+        let bindingChangedCount = 0;
+
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            items: [{ id: 'subsonic', effective: { bound: boundNow, bindingId: boundNow ? 'b-sub-1' : null } }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+
+        const provider = createHaloOnlineProvider({
+            id: 'subsonic',
+            displayName: 'OpenSubsonic',
+            badge: { glyph: 'S', color: '#0EA5E9' },
+            order: 20,
+            enabled: true,
+            playbackSurface: 'audio',
+            accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE',
+            serverModel: 'ADMIN_MANAGED_SERVER',
+            capabilities: ['AUTH', 'PLAYBACK'],
+            authFlows: [{ id: 'password', kind: 'PASSWORD', label: '用户名密码', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['username', 'password'] }],
+            lyricFormats: ['lrc'],
+            supportsGuestPreflight: false,
+            effective: { canPublicRead: false, canBind: true, bound: false, canWrite: false },
+        }, {
+            onBindingChanged: () => { bindingChangedCount += 1; },
+        });
+
+        expect(provider.auth?.createQr).toBeUndefined();
+        expect(typeof provider.auth?.openLoginPage).toBe('function');
+        const key = await provider.auth!.startLogin!();
+        expect(await provider.auth!.checkLogin!(key)).toEqual({ state: 'waiting' });
+        boundNow = true;
+        expect(await provider.auth!.checkLogin!(key)).toEqual({ state: 'confirmed' });
+        expect(bindingChangedCount).toBe(1);
+    });
 });
