@@ -551,6 +551,7 @@ onBeforeUnmount(stopPolling)
       >
         识别
       </VButton>
+      <kbd v-else class="wb-kbd" aria-hidden="true">↵</kbd>
       <button
         v-if="quickInput || quickPreview"
         type="button"

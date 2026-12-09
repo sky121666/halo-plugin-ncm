@@ -65,10 +65,10 @@
   }
 }
 
-/* 画布限宽与通用排版 */
+/* 画布：与 Halo VPageHeader 齐平通栏，避免 Flex 父容器收缩抖动 */
 .wb-canvas {
-  max-width: 1120px;
-  margin: 0 auto;
+  width: 100%;
+  align-self: stretch;
   padding: 1rem;
   display: flex;
   flex-direction: column;
@@ -76,11 +76,39 @@
 }
 
 .wb-canvas--narrow {
-  max-width: 960px;
+  width: 100%;
+  max-width: 1080px;
 }
 
-.wb-flush {
+.wb-tab-nav {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+/* 提高权重至 (0,4,0) 覆盖 @halo-dev/components .card-wrapper .card-body 默认内边距（零强制声明） */
+.music-scope .card-wrapper .card-body.wb-flush {
   padding: 0;
+}
+
+.music-scope .card-wrapper .card-header {
+  width: 100%;
+}
+
+.wb-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 0.3rem;
+  border-radius: 4px;
+  border: 1px solid var(--w-line-strong);
+  background: var(--w-subtle);
+  color: var(--w-soft);
+  font-size: 0.6875rem;
+  line-height: 1;
+  user-select: none;
+  flex-shrink: 0;
 }
 
 .wb-pad {
@@ -141,7 +169,7 @@
 }
 
 .wb-quiet-empty {
-  padding: 1.75rem 1rem;
+  padding: 3rem 1.25rem;
   text-align: center;
   font-size: 0.8125rem;
   color: var(--w-soft);
@@ -220,13 +248,16 @@
   background: var(--w-accent);
 }
 
-/* 通用卡片顶栏与工具条（无双边框） */
+/* 通用卡片顶栏与工具条（撑满 VCard .card-header，右端操作自然靠右） */
 .wb-head {
+  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 0.625rem 1rem;
+  padding: 0.75rem 1.25rem;
   flex-wrap: wrap;
 }
 
@@ -235,7 +266,7 @@
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.45rem;
 }
 
 .wb-subbar {
@@ -244,7 +275,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   flex-wrap: wrap;
-  padding: 0.5rem 1rem;
+  padding: 0.55rem 1.25rem;
   border-bottom: 1px solid var(--w-line);
   background: var(--w-subtle);
 }
@@ -261,20 +292,39 @@
   min-width: 720px;
 }
 
+.wb-matrix thead tr {
+  background: var(--w-subtle);
+}
+
 .wb-matrix th {
   text-align: left;
   font-size: 0.75rem;
   font-weight: 500;
   color: var(--w-soft);
-  padding: 0.5rem 0.75rem;
+  padding: 0.55rem 0.75rem;
   border-bottom: 1px solid var(--w-line);
   white-space: nowrap;
 }
 
 .wb-matrix td {
-  padding: 0.625rem 0.75rem;
+  padding: 0.75rem 0.75rem;
   border-bottom: 1px solid var(--w-line);
   vertical-align: middle;
+}
+
+.wb-matrix :is(th, td):first-child {
+  padding-left: 1.25rem;
+}
+
+.wb-matrix :is(th, td):last-child {
+  padding-right: 1rem;
+}
+
+.wb-switch-cell {
+  display: inline-flex;
+  align-items: center;
+  transform: scale(0.86);
+  transform-origin: left center;
 }
 
 .wb-matrix tbody tr:last-child td {
@@ -361,17 +411,24 @@
   user-select: none;
 }
 
-/* 行内名额步进器 */
+/* 行内名额步进器（细条与步进器等宽对齐） */
 .wb-quota-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.wb-quota-stack {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  width: 7.5rem;
+  width: 6.25rem;
 }
 
 .wb-stepper {
   display: inline-flex;
   align-items: center;
+  width: 100%;
   height: 1.875rem;
   border-radius: var(--w-r-sm);
   background: var(--w-subtle);
@@ -408,7 +465,9 @@
 }
 
 .wb-stepper-input {
-  width: 2.75rem;
+  flex: 1;
+  min-width: 0;
+  width: 2.5rem;
   height: 100%;
   border: 0;
   background: transparent;
@@ -598,9 +657,15 @@
 .wb-quickbar {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  gap: 0.55rem;
+  padding: 0.7rem 1.25rem;
   border-bottom: 1px solid var(--w-line);
+  background: var(--w-subtle);
+  transition: background-color var(--dur-xs) var(--ease-in);
+}
+
+.wb-quickbar:focus-within {
+  background: transparent;
 }
 
 .wb-input {
@@ -656,7 +721,7 @@
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.625rem 0.875rem;
+  padding: 0.7rem 1.25rem;
   border-bottom: 1px solid var(--w-line);
   transition: background-color var(--dur-xs) var(--ease-in), opacity var(--dur-xs) var(--ease-in);
 }

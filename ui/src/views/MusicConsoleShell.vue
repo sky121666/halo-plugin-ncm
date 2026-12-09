@@ -67,7 +67,7 @@ function openMusicPage() {
   </VPageHeader>
 
   <div class="music-scope wb-canvas">
-    <nav v-if="tabs.length > 1" aria-label="网抑云管理分区">
+    <nav v-if="tabs.length > 1" class="wb-tab-nav" aria-label="网抑云管理分区">
       <VTabbar
         :active-id="activeTab"
         :items="tabs"

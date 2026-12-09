@@ -434,11 +434,12 @@ onMounted(() => {
 
             <!-- 启停 -->
             <td>
-              <VSwitch
-                v-if="drafts[prov.id]"
-                v-model="drafts[prov.id]!.enabled"
-                :disabled="saving"
-              />
+              <span v-if="drafts[prov.id]" class="wb-switch-cell">
+                <VSwitch
+                  v-model="drafts[prov.id]!.enabled"
+                  :disabled="saving"
+                />
+              </span>
             </td>
 
             <!-- 公开读取 -->
@@ -532,10 +533,10 @@ onMounted(() => {
               </VDropdown>
             </td>
 
-            <!-- 名额行内步进 + 4px 占用条 -->
+            <!-- 名额行内步进 + 等宽 4px 占用条 -->
             <td>
               <div v-if="drafts[prov.id] && quotas[prov.id]" class="wb-quota-cell">
-                <div class="wb-row" style="gap: 0.35rem">
+                <div class="wb-quota-stack">
                   <div class="wb-stepper">
                     <button
                       type="button"
@@ -566,17 +567,17 @@ onMounted(() => {
                       +
                     </button>
                   </div>
-                  <span class="wb-soft wb-num" title="已占用">
-                    {{ quotas[prov.id]!.occupied }}/{{ drafts[prov.id]!.effectiveMaxBindings }}
-                  </span>
+                  <div class="wb-bar" aria-hidden="true">
+                    <span
+                      class="wb-bar-seg"
+                      :class="occupancyPct(prov.id) >= 100 ? 'wb-bar-seg--warn' : 'wb-bar-seg--ok'"
+                      :style="{ width: `${occupancyPct(prov.id)}%` }"
+                    />
+                  </div>
                 </div>
-                <div class="wb-bar" aria-hidden="true">
-                  <span
-                    class="wb-bar-seg"
-                    :class="occupancyPct(prov.id) >= 100 ? 'wb-bar-seg--warn' : 'wb-bar-seg--ok'"
-                    :style="{ width: `${occupancyPct(prov.id)}%` }"
-                  />
-                </div>
+                <span class="wb-soft wb-num" title="已占用">
+                  {{ quotas[prov.id]!.occupied }}/{{ drafts[prov.id]!.effectiveMaxBindings }}
+                </span>
               </div>
             </td>
 
