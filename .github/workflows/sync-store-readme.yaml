@@ -1,0 +1,22 @@
+name: Sync Store README
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Sync GitHub README to Halo App Store
+        env:
+          HALO_PAT: ${{ secrets.HALO_PAT }}
+        run: |
+          if [ -z "$HALO_PAT" ]; then
+            echo "Missing HALO_PAT secret" >&2
+            exit 1
+          fi
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${HALO_PAT}" \
+            "https://www.halo.run/apis/uc.api.developer.store.halo.run/v1alpha1/applications/app-lsaaxitg/sync-readme-from-github"

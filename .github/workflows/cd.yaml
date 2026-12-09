@@ -16,6 +16,7 @@ jobs:
       pnpm-version: "10.33.0"
       build-args: "check"
       app-id: app-lsaaxitg
+      sync-github-readme: true
       skip-appstore-release: ${{ vars.HALO_APPSTORE_RELEASE != 'true' }}
     secrets:
       halo-pat: ${{ vars.HALO_APPSTORE_RELEASE == 'true' && secrets.HALO_PAT || '' }}
