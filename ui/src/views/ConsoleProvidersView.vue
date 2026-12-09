@@ -44,7 +44,10 @@ import {
 import { useUnsavedChangesWarning } from '@/composables/useUnsavedChangesWarning'
 import { formatAudienceMode, formatHostHint, formatWriteMode } from './musicLabels'
 import ProviderInspectorDrawer from './providers/ProviderInspectorDrawer.vue'
-import ProviderServerModals from './providers/ProviderServerModals.vue'
+import ProviderServerModals, {
+  type EditServerTarget,
+  type ShowcaseTarget,
+} from './providers/ProviderServerModals.vue'
 
 interface RowDraft {
   enabled: boolean
@@ -91,15 +94,12 @@ const loading = ref(false)
 const saving = ref(false)
 const loadError = ref('')
 const inspectingId = ref<string | null>(null)
-const inspectingTab = ref<'accounts' | 'servers' | 'metrics' | undefined>(undefined)
-const inspectingNonce = ref(0)
-const drawerRefreshKey = ref(0)
 
-// 顶层服务器注册 / 编辑 / 展柜弹窗状态（直达，免进 L3 抽屉）
-const serverModalProvider = ref<MusicProviderView | null>(null)
+// 顶层服务器注册 / 编辑 / 展柜弹窗状态（常驻单实例，直达免进 L3 抽屉）
+const createInitialProviderId = ref<string | null>(null)
 const createServerOpen = ref(false)
-const editServer = ref<MusicNasServerView | null>(null)
-const showcaseServerId = ref<string | null>(null)
+const editServerTarget = ref<EditServerTarget | null>(null)
+const showcaseTarget = ref<ShowcaseTarget | null>(null)
 
 // 角色白名单快捷弹窗（官方 FormKit roleSelect）
 const roleModal = ref<{
@@ -125,10 +125,6 @@ const inspectingQuota = computed(() =>
 const managedProviders = computed(() =>
   providers.value.filter((p) => p.serverModel === 'ADMIN_MANAGED_SERVER'),
 )
-
-function activeServerCount(id: string): number {
-  return (serversByProvider[id] ?? []).filter((s) => !s.retired).length
-}
 
 interface ManagedServerRow {
   provider: MusicProviderView
@@ -161,31 +157,27 @@ const activeManagedServerTotal = computed(() =>
   allManagedServers.value.filter((item) => !item.server.retired).length,
 )
 
-function openInspector(id: string, tab?: 'accounts' | 'servers' | 'metrics') {
-  inspectingTab.value = tab
+function openInspector(id: string) {
   inspectingId.value = id
-  inspectingNonce.value += 1
 }
 
-function openCreateServer(prov: MusicProviderView) {
-  serverModalProvider.value = prov
-  editServer.value = null
-  showcaseServerId.value = null
+function openCreateServer(providerId?: string) {
+  editServerTarget.value = null
+  showcaseTarget.value = null
+  createInitialProviderId.value = providerId ?? null
   createServerOpen.value = true
 }
 
 function openEditServer(prov: MusicProviderView, srv: MusicNasServerView) {
-  serverModalProvider.value = prov
   createServerOpen.value = false
-  showcaseServerId.value = null
-  editServer.value = srv
+  showcaseTarget.value = null
+  editServerTarget.value = { provider: prov, server: srv }
 }
 
 function openShowcaseModal(prov: MusicProviderView, serverId: string) {
-  serverModalProvider.value = prov
   createServerOpen.value = false
-  editServer.value = null
-  showcaseServerId.value = serverId
+  editServerTarget.value = null
+  showcaseTarget.value = { provider: prov, serverId }
 }
 
 async function loadProviderState(prov: MusicProviderView) {
@@ -304,14 +296,6 @@ async function refreshSingle(providerId: string) {
   }
 }
 
-async function handleServerModalSaved() {
-  const pid = serverModalProvider.value?.id
-  if (pid) {
-    await refreshSingle(pid)
-  }
-  drawerRefreshKey.value += 1
-}
-
 function retireServer(prov: MusicProviderView, srv: MusicNasServerView) {
   Dialog.warning({
     title: '永久退役服务器',
@@ -328,7 +312,6 @@ function retireServer(prov: MusicProviderView, srv: MusicNasServerView) {
         })
         Toast.success('已退役')
         await refreshSingle(prov.id)
-        drawerRefreshKey.value += 1
       } catch (e) {
         Toast.error(formatApiError(e, '退役失败'))
       }
@@ -352,7 +335,6 @@ function disableShowcase(prov: MusicProviderView, serverId: string) {
         })
         Toast.success('已停用展柜')
         await refreshSingle(prov.id)
-        drawerRefreshKey.value += 1
       } catch (e) {
         Toast.error(formatApiError(e, '停用失败'))
       }
@@ -366,7 +348,7 @@ function consumeRegisterServerQuery() {
   if (!targetId) return
   const target = managedProviders.value.find((p) => p.id === targetId)
   if (!target) return
-  openCreateServer(target)
+  openCreateServer(target.id)
   const restQuery = { ...route.query }
   delete restQuery.registerServer
   void router.replace({ query: restQuery })
@@ -589,7 +571,7 @@ onMounted(() => {
               'wb-matrix-row--active': inspectingId === prov.id,
             }"
           >
-            <!-- 音源（托管源直接附带服务器状态/注册入口） -->
+            <!-- 音源（托管源仅显示安静标识，操作集中在下方托管服务器卡片） -->
             <td>
               <div class="wb-row">
                 <button
@@ -602,32 +584,12 @@ onMounted(() => {
                   </span>
                   <span>{{ prov.displayName }}</span>
                 </button>
-                <button
+                <RiServerLine
                   v-if="prov.serverModel === 'ADMIN_MANAGED_SERVER'"
-                  type="button"
-                  class="wb-server-pill"
-                  :class="{ 'wb-server-pill--empty': activeServerCount(prov.id) === 0 }"
-                  :title="activeServerCount(prov.id) > 0 ? '管理服务器' : '注册服务器'"
-                  @click="
-                    activeServerCount(prov.id) > 0
-                      ? openInspector(prov.id, 'servers')
-                      : openCreateServer(prov)
-                  "
-                >
-                  <span
-                    class="wb-dot"
-                    :class="activeServerCount(prov.id) > 0 ? 'wb-dot--ok' : 'wb-dot--warn'"
-                    aria-hidden="true"
-                  />
-                  <RiServerLine v-if="activeServerCount(prov.id) > 0" aria-hidden="true" />
-                  <span class="wb-num">
-                    {{
-                      activeServerCount(prov.id) > 0
-                        ? `${activeServerCount(prov.id)} 台`
-                        : '+ 服务器'
-                    }}
-                  </span>
-                </button>
+                  class="wb-soft"
+                  title="托管服务器"
+                  aria-hidden="true"
+                />
               </div>
             </td>
 
@@ -798,7 +760,7 @@ onMounted(() => {
     </div>
   </VCard>
 
-  <!-- 顶层托管服务器卡片：1 次点击直达注册 / 编辑 / 展柜 -->
+  <!-- 顶层托管服务器卡片：全页唯一入口，1 次点击直达注册 / 编辑 / 展柜 -->
   <VCard v-if="managedProviders.length > 0" :body-class="['wb-flush']">
     <template #header>
       <div class="wb-head">
@@ -806,53 +768,14 @@ onMounted(() => {
           托管服务器
           <span class="wb-soft wb-num">{{ activeManagedServerTotal }}</span>
         </span>
-        <VButton
-          v-if="managedProviders.length === 1"
-          size="xs"
-          type="secondary"
-          @click="openCreateServer(managedProviders[0]!)"
-        >
+        <VButton size="xs" type="secondary" @click="openCreateServer()">
           <template #icon><RiAddLine /></template>
           注册服务器
         </VButton>
-        <VDropdown v-else>
-          <VButton size="xs" type="secondary">
-            <template #icon><RiAddLine /></template>
-            注册服务器
-          </VButton>
-          <template #popper>
-            <VDropdownItem
-              v-for="mp in managedProviders"
-              :key="mp.id"
-              v-close-popper
-              @click="openCreateServer(mp)"
-            >
-              <span class="wb-row">
-                <span class="wb-glyph wb-glyph--sm" :style="{ backgroundColor: mp.badge.color }">
-                  {{ mp.badge.glyph }}
-                </span>
-                <span>{{ mp.displayName }}</span>
-              </span>
-            </VDropdownItem>
-          </template>
-        </VDropdown>
       </div>
     </template>
 
-    <div v-if="allManagedServers.length === 0" class="wb-servers-empty">
-      <span class="wb-soft">尚未注册托管服务器</span>
-      <div class="wb-tags" style="justify-content: center">
-        <VButton
-          v-for="mp in managedProviders"
-          :key="mp.id"
-          size="xs"
-          @click="openCreateServer(mp)"
-        >
-          <template #icon><RiAddLine /></template>
-          {{ mp.displayName }}
-        </VButton>
-      </div>
-    </div>
+    <div v-if="allManagedServers.length === 0" class="wb-quiet-empty">尚未注册托管服务器</div>
 
     <div v-else>
       <div
@@ -992,20 +915,17 @@ onMounted(() => {
   <ProviderInspectorDrawer
     :provider="inspectingProvider"
     :quota="inspectingQuota"
-    :initial-tab="inspectingTab"
-    :open-nonce="inspectingNonce"
-    :refresh-key="drawerRefreshKey"
     @close="inspectingId = null"
     @mutated="refreshSingle"
   />
 
-  <!-- 顶层直达服务器管理弹窗 -->
+  <!-- 顶层常驻服务器管理弹窗（严禁 v-if，保证 VModal 严格从 false->true 触发） -->
   <ProviderServerModals
-    v-if="serverModalProvider"
-    :provider="serverModalProvider"
     v-model:create-open="createServerOpen"
-    v-model:edit-server="editServer"
-    v-model:showcase-server-id="showcaseServerId"
-    @saved="handleServerModalSaved"
+    v-model:edit-target="editServerTarget"
+    v-model:showcase-target="showcaseTarget"
+    :providers="managedProviders"
+    :initial-provider-id="createInitialProviderId"
+    @saved="refreshSingle"
   />
 </template>

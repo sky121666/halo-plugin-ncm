@@ -57,10 +57,10 @@
 }
 
 @supports (corner-shape: superellipse(1.25)) {
-  .music-scope :is(.wb-glyph, .wb-cell-btn, .wb-stepper, .wb-pin-slot, .wb-corner-frame, .wb-account-card, .wb-omni-box, .wb-drawer, .wb-advanced-box) {
+  .music-scope :is(.wb-glyph, .wb-cell-btn, .wb-stepper, .wb-pin-slot, .wb-corner-frame, .wb-account-card, .wb-omni-box, .wb-drawer, .wb-advanced-box, .wb-seg-group, .wb-seg-btn) {
     corner-shape: superellipse(1.25);
   }
-  .music-scope :is(.wb-dot, .wb-corner-disc, .wb-dirty-bar, .wb-bar, .wb-infotip-btn, .wb-server-pill) {
+  .music-scope :is(.wb-dot, .wb-corner-disc, .wb-dirty-bar, .wb-bar, .wb-infotip-btn) {
     corner-shape: round;
   }
 }
@@ -369,54 +369,6 @@
   text-align: left;
   font-size: 0.875rem;
   font-weight: 500;
-}
-
-.wb-server-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.325rem;
-  height: 1.5rem;
-  padding: 0 0.5rem;
-  border-radius: 999px;
-  border: 1px solid var(--w-line);
-  background: var(--w-subtle);
-  color: var(--w-muted);
-  font-size: 0.75rem;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-xs) var(--ease-in),
-    border-color var(--dur-xs) var(--ease-in),
-    color var(--dur-xs) var(--ease-in),
-    transform var(--dur-xs) var(--ease-out-strong);
-}
-
-.wb-server-pill:hover {
-  background: var(--w-active);
-  border-color: var(--w-line-strong);
-  color: inherit;
-  transition:
-    background-color var(--dur-sm) var(--ease-out),
-    border-color var(--dur-sm) var(--ease-out),
-    color var(--dur-sm) var(--ease-out);
-}
-
-.wb-server-pill:active {
-  transform: scale(0.97);
-}
-
-.wb-server-pill--empty {
-  border-style: dashed;
-  color: var(--w-muted);
-}
-
-.wb-servers-empty {
-  padding: 1.35rem 1.25rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.65rem;
-  text-align: center;
 }
 
 .wb-server-row {
@@ -1109,6 +1061,81 @@
 .music-scope .wb-modal-body .wb-grid-2 > .formkit-outer {
   margin-top: 0;
   margin-bottom: 0;
+}
+
+.wb-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.wb-field-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: inherit;
+}
+
+.wb-seg-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding: 0.25rem;
+  border-radius: var(--w-r-md);
+  border: 1px solid var(--w-line);
+  background: var(--w-subtle);
+}
+
+.wb-seg-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--w-r-sm);
+  background: transparent;
+  color: var(--w-muted);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-xs) var(--ease-in),
+    border-color var(--dur-xs) var(--ease-in),
+    color var(--dur-xs) var(--ease-in),
+    transform var(--dur-xs) var(--ease-out-strong);
+}
+
+.wb-seg-btn:hover:not(:disabled) {
+  background: var(--w-hover);
+  color: inherit;
+  transition:
+    background-color var(--dur-sm) var(--ease-out),
+    color var(--dur-sm) var(--ease-out);
+}
+
+.wb-seg-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.wb-seg-btn:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: 1px;
+}
+
+.wb-seg-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wb-seg-btn--on {
+  background: var(--w-bg);
+  border-color: var(--w-line-strong);
+  color: inherit;
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 8%, transparent);
 }
 
 .wb-advanced-box {

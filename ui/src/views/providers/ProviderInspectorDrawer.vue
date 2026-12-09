@@ -7,7 +7,6 @@ import {
   VDescription,
   VDescriptionItem,
   VDropdown,
-  VDropdownDivider,
   VDropdownItem,
   VLoading,
   VPagination,
@@ -16,11 +15,9 @@ import {
   vClosePopper,
 } from '@halo-dev/components'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import RiAddLine from '~icons/ri/add-line'
 import RiCloseLine from '~icons/ri/close-line'
 import RiMore2Fill from '~icons/ri/more-2-fill'
 import RiRefreshLine from '~icons/ri/refresh-line'
-import RiShieldKeyholeLine from '~icons/ri/shield-keyhole-line'
 import {
   formatApiError,
   formatBytes,
@@ -28,11 +25,9 @@ import {
   musicConsoleApi,
   type MusicAccountBindingAuditView,
   type MusicDenylistEntryView,
-  type MusicNasServerView,
   type MusicProviderQuotaView,
   type MusicProviderView,
   type MusicReservationAuditView,
-  type MusicShowcaseView,
 } from '@/api'
 import InfoTip from '@/components/InfoTip.vue'
 import {
@@ -40,17 +35,12 @@ import {
   formatBindingStatus,
   formatCapability,
   formatDateTime,
-  formatHostHint,
 } from '../musicLabels'
 import ProviderPoolActionModal, { type PoolActionTarget } from './ProviderPoolActionModal.vue'
-import ProviderServerModals from './ProviderServerModals.vue'
 
 const props = defineProps<{
   provider: MusicProviderView | null
   quota: MusicProviderQuotaView | null
-  initialTab?: 'accounts' | 'servers' | 'metrics'
-  openNonce?: number
-  refreshKey?: number
 }>()
 
 const emit = defineEmits<{
@@ -59,8 +49,7 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
-const tab = ref<'accounts' | 'servers' | 'metrics'>('accounts')
-const userPickedTab = ref(false)
+const tab = ref<'accounts' | 'metrics'>('accounts')
 const poolSub = ref<'bindings' | 'reservations' | 'denylist'>('bindings')
 const query = ref('')
 const statusFilter = ref('ALL')
@@ -70,28 +59,12 @@ const size = ref(10)
 const bindings = ref<MusicAccountBindingAuditView[]>([])
 const reservations = ref<MusicReservationAuditView[]>([])
 const denylist = ref<MusicDenylistEntryView[]>([])
-const servers = ref<MusicNasServerView[]>([])
-const showcases = ref<MusicShowcaseView[]>([])
-
-const createServerOpen = ref(false)
-const editServer = ref<MusicNasServerView | null>(null)
-const showcaseServerId = ref<string | null>(null)
 const actionTarget = ref<PoolActionTarget | null>(null)
-
-const isManaged = computed(() => props.provider?.serverModel === 'ADMIN_MANAGED_SERVER')
-const supportsShowcase = computed(() => props.provider?.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE')
 
 const drawerTabs = computed(() => [
   { id: 'accounts', label: `账号 ${bindings.value.length}` },
-  ...(isManaged.value ? [{ id: 'servers', label: `服务器 ${servers.value.length}` }] : []),
   { id: 'metrics', label: '指标' },
 ])
-
-const showcaseMap = computed(() => {
-  const m = new Map<string, MusicShowcaseView>()
-  for (const s of showcases.value) m.set(s.serverId, s)
-  return m
-})
 
 const filteredBindings = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -184,20 +157,6 @@ async function load() {
     bindings.value = accRes.data.bindings ?? []
     reservations.value = accRes.data.reservations ?? []
     denylist.value = denyRes.data.items ?? []
-    servers.value = isManaged.value
-      ? ((await musicConsoleApi.listConsoleNasServers({ p })).data.items ?? [])
-      : []
-    showcases.value = supportsShowcase.value
-      ? ((await musicConsoleApi.getConsoleShowcase({ p })).data.items ?? [])
-      : []
-    if (
-      isManaged.value &&
-      !props.initialTab &&
-      !userPickedTab.value &&
-      servers.value.filter((s) => !s.retired).length === 0
-    ) {
-      tab.value = 'servers'
-    }
   } catch (e) {
     Toast.error(formatApiError(e, '加载详情失败'))
   } finally {
@@ -208,56 +167,6 @@ async function load() {
 async function handleMutated() {
   await load()
   if (props.provider) emit('mutated', props.provider.id)
-}
-
-function retireServer(srv: MusicNasServerView) {
-  if (!props.provider) return
-  const pid = props.provider.id
-  Dialog.warning({
-    title: '永久退役服务器',
-    description: `「${srv.displayName}」退役后立即阻断所有请求且 ID 不可复用。`,
-    confirmType: 'danger',
-    confirmText: '退役',
-    cancelText: '取消',
-    onConfirm: async () => {
-      try {
-        await musicConsoleApi.retireConsoleNasServer({
-          ...MUSIC_WRITE_HEADER,
-          p: pid,
-          serverId: srv.serverId,
-        })
-        Toast.success('已退役')
-        await handleMutated()
-      } catch (e) {
-        Toast.error(formatApiError(e, '退役失败'))
-      }
-    },
-  })
-}
-
-function disableShowcase(serverId: string) {
-  if (!props.provider) return
-  const pid = props.provider.id
-  Dialog.warning({
-    title: '停用展柜',
-    description: '停用后销毁展柜凭据，访客无法继续试听该服务器精选歌单。',
-    confirmType: 'danger',
-    confirmText: '停用',
-    cancelText: '取消',
-    onConfirm: async () => {
-      try {
-        await musicConsoleApi.deleteConsoleShowcase({
-          ...MUSIC_WRITE_HEADER,
-          p: pid,
-          serverId,
-        })
-        Toast.success('已停用展柜')
-        await handleMutated()
-      } catch (e) {
-        Toast.error(formatApiError(e, '停用失败'))
-      }
-    },
-  })
 }
 
 function unblock(ownerKey: string) {
@@ -285,14 +194,7 @@ function unblock(ownerKey: string) {
 }
 
 function onEsc(e: KeyboardEvent) {
-  if (
-    e.key === 'Escape' &&
-    props.provider &&
-    !createServerOpen.value &&
-    !editServer.value &&
-    !showcaseServerId.value &&
-    !actionTarget.value
-  ) {
+  if (e.key === 'Escape' && props.provider && !actionTarget.value) {
     emit('close')
   }
 }
@@ -302,27 +204,15 @@ watch([poolSub, query, statusFilter], () => {
 })
 
 watch(
-  [() => props.provider?.id, () => props.openNonce],
-  ([id]) => {
+  () => props.provider?.id,
+  (id) => {
     query.value = ''
     statusFilter.value = 'ALL'
     poolSub.value = 'bindings'
-    userPickedTab.value = false
-    const wantTab = props.initialTab
-    tab.value =
-      wantTab === 'servers' && !isManaged.value ? 'accounts' : (wantTab ?? 'accounts')
+    tab.value = 'accounts'
     if (id) void load()
   },
   { immediate: true },
-)
-
-watch(
-  () => props.refreshKey,
-  (n) => {
-    if (n && props.provider?.id) {
-      void load()
-    }
-  },
 )
 
 onMounted(() => window.addEventListener('keydown', onEsc))
@@ -377,17 +267,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
             :active-id="tab"
             :items="drawerTabs"
             type="outline"
-            @update:active-id="
-              (id) => {
-                userPickedTab = true
-                tab = id as 'accounts' | 'servers' | 'metrics'
-              }
-            "
+            @update:active-id="(id) => (tab = id as 'accounts' | 'metrics')"
           />
         </div>
 
         <div class="wb-drawer-body">
-          <VLoading v-if="loading && bindings.length === 0 && servers.length === 0" />
+          <VLoading
+            v-if="loading && bindings.length === 0 && reservations.length === 0 && denylist.length === 0"
+          />
 
           <!-- Tab 1: 账号池 -->
           <template v-else-if="tab === 'accounts'">
@@ -567,89 +454,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
             />
           </template>
 
-          <!-- Tab 2: 托管 NAS 服务器 -->
-          <template v-else-if="tab === 'servers'">
-            <div class="wb-row wb-row--between">
-              <span class="wb-soft">{{ servers.length }} 台</span>
-              <VButton size="xs" type="secondary" @click="createServerOpen = true">
-                <template #icon><RiAddLine /></template>
-                注册
-              </VButton>
-            </div>
-
-            <div v-if="servers.length === 0" class="wb-quiet-empty wb-stack" style="align-items: center">
-              <span>尚未注册服务器</span>
-              <VButton size="xs" type="secondary" @click="createServerOpen = true">
-                <template #icon><RiAddLine /></template>
-                注册服务器
-              </VButton>
-            </div>
-
-            <div v-else class="wb-list-rows" style="max-height: none">
-              <div v-for="srv in servers" :key="srv.serverId" class="wb-list-item" style="padding: 0.6rem 0.625rem">
-                <div class="wb-stack wb-trunc" style="flex: 1; gap: 0.1rem">
-                  <div class="wb-row">
-                    <span class="wb-dot" :class="srv.retired ? '' : 'wb-dot--ok'" :title="srv.retired ? '已退役' : '运行中'" />
-                    <span class="wb-trunc" style="font-size: 0.8125rem; font-weight: 500">
-                      {{ srv.displayName }}
-                    </span>
-                  </div>
-                  <span class="wb-soft wb-mono wb-trunc" :title="srv.baseUrl">
-                    {{ formatHostHint(srv.baseUrl) }}
-                  </span>
-                </div>
-
-                <div class="wb-row">
-                  <span
-                    v-if="srv.spkiSha256Pins.length > 0"
-                    class="wb-row wb-soft wb-num"
-                    :title="`TLS SPKI Pin ×${srv.spkiSha256Pins.length}`"
-                    style="gap: 0.15rem"
-                  >
-                    <RiShieldKeyholeLine />{{ srv.spkiSha256Pins.length }}
-                  </span>
-                  <span class="wb-soft wb-num" title="最大并发流">{{ srv.maxConcurrentStreams }}流</span>
-                  <VTag
-                    v-if="supportsShowcase && showcaseMap.get(srv.serverId)?.active"
-                    theme="primary"
-                  >
-                    展柜
-                  </VTag>
-                  <VDropdown v-if="!srv.retired">
-                    <button type="button" class="wb-icon-btn" aria-label="服务器操作">
-                      <RiMore2Fill />
-                    </button>
-                    <template #popper>
-                      <VDropdownItem v-close-popper @click="editServer = srv">
-                        编辑 / Pin
-                      </VDropdownItem>
-                      <VDropdownItem
-                        v-if="supportsShowcase"
-                        v-close-popper
-                        @click="showcaseServerId = srv.serverId"
-                      >
-                        {{ showcaseMap.get(srv.serverId)?.active ? '更新展柜' : '启用展柜' }}
-                      </VDropdownItem>
-                      <VDropdownItem
-                        v-if="supportsShowcase && showcaseMap.get(srv.serverId)?.active"
-                        v-close-popper
-                        type="danger"
-                        @click="disableShowcase(srv.serverId)"
-                      >
-                        停用展柜
-                      </VDropdownItem>
-                      <VDropdownDivider />
-                      <VDropdownItem v-close-popper type="danger" @click="retireServer(srv)">
-                        永久退役
-                      </VDropdownItem>
-                    </template>
-                  </VDropdown>
-                </div>
-              </div>
-            </div>
-          </template>
-
-          <!-- Tab 3: 底层指标与能力（L3 专属） -->
+          <!-- Tab 2: 底层指标与能力（L3 专属） -->
           <template v-else>
             <div v-if="props.quota" class="wb-grid-2">
               <div class="wb-kpi">
@@ -716,15 +521,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
             </VDescription>
           </template>
         </div>
-
-        <ProviderServerModals
-          v-if="props.provider && isManaged"
-          :provider="props.provider"
-          v-model:create-open="createServerOpen"
-          v-model:edit-server="editServer"
-          v-model:showcase-server-id="showcaseServerId"
-          @saved="handleMutated"
-        />
 
         <ProviderPoolActionModal
           :target="actionTarget"

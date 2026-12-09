@@ -15,27 +15,59 @@ import DualPinEditor from '@/components/DualPinEditor.vue'
 import StringListInput from '@/components/StringListInput.vue'
 import { formatFieldLabel, isSensitiveField } from '../musicLabels'
 
-const props = defineProps<{
+export interface EditServerTarget {
   provider: MusicProviderView
+  server: MusicNasServerView
+}
+
+export interface ShowcaseTarget {
+  provider: MusicProviderView
+  serverId: string
+}
+
+const props = defineProps<{
+  providers: MusicProviderView[]
   createOpen: boolean
-  editServer: MusicNasServerView | null
-  showcaseServerId: string | null
+  initialProviderId?: string | null
+  editTarget: EditServerTarget | null
+  showcaseTarget: ShowcaseTarget | null
 }>()
 
 const emit = defineEmits<{
   'update:createOpen': [value: boolean]
-  'update:editServer': [value: MusicNasServerView | null]
-  'update:showcaseServerId': [value: string | null]
-  saved: []
+  'update:editTarget': [value: EditServerTarget | null]
+  'update:showcaseTarget': [value: ShowcaseTarget | null]
+  saved: [providerId: string]
 }>()
 
 const busy = ref(false)
 const advancedOpen = ref(false)
-const supportsRelay = computed(() => Boolean(props.provider.supportsRelayDiscovery))
-const showcaseFlows = computed<MusicAuthFlowView[]>(() => props.provider.showcaseAuthFlows ?? [])
+const selectedProviderId = ref('')
+
+const createProvider = computed<MusicProviderView | null>(
+  () => props.providers.find((p) => p.id === selectedProviderId.value) ?? props.providers[0] ?? null,
+)
+const supportsRelay = computed(() => Boolean(createProvider.value?.supportsRelayDiscovery))
+const createModalTitle = computed(() => {
+  if (props.providers.length === 1 && createProvider.value) {
+    return `${createProvider.value.displayName} · 注册服务器`
+  }
+  return '注册服务器'
+})
+const showcaseFlows = computed<MusicAuthFlowView[]>(
+  () => props.showcaseTarget?.provider.showcaseAuthFlows ?? [],
+)
 const showcaseFlowOptions = computed(() =>
   showcaseFlows.value.map((f) => ({ value: f.id, label: f.label })),
 )
+
+function pickInitialProviderId(): string {
+  const preferred = props.initialProviderId?.trim() ?? ''
+  if (preferred && props.providers.some((p) => p.id === preferred)) {
+    return preferred
+  }
+  return props.providers[0]?.id ?? ''
+}
 
 const createForm = ref({
   displayName: '',
@@ -74,6 +106,7 @@ watch(
   () => props.createOpen,
   (open) => {
     if (open) {
+      selectedProviderId.value = pickInitialProviderId()
       advancedOpen.value = false
       createForm.value = {
         displayName: '',
@@ -86,33 +119,54 @@ watch(
       }
     }
   },
+  { immediate: true },
 )
 
 watch(
-  () => props.editServer,
-  (srv) => {
-    if (srv) {
-      editForm.value = {
-        displayName: srv.displayName,
-        maxConcurrentStreams: String(srv.maxConcurrentStreams || 8),
-        spkiPins: Array.from(srv.spkiSha256Pins ?? []),
-      }
+  () => props.providers,
+  () => {
+    if (
+      props.createOpen &&
+      (!selectedProviderId.value || !props.providers.some((p) => p.id === selectedProviderId.value))
+    ) {
+      selectedProviderId.value = pickInitialProviderId()
     }
   },
 )
 
 watch(
-  () => props.showcaseServerId,
-  (sid) => {
+  () => props.editTarget,
+  (target) => {
+    if (target) {
+      editForm.value = {
+        displayName: target.server.displayName,
+        maxConcurrentStreams: String(target.server.maxConcurrentStreams || 8),
+        spkiPins: Array.from(target.server.spkiSha256Pins ?? []),
+      }
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.showcaseTarget,
+  (target) => {
+    const flows = target?.provider.showcaseAuthFlows ?? []
     showcaseForm.value = {
-      flowId: sid ? (showcaseFlows.value[0]?.id ?? '') : '',
+      flowId: target ? (flows[0]?.id ?? '') : '',
       credentials: {},
       ack: false,
     }
   },
+  { immediate: true },
 )
 
 async function submitCreate() {
+  const target = createProvider.value
+  if (!target) {
+    Toast.error('暂无可用托管音源')
+    return
+  }
   const d = createForm.value
   const baseUrl = d.baseUrl.trim()
   const fnId = supportsRelay.value ? d.fnId.trim() : ''
@@ -129,7 +183,7 @@ async function submitCreate() {
   try {
     await musicConsoleApi.createConsoleNasServer({
       ...MUSIC_WRITE_HEADER,
-      p: props.provider.id,
+      p: target.id,
       musicNasServerCreateRequest: {
         displayName: d.displayName.trim() || baseUrl || fnId,
         baseUrl: baseUrl || undefined,
@@ -142,7 +196,7 @@ async function submitCreate() {
     })
     Toast.success('服务器已注册')
     emit('update:createOpen', false)
-    emit('saved')
+    emit('saved', target.id)
   } catch (e) {
     Toast.error(formatApiError(e, '注册失败'))
   } finally {
@@ -151,23 +205,24 @@ async function submitCreate() {
 }
 
 async function submitEdit() {
-  if (!props.editServer) return
+  const target = props.editTarget
+  if (!target) return
   const d = editForm.value
   busy.value = true
   try {
     await musicConsoleApi.updateConsoleNasServer({
       ...MUSIC_WRITE_HEADER,
-      p: props.provider.id,
-      serverId: props.editServer.serverId,
+      p: target.provider.id,
+      serverId: target.server.serverId,
       musicNasServerUpdateRequest: {
-        displayName: d.displayName.trim() || props.editServer.displayName,
+        displayName: d.displayName.trim() || target.server.displayName,
         maxConcurrentStreams: Math.max(1, Math.min(64, Math.trunc(Number(d.maxConcurrentStreams) || 8))),
         spkiSha256Pins: d.spkiPins.map((s) => s.trim()).filter(Boolean),
       },
     })
     Toast.success('服务器已更新')
-    emit('update:editServer', null)
-    emit('saved')
+    emit('update:editTarget', null)
+    emit('saved', target.provider.id)
   } catch (e) {
     Toast.error(formatApiError(e, '更新失败'))
   } finally {
@@ -176,7 +231,8 @@ async function submitEdit() {
 }
 
 async function submitShowcase() {
-  if (!props.showcaseServerId || !selectedFlow.value) return
+  const target = props.showcaseTarget
+  if (!target || !selectedFlow.value) return
   const d = showcaseForm.value
   if (!d.ack) {
     Toast.error('请先确认风险声明')
@@ -195,9 +251,9 @@ async function submitShowcase() {
   try {
     await musicConsoleApi.updateConsoleShowcase({
       ...MUSIC_WRITE_HEADER,
-      p: props.provider.id,
+      p: target.provider.id,
       musicShowcaseSaveRequest: {
-        serverId: props.showcaseServerId,
+        serverId: target.serverId,
         flowId: selectedFlow.value.id,
         credentials,
         acknowledgeCopyrightAndBandwidth: true,
@@ -205,8 +261,8 @@ async function submitShowcase() {
     })
     showcaseForm.value.credentials = {}
     Toast.success('展柜已启用')
-    emit('update:showcaseServerId', null)
-    emit('saved')
+    emit('update:showcaseTarget', null)
+    emit('saved', target.provider.id)
   } catch (e) {
     Toast.error(formatApiError(e, '保存失败'))
   } finally {
@@ -220,10 +276,32 @@ async function submitShowcase() {
   <VModal
     :visible="props.createOpen"
     :width="520"
-    :title="`${props.provider.displayName} · 注册服务器`"
+    :title="createModalTitle"
     @update:visible="(v: boolean) => emit('update:createOpen', v)"
   >
     <div class="music-scope wb-modal-body">
+      <div v-if="props.providers.length > 1" class="wb-field-group">
+        <span class="wb-field-label">所属音源</span>
+        <div class="wb-seg-group" role="radiogroup" aria-label="选择托管音源">
+          <button
+            v-for="p in props.providers"
+            :key="p.id"
+            type="button"
+            role="radio"
+            :aria-checked="createProvider?.id === p.id"
+            class="wb-seg-btn"
+            :class="{ 'wb-seg-btn--on': createProvider?.id === p.id }"
+            :disabled="busy"
+            @click="selectedProviderId = p.id"
+          >
+            <span class="wb-glyph wb-glyph--sm" :style="{ backgroundColor: p.badge.color }">
+              {{ p.badge.glyph }}
+            </span>
+            <span>{{ p.displayName }}</span>
+          </button>
+        </div>
+      </div>
+
       <FormKit
         id="wb-create-server-form"
         type="form"
@@ -244,7 +322,7 @@ async function submitShowcase() {
           v-model="createForm.baseUrl"
           type="url"
           name="baseUrl"
-          label="HTTPS 地址"
+          label="服务地址"
           placeholder="https://music.example.com"
           help="创建后不可改"
           validation="url"
@@ -304,7 +382,12 @@ async function submitShowcase() {
     </div>
     <template #footer>
       <VSpace>
-        <VButton type="secondary" :loading="busy" @click="submitForm('wb-create-server-form')">
+        <VButton
+          type="secondary"
+          :loading="busy"
+          :disabled="!createProvider"
+          @click="submitForm('wb-create-server-form')"
+        >
           注册
         </VButton>
         <VButton @click="emit('update:createOpen', false)">取消</VButton>
@@ -314,18 +397,18 @@ async function submitShowcase() {
 
   <!-- 编辑服务器与双 Pin 轮换 -->
   <VModal
-    :visible="Boolean(props.editServer)"
+    :visible="Boolean(props.editTarget)"
     :width="520"
-    :title="`${props.provider.displayName} · 编辑服务器`"
-    @update:visible="(v: boolean) => { if (!v) emit('update:editServer', null) }"
+    :title="props.editTarget ? `${props.editTarget.provider.displayName} · 编辑服务器` : '编辑服务器'"
+    @update:visible="(v: boolean) => { if (!v) emit('update:editTarget', null) }"
   >
-    <div v-if="props.editServer" class="music-scope wb-modal-body">
+    <div v-if="props.editTarget" class="music-scope wb-modal-body">
       <VDescription>
         <VDescriptionItem label="地址">
-          <span class="wb-mono">{{ props.editServer.baseUrl }}</span>
+          <span class="wb-mono">{{ props.editTarget.server.baseUrl }}</span>
         </VDescriptionItem>
         <VDescriptionItem label="ID">
-          <span class="wb-mono">{{ props.editServer.serverId }}</span>
+          <span class="wb-mono">{{ props.editTarget.server.serverId }}</span>
         </VDescriptionItem>
       </VDescription>
       <FormKit
@@ -361,19 +444,19 @@ async function submitShowcase() {
         <VButton type="secondary" :loading="busy" @click="submitForm('wb-edit-server-form')">
           保存
         </VButton>
-        <VButton @click="emit('update:editServer', null)">取消</VButton>
+        <VButton @click="emit('update:editTarget', null)">取消</VButton>
       </VSpace>
     </template>
   </VModal>
 
   <!-- 只读展柜（数据驱动） -->
   <VModal
-    :visible="Boolean(props.showcaseServerId)"
+    :visible="Boolean(props.showcaseTarget)"
     :width="460"
-    :title="`${props.provider.displayName} · 只读展柜`"
-    @update:visible="(v: boolean) => { if (!v) emit('update:showcaseServerId', null) }"
+    :title="props.showcaseTarget ? `${props.showcaseTarget.provider.displayName} · 只读展柜` : '只读展柜'"
+    @update:visible="(v: boolean) => { if (!v) emit('update:showcaseTarget', null) }"
   >
-    <div v-if="props.showcaseServerId" class="music-scope wb-modal-body">
+    <div v-if="props.showcaseTarget" class="music-scope wb-modal-body">
       <FormKit
         id="wb-showcase-form"
         type="form"
@@ -421,7 +504,7 @@ async function submitShowcase() {
         >
           启用
         </VButton>
-        <VButton @click="emit('update:showcaseServerId', null)">取消</VButton>
+        <VButton @click="emit('update:showcaseTarget', null)">取消</VButton>
       </VSpace>
     </template>
   </VModal>

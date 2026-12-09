@@ -80,7 +80,9 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(providersSrc).toContain('VSwitch')
     expect(providersSrc).toContain('wb-matrix')
     expect(providersSrc).toContain('wb-dirty-bar')
-    expect(providersSrc).toContain('wb-server-pill')
+    expect(providersSrc).not.toContain('wb-server-pill')
+    expect(providersSrc).not.toContain('wb-servers-empty')
+    expect(providersSrc).not.toMatch(/<ProviderServerModals[^>]*\bv-if=/)
     expect(providersSrc).toContain('ProviderServerModals')
     expect(providersSrc).toContain('registerServer')
     expect(providersSrc).not.toContain('fnmusic')
@@ -88,11 +90,20 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(providersSrc).not.toContain('SHOWCASE_FLOW_OPTIONS')
     expect(providersSrc).not.toContain('max="5000"')
 
+    const drawerSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/providers/ProviderInspectorDrawer.vue'),
+      'utf8',
+    )
+    expect(drawerSrc).not.toContain('ProviderServerModals')
+
     const serverModalsSrc = readFileSync(
       resolve(import.meta.dirname, '../views/providers/ProviderServerModals.vue'),
       'utf8',
     )
     expect(serverModalsSrc).toContain('wb-advanced-btn')
+    expect(serverModalsSrc).toContain('wb-seg-group')
+    expect(serverModalsSrc).not.toContain('fnmusic')
+    expect(serverModalsSrc).not.toContain('subsonic')
     const bindBlock = providersSrc.match(/BIND_AUDIENCE_OPTIONS[\s\S]*?\]/)?.[0] ?? ''
     expect(bindBlock).not.toContain('.All')
 
