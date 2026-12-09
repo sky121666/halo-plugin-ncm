@@ -26,21 +26,34 @@ export const musicFrontstageApi = new MusicV1FrontstageApi(undefined, '', axiosI
 
 export * from './generated'
 
+export function localizeNetworkGuardMessage(message: string): string {
+  if (message.includes('Private LAN address rejected')) {
+    return '目标为内网地址，请开启「允许内网」并配置对应内网 CIDR 白名单'
+  }
+  if (message.includes("outside server's approved CIDR allowlist")) {
+    return '目标内网地址不在已配置的内网 CIDR 白名单内，请补充对应网段'
+  }
+  if (message.includes('Blocked reserved/loopback/metadata IP')) {
+    return '目标为回环、保留或元数据地址，安全策略禁止访问'
+  }
+  return message
+}
+
 export function formatApiError(error: unknown, fallback = '请求失败'): string {
   if (isAxiosError(error)) {
     const data = error.response?.data as Record<string, unknown> | undefined
     if (data && typeof data.message === 'string' && data.message.trim()) {
-      return data.message
+      return localizeNetworkGuardMessage(data.message)
     }
     if (data && typeof data.detail === 'string' && data.detail.trim()) {
-      return data.detail
+      return localizeNetworkGuardMessage(data.detail)
     }
     if (error.response?.status) {
       return `${fallback} (${error.response.status})`
     }
   }
   if (error instanceof Error && error.message.trim()) {
-    return error.message
+    return localizeNetworkGuardMessage(error.message)
   }
   return fallback
 }

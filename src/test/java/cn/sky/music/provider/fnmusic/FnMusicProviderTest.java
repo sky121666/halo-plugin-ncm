@@ -11,6 +11,7 @@ import cn.sky.music.spi.model.CallerContext;
 import cn.sky.music.spi.model.MediaModels.SameOriginMediaRef;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -69,5 +70,46 @@ class FnMusicProviderTest {
         var lrc = fn.getLyrics(ctx, "g-1").block();
         assertThat(lrc.unverifiedFormat()).isTrue();
         assertThat(lrc.tracks()).hasSize(1);
+    }
+
+    @Test
+    void supportsJsonUserTokenNestedUserProfileMsgEnvelopeAndMusicBaseSuffix() {
+        List<String> urls = new ArrayList<>();
+        SafeHttpClient stub = req -> {
+            urls.add(req.url());
+            if (req.url().endsWith("/music/api/v1/user/password-login")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":0,\"msg\":\"ok\",\"data\":{\"userToken\":\"json-tok-1\"}}"
+                        .getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().endsWith("/music/api/v1/user/me")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":0,\"data\":{\"user\":{\"id\":\"uid-42\",\"name\":\"fn-alice\"}}}"
+                        .getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().contains("/track/metadata")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":5001,\"msg\":\"无效凭据\"}".getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+
+        var fn = new FnMusicProvider(stub, () -> Instant.parse("2026-12-09T07:00:00Z"));
+        String srvId = UUID.randomUUID().toString();
+        var confirmed = fn.confirmAuth("password", srvId, "http://10.255.255.246:5666/music/",
+            Map.of("username", "alice", "password", "pw"), Map.of(), Map.of()).block();
+        assertThat(confirmed).isNotNull();
+        assertThat(confirmed.accountId()).isEqualTo("uid-42");
+        assertThat(confirmed.profile().nickname()).isEqualTo("fn-alice");
+        assertThat(confirmed.credentialFields().get("musicToken")).isEqualTo("json-tok-1");
+        assertThat(urls).containsExactly(
+            "http://10.255.255.246:5666/music/api/v1/user/password-login",
+            "http://10.255.255.246:5666/music/api/v1/user/me");
+
+        CallerContext ctx = CallerContext.user("alice#t1", "b1", srvId, "http://10.255.255.246:5666/music/", null,
+            confirmed.credentialFields(), confirmed.deviceFields());
+        assertThatThrownBy(() -> fn.getTracks(ctx, List.of("t1")).block())
+            .isInstanceOf(MusicException.class)
+            .hasMessageContaining("无效凭据");
     }
 }

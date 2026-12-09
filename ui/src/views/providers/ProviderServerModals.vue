@@ -13,7 +13,7 @@ import {
 } from '@/api'
 import DualPinEditor from '@/components/DualPinEditor.vue'
 import StringListInput from '@/components/StringListInput.vue'
-import { formatFieldLabel, isSensitiveField } from '../musicLabels'
+import { extractPrivateLanHostCidr, formatFieldLabel, isSensitiveField } from '../musicLabels'
 
 export interface EditServerTarget {
   provider: MusicProviderView
@@ -43,6 +43,8 @@ const emit = defineEmits<{
 const busy = ref(false)
 const advancedOpen = ref(false)
 const selectedProviderId = ref('')
+const autoFilledLanCidr = ref<string | null>(null)
+const userTouchedAllowLan = ref(false)
 
 const createProvider = computed<MusicProviderView | null>(
   () => props.providers.find((p) => p.id === selectedProviderId.value) ?? props.providers[0] ?? null,
@@ -82,6 +84,8 @@ const createForm = ref({
 const editForm = ref({
   displayName: '',
   maxConcurrentStreams: '8',
+  allowLan: false,
+  allowedLanCidrs: [] as string[],
   spkiPins: [] as string[],
 })
 
@@ -108,6 +112,8 @@ watch(
     if (open) {
       selectedProviderId.value = pickInitialProviderId()
       advancedOpen.value = false
+      autoFilledLanCidr.value = null
+      userTouchedAllowLan.value = false
       createForm.value = {
         displayName: '',
         baseUrl: '',
@@ -120,6 +126,51 @@ watch(
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => createForm.value.baseUrl,
+  (url) => {
+    const cidr = extractPrivateLanHostCidr(url)
+    if (cidr) {
+      if (!userTouchedAllowLan.value && !createForm.value.allowLan) {
+        createForm.value.allowLan = true
+      }
+      const cur = createForm.value.allowedLanCidrs
+      if (
+        cur.length === 0 ||
+        (autoFilledLanCidr.value && cur.length === 1 && cur[0] === autoFilledLanCidr.value)
+      ) {
+        createForm.value.allowedLanCidrs = [cidr]
+        autoFilledLanCidr.value = cidr
+      }
+    } else {
+      if (
+        autoFilledLanCidr.value &&
+        createForm.value.allowedLanCidrs.length === 1 &&
+        createForm.value.allowedLanCidrs[0] === autoFilledLanCidr.value
+      ) {
+        createForm.value.allowedLanCidrs = []
+      }
+      if (!userTouchedAllowLan.value && autoFilledLanCidr.value && createForm.value.allowLan) {
+        createForm.value.allowLan = false
+      }
+      autoFilledLanCidr.value = null
+    }
+  },
+)
+
+watch(
+  () => createForm.value.allowLan,
+  (enabled, prev) => {
+    if (enabled && !prev && createForm.value.allowedLanCidrs.length === 0) {
+      const cidr = extractPrivateLanHostCidr(createForm.value.baseUrl)
+      if (cidr) {
+        createForm.value.allowedLanCidrs = [cidr]
+        autoFilledLanCidr.value = cidr
+      }
+    }
+  },
 )
 
 watch(
@@ -141,11 +192,25 @@ watch(
       editForm.value = {
         displayName: target.server.displayName,
         maxConcurrentStreams: String(target.server.maxConcurrentStreams || 8),
+        allowLan: Boolean(target.server.allowLan),
+        allowedLanCidrs: Array.from(target.server.allowedLanCidrs ?? []),
         spkiPins: Array.from(target.server.spkiSha256Pins ?? []),
       }
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => editForm.value.allowLan,
+  (enabled, prev) => {
+    if (enabled && !prev && editForm.value.allowedLanCidrs.length === 0 && props.editTarget) {
+      const cidr = extractPrivateLanHostCidr(props.editTarget.server.baseUrl)
+      if (cidr) {
+        editForm.value.allowedLanCidrs = [cidr]
+      }
+    }
+  },
 )
 
 watch(
@@ -208,6 +273,11 @@ async function submitEdit() {
   const target = props.editTarget
   if (!target) return
   const d = editForm.value
+  const cidrs = d.allowedLanCidrs.map((s) => s.trim()).filter(Boolean)
+  if (d.allowLan && cidrs.length === 0) {
+    Toast.error('请添加内网 CIDR')
+    return
+  }
   busy.value = true
   try {
     await musicConsoleApi.updateConsoleNasServer({
@@ -217,6 +287,8 @@ async function submitEdit() {
       musicNasServerUpdateRequest: {
         displayName: d.displayName.trim() || target.server.displayName,
         maxConcurrentStreams: Math.max(1, Math.min(64, Math.trunc(Number(d.maxConcurrentStreams) || 8))),
+        allowLan: d.allowLan,
+        allowedLanCidrs: d.allowLan ? cidrs : [],
         spkiSha256Pins: d.spkiPins.map((s) => s.trim()).filter(Boolean),
       },
     })
@@ -335,7 +407,13 @@ async function submitShowcase() {
           label="中继短 ID"
           placeholder="可选 · 填写后可留空地址"
         />
-        <FormKit v-model="createForm.allowLan" type="switch" name="allowLan" label="允许内网" />
+        <div
+          @click.capture="userTouchedAllowLan = true"
+          @keydown.space.capture="userTouchedAllowLan = true"
+          @keydown.enter.capture="userTouchedAllowLan = true"
+        >
+          <FormKit v-model="createForm.allowLan" type="switch" name="allowLan" label="允许内网" />
+        </div>
         <StringListInput
           v-if="createForm.allowLan"
           v-model="createForm.allowedLanCidrs"
@@ -436,6 +514,15 @@ async function submitShowcase() {
             validation="required|number|min:1|max:64"
           />
         </div>
+        <FormKit v-model="editForm.allowLan" type="switch" name="allowLan" label="允许内网" />
+        <StringListInput
+          v-if="editForm.allowLan"
+          v-model="editForm.allowedLanCidrs"
+          label="内网 CIDR"
+          placeholder="192.168.1.0/24"
+          required
+          :disabled="busy"
+        />
         <DualPinEditor v-model="editForm.spkiPins" :disabled="busy" />
       </FormKit>
     </div>

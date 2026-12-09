@@ -73,12 +73,26 @@ const RAW_INPUT_CLASS = [
     'disabled:cursor-not-allowed disabled:opacity-50',
 ].join(' ');
 
-function formatErrorMessage(err: unknown, fallback: string): string {
-    if (err instanceof HaloApiError) {
-        return err.message || `${fallback} (${err.status})`;
+function localizeHaloLoginGuardMessage(message: string): string {
+    if (message.includes('Private LAN address rejected')) {
+        return '该服务器为内网地址，请在后台开启「允许内网」并配置对应 CIDR 白名单';
     }
-    if (err instanceof Error && err.message) {
-        return err.message;
+    if (message.includes("outside server's approved CIDR allowlist")) {
+        return '目标内网地址不在已配置的内网 CIDR 白名单内，请检查后台服务器设置';
+    }
+    if (message.includes('Blocked reserved/loopback/metadata IP')) {
+        return '目标为回环、保留或元数据地址，安全策略禁止访问';
+    }
+    return message;
+}
+
+export function formatHaloLoginErrorMessage(err: unknown, fallback: string): string {
+    if (err instanceof HaloApiError) {
+        const msg = err.message?.trim();
+        return msg ? localizeHaloLoginGuardMessage(msg) : `${fallback} (${err.status})`;
+    }
+    if (err instanceof Error && err.message.trim()) {
+        return localizeHaloLoginGuardMessage(err.message);
     }
     return fallback;
 }
@@ -474,7 +488,7 @@ export function useHaloLoginPane(params: {
                                 void cancelHaloBinding(pid, opId);
                                 setQrPhase('error');
                                 setQrFailedKind(classifyFailureKind(err));
-                                setQrHint(formatErrorMessage(err, '确认失败'));
+                                setQrHint(formatHaloLoginErrorMessage(err, '确认失败'));
                             }
                             return;
                         }
@@ -511,7 +525,7 @@ export function useHaloLoginPane(params: {
                             activeOpRef.current = null;
                             setQrPhase('error');
                             setQrFailedKind('C');
-                            setQrHint(formatErrorMessage(err, '登录状态已失效，请刷新页面'));
+                            setQrHint(formatHaloLoginErrorMessage(err, '登录状态已失效，请刷新页面'));
                             return;
                         }
                         consecutiveErrors += 1;
@@ -527,7 +541,7 @@ export function useHaloLoginPane(params: {
             if (turnRef.current !== myTurn) return;
             setQrPhase('error');
             setQrFailedKind(classifyFailureKind(err));
-            setQrHint(formatErrorMessage(err, '获取二维码失败'));
+            setQrHint(formatHaloLoginErrorMessage(err, '获取二维码失败'));
         }
     }, [finalizeConfirmed, releaseActiveOp, stopPolling]);
 
@@ -598,7 +612,7 @@ export function useHaloLoginPane(params: {
                 return next;
             });
             setRevealed({});
-            setFormError(formatErrorMessage(err, '发送失败'));
+            setFormError(formatHaloLoginErrorMessage(err, '发送失败'));
         } finally {
             if (turnRef.current === myTurn) setSendingSms(false);
         }
@@ -681,14 +695,14 @@ export function useHaloLoginPane(params: {
             if (isSms) {
                 setSmsOpId(null);
                 setSmsNotice(null);
-                const errMsg = formatErrorMessage(err, '验证失败');
+                const errMsg = formatHaloLoginErrorMessage(err, '验证失败');
                 setFormError(
                     smsCooldownUntil > Date.now()
                         ? `${errMsg}（倒计时结束后可重新获取验证码）`
                         : `${errMsg}，请重新获取验证码`,
                 );
             } else {
-                setFormError(formatErrorMessage(err, '登录失败'));
+                setFormError(formatHaloLoginErrorMessage(err, '登录失败'));
             }
         } finally {
             if (turnRef.current === myTurn) setSubmitting(false);

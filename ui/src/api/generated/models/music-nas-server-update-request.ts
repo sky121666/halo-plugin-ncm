@@ -44,5 +44,15 @@ export interface MusicNasServerUpdateRequest {
      * @memberof MusicNasServerUpdateRequest
      */
     'spkiSha256Pins'?: Array<string>;
+    /**
+     * @type {boolean}
+     * @memberof MusicNasServerUpdateRequest
+     */
+    'allowLan'?: boolean;
+    /**
+     * @type {Array<string>}
+     * @memberof MusicNasServerUpdateRequest
+     */
+    'allowedLanCidrs'?: Array<string>;
 }
 

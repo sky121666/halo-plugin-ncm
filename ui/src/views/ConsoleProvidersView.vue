@@ -42,7 +42,12 @@ import {
   type MusicShowcaseView,
 } from '@/api'
 import { useUnsavedChangesWarning } from '@/composables/useUnsavedChangesWarning'
-import { formatAudienceMode, formatHostHint, formatWriteMode } from './musicLabels'
+import {
+  formatAudienceMode,
+  formatHostHint,
+  formatWriteMode,
+  isLanAccessIncomplete,
+} from './musicLabels'
 import ProviderInspectorDrawer from './providers/ProviderInspectorDrawer.vue'
 import ProviderServerModals, {
   type EditServerTarget,
@@ -828,6 +833,12 @@ onMounted(() => {
             theme="primary"
           >
             展柜
+          </VTag>
+          <VTag
+            v-if="isLanAccessIncomplete(item.server)"
+            theme="danger"
+          >
+            内网未放行
           </VTag>
           <VTag v-if="item.server.retired">已退役</VTag>
           <VDropdown v-if="!item.server.retired">

@@ -4,15 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cn.sky.music.core.FakeExtensionClient;
+import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.featured.PreflightJobService;
 import cn.sky.music.core.http.SafeHttpClientImpl;
+import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.PoolAdmission;
 import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
 import cn.sky.music.core.security.AudiencePolicy;
+import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.SafeNetworkGuard;
 import cn.sky.music.core.security.SecretBox;
 import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.provider.fnmusic.FnMusicProvider;
 import cn.sky.music.provider.kugou.KugouProvider;
 import cn.sky.music.provider.netease.NeteaseProvider;
 import cn.sky.music.provider.qq.QqProvider;
@@ -26,17 +30,24 @@ import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
 import cn.sky.music.spi.model.MusicModels.Track;
 import java.net.InetSocketAddress;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import reactor.core.publisher.Mono;
+import run.halo.app.core.extension.User;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.Secret;
 
@@ -247,6 +258,118 @@ class UiContractAndSecurityTest {
         assertThat(probesForT1.get()).isEqualTo(1);
         assertThat(svc.listLatestByFeatured()).extracting(PreflightJobService.JobStatus::jobId)
             .contains(resumed.jobId());
+    }
+
+    @Test
+    void consoleServerEndpointsEnforceLanAllowlistOnCreateAndUpdateInPlace() {
+        var fake = new FakeExtensionClient();
+        User admin = new User();
+        Metadata uMeta = new Metadata();
+        uMeta.setName("admin");
+        uMeta.setCreationTimestamp(FIXED_CLOCK.now());
+        uMeta.setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[\"super-role\"]"));
+        admin.setMetadata(uMeta);
+        admin.setSpec(new User.UserSpec());
+        fake.client().create(admin).block();
+
+        var box = SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32]));
+        var store = new V1SecretStore(fake.client(), box);
+        var pool = new AccountPoolService(fake.client(), store, FIXED_CLOCK, PoolAdmission.defaults(), "node-test");
+        List<String> evicted = new ArrayList<>();
+        var safeHttp = new SafeHttpClientImpl(id -> Mono.empty()) {
+            @Override
+            public void evictServer(String serverId) {
+                evicted.add(serverId);
+                super.evictServer(serverId);
+            }
+        };
+        try {
+            var fnProvider = new FnMusicProvider(safeHttp, FIXED_CLOCK);
+            var registry = new ProviderRegistry(List.of(fnProvider));
+            var tickets = new MediaTicketService(box.deriveSubKeyOrNull("media-ticket-hmac-v1"), FIXED_CLOCK);
+            var access = new MusicAccessService(registry, pool, store, fake.client(), tickets, FIXED_CLOCK);
+            var guard = new RequestGuard(fake.client(), null);
+            var settings = new MusicSettings(null);
+            var endpoint = new MusicConsoleEndpoint(
+                registry, pool, store, fake.client(), access,
+                new PreflightJobService(FIXED_CLOCK), guard, FIXED_CLOCK, safeHttp, settings);
+
+            var auth = new UsernamePasswordAuthenticationToken("admin", "n/a",
+                List.of(new SimpleGrantedAuthority("ROLE_super-role"), new SimpleGrantedAuthority("ROLE_authenticated")));
+            WebTestClient web = WebTestClient.bindToRouterFunction(endpoint.endpoint())
+                .webFilter((exchange, chain) -> chain.filter(exchange)
+                    .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth)))
+                .build();
+
+            // 1. 创建内网服务器但未开启 allowLan -> 必须当场拦截返回 403
+            web.post().uri("/providers/fnmusic/servers/create")
+                .header(RequestGuard.WRITE_HEADER, "1")
+                .bodyValue(Map.of(
+                    "displayName", "飞牛内网",
+                    "baseUrl", "http://10.255.255.246:5666/",
+                    "allowLan", false))
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectBody()
+                .jsonPath("$.message").value(msg ->
+                    assertThat(String.valueOf(msg)).contains("Private LAN address rejected"));
+
+            // 2. 开启 allowLan 且 CIDR 覆盖目标 IP -> 创建成功
+            web.post().uri("/providers/fnmusic/servers/create")
+                .header(RequestGuard.WRITE_HEADER, "1")
+                .bodyValue(Map.of(
+                    "displayName", "飞牛内网",
+                    "baseUrl", "http://10.255.255.246:5666/",
+                    "allowLan", true,
+                    "allowedLanCidrs", List.of("10.255.255.246/32")))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.allowLan").isEqualTo(true)
+                .jsonPath("$.allowedLanCidrs[0]").isEqualTo("10.255.255.246/32");
+
+            // 3. 历史遗留的 allowLan=false 内网服务器，支持通过 update 原地开启 allowLan + CIDR 并驱逐连接池缓存
+            String legacyId = UUID.randomUUID().toString();
+            ServerDefinition.Spec legacySpec = new ServerDefinition.Spec();
+            legacySpec.setDisplayName("飞牛test");
+            legacySpec.setBaseUrl("http://10.255.255.246:5666/");
+            legacySpec.setAllowLan(false);
+            legacySpec.setAllowedLanCidrs(List.of());
+            fake.client().create(ServerDefinition.create("fnmusic", legacyId, legacySpec)).block();
+            pool.registerServer("fnmusic", legacyId).block();
+
+            // 仅改名称（未传 allowLan）保持向后兼容
+            web.put().uri("/providers/fnmusic/servers/" + legacyId)
+                .header(RequestGuard.WRITE_HEADER, "1")
+                .bodyValue(Map.of("displayName", "飞牛test-renamed"))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.displayName").isEqualTo("飞牛test-renamed");
+
+            // 原地开启 allowLan + CIDR 成功且触发 evictServer
+            web.put().uri("/providers/fnmusic/servers/" + legacyId)
+                .header(RequestGuard.WRITE_HEADER, "1")
+                .bodyValue(Map.of(
+                    "displayName", "飞牛test",
+                    "allowLan", true,
+                    "allowedLanCidrs", List.of("10.255.255.246/32")))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.allowLan").isEqualTo(true)
+                .jsonPath("$.allowedLanCidrs[0]").isEqualTo("10.255.255.246/32");
+            assertThat(evicted).contains(legacyId);
+
+            // 在内网地址上再关闭 allowLan -> 拒绝 403
+            web.put().uri("/providers/fnmusic/servers/" + legacyId)
+                .header(RequestGuard.WRITE_HEADER, "1")
+                .bodyValue(Map.of("allowLan", false))
+                .exchange()
+                .expectStatus().isForbidden();
+        } finally {
+            safeHttp.shutdown();
+        }
     }
 
     private static Track sampleTrack(String id, String title, AvailabilityHint hint) {

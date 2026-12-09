@@ -355,21 +355,27 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         resolvedUrlMono = Mono.just(rawUrl);
                     }
                     return resolvedUrlMono.flatMap(resolvedUrl -> {
-                        SafeNetworkGuard.validateBaseUri(resolvedUrl);
+                        java.net.URI baseUri = SafeNetworkGuard.validateBaseUri(resolvedUrl);
                         List<String> cidrs = toStringList(body.get("allowedLanCidrs"));
-                        cidrs.forEach(SafeNetworkGuard.Cidr::parse);
+                        List<SafeNetworkGuard.Cidr> parsedCidrs = cidrs.stream()
+                            .map(SafeNetworkGuard.Cidr::parse)
+                            .toList();
                         boolean allowLan = Boolean.TRUE.equals(body.get("allowLan"));
                         if (allowLan && cidrs.isEmpty()) {
                             return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
                                 "allowLan requires explicit allowedLanCidrs"));
                         }
+                        Set<String> pins = new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins")));
+                        SafeNetworkGuard.assertHostLiteralAllowed(
+                            baseUri,
+                            new SafeNetworkGuard.ServerTrustPolicy(baseUri, allowLan, parsedCidrs, pins));
                         String serverId = UUID.randomUUID().toString();
                         ServerDefinition.Spec spec = new ServerDefinition.Spec();
                         spec.setDisplayName(String.valueOf(body.getOrDefault("displayName", resolvedUrl)).trim());
                         spec.setBaseUrl(resolvedUrl);
                         spec.setAllowLan(allowLan);
                         spec.setAllowedLanCidrs(cidrs);
-                        spec.setSpkiSha256Pins(new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins"))));
+                        spec.setSpkiSha256Pins(pins);
                         if (body.get("maxConcurrentStreams") instanceof Number n) {
                             spec.setMaxConcurrentStreams(Math.max(1, Math.min(n.intValue(), 64)));
                         }
@@ -382,7 +388,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         }).onErrorResume(HttpSupport::handleError);
     }
 
-    /** 仅允许更新非身份属性（展示名/速率/追加下一把 SPKI pin）；严禁原地修改 baseUrl！ */
+    /** 允许更新展示名、并发速率、SPKI pin 与内网放行规则；严禁原地修改 baseUrl！ */
     private Mono<ServerResponse> updateServer(ServerRequest req) {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
@@ -407,6 +413,36 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         }
                         if (body.get("maxConcurrentStreams") instanceof Number n) {
                             def.getSpec().setMaxConcurrentStreams(Math.max(1, Math.min(n.intValue(), 64)));
+                        }
+                        if (body.containsKey("allowLan") || body.containsKey("allowedLanCidrs")) {
+                            boolean nextAllowLan = body.containsKey("allowLan")
+                                ? Boolean.TRUE.equals(body.get("allowLan"))
+                                : def.getSpec().isAllowLan();
+                            List<String> existingCidrs = def.getSpec().getAllowedLanCidrs() == null
+                                ? List.of()
+                                : def.getSpec().getAllowedLanCidrs();
+                            List<String> nextCidrs = body.containsKey("allowedLanCidrs")
+                                ? toStringList(body.get("allowedLanCidrs"))
+                                : existingCidrs;
+                            if (body.containsKey("allowLan") && !nextAllowLan) {
+                                nextCidrs = List.of();
+                            }
+                            if (nextAllowLan && nextCidrs.isEmpty()) {
+                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                    "allowLan requires explicit allowedLanCidrs"));
+                            }
+                            List<SafeNetworkGuard.Cidr> parsedCidrs = nextCidrs.stream()
+                                .map(SafeNetworkGuard.Cidr::parse)
+                                .toList();
+                            java.net.URI baseUri = SafeNetworkGuard.validateBaseUri(def.getSpec().getBaseUrl());
+                            Set<String> pins = def.getSpec().getSpkiSha256Pins() == null
+                                ? Set.of()
+                                : def.getSpec().getSpkiSha256Pins();
+                            SafeNetworkGuard.assertHostLiteralAllowed(
+                                baseUri,
+                                new SafeNetworkGuard.ServerTrustPolicy(baseUri, nextAllowLan, parsedCidrs, pins));
+                            def.getSpec().setAllowLan(nextAllowLan);
+                            def.getSpec().setAllowedLanCidrs(nextCidrs);
                         }
                         return client.update(def)
                             .doOnSuccess(ignored -> {

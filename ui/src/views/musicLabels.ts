@@ -167,3 +167,46 @@ export function formatHostHint(url?: string | null): string {
     return url
   }
 }
+
+export function extractPrivateLanHostCidr(url?: string | null): string | null {
+  const raw = url?.trim()
+  if (!raw) return null
+  let host = ''
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    host = u.hostname
+  } catch {
+    return null
+  }
+  if (!host || host.includes('%')) return null
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+  const ipv4 = bare.match(/^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/)
+  if (ipv4) {
+    const o1 = Number(ipv4[1])
+    const o2 = Number(ipv4[2])
+    const o3 = Number(ipv4[3])
+    const o4 = Number(ipv4[4])
+    if (o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255) return null
+    const isRfc1918 = o1 === 10 || (o1 === 172 && o2 >= 16 && o2 <= 31) || (o1 === 192 && o2 === 168)
+    return isRfc1918 ? `${bare}/32` : null
+  }
+  const lower = bare.toLowerCase()
+  if (lower.includes(':') && /^[0-9a-f:]+$/.test(lower) && !lower.startsWith('fd00:ec2:') && !lower.startsWith('fd00:0ec2:') && lower !== 'fd00:ec2::') {
+    if (/^f[cd][0-9a-f]{2}(:|$)/.test(lower)) {
+      return `${lower}/128`
+    }
+  }
+  return null
+}
+
+export function isLanAccessIncomplete(server: {
+  baseUrl?: string | null
+  allowLan?: boolean
+  allowedLanCidrs?: string[]
+  retired?: boolean
+}): boolean {
+  if (server.retired) return false
+  if (!extractPrivateLanHostCidr(server.baseUrl)) return false
+  return !server.allowLan || !server.allowedLanCidrs || server.allowedLanCidrs.length === 0
+}

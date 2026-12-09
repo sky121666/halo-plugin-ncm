@@ -321,11 +321,12 @@ public class FnMusicProvider implements
     public Mono<UserProfile> getProfile(CallerContext ctx) {
         return getJson(ctx, "/user/me")
             .map(d -> {
-                String uid = firstText(d, "guid", "uid", "id", "username");
+                JsonNode userNode = (d != null && d.path("user").isObject()) ? d.path("user") : d;
+                String uid = firstText(userNode, "guid", "uid", "id", "username", "name");
                 if (uid == null || uid.isBlank()) {
                     throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "Invalid fnOS user profile response");
                 }
-                String nick = firstText(d, "nickname", "displayName", "username");
+                String nick = firstText(userNode, "nickname", "displayName", "name", "username");
                 return new UserProfile(uid, nick == null ? uid : nick, null, false, Map.of());
             });
     }
@@ -442,7 +443,8 @@ public class FnMusicProvider implements
                 int code = root.get("code").asInt();
                 if (code != 0 && code != 200) {
                     if (code == 401) throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "fnOS auth required");
-                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, root.path("message").asText("fnOS error " + code));
+                    String msg = firstText(root, "msg", "message");
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, msg != null ? msg : "fnOS error " + code);
                 }
             }
             return root.has("data") ? root.path("data") : root;
@@ -460,7 +462,7 @@ public class FnMusicProvider implements
                 return first.substring("music-token=".length());
             }
         }
-        return firstText(data, "token", "musicToken", "accessToken");
+        return firstText(data, "userToken", "token", "musicToken", "accessToken");
     }
 
     private static List<Track> mapTracks(CallerContext ctx, JsonNode arr) {
@@ -531,7 +533,13 @@ public class FnMusicProvider implements
     }
 
     private static String apiUrl(String baseUrl, String suffix) {
-        String clean = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        String clean = baseUrl == null ? "" : baseUrl.trim();
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        if (clean.endsWith("/music")) {
+            return clean + "/api/v1" + suffix;
+        }
         return clean + API_PREFIX + suffix;
     }
 

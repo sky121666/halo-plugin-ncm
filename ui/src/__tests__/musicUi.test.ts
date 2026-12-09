@@ -1,18 +1,22 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { AxiosError, AxiosHeaders } from 'axios'
 import {
   formatApiError,
   formatBytes,
+  localizeNetworkGuardMessage,
   MusicProviderPolicyViewBindModeEnum,
   splitCommaList,
 } from '@/api'
 import { buildSharePath, decodeResourceRef, encodeResourceRef } from '@/api/resourceRef'
 import {
+  extractPrivateLanHostCidr,
   formatAudienceMode,
   formatHostHint,
   formatIssueStatus,
   formatWriteMode,
+  isLanAccessIncomplete,
   isSensitiveField,
 } from '@/views/musicLabels'
 
@@ -59,6 +63,58 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(isSensitiveField('password')).toBe(true)
     expect(isSensitiveField('apiKey')).toBe(true)
     expect(isSensitiveField('username')).toBe(false)
+
+    expect(extractPrivateLanHostCidr('http://10.255.255.246:5666/')).toBe('10.255.255.246/32')
+    expect(extractPrivateLanHostCidr('http://192.168.1.50:4533/rest')).toBe('192.168.1.50/32')
+    expect(extractPrivateLanHostCidr('https://172.16.0.10/')).toBe('172.16.0.10/32')
+    expect(extractPrivateLanHostCidr('http://[fd00:1234::1]:5666/')).toBe('fd00:1234::1/128')
+    expect(extractPrivateLanHostCidr('http://127.0.0.1:5666/')).toBeNull()
+    expect(extractPrivateLanHostCidr('http://169.254.169.254/')).toBeNull()
+    expect(extractPrivateLanHostCidr('http://100.64.0.1/')).toBeNull()
+    expect(extractPrivateLanHostCidr('http://[fd00:ec2::254]/')).toBeNull()
+    expect(extractPrivateLanHostCidr('https://nas.example.com/')).toBeNull()
+
+    expect(
+      isLanAccessIncomplete({
+        baseUrl: 'http://10.255.255.246:5666/',
+        allowLan: false,
+        allowedLanCidrs: [],
+        retired: false,
+      }),
+    ).toBe(true)
+    expect(
+      isLanAccessIncomplete({
+        baseUrl: 'http://10.255.255.246:5666/',
+        allowLan: true,
+        allowedLanCidrs: ['10.255.255.246/32'],
+        retired: false,
+      }),
+    ).toBe(false)
+    expect(
+      isLanAccessIncomplete({
+        baseUrl: 'http://10.255.255.246:5666/',
+        allowLan: false,
+        allowedLanCidrs: [],
+        retired: true,
+      }),
+    ).toBe(false)
+
+    expect(localizeNetworkGuardMessage('Private LAN address rejected (allowLan is disabled)')).toContain(
+      '允许内网',
+    )
+    expect(localizeNetworkGuardMessage("Private LAN address outside server's approved CIDR allowlist")).toContain(
+      '白名单内',
+    )
+    expect(localizeNetworkGuardMessage('Blocked reserved/loopback/metadata IP address')).toContain('安全策略禁止访问')
+
+    const lanErr = new AxiosError('Request failed with status code 403', undefined, undefined, undefined, {
+      status: 403,
+      statusText: 'Forbidden',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+      data: { message: 'Private LAN address rejected (allowLan is disabled)' },
+    })
+    expect(formatApiError(lanErr, '更新失败')).toContain('允许内网')
   })
 
   it('enforces low-noise CSS craft: zero !important, reduced-motion, superellipse, CJK switches', () => {

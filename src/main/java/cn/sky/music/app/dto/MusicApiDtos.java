@@ -283,7 +283,9 @@ public final class MusicApiDtos {
         String displayName,
         Integer maxConcurrentStreams,
         Long maxBytesPerMinute,
-        List<String> spkiSha256Pins
+        List<String> spkiSha256Pins,
+        Boolean allowLan,
+        List<String> allowedLanCidrs
     ) {
     }
 

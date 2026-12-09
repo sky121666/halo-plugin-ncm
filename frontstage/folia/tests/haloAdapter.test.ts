@@ -106,9 +106,11 @@ import {
 } from '../../../src/halo/haloAuthFlows';
 import {
     fetchHaloProvidersWithOwner,
+    HaloApiError,
     type HaloProviderDescriptorDto,
 } from '../../../src/halo/haloApi';
 import {
+    formatHaloLoginErrorMessage,
     resolveFlowTabIcon,
     shouldShowFlowTabIcons,
 } from '../../../src/halo/HaloProviderLogin';
@@ -1689,5 +1691,29 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             { id: 'ptlogin', kind: 'QR', label: '网页互联', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] },
         ];
         expect(shouldShowFlowTabIcons(fourQrFlows)).toBe(false);
+    });
+
+    it('localizes SafeNetworkGuard 403 error messages to Chinese actionable guidance in login pane', () => {
+        expect(
+            formatHaloLoginErrorMessage(
+                new HaloApiError(403, 'forbidden', 'Private LAN address rejected (allowLan is disabled)'),
+                '登录失败',
+            ),
+        ).toContain('允许内网');
+        expect(
+            formatHaloLoginErrorMessage(
+                new HaloApiError(403, 'forbidden', "Private LAN address outside server's approved CIDR allowlist"),
+                '登录失败',
+            ),
+        ).toContain('白名单内');
+        expect(
+            formatHaloLoginErrorMessage(
+                new HaloApiError(403, 'forbidden', 'Blocked reserved/loopback/metadata IP address'),
+                '登录失败',
+            ),
+        ).toContain('安全策略禁止访问');
+        expect(
+            formatHaloLoginErrorMessage(new HaloApiError(401, 'auth_expired', '密码错误'), '登录失败'),
+        ).toBe('密码错误');
     });
 });
