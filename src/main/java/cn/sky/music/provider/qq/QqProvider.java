@@ -16,6 +16,7 @@ import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import cn.sky.music.spi.model.MediaModels.PlayResolution;
 import cn.sky.music.spi.model.MediaModels.PlayStatus;
 import cn.sky.music.spi.model.MediaModels.TrialWindow;
+import cn.sky.music.spi.model.MediaModels.UpstreamMediaRequest;
 import cn.sky.music.spi.model.MusicModels.AlbumDetail;
 import cn.sky.music.spi.model.MusicModels.AlbumSummary;
 import cn.sky.music.spi.model.MusicModels.ArtistDetail;
@@ -54,6 +55,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -76,12 +78,18 @@ public class QqProvider implements
     MusicProvider.LyricsCapability,
     MusicProvider.AuthCapability,
     MusicProvider.LibraryReadCapability,
-    MusicProvider.LibraryWriteCapability {
+    MusicProvider.LibraryWriteCapability,
+    MusicProvider.MediaProxyCapability {
 
     public static final String ID = "qq";
     private static final String MUSICU_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg";
     private static final String DEFAULT_STREAM_HOST = "https://ws.stream.qqmusic.qq.com/";
     private static final String COVER_TEMPLATE = "https://y.gtimg.cn/music/photo_new/T002R500x500M000%s.jpg";
+    private static final long MAX_COVER_BYTES = 5L * 1024 * 1024;
+    private static final int MAX_COVER_URL_BYTES = 360;
+    private static final Pattern VALID_ALBUM_MID = Pattern.compile("^[A-Za-z0-9]{1,32}$");
+    private static final Base64.Encoder B64_URL_ENC = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder B64_URL_DEC = Base64.getUrlDecoder();
     private static final String WECHAT_APP_ID = "wx48db31d50e334801";
     private static final String WECHAT_CONNECT_URL = "https://open.weixin.qq.com/connect/qrconnect";
     private static final String WECHAT_QR_IMG_PREFIX = "https://open.weixin.qq.com/connect/qrcode/";
@@ -124,7 +132,8 @@ public class QqProvider implements
             CapabilityFamily.LYRICS,
             CapabilityFamily.AUTH,
             CapabilityFamily.LIBRARY_READ,
-            CapabilityFamily.LIBRARY_WRITE
+            CapabilityFamily.LIBRARY_WRITE,
+            CapabilityFamily.MEDIA_PROXY
         ),
         List.of(
             new AuthFlowDescriptor("wechat", AuthFlowKind.QR, "微信扫码（纯 HTTP 无状态）", true, false, List.of()),
@@ -202,7 +211,7 @@ public class QqProvider implements
                 AlbumSummary summary = new AlbumSummary(
                     new ResourceRef(ID, null, ResourceKind.ALBUM, mid),
                     basic.path("albumName").asText(""),
-                    String.format(COVER_TEMPLATE, mid), null, null);
+                    String.format(COVER_TEMPLATE, mid), coverProxyRefForAlbumMid(mid), null);
                 List<Track> tracks = new ArrayList<>();
                 for (JsonNode s : data.path("songList")) {
                     tracks.add(mapTrack(s.has("songInfo") ? s.path("songInfo") : s));
@@ -246,12 +255,13 @@ public class QqProvider implements
                     throw new MusicException(MusicErrorCode.NOT_FOUND, "QQ playlist not found");
                 }
                 int total = dir.path("songnum").asInt(0);
+                String picUrl = upgradeHttps(dir.path("picurl").asText(null));
                 PlaylistSummary summary = new PlaylistSummary(
                     new ResourceRef(ID, null, ResourceKind.PLAYLIST, playlistId),
                     dir.path("title").asText(""),
                     dir.path("desc").asText(""),
-                    upgradeHttps(dir.path("picurl").asText(null)),
-                    null,
+                    picUrl,
+                    coverProxyRefForUrl(picUrl),
                     dir.path("creator").path("nick").asText(""),
                     dir.path("creator").path("uin").asText(""),
                     total,
@@ -299,25 +309,27 @@ public class QqProvider implements
                         for (JsonNode a : body.path("album").path("list")) {
                             String mid = a.path("albumMID").asText();
                             items.add(new AlbumSummary(new ResourceRef(ID, null, ResourceKind.ALBUM, mid),
-                                a.path("albumName").asText(""), String.format(COVER_TEMPLATE, mid), null, null));
+                                a.path("albumName").asText(""), String.format(COVER_TEMPLATE, mid), coverProxyRefForAlbumMid(mid), null));
                         }
                         yield new SearchResult(scope, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null, null);
                     }
                     case ARTIST -> {
                         List<ArtistSummary> items = new ArrayList<>();
                         for (JsonNode ar : body.path("singer").path("list")) {
+                            String pic = upgradeHttps(ar.path("singerPic").asText(null));
                             items.add(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, ar.path("singerMID").asText()),
-                                ar.path("singerName").asText(""), upgradeHttps(ar.path("singerPic").asText(null)), null));
+                                ar.path("singerName").asText(""), pic, coverProxyRefForUrl(pic)));
                         }
                         yield new SearchResult(scope, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null);
                     }
                     case PLAYLIST -> {
                         List<PlaylistSummary> items = new ArrayList<>();
                         for (JsonNode p : body.path("songlist").path("list")) {
+                            String pic = upgradeHttps(p.path("imgurl").asText(null));
                             items.add(new PlaylistSummary(
                                 new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("dissid").asText()),
                                 p.path("dissname").asText(""), p.path("introduction").asText(""),
-                                upgradeHttps(p.path("imgurl").asText(null)), null,
+                                pic, coverProxyRefForUrl(pic),
                                 p.path("creator").path("name").asText(""), "", p.path("song_count").asInt(0),
                                 false, false, ""));
                         }
@@ -341,10 +353,11 @@ public class QqProvider implements
                 List<PlaylistSummary> out = new ArrayList<>();
                 for (JsonNode group : data.path("group")) {
                     for (JsonNode top : group.path("toplist")) {
+                        String pic = upgradeHttps(top.path("frontPicUrl").asText(null));
                         out.add(new PlaylistSummary(
                             new ResourceRef(ID, null, ResourceKind.PLAYLIST, top.path("topId").asText()),
                             top.path("title").asText(""), top.path("intro").asText(""),
-                            upgradeHttps(top.path("frontPicUrl").asText(null)), null, "QQ 音乐", "",
+                            pic, coverProxyRefForUrl(pic), "QQ 音乐", "",
                             top.path("totalNum").asInt(0), false, false, top.path("period").asText("")));
                     }
                 }
@@ -355,14 +368,36 @@ public class QqProvider implements
     @Override
     public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
         String quality = (requestedQuality == null || requestedQuality.isBlank()) ? "standard" : requestedQuality;
-        String prefix = switch (quality) {
-            case "lossless" -> "F000";
-            case "exhigh", "higher" -> "M800";
-            default -> "M500";
+        List<String> ladder = switch (quality.toLowerCase(Locale.ROOT)) {
+            case "lossless", "hires" -> List.of("F000", "M800", "M500", "C400");
+            case "exhigh", "higher" -> List.of("M800", "M500", "C400");
+            default -> List.of("M500", "C400");
         };
-        String ext = "F000".equals(prefix) ? ".flac" : ".mp3";
-        String filename = prefix + trackId + trackId + ext;
         String uin = ctx.identityKind() == IdentityKind.USER ? ctx.credentials().getOrDefault("uin", "0") : "0";
+        return Flux.fromIterable(ladder)
+            .concatMap(prefix -> requestPlayForPrefix(ctx, trackId, quality, prefix, uin))
+            .takeUntil(res -> res.status() == PlayStatus.FULL)
+            .collectList()
+            .map(candidates -> {
+                for (PlayResolution r : candidates) {
+                    if (r.status() == PlayStatus.FULL) return r;
+                }
+                if (!candidates.isEmpty()) {
+                    return candidates.get(0);
+                }
+                return PlayResolution.unavailable(quality, ctx.identityKind(), "QQ track unavailable or requires VIP");
+            });
+    }
+
+    private Mono<PlayResolution> requestPlayForPrefix(
+        CallerContext ctx, String trackId, String requestedQuality, String prefix, String uin
+    ) {
+        String ext = switch (prefix) {
+            case "F000" -> ".flac";
+            case "C400" -> ".m4a";
+            default -> ".mp3";
+        };
+        String filename = prefix + trackId + trackId + ext;
         return musicu(ctx, "req", "music.vkey.GetVkey", "UrlGetVkey", Map.of(
             "guid", ctx.deviceCredentials().getOrDefault("guid", "10000"),
             "songmid", List.of(trackId),
@@ -371,11 +406,11 @@ public class QqProvider implements
             "uin", uin,
             "loginflag", ctx.identityKind() == IdentityKind.USER ? 1 : 0,
             "platform", "20"))
-            .map(data -> {
+            .flatMap(data -> {
                 JsonNode midInfo = data.path("midurlinfo").path(0);
                 String purl = midInfo.path("purl").asText("");
                 if (purl.isBlank()) {
-                    return PlayResolution.unavailable(quality, ctx.identityKind(), "QQ track unavailable or requires VIP");
+                    return Mono.empty();
                 }
                 String sip = data.path("sip").isArray() && !data.path("sip").isEmpty()
                     ? upgradeHttps(data.path("sip").get(0).asText(DEFAULT_STREAM_HOST))
@@ -387,20 +422,40 @@ public class QqProvider implements
                 TrialWindow trial = isTrial
                     ? new TrialWindow(null, null, midInfo.has("try_duration") ? midInfo.get("try_duration").asLong() * 1000L : 60_000L)
                     : null;
-                String codec = "F000".equals(prefix) ? "flac" : "mp3";
-                return new PlayResolution(
+                String actualQuality = switch (prefix) {
+                    case "F000" -> "lossless";
+                    case "M800" -> "exhigh";
+                    default -> "standard";
+                };
+                String codec = switch (prefix) {
+                    case "F000" -> "flac";
+                    case "C400" -> "aac";
+                    default -> "mp3";
+                };
+                String container = switch (prefix) {
+                    case "F000" -> "flac";
+                    case "C400" -> "m4a";
+                    default -> "mp3";
+                };
+                long bitrate = switch (prefix) {
+                    case "F000" -> 900_000L;
+                    case "M800" -> 320_000L;
+                    case "C400" -> 96_000L;
+                    default -> 128_000L;
+                };
+                return Mono.just(new PlayResolution(
                     isTrial ? PlayStatus.TRIAL : PlayStatus.FULL,
                     new DirectHttpsUrl(fullUrl, false),
                     trial,
-                    quality,
-                    quality,
+                    requestedQuality,
+                    actualQuality,
                     codec,
-                    codec,
-                    "F000".equals(prefix) ? 900_000L : ("M800".equals(prefix) ? 320_000L : 128_000L),
+                    container,
+                    bitrate,
                     null,
                     clock.now().plus(Duration.ofMinutes(15)),
                     ctx.identityKind(),
-                    isTrial ? "仅支持试听片段" : null);
+                    isTrial ? "仅支持试听片段" : null));
             });
     }
 
@@ -844,10 +899,11 @@ public class QqProvider implements
             .map(d -> {
                 List<PlaylistSummary> out = new ArrayList<>();
                 for (JsonNode p : d.path("v_playlist")) {
+                    String pic = upgradeHttps(p.path("picUrl").asText(null));
                     out.add(new PlaylistSummary(
                         new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("tid").asText(p.path("dirId").asText())),
                         p.path("dirName").asText(""), p.path("desc").asText(""),
-                        upgradeHttps(p.path("picUrl").asText(null)), null, "", uin,
+                        pic, coverProxyRefForUrl(pic), "", uin,
                         p.path("songNum").asInt(0), true, p.path("dirShow").asInt(1) == 0,
                         String.valueOf(p.path("updateTime").asLong(0L))));
                 }
@@ -1110,15 +1166,16 @@ public class QqProvider implements
         opaque.put("songmid", mid);
         if (!id.isEmpty()) opaque.put("songid", id);
         if (!mediaMid.isEmpty()) opaque.put("mediaMid", mediaMid);
+        ResourceRef coverProxy = coverProxyRefForAlbumMid(albumMid);
         return new Track(
             new ResourceRef(ID, null, ResourceKind.TRACK, mid.isEmpty() ? id : mid),
             s.path("name").asText(s.path("title").asText("")),
             artists,
             albumMid.isEmpty() ? null : new AlbumSummary(new ResourceRef(ID, null, ResourceKind.ALBUM, albumMid),
-                al.path("name").asText(al.path("title").asText("")), cover, null, null),
+                al.path("name").asText(al.path("title").asText("")), cover, coverProxy, null),
             s.path("interval").asLong(0L) * 1000L,
             cover,
-            null,
+            coverProxy,
             false,
             hint,
             opaque);
@@ -1177,6 +1234,82 @@ public class QqProvider implements
             return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.ALBUM, album.group(1)));
         }
         return java.util.Optional.empty();
+    }
+
+    @Override
+    public Mono<UpstreamMediaRequest> buildMediaRequest(
+        CallerContext ctx, ResourceRef ref, String rangeHeader, String ifRangeHeader, String sizeVariant
+    ) {
+        if (ref == null || ref.kind() != ResourceKind.COVER) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "QQ media proxy only supports cover resources"));
+        }
+        String itemId = ref.itemId();
+        String targetUrl;
+        if (itemId.startsWith("a:")) {
+            String albumMid = itemId.substring(2);
+            if (!VALID_ALBUM_MID.matcher(albumMid).matches()) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Invalid QQ albumMid cover ref"));
+            }
+            targetUrl = String.format(COVER_TEMPLATE, albumMid);
+        } else if (itemId.startsWith("u:")) {
+            try {
+                byte[] bytes = B64_URL_DEC.decode(itemId.substring(2));
+                String decoded = new String(bytes, StandardCharsets.UTF_8);
+                targetUrl = validateAllowedCoverUrl(decoded);
+            } catch (IllegalArgumentException e) {
+                return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Malformed QQ cover proxy URL"));
+            }
+        } else {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Unsupported QQ cover proxy ref"));
+        }
+        if (targetUrl == null) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Disallowed QQ cover host or URL"));
+        }
+        return Mono.just(new UpstreamMediaRequest(
+            "GET",
+            targetUrl,
+            Map.of("Referer", List.of("https://y.qq.com/"), "User-Agent", List.of(USER_AGENT)),
+            true,
+            MAX_COVER_BYTES));
+    }
+
+    private static ResourceRef coverProxyRefForAlbumMid(String albumMid) {
+        if (albumMid == null || !VALID_ALBUM_MID.matcher(albumMid).matches()) {
+            return null;
+        }
+        return new ResourceRef(ID, null, ResourceKind.COVER, "a:" + albumMid);
+    }
+
+    private static ResourceRef coverProxyRefForUrl(String rawUrl) {
+        String valid = validateAllowedCoverUrl(rawUrl);
+        if (valid == null || valid.getBytes(StandardCharsets.UTF_8).length > MAX_COVER_URL_BYTES) {
+            return null;
+        }
+        return new ResourceRef(ID, null, ResourceKind.COVER,
+            "u:" + B64_URL_ENC.encodeToString(valid.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String validateAllowedCoverUrl(String rawUrl) {
+        String norm = upgradeHttps(rawUrl == null ? null : rawUrl.trim());
+        if (norm == null || norm.isBlank()) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(norm);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return null;
+            if (uri.getRawUserInfo() != null) return null;
+            int port = uri.getPort();
+            if (port != -1 && port != 443) return null;
+            String host = uri.getHost();
+            if (host == null) return null;
+            String lower = host.toLowerCase(Locale.ROOT);
+            boolean allowed = "y.gtimg.cn".equals(lower)
+                || lower.endsWith(".gtimg.cn")
+                || lower.endsWith(".qpic.cn");
+            return allowed ? uri.toString() : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static String randomHex(int chars) {

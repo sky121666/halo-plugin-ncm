@@ -71,6 +71,7 @@ public class FeaturedPlaylist extends AbstractExtension {
         private String title;
         private String description;
         private String coverUrl;
+        private String coverRef;
         private String creatorName;
         private int trackCount;
         private int sortOrder;

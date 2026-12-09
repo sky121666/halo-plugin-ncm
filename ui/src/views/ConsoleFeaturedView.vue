@@ -31,6 +31,7 @@ import {
   musicConsoleApi,
   musicFrontstageApi,
   musicPublicApi,
+  refreshConsoleFeaturedMetadata,
   type MusicFeaturedPlaylistView,
   type MusicPreflightJobView,
   type MusicProviderView,
@@ -386,6 +387,22 @@ function removeItem(item: MusicFeaturedPlaylistView) {
       }
     },
   })
+}
+
+async function refreshMetadata(item: MusicFeaturedPlaylistView) {
+  busy.value = true
+  try {
+    const { data } = await refreshConsoleFeaturedMetadata(item.id)
+    const idx = items.value.findIndex((x) => x.id === item.id)
+    if (idx >= 0) {
+      items.value.splice(idx, 1, data)
+    }
+    Toast.success('已同步歌单元数据')
+  } catch (e) {
+    Toast.error(formatApiError(e, '同步失败'))
+  } finally {
+    busy.value = false
+  }
 }
 
 async function startPreflight(item: MusicFeaturedPlaylistView) {
@@ -771,6 +788,7 @@ onBeforeUnmount(stopPolling)
           </button>
           <template #popper>
             <VDropdownItem v-close-popper @click="openEdit(item)">编辑</VDropdownItem>
+            <VDropdownItem v-close-popper @click="refreshMetadata(item)">同步元信息</VDropdownItem>
             <template v-if="providerOf(item.providerId)?.supportsGuestPreflight">
               <VDropdownItem
                 v-if="jobs[item.id]?.state !== 'RUNNING'"

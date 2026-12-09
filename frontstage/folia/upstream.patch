@@ -1,3 +1,5 @@
+diff --git a/index.html b/index.html
+index 39ec48c..d22ae29 100644
 --- a/index.html
 +++ b/index.html
 @@ -13,21 +13,8 @@
@@ -24,38 +26,47 @@
      <!-- 首屏加载遮罩：内联样式，随 HTML 首帧一起绘制，不等 index.css 与 JS bundle。
           由 src/utils/appSplash.ts 在 React 挂载后淡出并移除。 -->
      <style>
---- a/vite.config.ts
-+++ b/vite.config.ts
-@@ -205,7 +205,7 @@
-     .slice(0, 12)}`;
- 
-   return {
--    base: process.env.ELECTRON === 'true' ? './' : '/',
-+    base: process.env.FOLIA_BASE_PATH || (process.env.ELECTRON === 'true' ? './' : '/'),
-     worker: {
-       format: 'es'
-     },
-@@ -282,7 +282,7 @@
-       icuFoliaDataPlugin(),
-       nebbiaStrokesPlugin(),
-       react(),
--      VitePWA({
-+      ...(process.env.FOLIA_DISABLE_PWA === '1' ? [] : [VitePWA({
-         registerType: 'autoUpdate',
-         includeAssets: ['icon.svg'],
-         devOptions: {
-@@ -324,7 +324,7 @@
-             }
-           ]
-         }
--      })
-+      })]),
-     ],
-     define: {
-       '__COMMIT_HASH__': JSON.stringify(commitHash + commitSuffix),
+diff --git a/src/App.tsx b/src/App.tsx
+index 8b83d91..66d09fa 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -134,6 +134,9 @@ import { useNavidromeScrobbleReporter } from './hooks/useNavidromeScrobbleReport
+ import { usePlaybackReporter } from './components/app/playback/bridges/usePlaybackReporter';
+ import { useRecentPlaysRecorder } from './components/app/home/explore/useRecentPlaysRecorder';
+ import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
++import { hasHaloRuntimeConfig } from './halo/haloApi';
++import { useHaloRuntimeBridge } from './halo/haloDirectAndSession';
++import { HaloGuestImportPrompt } from './halo/HaloGuestImportPrompt';
+ import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
+ import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
+ import { usePlaybackVisualizerBridge } from './components/app/playback/bridges/usePlaybackVisualizerBridge';
+@@ -1050,6 +1053,13 @@ export default function App() {
+         getDisplaySong,
+         endHeldTransition,
+     });
++    useHaloRuntimeBridge({
++        audioRef,
++        pendingResumeTimeRef,
++        navigateToCollection,
++        navigateToSearch,
++        playSong,
++    });
+     const handleSearchResultArtistOpen = useCallback(async (
+         track: UnifiedSong,
+         artistName: string,
+@@ -2988,6 +2998,7 @@ export default function App() {
+             <PlaybackEntryViewPrompt theme={theme} />
+             <LocalFolderAccessPrompt theme={theme} />
+             <QishuiRetiredPrompt />
++            {hasHaloRuntimeConfig() && <HaloGuestImportPrompt isDaylight={isDaylight} />}
+             {/* With 自动 AI 分词 on, segments a song that has no saved split by itself (issue #960). */}
+             <AutoLyricSegmentationHost visualizerMode={visualizerMode} isLyricsLoading={isLyricsLoading} save={lyricSegmentationActions.save} />
+             <TrackEndCountdownHost enabled={stageTrackPillOnScreen && nextUpTrack !== null} duration={displayDuration} />
+diff --git a/src/bootstrap.tsx b/src/bootstrap.tsx
+index 9e09be1..2221eaf 100644
 --- a/src/bootstrap.tsx
 +++ b/src/bootstrap.tsx
-@@ -16,6 +16,8 @@
+@@ -16,6 +16,8 @@ import { installSourceSwitchCommands } from './components/command-palette/source
  import { installSongNoteTagCommands } from './components/command-palette/songNoteTagCommandsInstaller';
  import { isModsBridgeAvailable } from './mods/ipc';
  import { registerWebSources } from './services/onlineMusic/web';
@@ -64,7 +75,7 @@
  import { noteFoliumFirstScreenMounted, startFoliumForMainWindow } from './mods/runtime/mainWindowStart';
  import { installNativeDragGuard } from './utils/nativeDragGuard';
  import { prewarmSavedVisualizer, prewarmVisualizersWhenIdle } from './components/visualizer/prewarmVisualizers';
-@@ -102,7 +104,7 @@
+@@ -102,7 +104,7 @@ const renderApp = () => root.render(
  if (isMainApp) installLibrarySuiteChromeCommands();
  // The web build has no mod runtime: its three platforms are registered here, in every window, before
  // anything renders (Folium 2.0 plan §8, services/onlineMusic/web/). The desktop gets them from their source mods.
@@ -73,7 +84,7 @@
  // One search command per registered online source (no default platform), put in again when the sources change.
  if (isMainApp) installProviderSearchCommands();
  // One command per state each source can be switched to (Settings → Sources), following the main process's states.
-@@ -128,6 +130,11 @@
+@@ -128,6 +130,11 @@ const bootFolium = async () => {
  // 和 mod 加载并行跑，自带超时，失败只是这次不套用。
  const bootNavidrome = async () => {
      if (!isMainApp) return;
@@ -85,498 +96,8 @@
      const result = await bootNavidromeServerPreset();
      // useLibraryStore 在模块加载时就读过开关，这里补一次同步。
      if (result === 'applied') setNavidromeEnabledState(isNavidromeEnabled());
---- a/src/services/navidromeService.ts
-+++ b/src/services/navidromeService.ts
-@@ -30,6 +30,7 @@
-     NavidromeServerProfile,
- } from '../types/navidrome';
- import md5 from 'blueimp-md5';
-+import { blockDirectNavidromePasswordWrite, isHaloNavidromeManaged, shouldBlockNavidromeAutoScrobble } from '../halo/haloNavidromeBridge';
- 
- // LocalStorage key for config
- const CONFIG_KEY = 'navidrome_config';
-@@ -45,6 +46,7 @@
- 
- // Check if Navidrome is enabled
- export const isNavidromeEnabled = (): boolean => {
-+    if (isHaloNavidromeManaged()) return false;
-     return localStorage.getItem(ENABLED_KEY) === 'true';
- };
- 
-@@ -55,6 +57,7 @@
- 
- // Get stored configuration
- export const getNavidromeConfig = (): NavidromeConfig | null => {
-+    if (isHaloNavidromeManaged()) return null;
-     try {
-         const stored = localStorage.getItem(CONFIG_KEY);
-         if (stored) {
-@@ -78,6 +81,7 @@
- 
- // Save configuration
- export const saveNavidromeConfig = (config: NavidromeConfig, origin: NavidromeConfigOrigin = 'manual'): void => {
-+    if (blockDirectNavidromePasswordWrite()) return;
-     clearStableUrlSaltCache();
-     localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
-     if (origin === 'server') {
-@@ -511,6 +515,7 @@
-             submission?: boolean;
-         } = {}
-     ): Promise<boolean> => {
-+        if (shouldBlockNavidromeAutoScrobble()) return false;
-         try {
-             const res = await fetchSubsonic<Record<string, never>>(config, 'scrobble', {
-                 id: songId,
---- a/src/services/repositories/cacheUsage.ts
-+++ b/src/services/repositories/cacheUsage.ts
-@@ -63,6 +63,16 @@
- 
- export const emptyCacheUsage = (): CacheUsage => ({ playlist: 0, lyrics: 0, cover: 0, media: 0, analysis: 0, volumeBalance: 0, mediaCount: 0 });
- 
-+const getCoverDescriptorSize = (data: unknown): number => {
-+  if (!data || typeof data !== 'object') return 0;
-+  const candidate = data as { backend?: unknown; size?: unknown };
-+  return (candidate.backend === 'opfs' || candidate.backend === 'electron')
-+    && typeof candidate.size === 'number'
-+    && Number.isFinite(candidate.size)
-+    ? candidate.size
-+    : 0;
-+};
-+
- export const countCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry): void => {
-   const size = getEntrySize(entry);
-   if (matchesCategory(entry.key, 'playlist') || USER_CACHE_KEYS.has(entry.key)) usage.playlist += size;
-@@ -75,3 +85,8 @@
-     if (entry.key.startsWith('audio_')) usage.mediaCount += 1;
-   }
- };
-+
-+export const countScopedCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry, logicalKey: string): void => {
-+  countCacheEntry(usage, { ...entry, key: logicalKey });
-+  if (matchesCategory(logicalKey, 'cover')) usage.cover += getCoverDescriptorSize(entry.data);
-+};
---- a/src/services/repositories/cacheRepository.ts
-+++ b/src/services/repositories/cacheRepository.ts
-@@ -8,11 +8,14 @@
- } from '../appDatabase';
- import {
-   countCacheEntry,
-+  countScopedCacheEntry,
-   emptyCacheUsage,
-   matchesCategory,
-   USER_CACHE_KEYS,
-   type CacheUsage,
- } from './cacheUsage';
-+import { removeCoverAsset } from '../binaryAssetStore';
-+import { getActivePrivacyScope, isHaloPrivacyScopeEnabled, toScopedCacheKey, unwrapScopedCacheKey } from '../../halo/haloPrivacyScope';
- 
- // src/services/repositories/cacheRepository.ts
- // Centralizes cache routing, legacy user-cache migration, prefix operations, cleanup, and usage metrics.
-@@ -61,13 +64,15 @@
- const getTable = (name: CacheTableName): Table<StoredCacheEntry, string> => appDatabase.table(name);
- 
- export const putCacheEntry = async (key: string, data: unknown): Promise<void> => {
--  await getTable(getCacheTableName(key)).put({ key, data, timestamp: Date.now() });
-+  await getTable(getCacheTableName(key)).put({ key: toScopedCacheKey(key), data, timestamp: Date.now() });
- };
- 
- export const readCacheEntry = async <T>(key: string): Promise<T | null> => {
-   const tableName = getCacheTableName(key);
--  const entry = await getTable(tableName).get(key);
-+  const scopedKey = toScopedCacheKey(key);
-+  const entry = await getTable(tableName).get(scopedKey);
-   if (entry) return entry.data as T;
-+  if (isHaloPrivacyScopeEnabled()) return null;
- 
-   // Found where it used to live and moved on the way past. That is the whole migration: no version
-   // bump, no startup sweep, and a key nobody reads again is still cleared with its category like
-@@ -107,7 +112,10 @@
- ): Promise<Array<{ key: string; data: T; timestamp: number }>> => {
-   const perTable = await Promise.all(tableNames.map(async name => {
-     const table = getTable(name);
--    const keys = (await table.toCollection().primaryKeys()).map(String).filter(predicate);
-+    const keys = (await table.toCollection().primaryKeys()).map(String).filter(rawKey => {
-+      const logical = unwrapScopedCacheKey(rawKey);
-+      return logical !== null && predicate(logical);
-+    });
-     const rows: StoredCacheEntry[] = [];
-     for (let start = 0; start < keys.length; start += ROWS_PER_READ) {
-       if (start > 0) await new Promise(resolve => setTimeout(resolve, 0));
-@@ -118,8 +126,10 @@
-   }));
-   const byKey = new Map<string, { key: string; data: T; timestamp: number }>();
-   perTable.flat().forEach(entry => {
--    byKey.set(entry.key, {
--      key: entry.key,
-+    const logicalKey = unwrapScopedCacheKey(entry.key);
-+    if (logicalKey === null) return;
-+    byKey.set(logicalKey, {
-+      key: logicalKey,
-       data: entry.data as T,
-       timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : 0,
-     });
-@@ -130,13 +140,21 @@
- export const getCacheKeysByPrefix = async (prefixes: string[]): Promise<string[]> => {
-   if (prefixes.length === 0) return [];
-   const entries = await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).toCollection().primaryKeys()));
--  return Array.from(new Set(entries.flat().map(String).filter(key => prefixes.some(prefix => key.startsWith(prefix)))));
-+  const matched: string[] = [];
-+  for (const rawKey of entries.flat().map(String)) {
-+    const logical = unwrapScopedCacheKey(rawKey);
-+    if (logical !== null && prefixes.some(prefix => logical.startsWith(prefix))) {
-+      matched.push(logical);
-+    }
-+  }
-+  return Array.from(new Set(matched));
- };
- 
- export const removeCacheEntries = async (keys: string[]): Promise<void> => {
-   if (keys.length === 0) return;
-+  const scopedKeys = keys.map(key => toScopedCacheKey(key));
-   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
--    await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).bulkDelete(keys)));
-+    await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).bulkDelete(scopedKeys)));
-   });
- };
- 
-@@ -145,7 +163,7 @@
- };
- 
- export const removeCacheEntry = async (key: string): Promise<void> => {
--  await getTable(getCacheTableName(key)).delete(key);
-+  await getTable(getCacheTableName(key)).delete(toScopedCacheKey(key));
- };
- 
- // The user's own playlists live in api_cache beside the caches (services/foliaPlaylist/foliaPlaylistRows.ts:
-@@ -159,14 +177,23 @@
-     LOCAL_LIBRARY_BOOTSTRAP_MARKER_KEY,
-     LOCAL_LIBRARY_ARTIST_SPLIT_MARKER_KEY,
-   ]);
-+  const removedCoverKeys: string[] = [];
-   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
-     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
-       const table = getTable(name);
-       const keys = await table.toCollection().primaryKeys();
--      const deletedKeys = keys.map(String).filter(key => !preserved.has(key) && !isUserPlaylistKey(key));
-+      const deletedKeys = keys.map(String).filter(rawKey => {
-+        const logical = unwrapScopedCacheKey(rawKey);
-+        if (logical === null || preserved.has(logical) || isUserPlaylistKey(logical)) return false;
-+        if (name === 'media_cache' && logical.startsWith('cover_')) removedCoverKeys.push(rawKey);
-+        return true;
-+      });
-       await table.bulkDelete(deletedKeys);
-     }));
-   });
-+  if (isHaloPrivacyScopeEnabled() && removedCoverKeys.length > 0) {
-+    await Promise.all(removedCoverKeys.map(rawKey => removeCoverAsset(rawKey).catch(() => undefined)));
-+  }
- };
- 
- // The count reads every row back and measures it: on a used install tens of megabytes, which held
-@@ -191,7 +218,11 @@
-       worker.terminate();
-       reject(new Error(event.message || 'worker error'));
-     };
--    worker.postMessage({ databaseName: appDatabase.name, tableNames: CACHE_TABLE_NAMES });
-+    worker.postMessage({
-+      databaseName: appDatabase.name,
-+      tableNames: CACHE_TABLE_NAMES,
-+      haloScope: isHaloPrivacyScopeEnabled() ? getActivePrivacyScope() : null,
-+    });
-   });
- };
- 
-@@ -205,17 +236,35 @@
-     }
-   }
-   const usage = emptyCacheUsage();
-+  const haloEnabled = isHaloPrivacyScopeEnabled();
-   const entries = (await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).toArray()))).flat();
--  entries.forEach(entry => countCacheEntry(usage, entry));
-+  entries.forEach(entry => {
-+    if (!haloEnabled) {
-+      countCacheEntry(usage, entry);
-+      return;
-+    }
-+    const logical = unwrapScopedCacheKey(entry.key);
-+    if (logical !== null) countScopedCacheEntry(usage, entry, logical);
-+  });
-   return usage;
- };
- 
- export const clearBrowserCacheByCategory = async (category: CacheCategory): Promise<void> => {
-+  const removedCoverKeys: string[] = [];
-   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
-     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
-       const table = getTable(name);
--      const keys = (await table.toCollection().primaryKeys()).map(String).filter(key => matchesCategory(key, category));
-+      const keys = (await table.toCollection().primaryKeys()).map(String).filter(rawKey => {
-+        const logical = unwrapScopedCacheKey(rawKey);
-+        return logical !== null && matchesCategory(logical, category);
-+      });
-+      if (category === 'cover' && name === 'media_cache' && keys.length > 0) {
-+        removedCoverKeys.push(...keys);
-+      }
-       await table.bulkDelete(keys);
-     }));
-   });
--};
-+  if (isHaloPrivacyScopeEnabled() && removedCoverKeys.length > 0) {
-+    await Promise.all(removedCoverKeys.map(rawKey => removeCoverAsset(rawKey).catch(() => undefined)));
-+  }
-+};
---- a/src/workers/cacheUsage.worker.ts
-+++ b/src/workers/cacheUsage.worker.ts
-@@ -10,7 +10,8 @@
-  * Response: { usage: CacheUsage } | { error: string }
-  */
- 
--import { countCacheEntry, emptyCacheUsage, type CacheUsage } from '../services/repositories/cacheUsage';
-+import { countCacheEntry, countScopedCacheEntry, emptyCacheUsage, type CacheUsage } from '../services/repositories/cacheUsage';
-+import { unwrapScopedCacheKeyForSnapshot, type HaloPrivacySnapshot } from '../halo/haloPrivacyScope';
- 
- // Opened without a version: the page's connection owns the schema, and an open while the page is
- // upgrading waits for the upgrade to finish. A database that is not there is not created from here
-@@ -24,13 +25,18 @@
- 
- // One row at a time, so the rows are not all held at once. One transaction per table, so a write the
- // page makes to a small table does not wait for the count of the big one.
--const countStore = (db: IDBDatabase, name: string, usage: CacheUsage) => new Promise<void>((resolve, reject) => {
-+const countStore = (db: IDBDatabase, name: string, usage: CacheUsage, haloScope?: HaloPrivacySnapshot | null) => new Promise<void>((resolve, reject) => {
-     const transaction = db.transaction(name, 'readonly');
-     const request = transaction.objectStore(name).openCursor();
-     request.onsuccess = () => {
-         const cursor = request.result;
-         if (!cursor) return;
--        countCacheEntry(usage, cursor.value);
-+        if (haloScope) {
-+            const logical = unwrapScopedCacheKeyForSnapshot(String(cursor.value?.key ?? ''), haloScope);
-+            if (logical !== null) countScopedCacheEntry(usage, cursor.value, logical);
-+        } else {
-+            countCacheEntry(usage, cursor.value);
-+        }
-         cursor.continue();
-     };
-     transaction.oncomplete = () => resolve();
-@@ -39,7 +45,11 @@
- });
- 
- /** The usage, or null when there is no such database (the page then counts it itself). */
--export const countCacheUsageIn = async (databaseName: string, tableNames: readonly string[]): Promise<CacheUsage | null> => {
-+export const countCacheUsageIn = async (
-+    databaseName: string,
-+    tableNames: readonly string[],
-+    haloScope?: HaloPrivacySnapshot | null,
-+): Promise<CacheUsage | null> => {
-     const db = await openExisting(databaseName);
-     if (!db) return null;
-     // A newer schema opened by the page must not wait on this connection longer than the count.
-@@ -48,7 +58,7 @@
-     try {
-         // Every transaction is made before the first await, so a close from onversionchange cannot
-         // land between them.
--        await Promise.all(tableNames.filter(name => db.objectStoreNames.contains(name)).map(name => countStore(db, name, usage)));
-+        await Promise.all(tableNames.filter(name => db.objectStoreNames.contains(name)).map(name => countStore(db, name, usage, haloScope)));
-     } finally {
-         db.close();
-     }
-@@ -56,9 +66,9 @@
- };
- 
- if (typeof self !== 'undefined') {
--    self.onmessage = async (event: MessageEvent<{ databaseName: string; tableNames: string[] }>) => {
-+    self.onmessage = async (event: MessageEvent<{ databaseName: string; tableNames: string[]; haloScope?: HaloPrivacySnapshot | null }>) => {
-         try {
--            const usage = await countCacheUsageIn(event.data.databaseName, event.data.tableNames);
-+            const usage = await countCacheUsageIn(event.data.databaseName, event.data.tableNames, event.data.haloScope);
-             self.postMessage(usage ? { usage } : { error: `no database ${event.data.databaseName} seen from the worker` });
-         } catch (error) {
-             self.postMessage({ error: String(error) });
---- a/src/services/binaryAssetStore.ts
-+++ b/src/services/binaryAssetStore.ts
-@@ -1,4 +1,5 @@
- import { isBlob } from '../utils/blobGuards';
-+import { toScopedCacheKey } from '../halo/haloPrivacyScope';
- 
- // src/services/binaryAssetStore.ts
- // Stores rebuildable binary assets outside IndexedDB and validates every payload at the storage boundary.
-@@ -63,7 +64,7 @@
-   }
- };
- 
--const getAssetFileName = async (key: string): Promise<string> => `${await hashAssetKey(key)}.bin`;
-+const getAssetFileName = async (key: string): Promise<string> => `${await hashAssetKey(toScopedCacheKey(key))}.bin`;
- 
- const electronEntryToBlob = (entry: ElectronBinaryCacheEntry): Blob | null => {
-   if (!entry?.found || !entry.data || !entry.mimeType?.startsWith('image/')) return null;
---- a/src/services/db.ts
-+++ b/src/services/db.ts
-@@ -30,6 +30,7 @@
- import { clearSessionValues, putSessionValue, readSession } from './repositories/sessionRepository';
- import { readThemeRegistryEntries, writeThemeRegistryEntries } from './repositories/themeRegistryRepository';
- import { clearCoverAssets, getCoverAssetUsage } from './binaryAssetStore';
-+import { isHaloPrivacyScopeEnabled } from '../halo/haloPrivacyScope';
- import { clearLocalCoverBinaries } from './localCoverBinaryStore';
- import { resetFoliaPlaylistStorage } from './foliaPlaylist/foliaPlaylistStorage';
- import {
-@@ -146,7 +147,7 @@
-     if (hasElectronAudioCacheBridge() && !preserveKeys.some(key => key.startsWith('audio_'))) {
-       await window.electron!.clearAudioCache();
-     }
--    if (!preserveKeys.some(key => key.startsWith('cover_'))) await clearCoverAssets();
-+    if (!isHaloPrivacyScopeEnabled() && !preserveKeys.some(key => key.startsWith('cover_'))) await clearCoverAssets();
-   } catch (error) {
-     console.error('Clear cache failed', error);
-   }
-@@ -170,7 +171,7 @@
-     } else if (hasElectronAudioCacheBridge()) {
-       usage.media += await window.electron!.getAudioCacheUsage();
-     }
--    usage.cover += await getCoverAssetUsage();
-+    if (!isHaloPrivacyScopeEnabled()) usage.cover += await getCoverAssetUsage();
-     return usage;
-   } catch {
-     return { playlist: 0, lyrics: 0, cover: 0, media: 0, analysis: 0, volumeBalance: 0, mediaCount: 0 };
-@@ -183,7 +184,7 @@
-     if (category === 'media' && hasElectronAudioCacheBridge()) {
-       await window.electron!.clearAudioCache();
-     }
--    if (category === 'cover') await clearCoverAssets();
-+    if (category === 'cover' && !isHaloPrivacyScopeEnabled()) await clearCoverAssets();
-   } catch (error) {
-     console.error('Failed to clear cache by category', error);
-   }
---- a/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
-+++ b/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
-@@ -1,5 +1,6 @@
- import Dexie, { type Table } from 'dexie';
- import type { FoliaPlaylistEntry, FoliaPlaylistInfo } from '../../types/foliaPlaylist';
-+import { getScopedDatabaseName } from '../../halo/haloPrivacyScope';
- 
- // src/services/foliaPlaylist/foliaPlaylistDatabase.ts
- // Folia 聚合歌单自己的数据库（IndexedDB，名字 FoliaPlaylistsDB），按条目存：
-@@ -62,4 +63,12 @@
-     }
- }
- 
--export const foliaPlaylistsDatabase = new FoliaPlaylistsDatabase();
-+export let foliaPlaylistsDatabase = new FoliaPlaylistsDatabase(getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME));
-+
-+export const syncFoliaPlaylistsDatabaseScope = (): boolean => {
-+    const targetName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME);
-+    if (foliaPlaylistsDatabase.name === targetName) return false;
-+    foliaPlaylistsDatabase.close();
-+    foliaPlaylistsDatabase = new FoliaPlaylistsDatabase(targetName);
-+    return true;
-+};
---- a/src/services/foliaPlaylist/foliaPlaylistStorage.ts
-+++ b/src/services/foliaPlaylist/foliaPlaylistStorage.ts
-@@ -23,6 +23,7 @@
- } from './foliaPlaylistRows';
- import { LEGACY_LOCAL_PLAYLISTS_CACHE_KEY, convertLegacyLocalPlaylists } from './localPlaylistMigration';
- import { getDuplicateImportSongKey } from './localSongDuplicates';
-+import { isHaloPrivacyScopeEnabled } from '../../halo/haloPrivacyScope';
- 
- // src/services/foliaPlaylist/foliaPlaylistStorage.ts
- // Folia 聚合歌单在 FoliaPlaylistsDB 里的读写（表的形状见 foliaPlaylistDatabase.ts）。上面一层的
-@@ -208,6 +209,10 @@
- };
- 
- const importLegacyStructure = async (): Promise<void> => {
-+    if (isHaloPrivacyScopeEnabled()) {
-+        await db.transaction('rw', db.playlists, db.entries, db.meta, async () => putImportedMark('nothing', 0));
-+        return;
-+    }
-     const cache = appDatabase.api_cache;
-     const metaRow = await cache.get(FOLIA_PLAYLISTS_META_KEY);
-     const oldMeta = parseFoliaPlaylistsMeta(metaRow?.data);
---- a/src/components/song-notes/songNotesDatabase.ts
-+++ b/src/components/song-notes/songNotesDatabase.ts
-@@ -1,5 +1,6 @@
- import Dexie, { type Table } from 'dexie';
- import type { SongNoteComment, SongNoteRow, SongNoteTag } from './songNotesModel';
-+import { getScopedDatabaseName } from '../../halo/haloPrivacyScope';
- 
- // src/components/song-notes/songNotesDatabase.ts
- // 歌曲评论自己的数据库（IndexedDB，名字 FoliaSongNotesDB）：
-@@ -28,14 +29,34 @@
- }
- 
- let database: SongNotesDatabase | null = null;
-+let customDatabaseForTest = false;
- 
- /** 用到时才开库。单测经 setSongNotesDatabaseForTest 换一个进来。 */
- export const songNotesDatabase = (): SongNotesDatabase => {
-+    if (!customDatabaseForTest) {
-+        const targetName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME);
-+        if (database && database.name !== targetName) {
-+            database.close();
-+            database = null;
-+        }
-+        database ??= new SongNotesDatabase(targetName);
-+        return database;
-+    }
-     database ??= new SongNotesDatabase();
-     return database;
- };
- 
-+export const syncSongNotesDatabaseScope = (): boolean => {
-+    if (customDatabaseForTest) return false;
-+    const targetName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME);
-+    if (database && database.name === targetName) return false;
-+    database?.close();
-+    database = null;
-+    return true;
-+};
-+
- /** 单测用：换一个库（null：下次用到时按缺省的名字重开）。 */
- export const setSongNotesDatabaseForTest = (next: SongNotesDatabase | null): void => {
-+    customDatabaseForTest = next !== null;
-     database = next;
- };
---- a/src/stores/storagePrimitives.ts
-+++ b/src/stores/storagePrimitives.ts
-@@ -1,3 +1,5 @@
-+import { getScopedLocalStorageKey } from '../halo/haloPrivacyScope';
-+
- // src/stores/storagePrimitives.ts
- // The localStorage read/write primitives every settings store shares.
- //
-@@ -21,7 +23,7 @@
- 
- export const setStoredString = (key: string, value: string) => {
-     if (typeof window !== 'undefined') {
--        localStorage.setItem(key, value);
-+        localStorage.setItem(getScopedLocalStorageKey(key), value);
-     }
- };
- 
-@@ -31,7 +33,7 @@
-         return null;
-     }
-     try {
--        return localStorage.getItem(key);
-+        return localStorage.getItem(getScopedLocalStorageKey(key));
-     } catch {
-         return null;
-     }
-@@ -42,7 +44,7 @@
-         return fallback;
-     }
- 
--    return localStorage.getItem(key) || fallback;
-+    return localStorage.getItem(getScopedLocalStorageKey(key)) || fallback;
- };
- 
- /** Every stored key that starts with one of `prefixes` (Folium 2.0: a source's own keys, for its "clear data"). */
-@@ -60,6 +62,6 @@
- 
- export const removeStoredKey = (key: string) => {
-     if (typeof window !== 'undefined') {
--        localStorage.removeItem(key);
-+        localStorage.removeItem(getScopedLocalStorageKey(key));
-     }
- };
+diff --git a/src/components/app/home/explore/recentPlays.ts b/src/components/app/home/explore/recentPlays.ts
+index 2fe7efe..e6d18f4 100644
 --- a/src/components/app/home/explore/recentPlays.ts
 +++ b/src/components/app/home/explore/recentPlays.ts
 @@ -1,6 +1,7 @@
@@ -587,7 +108,7 @@
  
  // src/components/app/home/explore/recentPlays.ts
  // Folia's own record of the songs played here: each song once, with when it was last played and
-@@ -103,7 +104,7 @@
+@@ -103,7 +104,7 @@ const weightOf = (days: DayCount[], day: number) => days.reduce((sum, [on, count
  // ahead of the clock, which was set back since, holds nothing back.)
  const goesOn = (play: Play, now: number, lengthMs: number) => now >= play.heardAt && now - play.heardAt < lengthMs;
  const store = (plays: Kept): void => {
@@ -596,7 +117,7 @@
  };
  // A play as it is kept, from one that was stored: its times no later than `now`, and of its
  // listenings what has the shape written here. A record of before listenings were kept by day has
-@@ -126,7 +127,7 @@
+@@ -126,7 +127,7 @@ const read = (): Kept => {
      const plays: Kept = {};
      let isRetimed = false;
      try {
@@ -605,7 +126,7 @@
          if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return plays;
          for (const [scope, entries] of Object.entries(stored)) {
              if (!Array.isArray(entries)) continue;
-@@ -185,9 +186,12 @@
+@@ -185,9 +186,12 @@ const catalogued = ({ onlineLyricsState: _lyrics, playbackSourceRevision: _revis
  };
  
  /** Forgets what was read from storage, so that the next call reads it again, and what was set right this run. */
@@ -619,37 +140,212 @@
  };
  
  /** Calls `watcher` whenever a play changes the list of an account. */
---- a/src/services/lyricExport/collectOnlineLyrics.ts
-+++ b/src/services/lyricExport/collectOnlineLyrics.ts
-@@ -3,6 +3,7 @@
- import { migrateLyricDataRenderHints } from '../../utils/lyrics/renderHints';
- import { judgeLyricsForExport } from '../../utils/lyrics/exportableLyrics';
- import { readCacheEntriesByKey } from '../repositories/cacheRepository';
-+import { assertExportScopeStable, buildScopeTag, getActivePrivacyScope } from '../../halo/haloPrivacyScope';
- import { LYRIC_CACHE_META_SUFFIX, type LyricCacheSongMetadata } from './lyricCacheMetadata';
- import type { ExportableLyric, LyricCollectionResult, SkippedLyric } from './types';
+diff --git a/src/components/login/LoginHost.tsx b/src/components/login/LoginHost.tsx
+index 161aade..47bb486 100644
+--- a/src/components/login/LoginHost.tsx
++++ b/src/components/login/LoginHost.tsx
+@@ -8,6 +8,7 @@ import {
+     useLibraryAccountSelector,
+ } from '../../library/core/account/useLibraryAccount';
+ import { omni } from '../../services/onlineMusic/omni';
++import { hasHaloRuntimeConfig } from '../../halo/haloApi';
+ import { openSettings } from '../../stores/useSettingsModalStore';
+ import { useKitReducedMotion } from '../modal/settings/kit/motion';
+ import { loginDoneLanding, loginDonePlays } from './done/loginDoneFrame';
+@@ -52,7 +53,7 @@ const LoginHost: React.FC<LoginHostProps> = ({ account }) => {
+         login: () => live.current.account.getSnapshot().login,
+         startLogin: providerId => { void live.current.account.startLogin(providerId); },
+         closeLogin: () => { live.current.account.closeLogin(); },
+-        hasLoginForm: providerId => omni.getLoginForm(providerId) !== null,
++        hasLoginForm: providerId => hasHaloRuntimeConfig() || omni.getLoginForm(providerId) !== null,
+         submitForm: (providerId, values) => live.current.account.submitFormLogin(providerId, values),
+         closeWindow: closeLoginWindow,
+         playsDone: () => loginDonePlays(live.current.reducedMotion),
+diff --git a/src/components/login/window/LoginScreen.tsx b/src/components/login/window/LoginScreen.tsx
+index 690af67..f32423e 100644
+--- a/src/components/login/window/LoginScreen.tsx
++++ b/src/components/login/window/LoginScreen.tsx
+@@ -1,6 +1,8 @@
+ import React, { useEffect, useMemo, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import type { LibraryLoginCompletion, LibraryLoginSessionSnapshot, LibraryProviderSetupSnapshot } from '../../../library/core/account/account.contract';
++import { hasHaloRuntimeConfig } from '../../../halo/haloApi';
++import { useHaloLoginPane } from '../../../halo/HaloProviderLogin';
+ import { resolveLoginSessionReportRoute, translateLoginSelfCheck } from '../../../library/core/account/useLibraryAccount';
+ import { LOGIN_REPORT_ELSEWHERE_COPY, retryOpensAt } from '../../../library/core/account/accountRules';
+ import { providerDisplayName } from '../../../i18n/providerName';
+@@ -109,6 +111,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
+     const failure: LoginFailure | null = providerId ? login?.failure ?? null : null;
+     const shownSetup = setup && setup.providerId === providerId ? setup : null;
+     const scene = loginScene({ lead: chosen?.lead ?? null, phase: login?.phase ?? null, inBrowser, failed: Boolean(failure), providerId, setup: shownSetup !== null });
++    const haloTileAnchor = React.useRef<HTMLElement | null>(null);
++    const haloPane = useHaloLoginPane({
++        enabled: hasHaloRuntimeConfig() && chosen?.lead === 'sign-in' && shownSetup === null,
++        isOpen,
++        done,
++        providerId,
++        providerLabel: label,
++        tileAnchorRef: el => { haloTileAnchor.current = el; },
++        onComplete: onSubmitForm,
++    });
+     // 选中的登录方式自己的说明（浏览器登录的几种方式靠它说清楚差在哪）。
+     const methodNote = login?.methods.find(method => method.id === login.selectedMethodId)?.noteKey;
+     const texts = login?.texts ?? null;
+@@ -205,16 +217,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
  
-@@ -52,7 +53,10 @@
- );
+     // 登录成功的动画：扫码之后那一块画由它画，读到账号之后它铺满窗口，再让窗口走（done/）。动效关着就没有；
+     // 窗口关了、或者被跳过了，它当场停（规则在 loginDonePlaying）。
+-    const playing = providerId !== null && loginDonePlaying({ open: isOpen, still, scene, done });
++    const effectiveScene = haloPane ? haloPane.tileScene : scene;
++    const playing = providerId !== null && loginDonePlaying({ open: isOpen, still, scene: effectiveScene, done });
+     const doneParts = useLoginDone({
+         playing,
+         providerId,
+-        scanned: login?.phase === 'scanned',
+-        confirmed: login?.phase === 'confirmed' || login?.phase === 'checking',
++        scanned: haloPane ? haloPane.scanned : login?.phase === 'scanned',
++        confirmed: haloPane ? haloPane.confirmed : (login?.phase === 'confirmed' || login?.phase === 'checking'),
+         read: done,
+         onLeave: onDoneLeave,
+         onEnd: onDoneEnd,
+     });
++    useEffect(() => {
++        if (haloPane?.hideTile) doneParts.current.tile = haloTileAnchor.current;
++    });
+     const colours = useMemo(() => (providerId ? loginDoneColours(providerId, label) : null), [providerId, label]);
+     const shownDone = done && !still && providerId !== null;
  
- export const collectOnlineLyrics = async (): Promise<LyricCollectionResult> => {
-+    const capturedGeneration = getActivePrivacyScope().generation;
-+    const capturedTag = buildScopeTag();
-     const entries = await readCacheEntriesByKey<unknown>(key => key.startsWith(LYRIC_PREFIX), ['metadata_cache', 'api_cache']);
-+    assertExportScopeStable(capturedGeneration, capturedTag);
-     const groups = new Map<string, CacheGroup>();
+@@ -235,7 +251,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
+             closeTip={t('home.closeLogin')}
+             providerId={providerId}
+             providerLabel={label}
+-            rings={scene === 'code' || scene === 'browser'}
++            rings={haloPane ? haloPane.rings : (scene === 'code' || scene === 'browser')}
+             origin={origin}
+             quiet={shownDone}
+             leavesThrough={shownDone}
+@@ -254,25 +270,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
+                 />
+             )}
+             column={lie => <PlatformColumn rows={rows} chosenId={providerId} onChoose={row => onChoose(row.providerId)} onInstallSourceMod={onInstallSourceMod} lie={lie} />}
+-            tile={(
++            tile={haloPane?.hideTile ? null : (
+                 <LoginTile
+                     tileRef={element => { doneParts.current.tile = element; }}
+                     doneLayer={playing && colours ? (source, onPaper) => (
+                         <LoginDoneTile parts={doneParts} surface={colours.surface} source={source} onPaper={onPaper} />
+                     ) : undefined}
+-                    scene={scene}
++                    scene={effectiveScene}
+                     providerId={providerId}
+                     label={label}
+-                    inBrowser={inBrowser}
+-                    codeImage={login?.codeImage ?? ''}
++                    inBrowser={haloPane ? false : inBrowser}
++                    codeImage={haloPane ? haloPane.codeImage : (login?.codeImage ?? '')}
+                     user={summary?.user ?? null}
+-                    failedKind={failure?.case.kind ?? null}
+-                    onRefreshCode={expiredCode && retryOpen ? retry : undefined}
++                    failedKind={haloPane ? haloPane.failedKind : (failure?.case.kind ?? null)}
++                    onRefreshCode={haloPane ? haloPane.onRefreshCode : (expiredCode && retryOpen ? retry : undefined)}
+                     refreshLabel={retryLabel}
+                     pendingText={t('home.loginMethodPending')}
+                 />
+             )}
+-            message={scene === 'form' && providerId
++            message={haloPane
++                ? haloPane.message
++                : scene === 'form' && providerId
+                 ? <FormLogin providerId={providerId} onSubmitForm={values => onSubmitForm(providerId, values)} />
+                 : (
+                     <LoginMessage
+@@ -291,7 +309,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
+                         steps={stepMarks(scene, inBrowser, login?.checksAfterLogin ?? false)}
+                     />
+                 )}
+-            below={details ? <Unfold open={detailsOpen}>{details}</Unfold> : checklist}
++            below={haloPane ? undefined : (details ? <Unfold open={detailsOpen}>{details}</Unfold> : checklist)}
+         />
+         {shownDone && providerId && <LoginDoneFlight parts={doneParts} providerId={providerId} label={label} user={summary?.user ?? null} />}
+         </>
+diff --git a/src/components/modal/settings/navigation/settingsNavModel.ts b/src/components/modal/settings/navigation/settingsNavModel.ts
+index 1ea56f3..dbb0650 100644
+--- a/src/components/modal/settings/navigation/settingsNavModel.ts
++++ b/src/components/modal/settings/navigation/settingsNavModel.ts
+@@ -1,3 +1,4 @@
++import { canUseHaloDiagnostics } from '../../../../halo/haloDiagnostics';
+ import { Boxes, Cable, Contrast, Database, Gauge, Keyboard, LayoutGrid, Link2, Monitor, MonitorPlay, PictureInPicture2, PlayCircle, SlidersHorizontal, Sparkles, Terminal, TextAlignStart, type LucideIcon } from 'lucide-react';
+ // src/components/modal/settings/navigation/settingsNavModel.ts
+ // Single source of truth for the settings categories: their order in the side list, their grouping,
+@@ -105,7 +106,7 @@ export const buildSettingsNavGroups = (t: Translate, options: { isElectron: bool
+             id: group.id,
+             label: t(group.labelKey),
+             items: group.sections
+-                .filter(section => !section.electronOnly || options.isElectron)
++                .filter(section => (!section.electronOnly || options.isElectron) && (section.id !== 'developer' || canUseHaloDiagnostics()))
+                 .map(section => ({
+                     id: section.id,
+                     icon: section.icon,
+diff --git a/src/components/modal/settings/pages/AppearancePage.tsx b/src/components/modal/settings/pages/AppearancePage.tsx
+index 1220f0a..4a9f307 100644
+--- a/src/components/modal/settings/pages/AppearancePage.tsx
++++ b/src/components/modal/settings/pages/AppearancePage.tsx
+@@ -10,6 +10,8 @@ import { useVisualizerSettingsStore } from '../../../../stores/useVisualizerSett
+ import { Button, Group, Reveal, Row, Segmented, Toggle, Value, option, type SettingsGroupDef, type SettingsOptionDef } from '../kit';
+ import { settingsAnchorSubview } from '../../../../utils/settingsAnchorModel';
+ import { useSettingsPage } from './settingsPageContext';
++import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
++import { setHaloThemeChoice, useHaloFollowSiteTheme } from '../../../../halo/haloSiteTheme';
  
-     for (const entry of entries) {
-@@ -117,5 +121,6 @@
-         result.entries.push(exportable);
-     }
+ // src/components/modal/settings/pages/AppearancePage.tsx
+ // The 外观 page: which lyric animation the player uses, which scene (its window holds each scene's
+@@ -40,7 +42,7 @@ const O = {
  
-+    assertExportScopeStable(capturedGeneration, capturedTag);
-     return result;
- };
+ export const OPTIONS: SettingsOptionDef[] = Object.values(O);
+ 
+-type DaylightChoice = 'light' | 'dark' | 'system';
++type DaylightChoice = 'light' | 'dark' | 'system' | 'site';
+ 
+ const AppearancePage: React.FC = () => {
+     const { t } = useTranslation();
+@@ -51,6 +53,8 @@ const AppearancePage: React.FC = () => {
+         setDaylightPreference: state.setDaylightPreference,
+         setFollowSystemTheme: state.setFollowSystemTheme,
+     })));
++    const haloMode = hasHaloRuntimeConfig();
++    const followSiteTheme = useHaloFollowSiteTheme();
+     const visualizerMode = useVisualizerSettingsStore(state => state.visualizerMode);
+     const randomEnabled = useVisualizerSettingsStore(state => state.randomVisualizerModePerSong);
+     const nativeBlurEnabled = usePlayerChromeSettingsStore(state => state.enablePlayerPageNativeBlur);
+@@ -70,16 +74,21 @@ const AppearancePage: React.FC = () => {
+             <Group def={THEME}>
+                 <Row option={O.daylight} note={t('options.followSystemThemeDesc')}>
+                     <Segmented<DaylightChoice>
+-                        value={followSystemTheme ? 'system' : isDaylight ? 'light' : 'dark'}
++                        value={haloMode && followSiteTheme ? 'site' : followSystemTheme ? 'system' : isDaylight ? 'light' : 'dark'}
+                         options={[
++                            ...(haloMode ? [{ value: 'site' as const, label: '跟随站点' }] : []),
+                             { value: 'light', label: t('options.daylightModeLight') },
+                             { value: 'dark', label: t('options.daylightModeDark') },
+                             { value: 'system', label: t('options.daylightModeSystem') },
+                         ]}
+                         onChange={(choice) => {
++                            if (haloMode) {
++                                setHaloThemeChoice(choice);
++                                return;
++                            }
+                             if (choice === 'system') {
+                                 setFollowSystemTheme(true);
+-                            } else {
++                            } else if (choice === 'light' || choice === 'dark') {
+                                 // A light or dark picked by hand also stops following the system.
+                                 setDaylightPreference(choice === 'light');
+                             }
+diff --git a/src/components/modal/settings/pages/HelpPage.tsx b/src/components/modal/settings/pages/HelpPage.tsx
+index 63b31a8..352e569 100644
 --- a/src/components/modal/settings/pages/HelpPage.tsx
 +++ b/src/components/modal/settings/pages/HelpPage.tsx
-@@ -12,6 +12,8 @@
+@@ -12,6 +12,8 @@ import { openOutsideLink } from '../../../../utils/system/outsideLink';
  import { FoundUpdateRow } from './FoundUpdateRow';
  import { ChinaDrivesRow } from './ChinaDrivesRow';
  import { iconLabel } from './iconLabel';
@@ -658,7 +354,7 @@
  
  // src/components/modal/settings/pages/HelpPage.tsx
  // The 帮助 page, reached from the foot of the side list: two entry cards (the release notes, the
-@@ -152,31 +154,35 @@
+@@ -152,31 +154,35 @@ const HelpPage: React.FC<HelpPageProps> = ({ onOpenReleaseNotes, onOpenAiHelp, o
                  </Row>
              </Group>
  
@@ -718,62 +414,11 @@
          </>
      );
  };
---- a/src/components/modal/settings/pages/AppearancePage.tsx
-+++ b/src/components/modal/settings/pages/AppearancePage.tsx
-@@ -10,6 +10,8 @@
- import { Button, Group, Reveal, Row, Segmented, Toggle, Value, option, type SettingsGroupDef, type SettingsOptionDef } from '../kit';
- import { settingsAnchorSubview } from '../../../../utils/settingsAnchorModel';
- import { useSettingsPage } from './settingsPageContext';
-+import { hasHaloRuntimeConfig } from '../../../../halo/haloApi';
-+import { setHaloThemeChoice, useHaloFollowSiteTheme } from '../../../../halo/haloSiteTheme';
- 
- // src/components/modal/settings/pages/AppearancePage.tsx
- // The 外观 page: which lyric animation the player uses, which scene (its window holds each scene's
-@@ -40,7 +42,7 @@
- 
- export const OPTIONS: SettingsOptionDef[] = Object.values(O);
- 
--type DaylightChoice = 'light' | 'dark' | 'system';
-+type DaylightChoice = 'light' | 'dark' | 'system' | 'site';
- 
- const AppearancePage: React.FC = () => {
-     const { t } = useTranslation();
-@@ -51,6 +53,8 @@
-         setDaylightPreference: state.setDaylightPreference,
-         setFollowSystemTheme: state.setFollowSystemTheme,
-     })));
-+    const haloMode = hasHaloRuntimeConfig();
-+    const followSiteTheme = useHaloFollowSiteTheme();
-     const visualizerMode = useVisualizerSettingsStore(state => state.visualizerMode);
-     const randomEnabled = useVisualizerSettingsStore(state => state.randomVisualizerModePerSong);
-     const nativeBlurEnabled = usePlayerChromeSettingsStore(state => state.enablePlayerPageNativeBlur);
-@@ -70,16 +74,21 @@
-             <Group def={THEME}>
-                 <Row option={O.daylight} note={t('options.followSystemThemeDesc')}>
-                     <Segmented<DaylightChoice>
--                        value={followSystemTheme ? 'system' : isDaylight ? 'light' : 'dark'}
-+                        value={haloMode && followSiteTheme ? 'site' : followSystemTheme ? 'system' : isDaylight ? 'light' : 'dark'}
-                         options={[
-+                            ...(haloMode ? [{ value: 'site' as const, label: '跟随站点' }] : []),
-                             { value: 'light', label: t('options.daylightModeLight') },
-                             { value: 'dark', label: t('options.daylightModeDark') },
-                             { value: 'system', label: t('options.daylightModeSystem') },
-                         ]}
-                         onChange={(choice) => {
-+                            if (haloMode) {
-+                                setHaloThemeChoice(choice);
-+                                return;
-+                            }
-                             if (choice === 'system') {
-                                 setFollowSystemTheme(true);
--                            } else {
-+                            } else if (choice === 'light' || choice === 'dark') {
-                                 // A light or dark picked by hand also stops following the system.
-                                 setDaylightPreference(choice === 'light');
-                             }
+diff --git a/src/components/modal/settings/pages/IntegrationPage.tsx b/src/components/modal/settings/pages/IntegrationPage.tsx
+index e84263c..3c8d543 100644
 --- a/src/components/modal/settings/pages/IntegrationPage.tsx
 +++ b/src/components/modal/settings/pages/IntegrationPage.tsx
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,8 @@ import { O, SERVICES, STREAMING } from './integration/options';
  import { DesktopStageRows, WebStageRows } from './integration/StageModeRows';
  import SyncServerRows from './integration/SyncServerRows';
  import { useSettingsPage } from './settingsPageContext';
@@ -782,11 +427,10 @@
  
  // src/components/modal/settings/pages/IntegrationPage.tsx
  // The 连接与集成 page: what Folia connects to and what it shows to other programs. Services first
-@@ -40,6 +42,24 @@
-     const setScrobbleEnabled = (enable: boolean) => {
+@@ -41,6 +43,24 @@ const IntegrationPage: React.FC = () => {
          if (scrobbleSourceId) handleSetPlaybackReport(scrobbleSourceId, enable);
      };
-+
+ 
 +    const haloMode = hasHaloRuntimeConfig();
 +    if (haloMode) {
 +        return (
@@ -804,111 +448,78 @@
 +            </>
 +        );
 +    }
- 
++
      return (
          <>
---- a/src/components/modal/settings/navigation/settingsNavModel.ts
-+++ b/src/components/modal/settings/navigation/settingsNavModel.ts
-@@ -1,3 +1,4 @@
-+import { canUseHaloDiagnostics } from '../../../../halo/haloDiagnostics';
- import { Boxes, Cable, Contrast, Database, Gauge, Keyboard, LayoutGrid, Link2, Monitor, MonitorPlay, PictureInPicture2, PlayCircle, SlidersHorizontal, Sparkles, Terminal, TextAlignStart, type LucideIcon } from 'lucide-react';
- // src/components/modal/settings/navigation/settingsNavModel.ts
- // Single source of truth for the settings categories: their order in the side list, their grouping,
-@@ -105,7 +106,7 @@
-             id: group.id,
-             label: t(group.labelKey),
-             items: group.sections
--                .filter(section => !section.electronOnly || options.isElectron)
-+                .filter(section => (!section.electronOnly || options.isElectron) && (section.id !== 'developer' || canUseHaloDiagnostics()))
-                 .map(section => ({
-                     id: section.id,
-                     icon: section.icon,
---- a/src/services/aiText.ts
-+++ b/src/services/aiText.ts
-@@ -2,6 +2,8 @@
- import { applyStoredAnimationIntensityToDualTheme } from "./themePreferences";
- import { sanitizeDualTheme } from "./themeSanitizer";
- import { getWebAiProvider, type WebAiProvider } from "./runtimeConfig";
-+import { hasHaloRuntimeConfig } from "../halo/haloApi";
-+import { isHaloAiAvailable, requestHaloAiSegmentation, requestHaloAiTheme } from "../halo/haloMusicAi";
- export {
-   AI_PROVIDER_PRESETS,
-   inferAiProviderFromUrl,
-@@ -70,6 +72,11 @@
-   options?: { isPureMusic?: boolean; songTitle?: string }
- ): Promise<DualTheme> => {
-   try {
-+    if (hasHaloRuntimeConfig()) {
-+      const dualTheme = await requestHaloAiTheme(lyricsText, options);
-+      return applyStoredAnimationIntensityToDualTheme(sanitizeDualTheme(dualTheme));
+             <Group def={SERVICES}>
+diff --git a/src/components/song-notes/songNotesDatabase.ts b/src/components/song-notes/songNotesDatabase.ts
+index 842d935..11f8701 100644
+--- a/src/components/song-notes/songNotesDatabase.ts
++++ b/src/components/song-notes/songNotesDatabase.ts
+@@ -1,5 +1,6 @@
+ import Dexie, { type Table } from 'dexie';
+ import type { SongNoteComment, SongNoteRow, SongNoteTag } from './songNotesModel';
++import { getScopedDatabaseName } from '../../halo/haloPrivacyScope';
+ 
+ // src/components/song-notes/songNotesDatabase.ts
+ // 歌曲评论自己的数据库（IndexedDB，名字 FoliaSongNotesDB）：
+@@ -28,14 +29,34 @@ export class SongNotesDatabase extends Dexie {
+ }
+ 
+ let database: SongNotesDatabase | null = null;
++let customDatabaseForTest = false;
+ 
+ /** 用到时才开库。单测经 setSongNotesDatabaseForTest 换一个进来。 */
+ export const songNotesDatabase = (): SongNotesDatabase => {
++    if (!customDatabaseForTest) {
++        const targetName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME);
++        if (database && database.name !== targetName) {
++            database.close();
++            database = null;
++        }
++        database ??= new SongNotesDatabase(targetName);
++        return database;
 +    }
-+
-     // Check if running in Electron environment
-     if ((window as any).electron && typeof (window as any).electron.generateTheme === 'function') {
-       const dualTheme = await (window as any).electron.generateTheme(lyricsText, options);
-@@ -140,9 +147,11 @@
+     database ??= new SongNotesDatabase();
+     return database;
  };
  
- /** Whether an AI segmentation request can be made at all from this build. */
--export const isLyricSegmentationAiAvailable = (): boolean => (
--  typeof window !== 'undefined' && (Boolean(getSegmentationBridge()) || typeof fetch === 'function')
--);
-+export const isLyricSegmentationAiAvailable = (): boolean => {
-+  if (typeof window === 'undefined') return false;
-+  if (hasHaloRuntimeConfig()) return isHaloAiAvailable();
-+  return Boolean(getSegmentationBridge()) || typeof fetch === 'function';
++export const syncSongNotesDatabaseScope = (): boolean => {
++    if (customDatabaseForTest) return false;
++    const targetName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME);
++    if (database && database.name === targetName) return false;
++    database?.close();
++    database = null;
++    return true;
 +};
- 
- /**
-  * One segmentation request: the desktop build goes through IPC so it can use the model the user
-@@ -152,6 +161,9 @@
-  * cancelled.
-  */
- export const requestLyricSegmentation = async (lines: string[], signal?: AbortSignal): Promise<unknown> => {
-+  if (hasHaloRuntimeConfig()) {
-+    return requestHaloAiSegmentation(lines, signal);
-+  }
-   const bridge = getSegmentationBridge();
-   if (bridge?.segmentLyrics) {
-     return bridge.segmentLyrics(lines);
---- a/src/library/suites/grid/home/Grid3DHomeTabs.tsx
-+++ b/src/library/suites/grid/home/Grid3DHomeTabs.tsx
-@@ -66,8 +66,16 @@
-                 })}
-                 {extraTabs?.map(tab => (
-                     <button key={tab.id} type="button" onClick={tab.select}
--                        className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium whitespace-nowrap ${inactiveText}`}>
--                        {tab.label}
-+                        aria-current={tab.active ? 'page' : undefined}
-+                        className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-colors duration-300 whitespace-nowrap ${tab.active ? activeText : inactiveText}`}>
-+                        {tab.active && (
-+                            <motion.span
-+                                layoutId={HIGHLIGHT_LAYOUT_ID}
-+                                className="absolute inset-0 rounded-full bg-white shadow-sm"
-+                                transition={{ type: 'spring', stiffness: 460, damping: 36, mass: 0.9 }}
-+                            />
-+                        )}
-+                        <span className="relative z-10">{tab.label}</span>
-                     </button>
-                 ))}
-                 {stage.enabled && (
++
+ /** 单测用：换一个库（null：下次用到时按缺省的名字重开）。 */
+ export const setSongNotesDatabaseForTest = (next: SongNotesDatabase | null): void => {
++    customDatabaseForTest = next !== null;
+     database = next;
+ };
+diff --git a/src/library/suites/grid/home/Grid3D.tsx b/src/library/suites/grid/home/Grid3D.tsx
+index b90edc0..220c823 100644
 --- a/src/library/suites/grid/home/Grid3D.tsx
 +++ b/src/library/suites/grid/home/Grid3D.tsx
-@@ -41,6 +41,10 @@
+@@ -41,6 +41,12 @@ import { buildOnlineGridTabs, OnlineGridTabsRow } from './OnlineGridTabs';
  import { openSettings } from '../../../../stores/useSettingsModalStore';
  import { useUpdateIndicator } from '../../../../hooks/useUpdateIndicator';
  import { useIsBottomLayoutCompact } from '../../../../stores/useBottomDockStore';
 +import { getHaloRuntimeConfig, hasHaloRuntimeConfig } from '../../../../halo/haloApi';
 +import { saveHaloSharedPlaybackSnapshot } from '../../../../halo/haloDirectAndSession';
 +import { canHaloProviderPublicExplore, HALO_FEATURED_TAB_ID, HaloFeaturedView, useHaloFeaturedHome } from '../../../../halo/HaloFeaturedView';
++import { buildHaloTopHomeTabs } from '../../../../halo/haloHomeTabs';
 +import { HaloBrandMark, HaloNavActions } from '../../../../halo/HaloNavActions';
++import { useLibraryAccountProviders } from '../../../core/account/useLibraryAccount';
  
  // src/library/suites/grid/home/Grid3D.tsx
  // Glassmorphic interactive desktop home view replacing the legacy 3D carousel.
-@@ -173,6 +177,14 @@
+@@ -173,6 +179,15 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
          folia: true,
      });
      const { tab: homeViewTab, setTab: setHomeViewTab, isOnlineTab, online, tabs: homeTabs, groups: homeGroups, noOnlineSources } = homeSources;
++    const { providers: accountProviders, activeProviderId: accountActiveProviderId } = useLibraryAccountProviders(account);
 +    const haloFeatured = useHaloFeaturedHome();
 +    const mergedExtraTabs = haloFeatured.extraTab
 +        ? [haloFeatured.extraTab, ...(props.extraTabs ?? [])]
@@ -920,7 +531,7 @@
      const onlineGroup = homeGroups.find(group => group.key === 'online');
      const activeProviderId = online.providerId;
      const activeProviderLabel = online.providerLabel;
-@@ -220,7 +232,9 @@
+@@ -220,7 +235,9 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
      /** 紧凑档把页签收成了一颗菜单按钮：点开展开页签列表，再点（或选一个页签、点外面）收起。 */
      const [isCompactTabsOpen, setIsCompactTabsOpen] = useState(false);
      /** 紧凑档页头正中的标题：当前一级页签（组）的名字，二级页签在下面的小胶囊里看得到；万一对不上任何组，退回 Folia。 */
@@ -931,7 +542,7 @@
  
      // Reset focused index when switching tabs.
      useEffect(() => {
-@@ -302,6 +316,7 @@
+@@ -302,6 +319,7 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
              const target = homeTabs.find(candidate => candidate.key === tab);
              // 不可用的页不让选，除非它是某个组的落点（在线组一页都不可用时仍要进得去，见 resolveHomeGroups）。
              if (!target || (target.disabledReason && !homeGroups.some(group => group.target === tab))) return false;
@@ -939,7 +550,7 @@
              props.onNativeTabSelected?.();
              setHomeViewTab(tab);
              return true;
-@@ -375,13 +390,15 @@
+@@ -375,33 +393,68 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
      // Its host disables this native surface while the page is open, so subsequent Tab stays inside the page.
      const navigationTabs = [
          ...homeTabs.map(tab => ({ id: tab.key, enabled: !tab.disabledReason, select: () => {
@@ -956,22 +567,63 @@
          setHomeViewTab(tab);
          focusActiveSlider();
      };
-@@ -394,11 +411,12 @@
+     const selectHomeGroup = (group: LibraryHomeGroupView) => {
+         if (group.target) selectHomeTab(group.target);
+     };
++    const selectOnlineProvider = (providerId: string) => {
++        haloFeatured.deactivate(true);
++        if (providerId !== accountActiveProviderId) {
++            void account.requestSwitch(providerId);
++        }
++        if (!isOnlineTab) {
++            setHomeViewTab(onlineGroup?.target ?? 'playlist');
++        }
++        focusActiveSlider();
++    };
++    const haloTopTabs = hasHaloRuntimeConfig()
++        ? buildHaloTopHomeTabs({
++            featuredTab: haloFeatured.extraTab,
++            isFeaturedActive: haloFeatured.isActive,
++            groups: homeGroups,
++            extraTabs: props.extraTabs,
++            providers: accountProviders,
++            activeProviderId: accountActiveProviderId,
++            isOnlineTab,
++            noOnlineSources,
++            onSelectGroup: selectHomeGroup,
++            onSelectProvider: selectOnlineProvider,
++        })
++        : undefined;
+     // 「设置 → 音源」只在桌面版有。
+     const openSourceSettings = window.electron ? () => openSettings('options', 'sources', null, 'sourceList') : undefined;
+     // 一个音源都没启用时没有二级页签可言（页都是空的），只留「去启用音源」那块提示。
      const onlineTabs = noOnlineSources ? [] : buildOnlineGridTabs(onlineGroup, homeViewTab, selectHomeTab);
      const onlineTabsLabel = t('home.onlineTabsLabel', { source: onlineGroup?.label ?? '' });
  
-+    const activeNavTabId = haloFeatured.isActive ? HALO_FEATURED_TAB_ID : homeViewTab;
++    const effectiveNavigationTabs = haloTopTabs
++        ? haloTopTabs.map(tab => ({ id: tab.id, enabled: !tab.disabledReason, select: tab.select }))
++        : navigationTabs;
++    const activeNavTabId = haloTopTabs
++        ? (haloTopTabs.find(tab => tab.active)?.id ?? (haloFeatured.isActive ? HALO_FEATURED_TAB_ID : homeViewTab))
++        : (haloFeatured.isActive ? HALO_FEATURED_TAB_ID : homeViewTab);
++    const displayCompactTabTitle = haloTopTabs
++        ? (haloTopTabs.find(tab => tab.active)?.label ?? haloBrandTitle)
++        : compactTabTitle;
      useGrid3DTabKeys({
          isActive: isInteractive,
          onCycleTab: delta => {
 -            const next = cycleIndex(navigationTabs, navigationTabs.findIndex(tab => tab.id === homeViewTab), delta, tab => tab.enabled);
 -            if (next < 0 || navigationTabs[next].id === homeViewTab) return;
-+            const next = cycleIndex(navigationTabs, navigationTabs.findIndex(tab => tab.id === activeNavTabId), delta, tab => tab.enabled);
-+            if (next < 0 || navigationTabs[next].id === activeNavTabId) return;
++            const next = cycleIndex(effectiveNavigationTabs, effectiveNavigationTabs.findIndex(tab => tab.id === activeNavTabId), delta, tab => tab.enabled);
++            if (next < 0 || effectiveNavigationTabs[next].id === activeNavTabId) return;
              // 键盘循环换页签时把紧凑档菜单也收起：不然它会浮在已经换过的页面上。
              setIsCompactTabsOpen(false);
-             navigationTabs[next].select();
-@@ -435,7 +453,7 @@
+-            navigationTabs[next].select();
++            effectiveNavigationTabs[next].select();
+         },
+     });
+ 
+@@ -435,7 +488,7 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
                              最左侧的一颗菜单按钮：这里留下菜单、设置与队列拼贴。桌面档照旧。 */}
                          {!isCompact && (
                              <h1 className="text-2xl font-bold tracking-tight opacity-90 flex items-center gap-3">
@@ -980,46 +632,114 @@
                              </h1>
                          )}
                          {isCompact && (
-@@ -464,7 +482,7 @@
+@@ -464,41 +517,79 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
                                              className="absolute left-0 top-full z-40 mt-2 max-h-[calc(100vh-6rem)] w-56 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border p-1.5 shadow-xl backdrop-blur-2xl theme-glass-panel"
                                          >
                                              {/* 菜单里是一级页签（组），和桌面档的胶囊一致；点一个组去它记住的那一页。 */}
 -                                            {homeGroups.map(group => (
-+                                            {displayHomeGroups.map(group => (
++                                            {haloTopTabs ? haloTopTabs.map(tab => (
                                                  <button
-                                                     key={group.key}
+-                                                    key={group.key}
++                                                    key={tab.id}
                                                      type="button"
-@@ -486,17 +504,23 @@
-                                                     )}
-                                                 </button>
-                                             ))}
--                                            {props.extraTabs?.map(tab => (
-+                                            {mergedExtraTabs?.map(tab => (
-                                                 <button
-                                                     key={tab.id}
-                                                     type="button"
+-                                                    disabled={group.target === null}
+-                                                    title={group.disabledReason || group.label}
+-                                                    aria-label={group.disabledReason || group.label}
+-                                                    aria-current={group.active ? 'page' : undefined}
++                                                    disabled={Boolean(tab.disabledReason)}
++                                                    title={tab.disabledReason || tab.label}
++                                                    aria-label={tab.disabledReason || tab.label}
 +                                                    aria-current={tab.active ? 'page' : undefined}
                                                      onClick={() => {
-                                                         tab.select();
+-                                                        selectHomeGroup(group);
++                                                        tab.select();
                                                          setIsCompactTabsOpen(false);
                                                      }}
--                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors ${navPillInactiveText}`}
-+                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors ${tab.active
-+                                                        ? (isDaylight ? 'bg-black/10 text-black' : 'bg-white/15 text-white')
-+                                                        : navPillInactiveText}`}
+-                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${group.active
++                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${tab.active
+                                                         ? (isDaylight ? 'bg-black/10 text-black' : 'bg-white/15 text-white')
+                                                         : navPillInactiveText}`}
                                                  >
+-                                                    <span className="min-w-0 flex-1 truncate">{group.label}</span>
+-                                                    {group.active && (
+-                                                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isDaylight ? 'bg-black/70' : 'bg-white/80'}`} />
++                                                    {tab.dotColor && (
++                                                        <span
++                                                            className="h-1.5 w-1.5 shrink-0 rounded-full"
++                                                            style={{ backgroundColor: tab.dotColor }}
++                                                            aria-hidden="true"
++                                                        />
+                                                     )}
+-                                                </button>
+-                                            ))}
+-                                            {props.extraTabs?.map(tab => (
+-                                                <button
+-                                                    key={tab.id}
+-                                                    type="button"
+-                                                    onClick={() => {
+-                                                        tab.select();
+-                                                        setIsCompactTabsOpen(false);
+-                                                    }}
+-                                                    className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors ${navPillInactiveText}`}
+-                                                >
                                                      <span className="min-w-0 flex-1 truncate">{tab.label}</span>
 +                                                    {tab.active && (
 +                                                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isDaylight ? 'bg-black/70' : 'bg-white/80'}`} />
 +                                                    )}
                                                  </button>
-                                             ))}
+-                                            ))}
++                                            )) : (
++                                                <>
++                                                    {displayHomeGroups.map(group => (
++                                                        <button
++                                                            key={group.key}
++                                                            type="button"
++                                                            disabled={group.target === null}
++                                                            title={group.disabledReason || group.label}
++                                                            aria-label={group.disabledReason || group.label}
++                                                            aria-current={group.active ? 'page' : undefined}
++                                                            onClick={() => {
++                                                                selectHomeGroup(group);
++                                                                setIsCompactTabsOpen(false);
++                                                            }}
++                                                            className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${group.active
++                                                                ? (isDaylight ? 'bg-black/10 text-black' : 'bg-white/15 text-white')
++                                                                : navPillInactiveText}`}
++                                                        >
++                                                            <span className="min-w-0 flex-1 truncate">{group.label}</span>
++                                                            {group.active && (
++                                                                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isDaylight ? 'bg-black/70' : 'bg-white/80'}`} />
++                                                            )}
++                                                        </button>
++                                                    ))}
++                                                    {mergedExtraTabs?.map(tab => (
++                                                        <button
++                                                            key={tab.id}
++                                                            type="button"
++                                                            aria-current={tab.active ? 'page' : undefined}
++                                                            onClick={() => {
++                                                                tab.select();
++                                                                setIsCompactTabsOpen(false);
++                                                            }}
++                                                            className={`flex w-full items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-sm font-medium transition-colors ${tab.active
++                                                                ? (isDaylight ? 'bg-black/10 text-black' : 'bg-white/15 text-white')
++                                                                : navPillInactiveText}`}
++                                                        >
++                                                            <span className="min-w-0 flex-1 truncate">{tab.label}</span>
++                                                            {tab.active && (
++                                                                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isDaylight ? 'bg-black/70' : 'bg-white/80'}`} />
++                                                            )}
++                                                        </button>
++                                                    ))}
++                                                </>
++                                            )}
                                              {stageEnabled && (
-@@ -531,6 +555,15 @@
-                                     )}
+                                                 <button
+                                                     type="button"
+@@ -532,6 +623,15 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
                                  </AnimatePresence>
                              </div>
-+                        )}
+                         )}
 +                        {hasHaloRuntimeConfig() && (
 +                            <span className={`inline-flex shrink-0 items-center gap-1 ${isCompact ? '' : 'ml-3'}`}>
 +                                <HaloBrandMark className="h-5 w-5 shrink-0 rounded object-contain opacity-90" />
@@ -1028,10 +748,26 @@
 +                                    onBeforeLeave={() => saveHaloSharedPlaybackSnapshot(true)}
 +                                />
 +                            </span>
-                         )}
++                        )}
                          <button
                              onClick={() => onOpenSettings?.('help')}
-@@ -632,9 +665,9 @@
+                             className={`relative flex items-center gap-1.5 p-2 rounded-full hover:bg-white/10 transition-all ${isCompact ? '' : 'ml-4'} ${showUpdateIndicator
+@@ -619,22 +719,23 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
+                                     initial={false}：首次挂载和进紧凑档那一下直接显示，不播入场。 */}
+                                 <AnimatePresence mode="wait" initial={false}>
+                                     <motion.span
+-                                        key={compactTabTitle}
++                                        key={displayCompactTabTitle}
+                                         initial={{ opacity: 0, y: 8 }}
+                                         animate={{ opacity: 1, y: 0 }}
+                                         exit={{ opacity: 0, y: -8 }}
+                                         transition={{ duration: 0.16, ease: 'easeOut' }}
+                                         className="block truncate"
+                                     >
+-                                        {compactTabTitle}
++                                        {displayCompactTabTitle}
+                                     </motion.span>
+                                 </AnimatePresence>
                              </h1>
                          ) : (
                              <Grid3DHomeTabs
@@ -1040,10 +776,11 @@
                                  onSelectGroup={selectHomeGroup}
 -                                extraTabs={props.extraTabs}
 +                                extraTabs={mergedExtraTabs}
++                                haloTabs={haloTopTabs}
                                  isDaylight={isDaylight}
                                  stage={{ enabled: stageEnabled, active: stageIsActive, open: onOpenStagePlayer }}
                                  lattice={onOpenLattice && (opensExploreWall ? hasExploreWall : currentTrack)
-@@ -827,10 +860,20 @@
+@@ -827,10 +928,20 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
              {/* Desktop Canvas Surface */}
              <div className="flex-1 min-h-0 flex flex-col items-center justify-center relative">
                  {/* 没有卡片列表的在线页（探索、未登录、无账户、没有音源）：二级页签单独画在同一个位置。 */}
@@ -1066,7 +803,7 @@
                      // Folia 组：聚合歌单的卡片（不设二级页签）；新建、排序、导入、打开速记簿在右上角。
                      <div className="w-full h-full flex-1" data-testid="home-folia">
                          <FoliaGrid3DView
-@@ -875,21 +918,19 @@
+@@ -875,21 +986,19 @@ export const Grid3D: React.FC<Grid3DProps> = (props) => {
                      <div className="flex flex-1 w-full items-center justify-center" aria-busy="true">
                          <Loader2 className="animate-spin opacity-30" size={28} />
                      </div>
@@ -1098,166 +835,618 @@
                  ) : showOnlineList ? (
                      <DesktopGrid3DSurface
                          focusMemoryScope={JSON.stringify(['online', activeProviderId, activeUser?.id ?? null, homeViewTab])}
---- a/src/App.tsx
-+++ b/src/App.tsx
-@@ -134,6 +134,9 @@
- import { usePlaybackReporter } from './components/app/playback/bridges/usePlaybackReporter';
- import { useRecentPlaysRecorder } from './components/app/home/explore/useRecentPlaysRecorder';
- import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
-+import { hasHaloRuntimeConfig } from './halo/haloApi';
-+import { useHaloRuntimeBridge } from './halo/haloDirectAndSession';
-+import { HaloGuestImportPrompt } from './halo/HaloGuestImportPrompt';
- import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
- import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
- import { usePlaybackVisualizerBridge } from './components/app/playback/bridges/usePlaybackVisualizerBridge';
-@@ -1049,6 +1052,13 @@
-         lastAudioRecoverySourceRef,
-         getDisplaySong,
-         endHeldTransition,
-+    });
-+    useHaloRuntimeBridge({
-+        audioRef,
-+        pendingResumeTimeRef,
-+        navigateToCollection,
-+        navigateToSearch,
-+        playSong,
-     });
-     const handleSearchResultArtistOpen = useCallback(async (
-         track: UnifiedSong,
-@@ -2988,6 +2998,7 @@
-             <PlaybackEntryViewPrompt theme={theme} />
-             <LocalFolderAccessPrompt theme={theme} />
-             <QishuiRetiredPrompt />
-+            {hasHaloRuntimeConfig() && <HaloGuestImportPrompt isDaylight={isDaylight} />}
-             {/* With 自动 AI 分词 on, segments a song that has no saved split by itself (issue #960). */}
-             <AutoLyricSegmentationHost visualizerMode={visualizerMode} isLyricsLoading={isLyricsLoading} save={lyricSegmentationActions.save} />
-             <TrackEndCountdownHost enabled={stageTrackPillOnScreen && nextUpTrack !== null} duration={displayDuration} />
---- a/src/components/login/LoginHost.tsx
-+++ b/src/components/login/LoginHost.tsx
-@@ -8,6 +8,7 @@
-     useLibraryAccountSelector,
- } from '../../library/core/account/useLibraryAccount';
- import { omni } from '../../services/onlineMusic/omni';
-+import { hasHaloRuntimeConfig } from '../../halo/haloApi';
- import { openSettings } from '../../stores/useSettingsModalStore';
- import { useKitReducedMotion } from '../modal/settings/kit/motion';
- import { loginDoneLanding, loginDonePlays } from './done/loginDoneFrame';
-@@ -52,7 +53,7 @@
-         login: () => live.current.account.getSnapshot().login,
-         startLogin: providerId => { void live.current.account.startLogin(providerId); },
-         closeLogin: () => { live.current.account.closeLogin(); },
--        hasLoginForm: providerId => omni.getLoginForm(providerId) !== null,
-+        hasLoginForm: providerId => hasHaloRuntimeConfig() || omni.getLoginForm(providerId) !== null,
-         submitForm: (providerId, values) => live.current.account.submitFormLogin(providerId, values),
-         closeWindow: closeLoginWindow,
-         playsDone: () => loginDonePlays(live.current.reducedMotion),
---- a/src/components/login/window/LoginScreen.tsx
-+++ b/src/components/login/window/LoginScreen.tsx
-@@ -1,6 +1,8 @@
- import React, { useEffect, useMemo, useState } from 'react';
- import { useTranslation } from 'react-i18next';
- import type { LibraryLoginCompletion, LibraryLoginSessionSnapshot, LibraryProviderSetupSnapshot } from '../../../library/core/account/account.contract';
-+import { hasHaloRuntimeConfig } from '../../../halo/haloApi';
-+import { useHaloLoginPane } from '../../../halo/HaloProviderLogin';
- import { resolveLoginSessionReportRoute, translateLoginSelfCheck } from '../../../library/core/account/useLibraryAccount';
- import { LOGIN_REPORT_ELSEWHERE_COPY, retryOpensAt } from '../../../library/core/account/accountRules';
- import { providerDisplayName } from '../../../i18n/providerName';
-@@ -109,6 +111,16 @@
-     const failure: LoginFailure | null = providerId ? login?.failure ?? null : null;
-     const shownSetup = setup && setup.providerId === providerId ? setup : null;
-     const scene = loginScene({ lead: chosen?.lead ?? null, phase: login?.phase ?? null, inBrowser, failed: Boolean(failure), providerId, setup: shownSetup !== null });
-+    const haloTileAnchor = React.useRef<HTMLElement | null>(null);
-+    const haloPane = useHaloLoginPane({
-+        enabled: hasHaloRuntimeConfig() && chosen?.lead === 'sign-in' && shownSetup === null,
-+        isOpen,
-+        done,
-+        providerId,
-+        providerLabel: label,
-+        tileAnchorRef: el => { haloTileAnchor.current = el; },
-+        onComplete: onSubmitForm,
-+    });
-     // 选中的登录方式自己的说明（浏览器登录的几种方式靠它说清楚差在哪）。
-     const methodNote = login?.methods.find(method => method.id === login.selectedMethodId)?.noteKey;
-     const texts = login?.texts ?? null;
-@@ -205,15 +217,19 @@
+diff --git a/src/library/suites/grid/home/Grid3DHomeTabs.tsx b/src/library/suites/grid/home/Grid3DHomeTabs.tsx
+index dea15c4..c9def74 100644
+--- a/src/library/suites/grid/home/Grid3DHomeTabs.tsx
++++ b/src/library/suites/grid/home/Grid3DHomeTabs.tsx
+@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
+ import { PanelsTopLeft } from 'lucide-react';
+ import type { LibraryHomeGroupView } from '../../../core/home/homeModel.contract';
+ import type { LibraryHomeExtraTab } from '../../../core/suite/suite.contract';
++import type { HaloTopHomeTab } from '../../../../halo/haloHomeTabs';
  
-     // 登录成功的动画：扫码之后那一块画由它画，读到账号之后它铺满窗口，再让窗口走（done/）。动效关着就没有；
-     // 窗口关了、或者被跳过了，它当场停（规则在 loginDonePlaying）。
--    const playing = providerId !== null && loginDonePlaying({ open: isOpen, still, scene, done });
-+    const effectiveScene = haloPane ? haloPane.tileScene : scene;
-+    const playing = providerId !== null && loginDonePlaying({ open: isOpen, still, scene: effectiveScene, done });
-     const doneParts = useLoginDone({
-         playing,
-         providerId,
--        scanned: login?.phase === 'scanned',
--        confirmed: login?.phase === 'confirmed' || login?.phase === 'checking',
-+        scanned: haloPane ? haloPane.scanned : login?.phase === 'scanned',
-+        confirmed: haloPane ? haloPane.confirmed : (login?.phase === 'confirmed' || login?.phase === 'checking'),
-         read: done,
-         onLeave: onDoneLeave,
-         onEnd: onDoneEnd,
-     });
-+    useEffect(() => {
-+        if (haloPane?.hideTile) doneParts.current.tile = haloTileAnchor.current;
+ // src/library/suites/grid/home/Grid3DHomeTabs.tsx
+ // 网格首页顶部的胶囊：首页两级页签的一级那一排——Folia、当前在线音源（名字跟着当前音源，只是一个页签；换音源在账户 / 登录窗口里做）、本地、
+@@ -16,6 +17,7 @@ type Grid3DHomeTabsProps = {
+     groups: readonly LibraryHomeGroupView[];
+     onSelectGroup: (group: LibraryHomeGroupView) => void;
+     extraTabs?: readonly LibraryHomeExtraTab[];
++    haloTabs?: readonly HaloTopHomeTab[];
+     isDaylight: boolean;
+     stage: { enabled: boolean; active: boolean; open?: () => void };
+     /** 队列拼贴（或探索页上的探索拼贴）的入口；不该出现时为 null。 */
+@@ -26,6 +28,7 @@ export const Grid3DHomeTabs: React.FC<Grid3DHomeTabsProps> = ({
+     groups,
+     onSelectGroup,
+     extraTabs,
++    haloTabs,
+     isDaylight,
+     stage,
+     lattice,
+@@ -39,37 +42,78 @@ export const Grid3DHomeTabs: React.FC<Grid3DHomeTabsProps> = ({
+         <div className={`relative ${navPillBg} backdrop-blur-md p-1 rounded-3xl scale-90 md:scale-100 origin-center max-w-full`}>
+             {/* 窄窗口里放不下一行时折成两行（圆角是 3xl：一行时仍是胶囊形）。 */}
+             <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-0" role="navigation">
+-                {groups.map((group) => {
+-                    return (
+-                        <span key={group.key} title={group.disabledReason || group.label} className="inline-flex">
+-                            <button
+-                                type="button"
+-                                data-home-group={group.key}
+-                                disabled={group.target === null}
+-                                aria-label={group.disabledReason || group.label}
+-                                aria-current={group.active ? 'page' : undefined}
+-                                onClick={() => onSelectGroup(group)}
+-                                className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-colors duration-300 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-35 ${group.active ? activeText : inactiveText}`}
+-                            >
+-                                {group.active && (
++                {haloTabs && haloTabs.length > 0 ? haloTabs.map(tab => (
++                    <span key={tab.id} title={tab.disabledReason || tab.label} className="inline-flex">
++                        <button
++                            type="button"
++                            data-home-group={tab.groupKey}
++                            data-home-provider={tab.providerId}
++                            disabled={Boolean(tab.disabledReason)}
++                            aria-label={tab.disabledReason || tab.label}
++                            aria-current={tab.active ? 'page' : undefined}
++                            onClick={tab.select}
++                            className={`relative inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-colors duration-300 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-35 ${tab.active ? activeText : inactiveText}`}
++                        >
++                            {tab.active && (
++                                <motion.span
++                                    layoutId={HIGHLIGHT_LAYOUT_ID}
++                                    className="absolute inset-0 rounded-full bg-white shadow-sm"
++                                    transition={{ type: 'spring', stiffness: 460, damping: 36, mass: 0.9 }}
++                                />
++                            )}
++                            {tab.dotColor && (
++                                <span
++                                    className="relative z-10 h-1.5 w-1.5 shrink-0 rounded-full"
++                                    style={{ backgroundColor: tab.dotColor }}
++                                    aria-hidden="true"
++                                />
++                            )}
++                            <span className="relative z-10 block max-w-[9rem] truncate">{tab.label}</span>
++                        </button>
++                    </span>
++                )) : (
++                    <>
++                        {groups.map((group) => {
++                            return (
++                                <span key={group.key} title={group.disabledReason || group.label} className="inline-flex">
++                                    <button
++                                        type="button"
++                                        data-home-group={group.key}
++                                        disabled={group.target === null}
++                                        aria-label={group.disabledReason || group.label}
++                                        aria-current={group.active ? 'page' : undefined}
++                                        onClick={() => onSelectGroup(group)}
++                                        className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-colors duration-300 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-35 ${group.active ? activeText : inactiveText}`}
++                                    >
++                                        {group.active && (
++                                            <motion.span
++                                                layoutId={HIGHLIGHT_LAYOUT_ID}
++                                                className="absolute inset-0 rounded-full bg-white shadow-sm"
++                                                transition={{ type: 'spring', stiffness: 460, damping: 36, mass: 0.9 }}
++                                            />
++                                        )}
++                                        {/* 在线组的名字是音源的名字，长短不定：太长的截断，全名在 title。 */}
++                                        <span className="relative z-10 block max-w-[9rem] truncate">{group.label}</span>
++                                    </button>
++                                </span>
++                            );
++                        })}
++                        {extraTabs?.map(tab => (
++                            <button key={tab.id} type="button" onClick={tab.select}
++                                aria-current={tab.active ? 'page' : undefined}
++                                className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium transition-colors duration-300 whitespace-nowrap ${tab.active ? activeText : inactiveText}`}>
++                                {tab.active && (
+                                     <motion.span
+                                         layoutId={HIGHLIGHT_LAYOUT_ID}
+                                         className="absolute inset-0 rounded-full bg-white shadow-sm"
+                                         transition={{ type: 'spring', stiffness: 460, damping: 36, mass: 0.9 }}
+                                     />
+                                 )}
+-                                {/* 在线组的名字是音源的名字，长短不定：太长的截断，全名在 title。 */}
+-                                <span className="relative z-10 block max-w-[9rem] truncate">{group.label}</span>
++                                <span className="relative z-10">{tab.label}</span>
+                             </button>
+-                        </span>
+-                    );
+-                })}
+-                {extraTabs?.map(tab => (
+-                    <button key={tab.id} type="button" onClick={tab.select}
+-                        className={`relative inline-flex items-center justify-center px-4 py-1.5 rounded-full text-xs md:text-sm font-medium whitespace-nowrap ${inactiveText}`}>
+-                        {tab.label}
+-                    </button>
+-                ))}
++                        ))}
++                    </>
++                )}
+                 {stage.enabled && (
+                     <button
+                         onClick={() => stage.open?.()}
+diff --git a/src/services/aiText.ts b/src/services/aiText.ts
+index e9226eb..07865be 100644
+--- a/src/services/aiText.ts
++++ b/src/services/aiText.ts
+@@ -2,6 +2,8 @@ import { DualTheme } from "../types";
+ import { applyStoredAnimationIntensityToDualTheme } from "./themePreferences";
+ import { sanitizeDualTheme } from "./themeSanitizer";
+ import { getWebAiProvider, type WebAiProvider } from "./runtimeConfig";
++import { hasHaloRuntimeConfig } from "../halo/haloApi";
++import { isHaloAiAvailable, requestHaloAiSegmentation, requestHaloAiTheme } from "../halo/haloMusicAi";
+ export {
+   AI_PROVIDER_PRESETS,
+   inferAiProviderFromUrl,
+@@ -70,6 +72,11 @@ export const generateThemeFromLyrics = async (
+   options?: { isPureMusic?: boolean; songTitle?: string }
+ ): Promise<DualTheme> => {
+   try {
++    if (hasHaloRuntimeConfig()) {
++      const dualTheme = await requestHaloAiTheme(lyricsText, options);
++      return applyStoredAnimationIntensityToDualTheme(sanitizeDualTheme(dualTheme));
++    }
++
+     // Check if running in Electron environment
+     if ((window as any).electron && typeof (window as any).electron.generateTheme === 'function') {
+       const dualTheme = await (window as any).electron.generateTheme(lyricsText, options);
+@@ -140,9 +147,11 @@ const getSegmentationBridge = (): SegmentationBridge | null => {
+ };
+ 
+ /** Whether an AI segmentation request can be made at all from this build. */
+-export const isLyricSegmentationAiAvailable = (): boolean => (
+-  typeof window !== 'undefined' && (Boolean(getSegmentationBridge()) || typeof fetch === 'function')
+-);
++export const isLyricSegmentationAiAvailable = (): boolean => {
++  if (typeof window === 'undefined') return false;
++  if (hasHaloRuntimeConfig()) return isHaloAiAvailable();
++  return Boolean(getSegmentationBridge()) || typeof fetch === 'function';
++};
+ 
+ /**
+  * One segmentation request: the desktop build goes through IPC so it can use the model the user
+@@ -152,6 +161,9 @@ export const isLyricSegmentationAiAvailable = (): boolean => (
+  * cancelled.
+  */
+ export const requestLyricSegmentation = async (lines: string[], signal?: AbortSignal): Promise<unknown> => {
++  if (hasHaloRuntimeConfig()) {
++    return requestHaloAiSegmentation(lines, signal);
++  }
+   const bridge = getSegmentationBridge();
+   if (bridge?.segmentLyrics) {
+     return bridge.segmentLyrics(lines);
+diff --git a/src/services/binaryAssetStore.ts b/src/services/binaryAssetStore.ts
+index 138cabe..79f3cbf 100644
+--- a/src/services/binaryAssetStore.ts
++++ b/src/services/binaryAssetStore.ts
+@@ -1,4 +1,5 @@
+ import { isBlob } from '../utils/blobGuards';
++import { toScopedCacheKey } from '../halo/haloPrivacyScope';
+ 
+ // src/services/binaryAssetStore.ts
+ // Stores rebuildable binary assets outside IndexedDB and validates every payload at the storage boundary.
+@@ -63,7 +64,7 @@ const getOpfsCoverDirectory = async (create: boolean): Promise<FileSystemDirecto
+   }
+ };
+ 
+-const getAssetFileName = async (key: string): Promise<string> => `${await hashAssetKey(key)}.bin`;
++const getAssetFileName = async (key: string): Promise<string> => `${await hashAssetKey(toScopedCacheKey(key))}.bin`;
+ 
+ const electronEntryToBlob = (entry: ElectronBinaryCacheEntry): Blob | null => {
+   if (!entry?.found || !entry.data || !entry.mimeType?.startsWith('image/')) return null;
+diff --git a/src/services/db.ts b/src/services/db.ts
+index bf4b330..48c524b 100644
+--- a/src/services/db.ts
++++ b/src/services/db.ts
+@@ -30,6 +30,7 @@ import {
+ import { clearSessionValues, putSessionValue, readSession } from './repositories/sessionRepository';
+ import { readThemeRegistryEntries, writeThemeRegistryEntries } from './repositories/themeRegistryRepository';
+ import { clearCoverAssets, getCoverAssetUsage } from './binaryAssetStore';
++import { isHaloPrivacyScopeEnabled } from '../halo/haloPrivacyScope';
+ import { clearLocalCoverBinaries } from './localCoverBinaryStore';
+ import { resetFoliaPlaylistStorage } from './foliaPlaylist/foliaPlaylistStorage';
+ import {
+@@ -146,7 +147,7 @@ export const clearCache = async (preserveKeys: string[] = []): Promise<void> =>
+     if (hasElectronAudioCacheBridge() && !preserveKeys.some(key => key.startsWith('audio_'))) {
+       await window.electron!.clearAudioCache();
+     }
+-    if (!preserveKeys.some(key => key.startsWith('cover_'))) await clearCoverAssets();
++    if (!isHaloPrivacyScopeEnabled() && !preserveKeys.some(key => key.startsWith('cover_'))) await clearCoverAssets();
+   } catch (error) {
+     console.error('Clear cache failed', error);
+   }
+@@ -170,7 +171,7 @@ export const getCacheUsageByCategory = async (): Promise<{
+     } else if (hasElectronAudioCacheBridge()) {
+       usage.media += await window.electron!.getAudioCacheUsage();
+     }
+-    usage.cover += await getCoverAssetUsage();
++    if (!isHaloPrivacyScopeEnabled()) usage.cover += await getCoverAssetUsage();
+     return usage;
+   } catch {
+     return { playlist: 0, lyrics: 0, cover: 0, media: 0, analysis: 0, volumeBalance: 0, mediaCount: 0 };
+@@ -183,7 +184,7 @@ export const clearCacheByCategory = async (category: CacheCategory): Promise<voi
+     if (category === 'media' && hasElectronAudioCacheBridge()) {
+       await window.electron!.clearAudioCache();
+     }
+-    if (category === 'cover') await clearCoverAssets();
++    if (category === 'cover' && !isHaloPrivacyScopeEnabled()) await clearCoverAssets();
+   } catch (error) {
+     console.error('Failed to clear cache by category', error);
+   }
+diff --git a/src/services/foliaPlaylist/foliaPlaylistDatabase.ts b/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
+index b489761..e18fb10 100644
+--- a/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
++++ b/src/services/foliaPlaylist/foliaPlaylistDatabase.ts
+@@ -1,5 +1,6 @@
+ import Dexie, { type Table } from 'dexie';
+ import type { FoliaPlaylistEntry, FoliaPlaylistInfo } from '../../types/foliaPlaylist';
++import { getScopedDatabaseName } from '../../halo/haloPrivacyScope';
+ 
+ // src/services/foliaPlaylist/foliaPlaylistDatabase.ts
+ // Folia 聚合歌单自己的数据库（IndexedDB，名字 FoliaPlaylistsDB），按条目存：
+@@ -62,4 +63,12 @@ export class FoliaPlaylistsDatabase extends Dexie {
+     }
+ }
+ 
+-export const foliaPlaylistsDatabase = new FoliaPlaylistsDatabase();
++export let foliaPlaylistsDatabase = new FoliaPlaylistsDatabase(getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME));
++
++export const syncFoliaPlaylistsDatabaseScope = (): boolean => {
++    const targetName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME);
++    if (foliaPlaylistsDatabase.name === targetName) return false;
++    foliaPlaylistsDatabase.close();
++    foliaPlaylistsDatabase = new FoliaPlaylistsDatabase(targetName);
++    return true;
++};
+diff --git a/src/services/foliaPlaylist/foliaPlaylistStorage.ts b/src/services/foliaPlaylist/foliaPlaylistStorage.ts
+index 353fc74..28c17af 100644
+--- a/src/services/foliaPlaylist/foliaPlaylistStorage.ts
++++ b/src/services/foliaPlaylist/foliaPlaylistStorage.ts
+@@ -23,6 +23,7 @@ import {
+ } from './foliaPlaylistRows';
+ import { LEGACY_LOCAL_PLAYLISTS_CACHE_KEY, convertLegacyLocalPlaylists } from './localPlaylistMigration';
+ import { getDuplicateImportSongKey } from './localSongDuplicates';
++import { isHaloPrivacyScopeEnabled } from '../../halo/haloPrivacyScope';
+ 
+ // src/services/foliaPlaylist/foliaPlaylistStorage.ts
+ // Folia 聚合歌单在 FoliaPlaylistsDB 里的读写（表的形状见 foliaPlaylistDatabase.ts）。上面一层的
+@@ -208,6 +209,10 @@ const putImportedMark = async (importedFrom: FoliaPlaylistsStateRow['importedFro
+ };
+ 
+ const importLegacyStructure = async (): Promise<void> => {
++    if (isHaloPrivacyScopeEnabled()) {
++        await db.transaction('rw', db.playlists, db.entries, db.meta, async () => putImportedMark('nothing', 0));
++        return;
++    }
+     const cache = appDatabase.api_cache;
+     const metaRow = await cache.get(FOLIA_PLAYLISTS_META_KEY);
+     const oldMeta = parseFoliaPlaylistsMeta(metaRow?.data);
+diff --git a/src/services/lyricExport/collectOnlineLyrics.ts b/src/services/lyricExport/collectOnlineLyrics.ts
+index b5f7742..2861752 100644
+--- a/src/services/lyricExport/collectOnlineLyrics.ts
++++ b/src/services/lyricExport/collectOnlineLyrics.ts
+@@ -3,6 +3,7 @@ import { resolveOnlineLyrics, resolveOnlineLyricsPureMusic } from '../../utils/o
+ import { migrateLyricDataRenderHints } from '../../utils/lyrics/renderHints';
+ import { judgeLyricsForExport } from '../../utils/lyrics/exportableLyrics';
+ import { readCacheEntriesByKey } from '../repositories/cacheRepository';
++import { assertExportScopeStable, buildScopeTag, getActivePrivacyScope } from '../../halo/haloPrivacyScope';
+ import { LYRIC_CACHE_META_SUFFIX, type LyricCacheSongMetadata } from './lyricCacheMetadata';
+ import type { ExportableLyric, LyricCollectionResult, SkippedLyric } from './types';
+ 
+@@ -52,7 +53,10 @@ const isLyricData = (value: unknown): value is LyricData => (
+ );
+ 
+ export const collectOnlineLyrics = async (): Promise<LyricCollectionResult> => {
++    const capturedGeneration = getActivePrivacyScope().generation;
++    const capturedTag = buildScopeTag();
+     const entries = await readCacheEntriesByKey<unknown>(key => key.startsWith(LYRIC_PREFIX), ['metadata_cache', 'api_cache']);
++    assertExportScopeStable(capturedGeneration, capturedTag);
+     const groups = new Map<string, CacheGroup>();
+ 
+     for (const entry of entries) {
+@@ -117,5 +121,6 @@ export const collectOnlineLyrics = async (): Promise<LyricCollectionResult> => {
+         result.entries.push(exportable);
+     }
+ 
++    assertExportScopeStable(capturedGeneration, capturedTag);
+     return result;
+ };
+diff --git a/src/services/navidromeService.ts b/src/services/navidromeService.ts
+index 8cda3cb..de8ce7e 100644
+--- a/src/services/navidromeService.ts
++++ b/src/services/navidromeService.ts
+@@ -30,6 +30,7 @@ import {
+     NavidromeServerProfile,
+ } from '../types/navidrome';
+ import md5 from 'blueimp-md5';
++import { blockDirectNavidromePasswordWrite, isHaloNavidromeManaged, shouldBlockNavidromeAutoScrobble } from '../halo/haloNavidromeBridge';
+ 
+ // LocalStorage key for config
+ const CONFIG_KEY = 'navidrome_config';
+@@ -45,6 +46,7 @@ type SubsonicParamValue = SubsonicParamPrimitive | SubsonicParamPrimitive[];
+ 
+ // Check if Navidrome is enabled
+ export const isNavidromeEnabled = (): boolean => {
++    if (isHaloNavidromeManaged()) return false;
+     return localStorage.getItem(ENABLED_KEY) === 'true';
+ };
+ 
+@@ -55,6 +57,7 @@ export const setNavidromeEnabled = (enabled: boolean): void => {
+ 
+ // Get stored configuration
+ export const getNavidromeConfig = (): NavidromeConfig | null => {
++    if (isHaloNavidromeManaged()) return null;
+     try {
+         const stored = localStorage.getItem(CONFIG_KEY);
+         if (stored) {
+@@ -78,6 +81,7 @@ export const isNavidromeServerPresetDismissed = (): boolean => localStorage.getI
+ 
+ // Save configuration
+ export const saveNavidromeConfig = (config: NavidromeConfig, origin: NavidromeConfigOrigin = 'manual'): void => {
++    if (blockDirectNavidromePasswordWrite()) return;
+     clearStableUrlSaltCache();
+     localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+     if (origin === 'server') {
+@@ -511,6 +515,7 @@ export const navidromeApi = {
+             submission?: boolean;
+         } = {}
+     ): Promise<boolean> => {
++        if (shouldBlockNavidromeAutoScrobble()) return false;
+         try {
+             const res = await fetchSubsonic<Record<string, never>>(config, 'scrobble', {
+                 id: songId,
+diff --git a/src/services/repositories/cacheRepository.ts b/src/services/repositories/cacheRepository.ts
+index 8846f49..fec7e4c 100644
+--- a/src/services/repositories/cacheRepository.ts
++++ b/src/services/repositories/cacheRepository.ts
+@@ -8,11 +8,14 @@ import {
+ } from '../appDatabase';
+ import {
+   countCacheEntry,
++  countScopedCacheEntry,
+   emptyCacheUsage,
+   matchesCategory,
+   USER_CACHE_KEYS,
+   type CacheUsage,
+ } from './cacheUsage';
++import { removeCoverAsset } from '../binaryAssetStore';
++import { getActivePrivacyScope, isHaloPrivacyScopeEnabled, toScopedCacheKey, unwrapScopedCacheKey } from '../../halo/haloPrivacyScope';
+ 
+ // src/services/repositories/cacheRepository.ts
+ // Centralizes cache routing, legacy user-cache migration, prefix operations, cleanup, and usage metrics.
+@@ -61,13 +64,15 @@ const movedOutOfApiCache = (key: string): boolean =>
+ const getTable = (name: CacheTableName): Table<StoredCacheEntry, string> => appDatabase.table(name);
+ 
+ export const putCacheEntry = async (key: string, data: unknown): Promise<void> => {
+-  await getTable(getCacheTableName(key)).put({ key, data, timestamp: Date.now() });
++  await getTable(getCacheTableName(key)).put({ key: toScopedCacheKey(key), data, timestamp: Date.now() });
+ };
+ 
+ export const readCacheEntry = async <T>(key: string): Promise<T | null> => {
+   const tableName = getCacheTableName(key);
+-  const entry = await getTable(tableName).get(key);
++  const scopedKey = toScopedCacheKey(key);
++  const entry = await getTable(tableName).get(scopedKey);
+   if (entry) return entry.data as T;
++  if (isHaloPrivacyScopeEnabled()) return null;
+ 
+   // Found where it used to live and moved on the way past. That is the whole migration: no version
+   // bump, no startup sweep, and a key nobody reads again is still cleared with its category like
+@@ -107,7 +112,10 @@ export const readCacheEntriesByKey = async <T>(
+ ): Promise<Array<{ key: string; data: T; timestamp: number }>> => {
+   const perTable = await Promise.all(tableNames.map(async name => {
+     const table = getTable(name);
+-    const keys = (await table.toCollection().primaryKeys()).map(String).filter(predicate);
++    const keys = (await table.toCollection().primaryKeys()).map(String).filter(rawKey => {
++      const logical = unwrapScopedCacheKey(rawKey);
++      return logical !== null && predicate(logical);
 +    });
-     const colours = useMemo(() => (providerId ? loginDoneColours(providerId, label) : null), [providerId, label]);
-     const shownDone = done && !still && providerId !== null;
-@@ -235,7 +251,7 @@
-             closeTip={t('home.closeLogin')}
-             providerId={providerId}
-             providerLabel={label}
--            rings={scene === 'code' || scene === 'browser'}
-+            rings={haloPane ? haloPane.rings : (scene === 'code' || scene === 'browser')}
-             origin={origin}
-             quiet={shownDone}
-             leavesThrough={shownDone}
-@@ -254,25 +270,27 @@
-                 />
-             )}
-             column={lie => <PlatformColumn rows={rows} chosenId={providerId} onChoose={row => onChoose(row.providerId)} onInstallSourceMod={onInstallSourceMod} lie={lie} />}
--            tile={(
-+            tile={haloPane?.hideTile ? null : (
-                 <LoginTile
-                     tileRef={element => { doneParts.current.tile = element; }}
-                     doneLayer={playing && colours ? (source, onPaper) => (
-                         <LoginDoneTile parts={doneParts} surface={colours.surface} source={source} onPaper={onPaper} />
-                     ) : undefined}
--                    scene={scene}
-+                    scene={effectiveScene}
-                     providerId={providerId}
-                     label={label}
--                    inBrowser={inBrowser}
--                    codeImage={login?.codeImage ?? ''}
-+                    inBrowser={haloPane ? false : inBrowser}
-+                    codeImage={haloPane ? haloPane.codeImage : (login?.codeImage ?? '')}
-                     user={summary?.user ?? null}
--                    failedKind={failure?.case.kind ?? null}
--                    onRefreshCode={expiredCode && retryOpen ? retry : undefined}
-+                    failedKind={haloPane ? haloPane.failedKind : (failure?.case.kind ?? null)}
-+                    onRefreshCode={haloPane ? haloPane.onRefreshCode : (expiredCode && retryOpen ? retry : undefined)}
-                     refreshLabel={retryLabel}
-                     pendingText={t('home.loginMethodPending')}
-                 />
-             )}
--            message={scene === 'form' && providerId
-+            message={haloPane
-+                ? haloPane.message
-+                : scene === 'form' && providerId
-                 ? <FormLogin providerId={providerId} onSubmitForm={values => onSubmitForm(providerId, values)} />
-                 : (
-                     <LoginMessage
-@@ -291,7 +309,7 @@
-                         steps={stepMarks(scene, inBrowser, login?.checksAfterLogin ?? false)}
-                     />
-                 )}
--            below={details ? <Unfold open={detailsOpen}>{details}</Unfold> : checklist}
-+            below={haloPane ? undefined : (details ? <Unfold open={detailsOpen}>{details}</Unfold> : checklist)}
-         />
-         {shownDone && providerId && <LoginDoneFlight parts={doneParts} providerId={providerId} label={label} user={summary?.user ?? null} />}
-         </>
+     const rows: StoredCacheEntry[] = [];
+     for (let start = 0; start < keys.length; start += ROWS_PER_READ) {
+       if (start > 0) await new Promise(resolve => setTimeout(resolve, 0));
+@@ -118,8 +126,10 @@ export const readCacheEntriesByKey = async <T>(
+   }));
+   const byKey = new Map<string, { key: string; data: T; timestamp: number }>();
+   perTable.flat().forEach(entry => {
+-    byKey.set(entry.key, {
+-      key: entry.key,
++    const logicalKey = unwrapScopedCacheKey(entry.key);
++    if (logicalKey === null) return;
++    byKey.set(logicalKey, {
++      key: logicalKey,
+       data: entry.data as T,
+       timestamp: typeof entry.timestamp === 'number' ? entry.timestamp : 0,
+     });
+@@ -130,13 +140,21 @@ export const readCacheEntriesByKey = async <T>(
+ export const getCacheKeysByPrefix = async (prefixes: string[]): Promise<string[]> => {
+   if (prefixes.length === 0) return [];
+   const entries = await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).toCollection().primaryKeys()));
+-  return Array.from(new Set(entries.flat().map(String).filter(key => prefixes.some(prefix => key.startsWith(prefix)))));
++  const matched: string[] = [];
++  for (const rawKey of entries.flat().map(String)) {
++    const logical = unwrapScopedCacheKey(rawKey);
++    if (logical !== null && prefixes.some(prefix => logical.startsWith(prefix))) {
++      matched.push(logical);
++    }
++  }
++  return Array.from(new Set(matched));
+ };
+ 
+ export const removeCacheEntries = async (keys: string[]): Promise<void> => {
+   if (keys.length === 0) return;
++  const scopedKeys = keys.map(key => toScopedCacheKey(key));
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+-    await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).bulkDelete(keys)));
++    await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).bulkDelete(scopedKeys)));
+   });
+ };
+ 
+@@ -145,7 +163,7 @@ export const removeCacheEntriesByPrefix = async (prefixes: string[]): Promise<vo
+ };
+ 
+ export const removeCacheEntry = async (key: string): Promise<void> => {
+-  await getTable(getCacheTableName(key)).delete(key);
++  await getTable(getCacheTableName(key)).delete(toScopedCacheKey(key));
+ };
+ 
+ // The user's own playlists live in api_cache beside the caches (services/foliaPlaylist/foliaPlaylistRows.ts:
+@@ -159,14 +177,23 @@ export const clearCacheTables = async (preserveKeys: string[] = []): Promise<voi
+     LOCAL_LIBRARY_BOOTSTRAP_MARKER_KEY,
+     LOCAL_LIBRARY_ARTIST_SPLIT_MARKER_KEY,
+   ]);
++  const removedCoverKeys: string[] = [];
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
+       const table = getTable(name);
+       const keys = await table.toCollection().primaryKeys();
+-      const deletedKeys = keys.map(String).filter(key => !preserved.has(key) && !isUserPlaylistKey(key));
++      const deletedKeys = keys.map(String).filter(rawKey => {
++        const logical = unwrapScopedCacheKey(rawKey);
++        if (logical === null || preserved.has(logical) || isUserPlaylistKey(logical)) return false;
++        if (name === 'media_cache' && logical.startsWith('cover_')) removedCoverKeys.push(rawKey);
++        return true;
++      });
+       await table.bulkDelete(deletedKeys);
+     }));
+   });
++  if (isHaloPrivacyScopeEnabled() && removedCoverKeys.length > 0) {
++    await Promise.all(removedCoverKeys.map(rawKey => removeCoverAsset(rawKey).catch(() => undefined)));
++  }
+ };
+ 
+ // The count reads every row back and measures it: on a used install tens of megabytes, which held
+@@ -191,7 +218,11 @@ const countCacheUsageOffThread = (): Promise<CacheUsage> | null => {
+       worker.terminate();
+       reject(new Error(event.message || 'worker error'));
+     };
+-    worker.postMessage({ databaseName: appDatabase.name, tableNames: CACHE_TABLE_NAMES });
++    worker.postMessage({
++      databaseName: appDatabase.name,
++      tableNames: CACHE_TABLE_NAMES,
++      haloScope: isHaloPrivacyScopeEnabled() ? getActivePrivacyScope() : null,
++    });
+   });
+ };
+ 
+@@ -205,17 +236,35 @@ export const getBrowserCacheUsageByCategory = async (): Promise<CacheUsage> => {
+     }
+   }
+   const usage = emptyCacheUsage();
++  const haloEnabled = isHaloPrivacyScopeEnabled();
+   const entries = (await Promise.all(CACHE_TABLE_NAMES.map(name => getTable(name).toArray()))).flat();
+-  entries.forEach(entry => countCacheEntry(usage, entry));
++  entries.forEach(entry => {
++    if (!haloEnabled) {
++      countCacheEntry(usage, entry);
++      return;
++    }
++    const logical = unwrapScopedCacheKey(entry.key);
++    if (logical !== null) countScopedCacheEntry(usage, entry, logical);
++  });
+   return usage;
+ };
+ 
+ export const clearBrowserCacheByCategory = async (category: CacheCategory): Promise<void> => {
++  const removedCoverKeys: string[] = [];
+   await appDatabase.transaction('rw', CACHE_TABLE_NAMES, async () => {
+     await Promise.all(CACHE_TABLE_NAMES.map(async name => {
+       const table = getTable(name);
+-      const keys = (await table.toCollection().primaryKeys()).map(String).filter(key => matchesCategory(key, category));
++      const keys = (await table.toCollection().primaryKeys()).map(String).filter(rawKey => {
++        const logical = unwrapScopedCacheKey(rawKey);
++        return logical !== null && matchesCategory(logical, category);
++      });
++      if (category === 'cover' && name === 'media_cache' && keys.length > 0) {
++        removedCoverKeys.push(...keys);
++      }
+       await table.bulkDelete(keys);
+     }));
+   });
++  if (isHaloPrivacyScopeEnabled() && removedCoverKeys.length > 0) {
++    await Promise.all(removedCoverKeys.map(rawKey => removeCoverAsset(rawKey).catch(() => undefined)));
++  }
+ };
+diff --git a/src/services/repositories/cacheUsage.ts b/src/services/repositories/cacheUsage.ts
+index 8c1299c..fea4a8e 100644
+--- a/src/services/repositories/cacheUsage.ts
++++ b/src/services/repositories/cacheUsage.ts
+@@ -63,6 +63,16 @@ export const matchesCategory = (key: string, category: CacheCategory): boolean =
+ 
+ export const emptyCacheUsage = (): CacheUsage => ({ playlist: 0, lyrics: 0, cover: 0, media: 0, analysis: 0, volumeBalance: 0, mediaCount: 0 });
+ 
++const getCoverDescriptorSize = (data: unknown): number => {
++  if (!data || typeof data !== 'object') return 0;
++  const candidate = data as { backend?: unknown; size?: unknown };
++  return (candidate.backend === 'opfs' || candidate.backend === 'electron')
++    && typeof candidate.size === 'number'
++    && Number.isFinite(candidate.size)
++    ? candidate.size
++    : 0;
++};
++
+ export const countCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry): void => {
+   const size = getEntrySize(entry);
+   if (matchesCategory(entry.key, 'playlist') || USER_CACHE_KEYS.has(entry.key)) usage.playlist += size;
+@@ -75,3 +85,8 @@ export const countCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry): voi
+     if (entry.key.startsWith('audio_')) usage.mediaCount += 1;
+   }
+ };
++
++export const countScopedCacheEntry = (usage: CacheUsage, entry: StoredCacheEntry, logicalKey: string): void => {
++  countCacheEntry(usage, { ...entry, key: logicalKey });
++  if (matchesCategory(logicalKey, 'cover')) usage.cover += getCoverDescriptorSize(entry.data);
++};
+diff --git a/src/stores/storagePrimitives.ts b/src/stores/storagePrimitives.ts
+index fd52d4a..f042a1a 100644
+--- a/src/stores/storagePrimitives.ts
++++ b/src/stores/storagePrimitives.ts
+@@ -1,3 +1,5 @@
++import { getScopedLocalStorageKey } from '../halo/haloPrivacyScope';
++
+ // src/stores/storagePrimitives.ts
+ // The localStorage read/write primitives every settings store shares.
+ //
+@@ -21,7 +23,7 @@ export const setStoredBoolean = (key: string, value: boolean) => {
+ 
+ export const setStoredString = (key: string, value: string) => {
+     if (typeof window !== 'undefined') {
+-        localStorage.setItem(key, value);
++        localStorage.setItem(getScopedLocalStorageKey(key), value);
+     }
+ };
+ 
+@@ -31,7 +33,7 @@ export const readStoredString = (key: string): string | null => {
+         return null;
+     }
+     try {
+-        return localStorage.getItem(key);
++        return localStorage.getItem(getScopedLocalStorageKey(key));
+     } catch {
+         return null;
+     }
+@@ -42,7 +44,7 @@ export const getStoredString = (key: string, fallback: string) => {
+         return fallback;
+     }
+ 
+-    return localStorage.getItem(key) || fallback;
++    return localStorage.getItem(getScopedLocalStorageKey(key)) || fallback;
+ };
+ 
+ /** Every stored key that starts with one of `prefixes` (Folium 2.0: a source's own keys, for its "clear data"). */
+@@ -60,6 +62,6 @@ export const listStoredKeysStartingWith = (prefixes: readonly string[]): string[
+ 
+ export const removeStoredKey = (key: string) => {
+     if (typeof window !== 'undefined') {
+-        localStorage.removeItem(key);
++        localStorage.removeItem(getScopedLocalStorageKey(key));
+     }
+ };
+diff --git a/src/utils/keyboardTargets.ts b/src/utils/keyboardTargets.ts
+index 327c4a1..940db34 100644
 --- a/src/utils/keyboardTargets.ts
 +++ b/src/utils/keyboardTargets.ts
-@@ -80,7 +80,10 @@
+@@ -80,7 +80,10 @@ export const effectiveKeyCode = (event: KeyboardEvent): string => {
          return event.code;
      }
  
@@ -1269,7 +1458,7 @@
      if (key.length === 1) {
          if (/[a-zA-Z]/.test(key)) {
              return `Key${key.toUpperCase()}`;
-@@ -108,7 +111,7 @@
+@@ -108,7 +111,7 @@ export const effectiveKeyCode = (event: KeyboardEvent): string => {
   * 放在 utils 而不是 useCommandPalette：后者会拉进整个 commandRegistry（见文件头）。
   */
  export const isCommandPaletteShortcut = (event: KeyboardEvent): boolean => (
@@ -1278,3 +1467,103 @@
      && isPrimaryModifierPressed(event)
      && !isSecondaryModifierPressed(event)
      && !event.altKey
+diff --git a/src/workers/cacheUsage.worker.ts b/src/workers/cacheUsage.worker.ts
+index b2ca6de..8a9a69c 100644
+--- a/src/workers/cacheUsage.worker.ts
++++ b/src/workers/cacheUsage.worker.ts
+@@ -10,7 +10,8 @@
+  * Response: { usage: CacheUsage } | { error: string }
+  */
+ 
+-import { countCacheEntry, emptyCacheUsage, type CacheUsage } from '../services/repositories/cacheUsage';
++import { countCacheEntry, countScopedCacheEntry, emptyCacheUsage, type CacheUsage } from '../services/repositories/cacheUsage';
++import { unwrapScopedCacheKeyForSnapshot, type HaloPrivacySnapshot } from '../halo/haloPrivacyScope';
+ 
+ // Opened without a version: the page's connection owns the schema, and an open while the page is
+ // upgrading waits for the upgrade to finish. A database that is not there is not created from here
+@@ -24,13 +25,18 @@ const openExisting = (name: string) => new Promise<IDBDatabase | null>((resolve,
+ 
+ // One row at a time, so the rows are not all held at once. One transaction per table, so a write the
+ // page makes to a small table does not wait for the count of the big one.
+-const countStore = (db: IDBDatabase, name: string, usage: CacheUsage) => new Promise<void>((resolve, reject) => {
++const countStore = (db: IDBDatabase, name: string, usage: CacheUsage, haloScope?: HaloPrivacySnapshot | null) => new Promise<void>((resolve, reject) => {
+     const transaction = db.transaction(name, 'readonly');
+     const request = transaction.objectStore(name).openCursor();
+     request.onsuccess = () => {
+         const cursor = request.result;
+         if (!cursor) return;
+-        countCacheEntry(usage, cursor.value);
++        if (haloScope) {
++            const logical = unwrapScopedCacheKeyForSnapshot(String(cursor.value?.key ?? ''), haloScope);
++            if (logical !== null) countScopedCacheEntry(usage, cursor.value, logical);
++        } else {
++            countCacheEntry(usage, cursor.value);
++        }
+         cursor.continue();
+     };
+     transaction.oncomplete = () => resolve();
+@@ -39,7 +45,11 @@ const countStore = (db: IDBDatabase, name: string, usage: CacheUsage) => new Pro
+ });
+ 
+ /** The usage, or null when there is no such database (the page then counts it itself). */
+-export const countCacheUsageIn = async (databaseName: string, tableNames: readonly string[]): Promise<CacheUsage | null> => {
++export const countCacheUsageIn = async (
++    databaseName: string,
++    tableNames: readonly string[],
++    haloScope?: HaloPrivacySnapshot | null,
++): Promise<CacheUsage | null> => {
+     const db = await openExisting(databaseName);
+     if (!db) return null;
+     // A newer schema opened by the page must not wait on this connection longer than the count.
+@@ -48,7 +58,7 @@ export const countCacheUsageIn = async (databaseName: string, tableNames: readon
+     try {
+         // Every transaction is made before the first await, so a close from onversionchange cannot
+         // land between them.
+-        await Promise.all(tableNames.filter(name => db.objectStoreNames.contains(name)).map(name => countStore(db, name, usage)));
++        await Promise.all(tableNames.filter(name => db.objectStoreNames.contains(name)).map(name => countStore(db, name, usage, haloScope)));
+     } finally {
+         db.close();
+     }
+@@ -56,9 +66,9 @@ export const countCacheUsageIn = async (databaseName: string, tableNames: readon
+ };
+ 
+ if (typeof self !== 'undefined') {
+-    self.onmessage = async (event: MessageEvent<{ databaseName: string; tableNames: string[] }>) => {
++    self.onmessage = async (event: MessageEvent<{ databaseName: string; tableNames: string[]; haloScope?: HaloPrivacySnapshot | null }>) => {
+         try {
+-            const usage = await countCacheUsageIn(event.data.databaseName, event.data.tableNames);
++            const usage = await countCacheUsageIn(event.data.databaseName, event.data.tableNames, event.data.haloScope);
+             self.postMessage(usage ? { usage } : { error: `no database ${event.data.databaseName} seen from the worker` });
+         } catch (error) {
+             self.postMessage({ error: String(error) });
+diff --git a/vite.config.ts b/vite.config.ts
+index 92e6529..af914af 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -205,7 +205,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
+     .slice(0, 12)}`;
+ 
+   return {
+-    base: process.env.ELECTRON === 'true' ? './' : '/',
++    base: process.env.FOLIA_BASE_PATH || (process.env.ELECTRON === 'true' ? './' : '/'),
+     worker: {
+       format: 'es'
+     },
+@@ -282,7 +282,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
+       icuFoliaDataPlugin(),
+       nebbiaStrokesPlugin(),
+       react(),
+-      VitePWA({
++      ...(process.env.FOLIA_DISABLE_PWA === '1' ? [] : [VitePWA({
+         registerType: 'autoUpdate',
+         includeAssets: ['icon.svg'],
+         devOptions: {
+@@ -324,7 +324,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
+             }
+           ]
+         }
+-      })
++      })]),
+     ],
+     define: {
+       '__COMMIT_HASH__': JSON.stringify(commitHash + commitSuffix),

@@ -29,6 +29,7 @@ import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
 import cn.sky.music.spi.model.CallerContext;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -206,6 +207,9 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             .PUT("/featured-playlists/{id}", this::updateFeatured, b -> okJson(
                 jsonBody(writeHeader(pathParam(b.operationId("UpdateConsoleFeaturedPlaylist").tag(TAG).description("更新站长精选歌单"), "id", "精选歌单 ID")),
                     MusicApiDtos.FeaturedPlaylistUpdateRequest.class, true),
+                MusicApiDtos.FeaturedPlaylistView.class))
+            .POST("/featured-playlists/{id}/refresh-metadata", this::refreshFeaturedMetadata, b -> okJson(
+                writeHeader(pathParam(b.operationId("RefreshConsoleFeaturedMetadata").tag(TAG).description("从音源重新同步精选歌单标题、封面、作者与曲目数"), "id", "精选歌单 ID")),
                 MusicApiDtos.FeaturedPlaylistView.class))
             .DELETE("/featured-playlists/{id}", this::deleteFeatured, b -> okJson(
                 writeHeader(pathParam(b.operationId("DeleteConsoleFeaturedPlaylist").tag(TAG).description("删除站长精选歌单"), "id", "精选歌单 ID")),
@@ -712,11 +716,12 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> listFeatured(ServerRequest req) {
         return guard.requireAuthenticated(req)
-            .thenMany(client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted()))
-            .filter(f -> f.getSpec() != null)
-            .map(FeaturedPlaylist::getSpec)
-            .sort(Comparator.comparingInt(FeaturedPlaylist.Spec::getSortOrder))
-            .collectList()
+            .flatMap(caller -> client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
+                .filter(f -> f.getSpec() != null)
+                .map(FeaturedPlaylist::getSpec)
+                .sort(Comparator.comparingInt(FeaturedPlaylist.Spec::getSortOrder))
+                .concatMap(spec -> access.withFeaturedCoverUrl(caller, spec))
+                .collectList())
             .flatMap(items -> HttpSupport.okJson(Map.of("items", items), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
             .onErrorResume(HttpSupport::handleError);
     }
@@ -725,46 +730,56 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
-                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
-                .flatMap(body -> {
-                    String providerId = String.valueOf(body.getOrDefault("providerId", "")).trim();
-                    String playlistId = String.valueOf(body.getOrDefault("playlistId", "")).trim();
-                    String serverId = body.get("serverId") == null ? null : String.valueOf(body.get("serverId")).trim();
-                    if (serverId != null && serverId.isEmpty()) serverId = null;
-                    MusicProvider provider = registry.require(providerId);
-                    if (playlistId.isEmpty()) {
-                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "playlistId is required"));
-                    }
-                    ResourceRef ref = new ResourceRef(providerId, serverId, ResourceKind.PLAYLIST, playlistId);
-                    String id = UUID.randomUUID().toString();
-                    FeaturedPlaylist.Spec spec = new FeaturedPlaylist.Spec();
-                    spec.setProviderId(providerId);
-                    spec.setServerId(serverId);
-                    spec.setPlaylistId(playlistId);
-                    spec.setEncodedRef(ResourceRefCodec.encode(ref));
-                    spec.setTitle(String.valueOf(body.getOrDefault("title", playlistId)));
-                    spec.setDescription(String.valueOf(body.getOrDefault("description", "")));
-                    if (body.get("coverUrl") != null) {
-                        String cov = String.valueOf(body.get("coverUrl")).trim();
-                        if (!cov.isEmpty()) spec.setCoverUrl(cov);
-                    }
-                    if (body.get("creatorName") != null) {
-                        String creator = String.valueOf(body.get("creatorName")).trim();
-                        if (!creator.isEmpty()) spec.setCreatorName(creator);
-                    }
-                    if (body.get("trackCount") instanceof Number tc) {
-                        spec.setTrackCount(Math.max(0, tc.intValue()));
-                    }
-                    spec.setPublished(!Boolean.FALSE.equals(body.get("published")));
-                    boolean makeDefault = Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
-                    spec.setGuestDefaultPlayer(makeDefault);
-                    spec.setUsesShowcase(provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE);
-                    spec.setSortOrder(body.get("sortOrder") instanceof Number n ? n.intValue() : 100);
-                    spec.setUpdatedAt(clock.now());
-                    Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
-                    return clearOthers.then(client.create(FeaturedPlaylist.create(id, spec)));
-                })
-                .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                .flatMap(caller -> req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of())
+                    .flatMap(body -> {
+                        String providerId = String.valueOf(body.getOrDefault("providerId", "")).trim();
+                        String playlistId = String.valueOf(body.getOrDefault("playlistId", "")).trim();
+                        String serverId = body.get("serverId") == null ? null : String.valueOf(body.get("serverId")).trim();
+                        if (serverId != null && serverId.isEmpty()) serverId = null;
+                        MusicProvider provider = registry.require(providerId);
+                        if (playlistId.isEmpty()) {
+                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "playlistId is required"));
+                        }
+                        ResourceRef ref = new ResourceRef(providerId, serverId, ResourceKind.PLAYLIST, playlistId);
+                        String id = UUID.randomUUID().toString();
+                        FeaturedPlaylist.Spec spec = new FeaturedPlaylist.Spec();
+                        spec.setProviderId(providerId);
+                        spec.setServerId(serverId);
+                        spec.setPlaylistId(playlistId);
+                        spec.setEncodedRef(ResourceRefCodec.encode(ref));
+                        String rawTitle = body.get("title") == null ? "" : String.valueOf(body.get("title")).trim();
+                        spec.setTitle(rawTitle.isEmpty() ? playlistId : rawTitle);
+                        if (body.get("description") != null) {
+                            String desc = String.valueOf(body.get("description")).trim();
+                            if (!desc.isEmpty()) spec.setDescription(desc);
+                        }
+                        if (body.get("coverUrl") != null) {
+                            String cov = sanitizeFeaturedCoverUrl(String.valueOf(body.get("coverUrl")));
+                            if (cov != null) spec.setCoverUrl(cov);
+                        }
+                        if (body.get("creatorName") != null) {
+                            String creator = String.valueOf(body.get("creatorName")).trim();
+                            if (!creator.isEmpty()) spec.setCreatorName(creator);
+                        }
+                        if (body.get("trackCount") instanceof Number tc) {
+                            spec.setTrackCount(Math.max(0, tc.intValue()));
+                        }
+                        spec.setPublished(!Boolean.FALSE.equals(body.get("published")));
+                        boolean makeDefault = Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
+                        spec.setGuestDefaultPlayer(makeDefault);
+                        spec.setUsesShowcase(provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE);
+                        spec.setSortOrder(body.get("sortOrder") instanceof Number n ? n.intValue() : 100);
+                        spec.setUpdatedAt(clock.now());
+                        Mono<Void> hydrateMono = needsFeaturedHydration(spec)
+                            ? hydrateFeaturedSpec(caller, spec, false).onErrorResume(err -> Mono.empty())
+                            : Mono.empty();
+                        Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
+                        return hydrateMono
+                            .then(clearOthers)
+                            .then(client.create(FeaturedPlaylist.create(id, spec)))
+                            .flatMap(saved -> access.withFeaturedCoverUrl(caller, saved.getSpec()));
+                    }))
+                .flatMap(view -> HttpSupport.okJson(view, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
     }
 
@@ -786,37 +801,130 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             String id = req.pathVariable("id");
             return guard.requireAuthenticated(req)
-                .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
-                .flatMap(body -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id))
-                    .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Featured playlist not found")))
-                    .flatMap(fp -> {
-                        if (body.containsKey("title")) fp.getSpec().setTitle(String.valueOf(body.get("title")));
-                        if (body.containsKey("description")) fp.getSpec().setDescription(String.valueOf(body.get("description")));
-                        if (body.containsKey("coverUrl")) {
-                            String cov = body.get("coverUrl") == null ? "" : String.valueOf(body.get("coverUrl")).trim();
-                            fp.getSpec().setCoverUrl(cov.isEmpty() ? null : cov);
-                        }
-                        if (body.containsKey("creatorName")) {
-                            String creator = body.get("creatorName") == null ? "" : String.valueOf(body.get("creatorName")).trim();
-                            fp.getSpec().setCreatorName(creator.isEmpty() ? null : creator);
-                        }
-                        if (body.get("trackCount") instanceof Number tc) {
-                            fp.getSpec().setTrackCount(Math.max(0, tc.intValue()));
-                        }
-                        if (body.containsKey("published")) fp.getSpec().setPublished(Boolean.TRUE.equals(body.get("published")));
-                        boolean makeDefault = body.containsKey("guestDefaultPlayer") && Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
-                        if (body.containsKey("guestDefaultPlayer")) fp.getSpec().setGuestDefaultPlayer(makeDefault);
-                        fp.getSpec().setUpdatedAt(clock.now());
-                        Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
-                        return clearOthers.then(client.update(fp)).doOnSuccess(updated -> {
-                            if (updated.getSpec() != null && updated.getSpec().isUsesShowcase()
-                                && !updated.getSpec().isPublished()) {
-                                access.evictShowcasePlaylist(updated.getSpec().getServerId(), updated.getSpec().getPlaylistId());
+                .flatMap(caller -> req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of())
+                    .flatMap(body -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id))
+                        .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Featured playlist not found")))
+                        .flatMap(fp -> {
+                            if (body.containsKey("title")) fp.getSpec().setTitle(String.valueOf(body.get("title")));
+                            if (body.containsKey("description")) fp.getSpec().setDescription(String.valueOf(body.get("description")));
+                            if (body.containsKey("coverUrl")) {
+                                Object rawCov = body.get("coverUrl");
+                                String trimmed = rawCov == null ? "" : String.valueOf(rawCov).trim();
+                                if (trimmed.isEmpty()) {
+                                    fp.getSpec().setCoverUrl(null);
+                                    fp.getSpec().setCoverRef(null);
+                                } else {
+                                    String safeCov = sanitizeFeaturedCoverUrl(trimmed);
+                                    if (safeCov != null) {
+                                        fp.getSpec().setCoverUrl(safeCov);
+                                    }
+                                }
                             }
-                        });
-                    }))
-                .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                            if (body.containsKey("creatorName")) {
+                                String creator = body.get("creatorName") == null ? "" : String.valueOf(body.get("creatorName")).trim();
+                                fp.getSpec().setCreatorName(creator.isEmpty() ? null : creator);
+                            }
+                            if (body.get("trackCount") instanceof Number tc) {
+                                fp.getSpec().setTrackCount(Math.max(0, tc.intValue()));
+                            }
+                            if (body.containsKey("published")) fp.getSpec().setPublished(Boolean.TRUE.equals(body.get("published")));
+                            boolean makeDefault = body.containsKey("guestDefaultPlayer") && Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
+                            if (body.containsKey("guestDefaultPlayer")) fp.getSpec().setGuestDefaultPlayer(makeDefault);
+                            fp.getSpec().setUpdatedAt(clock.now());
+                            Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
+                            return clearOthers.then(client.update(fp)).doOnSuccess(updated -> {
+                                if (updated.getSpec() != null && updated.getSpec().isUsesShowcase()
+                                    && !updated.getSpec().isPublished()) {
+                                    access.evictShowcasePlaylist(updated.getSpec().getServerId(), updated.getSpec().getPlaylistId());
+                                }
+                            });
+                        }))
+                    .flatMap(saved -> access.withFeaturedCoverUrl(caller, saved.getSpec())))
+                .flatMap(view -> HttpSupport.okJson(view, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> refreshFeaturedMetadata(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String id = req.pathVariable("id");
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id))
+                    .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Featured playlist not found")))
+                    .flatMap(fp -> hydrateFeaturedSpec(caller, fp.getSpec(), true)
+                        .then(Mono.defer(() -> {
+                            fp.getSpec().setUpdatedAt(clock.now());
+                            return client.update(fp);
+                        })))
+                    .flatMap(saved -> access.withFeaturedCoverUrl(caller, saved.getSpec())))
+                .flatMap(view -> HttpSupport.okJson(view, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<Void> hydrateFeaturedSpec(RequestGuard.ResolvedCaller caller, FeaturedPlaylist.Spec spec, boolean overwriteExisting) {
+        MusicProvider provider = registry.require(spec.getProviderId());
+        var catalogOpt = provider.capability(MusicProvider.CatalogCapability.class);
+        if (catalogOpt.isEmpty()) {
+            return Mono.empty();
+        }
+        ResourceRef plRef = new ResourceRef(spec.getProviderId(), spec.getServerId(), ResourceKind.PLAYLIST, spec.getPlaylistId());
+        boolean preferPersonal = provider.descriptor().accessModel() != MusicProvider.AccessModel.PUBLIC_GUEST_AND_ACCOUNT;
+        return access.resolvePlaybackOrRead(spec.getProviderId(), spec.getServerId(), caller, preferPersonal, false, plRef)
+            .flatMap(auth -> catalogOpt.get().getPlaylist(auth.callerContext(), spec.getPlaylistId(), 0, 1))
+            .timeout(Duration.ofSeconds(6))
+            .doOnNext(detail -> {
+                var s = detail.summary();
+                if (s == null) return;
+                String upstreamTitle = s.title() == null ? "" : s.title().trim();
+                boolean titlePlaceholder = spec.getTitle() == null || spec.getTitle().isBlank()
+                    || spec.getTitle().trim().equals(spec.getPlaylistId());
+                if (!upstreamTitle.isEmpty() && (overwriteExisting || titlePlaceholder)) {
+                    spec.setTitle(upstreamTitle);
+                }
+                String upstreamDesc = s.description() == null ? "" : s.description().trim();
+                if (!upstreamDesc.isEmpty() && (overwriteExisting || spec.getDescription() == null || spec.getDescription().isBlank())) {
+                    spec.setDescription(upstreamDesc);
+                }
+                String upstreamCreator = s.creatorName() == null ? "" : s.creatorName().trim();
+                if (!upstreamCreator.isEmpty() && (overwriteExisting || spec.getCreatorName() == null || spec.getCreatorName().isBlank())) {
+                    spec.setCreatorName(upstreamCreator);
+                }
+                int count = detail.total() > 0 ? detail.total() : s.trackCount();
+                if (count > 0 && (overwriteExisting || spec.getTrackCount() <= 0)) {
+                    spec.setTrackCount(count);
+                }
+                if (s.coverProxyRef() != null && (overwriteExisting || spec.getCoverRef() == null || spec.getCoverRef().isBlank())) {
+                    spec.setCoverRef(ResourceRefCodec.encode(s.coverProxyRef()));
+                } else if (overwriteExisting && s.coverProxyRef() == null) {
+                    spec.setCoverRef(null);
+                }
+                String safeCover = sanitizeFeaturedCoverUrl(s.coverUrl());
+                if (safeCover != null && (overwriteExisting || spec.getCoverUrl() == null || spec.getCoverUrl().isBlank())) {
+                    spec.setCoverUrl(safeCover);
+                }
+                if (s.revision() != null && !s.revision().isBlank()) {
+                    spec.setRevision(s.revision());
+                }
+            })
+            .then();
+    }
+
+    private static boolean needsFeaturedHydration(FeaturedPlaylist.Spec spec) {
+        boolean missingTitle = spec.getTitle() == null || spec.getTitle().isBlank()
+            || spec.getTitle().trim().equals(spec.getPlaylistId());
+        boolean missingCover = (spec.getCoverUrl() == null || spec.getCoverUrl().isBlank())
+            && (spec.getCoverRef() == null || spec.getCoverRef().isBlank());
+        boolean missingCreator = spec.getCreatorName() == null || spec.getCreatorName().isBlank();
+        return missingTitle || missingCover || missingCreator || spec.getTrackCount() <= 0;
+    }
+
+    private static String sanitizeFeaturedCoverUrl(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("/music/v1/media/")) {
+            return null;
+        }
+        return trimmed;
     }
 
     private Mono<ServerResponse> deleteFeatured(ServerRequest req) {

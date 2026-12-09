@@ -15,6 +15,7 @@ import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import cn.sky.music.spi.model.MediaModels.PlayResolution;
 import cn.sky.music.spi.model.MediaModels.PlayStatus;
 import cn.sky.music.spi.model.MediaModels.TrialWindow;
+import cn.sky.music.spi.model.MediaModels.UpstreamMediaRequest;
 import cn.sky.music.spi.model.MusicModels.AlbumDetail;
 import cn.sky.music.spi.model.MusicModels.AlbumSummary;
 import cn.sky.music.spi.model.MusicModels.ArtistDetail;
@@ -32,6 +33,7 @@ import cn.sky.music.spi.model.MusicModels.Track;
 import cn.sky.music.spi.model.MusicModels.UserProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -63,9 +66,14 @@ public class KugouProvider implements
     MusicProvider.LyricsCapability,
     MusicProvider.AuthCapability,
     MusicProvider.LibraryReadCapability,
-    MusicProvider.LibraryWriteCapability {
+    MusicProvider.LibraryWriteCapability,
+    MusicProvider.MediaProxyCapability {
 
     public static final String ID = "kugou";
+    private static final long MAX_COVER_BYTES = 5L * 1024 * 1024;
+    private static final int MAX_COVER_URL_BYTES = 360;
+    private static final Base64.Encoder B64_URL_ENC = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder B64_URL_DEC = Base64.getUrlDecoder();
     private static final String GATEWAY = "https://gateway.kugou.com";
     private static final String LYRICS_GATEWAY = "https://lyrics.kugou.com";
     private static final String QR_LOGIN_GATEWAY = "https://login-user.kugou.com";
@@ -93,7 +101,8 @@ public class KugouProvider implements
             CapabilityFamily.LYRICS,
             CapabilityFamily.AUTH,
             CapabilityFamily.LIBRARY_READ,
-            CapabilityFamily.LIBRARY_WRITE
+            CapabilityFamily.LIBRARY_WRITE,
+            CapabilityFamily.MEDIA_PROXY
         ),
         List.of(
             new AuthFlowDescriptor("qr", AuthFlowKind.QR, "酷狗 App 扫码", true, false, List.of()),
@@ -151,9 +160,10 @@ public class KugouProvider implements
         return androidGet(ctx, "/openapi/kmr/v1/author", Map.of("author_id", artistId))
             .map(root -> {
                 JsonNode d = root.path("data");
+                String avatar = fixCover(d.path("sizable_avatar").asText(null));
                 ArtistSummary summary = new ArtistSummary(
                     new ResourceRef(ID, null, ResourceKind.ARTIST, artistId),
-                    d.path("author_name").asText(""), fixCover(d.path("sizable_avatar").asText(null)), null);
+                    d.path("author_name").asText(""), avatar, coverProxyRefForUrl(avatar));
                 return new ArtistDetail(summary, d.path("intro").asText(""), List.of(), List.of());
             });
     }
@@ -169,9 +179,10 @@ public class KugouProvider implements
                 int total = d.path("count").asInt(0);
                 List<Track> tracks = new ArrayList<>();
                 for (JsonNode s : d.path("songs")) tracks.add(mapTrack(s));
+                String pic = fixCover(d.path("pic").asText(null));
                 PlaylistSummary summary = new PlaylistSummary(
                     new ResourceRef(ID, null, ResourceKind.PLAYLIST, playlistId),
-                    d.path("name").asText(playlistId), "", fixCover(d.path("pic").asText(null)), null,
+                    d.path("name").asText(playlistId), "", pic, coverProxyRefForUrl(pic),
                     "", "", total, false, false, String.valueOf(d.path("list_ver").asLong(0L)));
                 return new PlaylistDetail(summary, tracks, offset + tracks.size() < total, total);
             });
@@ -206,26 +217,29 @@ public class KugouProvider implements
                     case ALBUM -> {
                         List<AlbumSummary> items = new ArrayList<>();
                         for (JsonNode a : arr) {
+                            String cov = fixCover(a.path("img").asText(null));
                             items.add(new AlbumSummary(new ResourceRef(ID, null, ResourceKind.ALBUM, a.path("albumid").asText()),
-                                a.path("albumname").asText(""), fixCover(a.path("img").asText(null)), null, null));
+                                a.path("albumname").asText(""), cov, coverProxyRefForUrl(cov), null));
                         }
                         yield new SearchResult(scope, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null, null);
                     }
                     case ARTIST -> {
                         List<ArtistSummary> items = new ArrayList<>();
                         for (JsonNode ar : arr) {
+                            String av = fixCover(ar.path("Avatar").asText(null));
                             items.add(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, ar.path("AuthorId").asText()),
-                                ar.path("AuthorName").asText(""), fixCover(ar.path("Avatar").asText(null)), null));
+                                ar.path("AuthorName").asText(""), av, coverProxyRefForUrl(av)));
                         }
                         yield new SearchResult(scope, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total), null);
                     }
                     case PLAYLIST -> {
                         List<PlaylistSummary> items = new ArrayList<>();
                         for (JsonNode p : arr) {
+                            String cov = fixCover(p.path("img").asText(null));
                             items.add(new PlaylistSummary(
                                 new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("gid").asText(p.path("specialid").asText())),
                                 p.path("specialname").asText(""), p.path("intro").asText(""),
-                                fixCover(p.path("img").asText(null)), null, p.path("nickname").asText(""), "",
+                                cov, coverProxyRefForUrl(cov), p.path("nickname").asText(""), "",
                                 p.path("song_count").asInt(0), false, false, ""));
                         }
                         yield new SearchResult(scope, null, null, null, new PageResult<>(items, offset, safeLimit, total, offset + items.size() < total));
@@ -247,10 +261,11 @@ public class KugouProvider implements
             .map(root -> {
                 List<PlaylistSummary> out = new ArrayList<>();
                 for (JsonNode r : root.path("data").path("info")) {
+                    String cov = fixCover(r.path("imgurl").asText(null));
                     out.add(new PlaylistSummary(
                         new ResourceRef(ID, null, ResourceKind.PLAYLIST, r.path("rankid").asText()),
                         r.path("rankname").asText(""), r.path("intro").asText(""),
-                        fixCover(r.path("imgurl").asText(null)), null, "酷狗音乐", "", 0, false, false, ""));
+                        cov, coverProxyRefForUrl(cov), "酷狗音乐", "", 0, false, false, ""));
                 }
                 return out;
             });
@@ -568,9 +583,10 @@ public class KugouProvider implements
             .map(r -> {
                 List<PlaylistSummary> out = new ArrayList<>();
                 for (JsonNode p : r.path("data").path("info")) {
+                    String pic = fixCover(p.path("pic").asText(null));
                     out.add(new PlaylistSummary(
                         new ResourceRef(ID, null, ResourceKind.PLAYLIST, p.path("global_collection_id").asText(p.path("listid").asText())),
-                        p.path("name").asText(""), p.path("intro").asText(""), fixCover(p.path("pic").asText(null)), null,
+                        p.path("name").asText(""), p.path("intro").asText(""), pic, coverProxyRefForUrl(pic),
                         "", ctx.credentials().getOrDefault("userid", ""), p.path("count").asInt(0),
                         true, p.path("is_pri").asInt(0) == 1, String.valueOf(p.path("list_ver").asLong(0L))));
                 }
@@ -695,10 +711,72 @@ public class KugouProvider implements
             null,
             durMs,
             cover,
-            null,
+            coverProxyRefForUrl(cover),
             false,
             hint,
             opaque);
+    }
+
+    @Override
+    public Mono<UpstreamMediaRequest> buildMediaRequest(
+        CallerContext ctx, ResourceRef ref, String rangeHeader, String ifRangeHeader, String sizeVariant
+    ) {
+        if (ref == null || ref.kind() != ResourceKind.COVER) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Kugou media proxy only supports cover resources"));
+        }
+        String itemId = ref.itemId();
+        if (!itemId.startsWith("u:")) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Unsupported Kugou cover proxy ref"));
+        }
+        String targetUrl;
+        try {
+            String decoded = new String(B64_URL_DEC.decode(itemId.substring(2)), StandardCharsets.UTF_8);
+            targetUrl = validateAllowedCoverUrl(decoded);
+        } catch (IllegalArgumentException e) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Malformed Kugou cover proxy URL"));
+        }
+        if (targetUrl == null) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "Disallowed Kugou cover host or URL"));
+        }
+        return Mono.just(new UpstreamMediaRequest(
+            "GET",
+            targetUrl,
+            Map.of("Referer", List.of("https://www.kugou.com/")),
+            true,
+            MAX_COVER_BYTES));
+    }
+
+    private static ResourceRef coverProxyRefForUrl(String rawUrl) {
+        String valid = validateAllowedCoverUrl(rawUrl);
+        if (valid == null || valid.getBytes(StandardCharsets.UTF_8).length > MAX_COVER_URL_BYTES) {
+            return null;
+        }
+        return new ResourceRef(ID, null, ResourceKind.COVER,
+            "u:" + B64_URL_ENC.encodeToString(valid.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String validateAllowedCoverUrl(String rawUrl) {
+        String norm = fixCover(rawUrl);
+        if (norm == null || norm.isBlank()) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(norm.trim());
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return null;
+            if (uri.getRawUserInfo() != null) return null;
+            int port = uri.getPort();
+            if (port != -1 && port != 443) return null;
+            String host = uri.getHost();
+            if (host == null) return null;
+            String lower = host.toLowerCase(Locale.ROOT);
+            boolean allowed = lower.endsWith(".kugou.com")
+                || lower.endsWith(".kgimg.com")
+                || "imge.kugou.com".equals(lower)
+                || "singerimg.kugou.com".equals(lower);
+            return allowed ? uri.toString() : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static String fixCover(String raw) {

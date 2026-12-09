@@ -7,6 +7,8 @@ import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import cn.sky.music.spi.model.AuthModels.PollState;
+import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
@@ -259,5 +261,42 @@ class NeteaseCryptoVectorTest {
             Map.of(), Map.of()).block())
             .isInstanceOf(MusicException.class)
             .satisfies(err -> assertThat(((MusicException) err).errorCode()).isEqualTo(MusicErrorCode.AUTH_EXPIRED));
+    }
+
+    @Test
+    void setsOwnedByCallerForMatchingUserPlaylistsAndCreatedPlaylists() {
+        SafeHttpClient stubHttp = req -> {
+            if (req.url().endsWith("/weapi/w/nuser/account/get")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":200,\"account\":{\"id\":777,\"vipType\":0},\"profile\":{\"nickname\":\"Sky\",\"avatarUrl\":\"http://p1.music.126.net/a.jpg\"}}"
+                        .getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().endsWith("/weapi/user/playlist")) {
+                String json = """
+                    {"code":200,"playlist":[
+                      {"id":101,"name":"My Fav","trackCount":10,"creator":{"userId":777,"nickname":"Sky"}},
+                      {"id":202,"name":"Subscribed","trackCount":25,"creator":{"userId":888,"nickname":"Other"}}
+                    ]}""";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (req.url().endsWith("/weapi/playlist/create")) {
+                String json = """
+                    {"code":200,"playlist":{"id":303,"name":"BrandNew","trackCount":0,"privacy":10}}""";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            throw new AssertionError("Unexpected URL: " + req.url());
+        };
+        var provider = new NeteaseProvider(stubHttp, () -> Instant.parse("2026-12-09T00:00:00Z"));
+        CallerContext user = CallerContext.user("alice", "b1", null, null, null,
+            Map.of("cookie", "MUSIC_U=tok"), Map.of());
+
+        var playlists = provider.getUserPlaylists(user).block();
+        assertThat(playlists).hasSize(2);
+        assertThat(playlists.get(0).ownedByCaller()).isTrue();
+        assertThat(playlists.get(1).ownedByCaller()).isFalse();
+
+        var created = provider.createPlaylist(user, "BrandNew", true).block();
+        assertThat(created).isNotNull();
+        assertThat(created.ownedByCaller()).isTrue();
     }
 }

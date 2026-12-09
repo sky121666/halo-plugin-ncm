@@ -118,6 +118,10 @@ class RoleTemplatesRbacTest {
         List<Map<String, Object>> manageRules = loadRoleRules("plugin-music-v1-role-manage-providers");
         assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "get", "library-sync/status")).isTrue();
         assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "update", "library-sync/status")).isFalse();
+
+        List<Map<String, Object>> featuredRules = loadRoleRules("plugin-music-v1-role-manage-featured");
+        assertThat(haloRuleAllows(featuredRules, "console.api.music.5ee.net", "create", "featured-playlists/f1/refresh-metadata")).isTrue();
+        assertThat(haloRuleAllows(authRules, "console.api.music.5ee.net", "create", "featured-playlists/f1/refresh-metadata")).isFalse();
     }
 
     @SuppressWarnings("unchecked")

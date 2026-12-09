@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.model.AuthModels.AuthPollResult;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
@@ -454,5 +456,103 @@ class QqMqttAndChannelTest {
         assertThat(seenBody.get()).contains("\"musicid\":1152921504606846977");
         assertThat(confirmed).isNotNull();
         assertThat(confirmed.credentialFields()).containsEntry("loginType", "1");
+    }
+
+    @Test
+    void resolvePlayFallsBackThroughQualityLadderWhenHighQualityPurlEmpty() {
+        List<String> filenames = new ArrayList<>();
+        SafeHttpClient stubHttp = req -> {
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            filenames.add(body);
+            // F000 和 M800 返回空 purl；M500 返回可播直链（验证 hires 一路降级且不中断）
+            if (body.contains("F000001TEST") || body.contains("M800001TEST")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[],\"midurlinfo\":[{\"purl\":\"\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (body.contains("M500001TEST")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[\"http://ws.stream.qqmusic.qq.com/\"],\"midurlinfo\":[{\"purl\":\"M500001TEST.mp3?vkey=ok\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            // standard 场景仅 M500 空，验证 C400 m4a 兜底
+            if (body.contains("M500002C400")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[],\"midurlinfo\":[{\"purl\":\"\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (body.contains("C400002C400")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[\"https://ws.stream.qqmusic.qq.com/\"],\"midurlinfo\":[{\"purl\":\"C400002C400.m4a?vkey=ok\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected request: " + body));
+        };
+
+        QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-09T00:00:00Z"), null);
+        var res = provider.resolvePlay(CallerContext.guest(Map.of()), "001TEST", "hires").block();
+        assertThat(res).isNotNull();
+        assertThat(res.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(res.actualQuality()).isEqualTo("standard");
+        assertThat(res.codec()).isEqualTo("mp3");
+        assertThat(((DirectHttpsUrl) res.delivery()).url()).startsWith("https://ws.stream.qqmusic.qq.com/M500001TEST.mp3");
+        assertThat(filenames).hasSize(3);
+
+        var c400 = provider.resolvePlay(CallerContext.guest(Map.of()), "002C400", "standard").block();
+        assertThat(c400).isNotNull();
+        assertThat(c400.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(c400.codec()).isEqualTo("aac");
+        assertThat(c400.container()).isEqualTo("m4a");
+    }
+
+    @Test
+    void buildsCoverMediaProxyRequestsOnlyForAllowedCdnHostsAndPopulatesCoverProxyRef() {
+        SafeHttpClient stubHttp = req -> {
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            if (body.contains("uniform_get_Dissinfo")) {
+                String json = """
+                    {"req":{"code":0,"data":{
+                      "dirinfo":{
+                        "title":"我喜欢","desc":"test","songnum":1,
+                        "picurl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg",
+                        "creator":{"nick":"Tester","uin":"100"}
+                      },
+                      "songlist":[{
+                        "mid":"001TRK","id":101,"name":"晴天","interval":269,
+                        "album":{"mid":"000ALB","name":"叶惠美"},
+                        "singer":[{"mid":"001ART","name":"周杰伦"}],
+                        "pay":{"pay_play":0}
+                      }]
+                    }}}""";
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected request: " + body));
+        };
+
+        QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-09T00:00:00Z"), null);
+        var pl = provider.getPlaylist(CallerContext.guest(Map.of()), "2719032046", 0, 10).block();
+        assertThat(pl).isNotNull();
+        assertThat(pl.summary().coverProxyRef()).isNotNull();
+        assertThat(pl.summary().coverProxyRef().kind()).isEqualTo(ResourceKind.COVER);
+        assertThat(pl.tracks().get(0).coverProxyRef()).isEqualTo(new ResourceRef("qq", null, ResourceKind.COVER, "a:000ALB"));
+
+        var reqAlbum = provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            pl.tracks().get(0).coverProxyRef(), null, null, null).block();
+        assertThat(reqAlbum).isNotNull();
+        assertThat(reqAlbum.expectImage()).isTrue();
+        assertThat(reqAlbum.url()).isEqualTo("https://y.gtimg.cn/music/photo_new/T002R500x500M000000ALB.jpg");
+
+        var reqPl = provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            pl.summary().coverProxyRef(), null, null, null).block();
+        assertThat(reqPl).isNotNull();
+        assertThat(reqPl.url()).isEqualTo("https://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg");
+
+        // 拒绝非 COVER 与非白名单域名
+        assertThatThrownBy(() -> provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            new ResourceRef("qq", null, ResourceKind.TRACK, "001TRK"), null, null, null).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN);
+
+        String evilB64 = Base64.getUrlEncoder().withoutPadding().encodeToString("https://evil.example.com/a.jpg".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            new ResourceRef("qq", null, ResourceKind.COVER, "u:" + evilB64), null, null, null).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.INVALID_REF);
     }
 }

@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { axiosInstance } from '@halo-dev/api-client'
 import { AxiosError, AxiosHeaders } from 'axios'
 import {
   formatApiError,
   formatBytes,
   localizeNetworkGuardMessage,
   MusicProviderPolicyViewBindModeEnum,
+  refreshConsoleFeaturedMetadata,
   splitCommaList,
 } from '@/api'
 import { buildSharePath, decodeResourceRef, encodeResourceRef } from '@/api/resourceRef'
@@ -170,6 +172,16 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(featuredSrc).toContain('wb-quickbar')
     expect(featuredSrc).toContain('onDrop')
     expect(featuredSrc).toContain('wb-health-btn')
+    expect(featuredSrc).toContain('refreshConsoleFeaturedMetadata')
+    expect(featuredSrc).toContain('同步元信息')
+
+    const featuredModalSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/featured/FeaturedFormModal.vue'),
+      'utf8',
+    )
+    expect(featuredModalSrc).toContain('读取信息')
+    expect(featuredModalSrc).toContain('resolveMusicLink')
+    expect(featuredModalSrc).not.toContain('d.title.trim() || d.playlistId.trim()')
 
     const editorIndex = readFileSync(resolve(import.meta.dirname, '../editor/index.ts'), 'utf8')
     const editorIndexCode = editorIndex
@@ -198,5 +210,16 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(entrySrc).toContain("DISPLAY_NAME = '网抑云'")
     expect(entrySrc).toContain("'plugin:self:tabs:create'")
     expect(entrySrc).toContain('musicCornerPicker')
+  })
+
+  it('calls featured-playlists refresh-metadata API with X-Music-Request write header', async () => {
+    const postSpy = vi.spyOn(axiosInstance, 'post').mockResolvedValueOnce({ data: { id: 'fp-1' } })
+    await refreshConsoleFeaturedMetadata('fp/1')
+    expect(postSpy).toHaveBeenCalledWith(
+      '/apis/console.api.music.5ee.net/v1alpha1/featured-playlists/fp%2F1/refresh-metadata',
+      undefined,
+      { headers: { 'X-Music-Request': '1' } },
+    )
+    postSpy.mockRestore()
   })
 })

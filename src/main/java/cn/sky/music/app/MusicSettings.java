@@ -100,17 +100,20 @@ public class MusicSettings {
         Set<String> allowedRoles,
         int dailyCallLimit
     ) {
-        public static final Ai DEFAULT = new Ai(false, "", AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 100);
+        public static final Ai DEFAULT = new Ai(false, "", AudiencePolicy.Mode.ADMIN_ONLY, Set.of(), 100);
 
         public Ai {
             modelName = modelName == null ? "" : modelName.trim();
-            audience = (audience == null || audience == AudiencePolicy.Mode.ALL)
-                ? AudiencePolicy.Mode.AUTHENTICATED : audience;
+            if (audience == null) {
+                audience = AudiencePolicy.Mode.ADMIN_ONLY;
+            } else if (audience == AudiencePolicy.Mode.ALL) {
+                audience = AudiencePolicy.Mode.AUTHENTICATED;
+            }
             allowedRoles = allowedRoles == null ? Set.of() : Set.copyOf(allowedRoles);
         }
 
         public Ai(boolean enabled, int dailyCallLimit) {
-            this(enabled, "", AudiencePolicy.Mode.AUTHENTICATED, Set.of(), dailyCallLimit);
+            this(enabled, "", AudiencePolicy.Mode.ADMIN_ONLY, Set.of(), dailyCallLimit);
         }
 
         public AudiencePolicy.AudienceRule toAudienceRule() {
@@ -287,7 +290,7 @@ public class MusicSettings {
             .map(n -> new Ai(
                 n.path("enabled").asBoolean(false),
                 n.path("modelName").asString("").trim(),
-                parseAiAudience(n.path("audience").asString("AUTHENTICATED")),
+                parseAiAudience(n.path("audience").asString("ADMIN_ONLY")),
                 parseStringSet(n.path("allowedRoles")),
                 clamp(n.path("dailyCallLimit").asInt(100), 0, 10000)))
             .defaultIfEmpty(Ai.DEFAULT)
@@ -344,12 +347,12 @@ public class MusicSettings {
     }
 
     private static AudiencePolicy.Mode parseAiAudience(String raw) {
-        if (raw == null || raw.isBlank()) return AudiencePolicy.Mode.AUTHENTICATED;
+        if (raw == null || raw.isBlank()) return AudiencePolicy.Mode.ADMIN_ONLY;
         return switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "ALL", "AUTHENTICATED" -> AudiencePolicy.Mode.AUTHENTICATED;
             case "ROLE_ALLOWLIST" -> AudiencePolicy.Mode.ROLE_ALLOWLIST;
-            case "ADMIN_ONLY" -> AudiencePolicy.Mode.ADMIN_ONLY;
             case "DISABLED" -> AudiencePolicy.Mode.DISABLED;
-            default -> AudiencePolicy.Mode.AUTHENTICATED;
+            default -> AudiencePolicy.Mode.ADMIN_ONLY;
         };
     }
 

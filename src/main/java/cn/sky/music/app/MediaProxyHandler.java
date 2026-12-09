@@ -6,6 +6,7 @@ import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
 import java.io.ByteArrayOutputStream;
@@ -58,6 +59,8 @@ public class MediaProxyHandler {
     private final AtomicInteger siteInFlight = new AtomicInteger();
     private final Map<String, Integer> ipInFlight = new ConcurrentHashMap<>();
     private final Map<String, Integer> serverInFlight = new ConcurrentHashMap<>();
+    private final AtomicInteger coverSiteInFlight = new AtomicInteger();
+    private final Map<String, Integer> coverIpInFlight = new ConcurrentHashMap<>();
 
     public MediaProxyHandler(
         MusicAccessService access,
@@ -96,14 +99,24 @@ public class MediaProxyHandler {
                 int maxServer = cfg.getT2();
                 String ip = MusicSettings.resolveClientIp(req, net);
                 String serverId = ref.serverId();
-                if (!tryAcquireSlot(ip, serverId, net.proxyMaxConcurrentSite(), net.proxyMaxConcurrentPerIp(), maxServer)) {
+                boolean isCover = ref.kind() == ResourceKind.COVER;
+                int coverMaxSite = Math.max(64, net.proxyMaxConcurrentSite() * 4);
+                int coverMaxPerIp = Math.max(16, net.proxyMaxConcurrentPerIp() * 8);
+                boolean acquired = isCover
+                    ? tryAcquireCoverSlot(ip, coverMaxSite, coverMaxPerIp)
+                    : tryAcquireSlot(ip, serverId, net.proxyMaxConcurrentSite(), net.proxyMaxConcurrentPerIp(), maxServer);
+                if (!acquired) {
                     return HttpSupport.errorResponse(new MusicException(MusicErrorCode.RATE_LIMITED,
                         "Too many concurrent media proxy streams"));
                 }
                 AtomicBoolean released = new AtomicBoolean(false);
                 Runnable releaseOnce = () -> {
                     if (released.compareAndSet(false, true)) {
-                        releaseSlot(ip, serverId);
+                        if (isCover) {
+                            releaseCoverSlot(ip);
+                        } else {
+                            releaseSlot(ip, serverId);
+                        }
                     }
                 };
                 return guard.resolveCaller(req)
@@ -296,6 +309,23 @@ public class MediaProxyHandler {
         if (serverId != null && !serverId.isBlank()) {
             decrementKey(serverInFlight, serverId);
         }
+    }
+
+    private boolean tryAcquireCoverSlot(String ip, int maxSite, int maxPerIp) {
+        if (coverSiteInFlight.incrementAndGet() > maxSite) {
+            coverSiteInFlight.decrementAndGet();
+            return false;
+        }
+        if (!tryIncrementKey(coverIpInFlight, ip, maxPerIp)) {
+            coverSiteInFlight.decrementAndGet();
+            return false;
+        }
+        return true;
+    }
+
+    private void releaseCoverSlot(String ip) {
+        coverSiteInFlight.decrementAndGet();
+        decrementKey(coverIpInFlight, ip);
     }
 
     private static boolean tryIncrementKey(Map<String, Integer> map, String key, int max) {

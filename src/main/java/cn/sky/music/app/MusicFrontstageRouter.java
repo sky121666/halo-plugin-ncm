@@ -185,19 +185,26 @@ public class MusicFrontstageRouter {
 
     private Mono<ServerResponse> featured(ServerRequest req) {
         return withPublicRateLimit(req, "featured", () ->
-            settings.network().flatMap(net ->
-                client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
+            settings.network().zipWith(guard.resolveCaller(req)).flatMap(t -> {
+                var net = t.getT1();
+                var caller = t.getT2();
+                return client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
                     .filter(f -> f.getSpec() != null && f.getSpec().isPublished())
                     .map(FeaturedPlaylist::getSpec)
                     .sort(Comparator.comparingInt(FeaturedPlaylist.Spec::getSortOrder))
                     .collectList()
-                    .flatMap(list -> {
-                        boolean hasShowcase = list.stream().anyMatch(FeaturedPlaylist.Spec::isUsesShowcase);
-                        String cc = hasShowcase
+                    .flatMap(rawList -> {
+                        boolean hasShowcase = rawList.stream().anyMatch(FeaturedPlaylist.Spec::isUsesShowcase);
+                        boolean hasCoverRef = rawList.stream().anyMatch(s -> s.getCoverRef() != null && !s.getCoverRef().isBlank());
+                        String cc = (hasShowcase || hasCoverRef)
                             ? HierarchicalCache.CACHE_CONTROL_NO_STORE
                             : "public, max-age=0, s-maxage=" + net.siteContentCacheSeconds();
-                        return HttpSupport.okJson(Map.of("items", list), cc);
-                    })));
+                        return Flux.fromIterable(rawList)
+                            .concatMap(spec -> access.withFeaturedCoverUrl(caller, spec))
+                            .collectList()
+                            .flatMap(list -> HttpSupport.okJson(Map.of("items", list), cc));
+                    });
+            }));
     }
 
     private Mono<ServerResponse> explore(ServerRequest req) {
@@ -212,6 +219,7 @@ public class MusicFrontstageRouter {
                             .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no explore"));
                         return settings.network().flatMap(net ->
                             cap.homeBlocks(auth.callerContext(), limit)
+                                .map(blocks -> blocks.stream().map(b -> access.withCoverUrls(auth, b)).toList())
                                 .flatMap(blocks -> HttpSupport.okJson(Map.of("provider", p, "blocks", blocks),
                                     auth.cacheControl(net.publicCacheSeconds()))));
                     }));
@@ -551,7 +559,10 @@ public class MusicFrontstageRouter {
                 runtimeCfg.put("authenticated", caller.authenticated());
                 runtimeCfg.put("isAdmin", isAdmin);
                 runtimeCfg.put("ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest");
-                runtimeCfg.put("aiAvailable", aiCfg.enabled() && OptionalAiFoundationBridge.isRuntimePresent());
+                boolean aiPermitted = caller.authenticated() && AudiencePolicy.matches(
+                    aiCfg.toAudienceRule(), AudiencePolicy.RuleAction.BIND,
+                    caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
+                runtimeCfg.put("aiAvailable", aiCfg.enabled() && OptionalAiFoundationBridge.isRuntimePresent() && aiPermitted);
                 runtimeCfg.put("autoPlayOnEnter", playerCfg.autoPlayOnEnter());
                 runtimeCfg.put("resumeAcrossPages", playerCfg.resumeAcrossPages());
                 runtimeCfg.put("publicSearchAudience", cfg.publicSearchAudience());

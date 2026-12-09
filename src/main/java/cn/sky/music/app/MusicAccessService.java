@@ -31,6 +31,7 @@ import cn.sky.music.spi.model.MusicModels.AlbumDetail;
 import cn.sky.music.spi.model.MusicModels.AlbumSummary;
 import cn.sky.music.spi.model.MusicModels.ArtistDetail;
 import cn.sky.music.spi.model.MusicModels.ArtistSummary;
+import cn.sky.music.spi.model.MusicModels.ExploreBlock;
 import cn.sky.music.spi.model.MusicModels.PageResult;
 import cn.sky.music.spi.model.MusicModels.PlaylistDetail;
 import cn.sky.music.spi.model.MusicModels.PlaylistSummary;
@@ -324,11 +325,12 @@ public class MusicAccessService {
 
     /** 为 NAS 私有源的 {@code coverProxyRef} 自动签发短票据同源代理 URL（避免浏览器封面空白）。 */
     public String resolveCoverUrl(AuthorizedContext auth, String existingUrl, ResourceRef coverProxyRef) {
-        if (existingUrl != null && !existingUrl.isBlank()) return existingUrl;
-        if (coverProxyRef == null) return null;
-        String encoded = cn.sky.music.spi.ResourceRefCodec.encode(coverProxyRef);
-        String ticket = issueMediaTicket(auth, coverProxyRef);
-        return "/music/v1/media/" + encoded + "?ticket=" + ticket;
+        if (coverProxyRef != null) {
+            String encoded = cn.sky.music.spi.ResourceRefCodec.encode(coverProxyRef);
+            String ticket = issueMediaTicket(auth, coverProxyRef);
+            return "/music/v1/media/" + encoded + "?ticket=" + ticket;
+        }
+        return (existingUrl != null && !existingUrl.isBlank()) ? existingUrl : null;
     }
 
     public Track withCoverUrl(AuthorizedContext auth, Track t) {
@@ -396,6 +398,74 @@ public class MusicAccessService {
             sr.playlists() == null ? null : new PageResult<>(
                 sr.playlists().items().stream().map(p -> withCoverUrl(auth, p)).toList(),
                 sr.playlists().offset(), sr.playlists().limit(), sr.playlists().total(), sr.playlists().hasMore()));
+    }
+
+    public ExploreBlock withCoverUrls(AuthorizedContext auth, ExploreBlock b) {
+        if (b == null) return null;
+        return new ExploreBlock(
+            b.id(),
+            b.title(),
+            b.kind(),
+            b.playlists().stream().map(p -> withCoverUrl(auth, p)).toList(),
+            b.tracks().stream().map(t -> withCoverUrl(auth, t)).toList(),
+            b.albums().stream().map(a -> withCoverUrl(auth, a)).toList()
+        );
+    }
+
+    /** 为精选歌单动态签发同源媒体封面票据（兼容无代理 NetEase 与需代理 QQ/酷狗/Showcase 歌单）。 */
+    public Mono<FeaturedPlaylist.Spec> withFeaturedCoverUrl(RequestGuard.ResolvedCaller caller, FeaturedPlaylist.Spec spec) {
+        if (spec == null) {
+            return Mono.empty();
+        }
+        FeaturedPlaylist.Spec copy = copyFeaturedSpec(spec);
+        String rawCoverRef = spec.getCoverRef();
+        copy.setCoverRef(null);
+        if (rawCoverRef == null || rawCoverRef.isBlank()) {
+            return Mono.just(copy);
+        }
+        final ResourceRef coverRef;
+        try {
+            coverRef = cn.sky.music.spi.ResourceRefCodec.decode(rawCoverRef);
+        } catch (RuntimeException e) {
+            return Mono.just(copy);
+        }
+        RequestGuard.ResolvedCaller effective = caller == null ? RequestGuard.ResolvedCaller.anonymous() : caller;
+        boolean preferPersonal = effective.authenticated()
+            && registry.find(copy.getProviderId())
+                .map(p -> p.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY)
+                .orElse(false);
+        return resolvePlaybackOrRead(copy.getProviderId(), copy.getServerId(), effective, preferPersonal, false, null)
+            .map(auth -> {
+                String signed = resolveCoverUrl(auth, copy.getCoverUrl(), coverRef);
+                if (signed != null && !signed.isBlank()) {
+                    copy.setCoverUrl(signed);
+                }
+                return copy;
+            })
+            .onErrorReturn(copy);
+    }
+
+    private static FeaturedPlaylist.Spec copyFeaturedSpec(FeaturedPlaylist.Spec src) {
+        FeaturedPlaylist.Spec copy = new FeaturedPlaylist.Spec();
+        copy.setId(src.getId());
+        copy.setProviderId(src.getProviderId());
+        copy.setServerId(src.getServerId());
+        copy.setPlaylistId(src.getPlaylistId());
+        copy.setEncodedRef(src.getEncodedRef());
+        copy.setTitle(src.getTitle());
+        copy.setDescription(src.getDescription());
+        copy.setCoverUrl(src.getCoverUrl());
+        copy.setCoverRef(src.getCoverRef());
+        copy.setCreatorName(src.getCreatorName());
+        copy.setTrackCount(src.getTrackCount());
+        copy.setSortOrder(src.getSortOrder());
+        copy.setPublished(src.isPublished());
+        copy.setGuestDefaultPlayer(src.isGuestDefaultPlayer());
+        copy.setUsesShowcase(src.isUsesShowcase());
+        copy.setRevision(src.getRevision());
+        copy.setPreflight(src.getPreflight());
+        copy.setUpdatedAt(src.getUpdatedAt());
+        return copy;
     }
 
     /** 每次代理取件时，核验票据并实时复核最新 Pool / Server / Showcase / User 状态。 */

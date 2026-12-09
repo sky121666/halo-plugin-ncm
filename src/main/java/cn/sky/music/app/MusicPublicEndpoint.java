@@ -28,11 +28,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.beans.factory.ObjectProvider;
@@ -58,6 +63,13 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private static final String TAG = "api.music.5ee.net/v1alpha1/Music";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final HexFormat HEX = HexFormat.of();
+    private static final int MAX_AI_CACHE_ENTRIES = 256;
+    private static final Duration AI_CACHE_TTL = Duration.ofHours(24);
+    private static final int AI_PER_USER_PER_MINUTE = 12;
+    private static final int MAX_AI_BODY_BYTES = 65_536;
+
+    private record CachedAiEntry(Object result, Instant expiresAt) {
+    }
 
     private final ProviderRegistry registry;
     private final AccountPoolService poolService;
@@ -69,6 +81,13 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private final RateLimiter limiter;
     private final Map<String, ClientConfigPolicy> policies = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> dailyAiUsage = new ConcurrentHashMap<>();
+    private final Map<String, CachedAiEntry> aiResultCache = Collections.synchronizedMap(
+        new LinkedHashMap<>(MAX_AI_CACHE_ENTRIES + 1, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, CachedAiEntry> eldest) {
+                return size() > MAX_AI_CACHE_ENTRIES;
+            }
+        });
 
     @Autowired
     public MusicPublicEndpoint(
@@ -522,16 +541,21 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 CallerContext guest = auth.callerContext();
                                 return switch (link.kind()) {
                                     case PLAYLIST -> catalog.getPlaylist(guest, link.itemId(), 0, 1)
-                                        .map(detail -> new MusicApiDtos.ResolveLinkResponse(
-                                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
-                                            detail.summary().title(),
-                                            detail.summary().creatorName(),
-                                            detail.summary().coverUrl(),
-                                            detail.total(),
-                                            null));
+                                        .map(detail -> {
+                                            var summary = access.withCoverUrl(auth, detail.summary());
+                                            int tc = Math.max(detail.total(), summary == null ? 0 : summary.trackCount());
+                                            return new MusicApiDtos.ResolveLinkResponse(
+                                                true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                                summary == null ? null : summary.title(),
+                                                summary == null ? null : summary.creatorName(),
+                                                summary == null ? null : summary.coverUrl(),
+                                                tc > 0 ? tc : detail.total(),
+                                                null);
+                                        });
                                     case TRACK -> catalog.getTracks(guest, java.util.List.of(link.itemId()))
                                         .map(list -> {
-                                            var track = list == null || list.isEmpty() ? null : list.get(0);
+                                            var rawTrack = list == null || list.isEmpty() ? null : list.get(0);
+                                            var track = rawTrack == null ? null : access.withCoverUrl(auth, rawTrack);
                                             if (track == null) {
                                                 return new MusicApiDtos.ResolveLinkResponse(
                                                     true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
@@ -544,7 +568,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                                 track.title(), artists, track.coverUrl(), null, null);
                                         });
                                     case ALBUM -> catalog.getAlbum(guest, link.itemId())
-                                        .map(album -> {
+                                        .map(rawAlbum -> {
+                                            var album = access.withCoverUrls(auth, rawAlbum);
                                             String artistHint = (album.tracks() == null || album.tracks().isEmpty()
                                                 || album.tracks().get(0).artists() == null)
                                                 ? null
@@ -633,38 +658,136 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                         caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS)) {
                         return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.FORBIDDEN, "Current account is not allowed to use AI features"));
                     }
-                    String dayKey = Instant.now().toString().substring(0, 10);
-                    int used = dailyAiUsage.computeIfAbsent(dayKey, k -> new AtomicInteger()).incrementAndGet();
-                    if (cfg.dailyCallLimit() > 0 && used > cfg.dailyCallLimit()) {
-                        return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.RATE_LIMITED, "Daily AI budget exceeded"));
+                    if (!isAiRuntimeAvailable()) {
+                        return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Optional ai-foundation plugin is not installed"));
+                    }
+                    if (limiter != null && !limiter.tryAcquire("pub:ai:" + caller.ownerKey(), AI_PER_USER_PER_MINUTE)) {
+                        return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.RATE_LIMITED,
+                            "AI requests are limited to " + AI_PER_USER_PER_MINUTE + " per minute"));
                     }
                     return req.bodyToMono(String.class).defaultIfEmpty("{}")
                         .flatMap(raw -> {
+                            if (raw.getBytes(StandardCharsets.UTF_8).length > MAX_AI_BODY_BYTES) {
+                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "AI payload too large"));
+                            }
                             final JsonNode payload;
                             try {
                                 payload = MAPPER.readTree(raw);
                             } catch (Exception e) {
                                 return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
                             }
-                            Mono<Object> call;
-                            if ("theme".equals(kind)) {
-                                String title = payload.path("title").asText("");
-                                String snippet = payload.path("snippet").asText("");
-                                boolean pureMusic = payload.path("pureMusic").asBoolean(false);
-                                call = OptionalAiFoundationBridge.generateTheme(
-                                    extensionGetter, cfg.modelName(), title, snippet, pureMusic);
-                            } else {
-                                java.util.List<String> lines = new java.util.ArrayList<>();
-                                for (JsonNode n : payload.path("lines")) {
-                                    lines.add(n.asText(""));
-                                }
-                                call = OptionalAiFoundationBridge.generateSegmentation(
-                                    extensionGetter, cfg.modelName(), lines);
+                            if (payload == null || !payload.isObject()) {
+                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "JSON object payload is required"));
                             }
-                            return call.flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                            final String safeTitle;
+                            final String safeSnippet;
+                            final boolean pureMusic;
+                            final List<String> segLines;
+                            final String cacheKey;
+                            if ("theme".equals(kind)) {
+                                String title = payload.path("title").asText("").trim();
+                                String snippet = payload.path("snippet").asText("").trim();
+                                pureMusic = payload.path("pureMusic").asBoolean(false);
+                                if (title.isEmpty() && snippet.isEmpty()) {
+                                    return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "title or snippet is required"));
+                                }
+                                safeTitle = title.substring(0, Math.min(title.length(), 120));
+                                safeSnippet = snippet.substring(0, Math.min(snippet.length(), 3000));
+                                segLines = List.of();
+                                cacheKey = "theme|" + cfg.modelName() + "|"
+                                    + sha256Full(safeTitle + "\u0000" + safeSnippet + "\u0000" + pureMusic);
+                            } else {
+                                safeTitle = "";
+                                safeSnippet = "";
+                                pureMusic = false;
+                                JsonNode linesNode = payload.path("lines");
+                                if (!linesNode.isArray()) {
+                                    return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "lines array is required"));
+                                }
+                                List<String> collected = new ArrayList<>();
+                                boolean anyNonBlank = false;
+                                for (JsonNode n : linesNode) {
+                                    String line = n.asText("");
+                                    if (!line.isBlank()) anyNonBlank = true;
+                                    collected.add(line);
+                                }
+                                if (collected.isEmpty() || collected.size() > 240 || !anyNonBlank) {
+                                    return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                        "lines must contain 1..240 non-empty items"));
+                                }
+                                segLines = List.copyOf(collected);
+                                cacheKey = "seg|" + cfg.modelName() + "|" + sha256Full(String.join("\u0000", segLines));
+                            }
+
+                            Instant now = Instant.now();
+                            CachedAiEntry hit = aiResultCache.get(cacheKey);
+                            if (hit != null && hit.expiresAt().isAfter(now)) {
+                                return HttpSupport.okJson(hit.result(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                            }
+
+                            String dayKey = now.toString().substring(0, 10);
+                            dailyAiUsage.keySet().removeIf(k -> !dayKey.equals(k));
+                            AtomicInteger counter = dailyAiUsage.computeIfAbsent(dayKey, k -> new AtomicInteger());
+                            if (cfg.dailyCallLimit() > 0) {
+                                if (!tryReserveDailySlot(counter, cfg.dailyCallLimit())) {
+                                    return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.RATE_LIMITED, "Daily AI budget exceeded"));
+                                }
+                            } else {
+                                counter.incrementAndGet();
+                            }
+
+                            AtomicBoolean finalized = new AtomicBoolean(false);
+                            return invokeOptionalAi(kind, cfg.modelName(), safeTitle, safeSnippet, pureMusic, segLines)
+                                .doOnSuccess(res -> {
+                                    finalized.set(true);
+                                    if (res != null) {
+                                        aiResultCache.put(cacheKey, new CachedAiEntry(res, Instant.now().plus(AI_CACHE_TTL)));
+                                    }
+                                })
+                                .doOnError(err -> {
+                                    if (finalized.compareAndSet(false, true)) {
+                                        counter.updateAndGet(v -> Math.max(0, v - 1));
+                                    }
+                                })
+                                .doOnCancel(() -> {
+                                    if (finalized.compareAndSet(false, true)) {
+                                        counter.updateAndGet(v -> Math.max(0, v - 1));
+                                    }
+                                })
+                                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                         });
                 });
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    boolean isAiRuntimeAvailable() {
+        return OptionalAiFoundationBridge.isRuntimePresent();
+    }
+
+    Mono<Object> invokeOptionalAi(
+        String kind, String modelName, String title, String snippet, boolean pureMusic, List<String> lines
+    ) {
+        if ("theme".equals(kind)) {
+            return OptionalAiFoundationBridge.generateTheme(extensionGetter, modelName, title, snippet, pureMusic);
+        }
+        return OptionalAiFoundationBridge.generateSegmentation(extensionGetter, modelName, lines);
+    }
+
+    private static boolean tryReserveDailySlot(AtomicInteger counter, int limit) {
+        while (true) {
+            int cur = counter.get();
+            if (cur >= limit) return false;
+            if (counter.compareAndSet(cur, cur + 1)) return true;
+        }
+    }
+
+    private static String sha256Full(String input) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            return HEX.formatHex(d);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private ClientConfigPolicy requirePolicy(String clientId) {

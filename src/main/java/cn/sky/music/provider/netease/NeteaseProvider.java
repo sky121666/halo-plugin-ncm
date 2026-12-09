@@ -620,8 +620,9 @@ public class NeteaseProvider implements
         return getProfile(ctx).flatMap(profile ->
             weapi(ctx, "/weapi/user/playlist", Map.of("uid", profile.accountId(), "limit", 200, "offset", 0, "includeVideo", true))
                 .map(root -> {
+                    String uid = profile.accountId();
                     List<PlaylistSummary> out = new ArrayList<>();
-                    for (JsonNode p : root.path("playlist")) out.add(mapPlaylist(p, ctx));
+                    for (JsonNode p : root.path("playlist")) out.add(mapPlaylist(p, uid));
                     return out;
                 }));
     }
@@ -645,7 +646,11 @@ public class NeteaseProvider implements
     @Override
     public Mono<PlaylistSummary> createPlaylist(CallerContext ctx, String title, boolean isPrivate) {
         return weapi(ctx, "/weapi/playlist/create", Map.of("name", title, "privacy", isPrivate ? 10 : 0, "type", "NORMAL"))
-            .map(root -> mapPlaylist(root.path("playlist"), ctx));
+            .map(root -> {
+                PlaylistSummary s = mapPlaylist(root.path("playlist"), (String) null);
+                return new PlaylistSummary(s.ref(), s.title(), s.description(), s.coverUrl(), s.coverProxyRef(),
+                    s.creatorName(), s.creatorId(), s.trackCount(), true, s.isPrivate(), s.revision());
+            });
     }
 
     @Override
@@ -892,9 +897,15 @@ public class NeteaseProvider implements
     }
 
     private static PlaylistSummary mapPlaylist(JsonNode p, CallerContext ctx) {
+        return mapPlaylist(p, (String) null);
+    }
+
+    private static PlaylistSummary mapPlaylist(JsonNode p, String ownerAccountId) {
         String id = p.path("id").asText();
         JsonNode creator = p.path("creator");
         String cid = creator.path("userId").asText("");
+        boolean owned = ownerAccountId != null && !ownerAccountId.isBlank()
+            && !cid.isBlank() && ownerAccountId.equals(cid);
         String cover = NeteaseCrypto.upgradeKnownCdnToHttps(p.path("coverImgUrl").asText(null));
         return new PlaylistSummary(
             new ResourceRef(ID, null, ResourceKind.PLAYLIST, id),
@@ -905,7 +916,7 @@ public class NeteaseProvider implements
             creator.path("nickname").asText(""),
             cid,
             p.path("trackCount").asInt(0),
-            false,
+            owned,
             p.path("privacy").asInt(0) == 10,
             String.valueOf(p.path("trackUpdateTime").asLong(p.path("updateTime").asLong(0L))));
     }

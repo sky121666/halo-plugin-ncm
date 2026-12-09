@@ -203,14 +203,14 @@ spec:
           if: "$get(aiEnabled).value"
           name: audience
           label: 可用范围
-          value: "AUTHENTICATED"
+          value: "ADMIN_ONLY"
           options:
-            - label: 已登录用户
-              value: "AUTHENTICATED"
-            - label: 指定角色
-              value: "ROLE_ALLOWLIST"
             - label: 仅管理员
               value: "ADMIN_ONLY"
+            - label: 指定角色
+              value: "ROLE_ALLOWLIST"
+            - label: 已登录用户
+              value: "AUTHENTICATED"
         - $formkit: roleSelect
           if: "$get(aiEnabled).value && $get(aiAudience).value === 'ROLE_ALLOWLIST'"
           name: allowedRoles

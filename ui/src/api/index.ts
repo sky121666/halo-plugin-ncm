@@ -5,6 +5,7 @@ import {
   ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi,
   MusicV1FrontstageApi,
   UcApiMusic5eeNetV1alpha1MusicUcApi,
+  type MusicFeaturedPlaylistView,
 } from './generated'
 
 /*
@@ -23,6 +24,14 @@ export const musicConsoleApi = new ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi(
 )
 export const musicUcApi = new UcApiMusic5eeNetV1alpha1MusicUcApi(undefined, '', axiosInstance)
 export const musicFrontstageApi = new MusicV1FrontstageApi(undefined, '', axiosInstance)
+
+export function refreshConsoleFeaturedMetadata(id: string) {
+  return axiosInstance.post<MusicFeaturedPlaylistView>(
+    `/apis/console.api.music.5ee.net/v1alpha1/featured-playlists/${encodeURIComponent(id)}/refresh-metadata`,
+    undefined,
+    { headers: { 'X-Music-Request': MUSIC_WRITE_HEADER.xMusicRequest } },
+  )
+}
 
 export * from './generated'
 

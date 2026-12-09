@@ -6,6 +6,7 @@ import {
   formatApiError,
   MUSIC_WRITE_HEADER,
   musicConsoleApi,
+  musicPublicApi,
   type MusicFeaturedPlaylistView,
   type MusicNasServerView,
   type MusicProviderView,
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const busy = ref(false)
+const resolving = ref(false)
 const serverCache = reactive<Record<string, MusicNasServerView[]>>({})
 
 const form = ref({
@@ -33,6 +35,9 @@ const form = ref({
   playlistId: '',
   title: '',
   description: '',
+  coverUrl: '',
+  creatorName: '',
+  trackCount: 0,
   published: true,
   guestDefaultPlayer: false,
 })
@@ -84,6 +89,9 @@ watch(
         playlistId: props.editing.playlistId,
         title: props.editing.title,
         description: props.editing.description ?? '',
+        coverUrl: props.editing.coverUrl ?? '',
+        creatorName: props.editing.creatorName ?? '',
+        trackCount: props.editing.trackCount ?? 0,
         published: props.editing.published,
         guestDefaultPlayer: props.editing.guestDefaultPlayer,
       }
@@ -95,6 +103,9 @@ watch(
         playlistId: '',
         title: '',
         description: '',
+        coverUrl: '',
+        creatorName: '',
+        trackCount: 0,
         published: true,
         guestDefaultPlayer: false,
       }
@@ -112,6 +123,46 @@ watch(
     }
   },
 )
+
+async function lookupPlaylistMeta() {
+  const pid = form.value.providerId
+  const plId = form.value.playlistId.trim()
+  if (!pid || !plId) {
+    Toast.error('请先选择音源并填写歌单 ID')
+    return
+  }
+  resolving.value = true
+  try {
+    const { data } = await musicPublicApi.resolveMusicLink({
+      ...MUSIC_WRITE_HEADER,
+      musicResolveLinkRequest: {
+        text: plId,
+        providerId: pid,
+        serverId:
+          selectedProvider.value?.serverModel === 'ADMIN_MANAGED_SERVER'
+            ? form.value.serverId.trim() || undefined
+            : undefined,
+        preferredKind: 'PLAYLIST',
+      },
+    })
+    if (data.itemId) form.value.playlistId = data.itemId
+    if (data.title) form.value.title = data.title
+    if (data.subtitle) form.value.creatorName = data.subtitle
+    if (data.coverUrl) form.value.coverUrl = data.coverUrl
+    if (typeof data.trackCount === 'number' && data.trackCount > 0) {
+      form.value.trackCount = data.trackCount
+    }
+    if (data.title) {
+      Toast.success(`已读取：${data.title}`)
+    } else {
+      Toast.info(data.message ?? '已识别 ID，保存时将由服务端补全')
+    }
+  } catch (e) {
+    Toast.error(formatApiError(e, '读取失败'))
+  } finally {
+    resolving.value = false
+  }
+}
 
 async function submit() {
   const d = form.value
@@ -147,8 +198,11 @@ async function submit() {
               ? d.serverId.trim()
               : undefined,
           playlistId: d.playlistId.trim(),
-          title: d.title.trim() || d.playlistId.trim(),
+          title: d.title.trim() || undefined,
           description: d.description.trim() || undefined,
+          coverUrl: d.coverUrl || undefined,
+          creatorName: d.creatorName || undefined,
+          trackCount: d.trackCount > 0 ? d.trackCount : undefined,
           published: d.published,
           guestDefaultPlayer: d.guestDefaultPlayer,
           sortOrder: props.nextSortOrder,
@@ -197,7 +251,18 @@ async function submit() {
               name="playlistId"
               label="歌单 ID"
               validation="required"
-            />
+            >
+              <template #suffix>
+                <VButton
+                  size="xs"
+                  :loading="resolving"
+                  :disabled="!form.playlistId.trim()"
+                  @click.prevent="lookupPlaylistMeta"
+                >
+                  读取信息
+                </VButton>
+              </template>
+            </FormKit>
           </div>
           <FormKit
             v-if="selectedProvider?.serverModel === 'ADMIN_MANAGED_SERVER'"
@@ -215,7 +280,7 @@ async function submit() {
           type="text"
           name="title"
           label="标题"
-          :placeholder="isEdit ? '' : '留空使用 ID'"
+          :placeholder="isEdit ? '' : '留空自动获取'"
           :validation="isEdit ? 'required|length:1,120' : 'length:0,120'"
         />
         <FormKit

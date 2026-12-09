@@ -1,6 +1,6 @@
 // AGPL-3.0 · Dynamic capability-driven OnlineMusicProvider factory backed by Halo /music/v1 & uc.api
 
-import type { SongResult, UnifiedSong } from '../types';
+import type { LyricData, SongResult, UnifiedSong } from '../types';
 import {
     OnlineProviderError,
     type AudioQualityPreference,
@@ -31,7 +31,13 @@ import {
     renderHaloQrDataUrl,
     startHaloBindingWithRetry,
 } from './haloAuthFlows';
+import { registerHaloProviderBadgeColor } from './haloHomeTabs';
 import { encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
+import { LyricParserFactory } from '../utils/lyrics/LyricParserFactory';
+import { detectTimedLyricFormat } from '../utils/lyrics/formatDetection';
+import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
+import { ensureLyricDataRenderHints } from '../utils/lyrics/renderHints';
+import type { RawLyricSource } from '../utils/lyrics/types';
 
 interface BackendTrackDto {
     ref: HaloResourceRef;
@@ -275,11 +281,143 @@ function toOnlineAuthError(providerId: string, err: unknown): OnlineProviderErro
  * Dynamically wraps any backend `ProviderDescriptor` (`playbackSurface === 'audio'`) as a native
  * Folium 2.0 `OnlineMusicProvider` — zero hardcoded `if (provider === ...)` branching.
  */
+function parseSyncFallback(
+    source: RawLyricSource,
+    romanizationOverride?: string,
+): LyricData | null {
+    if (source.type === 'netease') {
+        const yrc = source.yrc?.lyric?.trim();
+        const lrc = source.lrc?.lyric?.trim();
+        const trans = source.tlyric?.lyric ?? '';
+        const roma = romanizationOverride ?? source.romalrc?.lyric ?? '';
+        if (yrc) {
+            const parsed = parseLyricsByFormat('yrc', yrc, trans, {}, roma);
+            parsed.isWordByWord = true;
+            return ensureLyricDataRenderHints(parsed);
+        }
+        if (lrc) {
+            return ensureLyricDataRenderHints(parseLyricsByFormat(detectTimedLyricFormat(lrc), lrc, trans, {}, roma));
+        }
+        return null;
+    }
+    if (source.type === 'qrc') {
+        if (!source.qrcContent?.trim()) return null;
+        return ensureLyricDataRenderHints(
+            parseLyricsByFormat('qrc', source.qrcContent, source.translationContent ?? '', {}, romanizationOverride ?? ''),
+        );
+    }
+    if (source.type === 'local') {
+        if (!source.lrcContent?.trim()) return null;
+        const fmt = source.formatHint || detectTimedLyricFormat(source.lrcContent);
+        return ensureLyricDataRenderHints(
+            parseLyricsByFormat(fmt, source.lrcContent, source.tLrcContent ?? '', {}, source.rLrcContent ?? romanizationOverride ?? ''),
+        );
+    }
+    return null;
+}
+
+async function parseRawLyricSource(
+    source: RawLyricSource,
+    romanizationOverride?: string,
+): Promise<LyricData | null> {
+    if (typeof Worker !== 'undefined') {
+        const parsed = await LyricParserFactory.parse(source);
+        return parsed ?? null;
+    }
+    return parseSyncFallback(source, romanizationOverride);
+}
+
+/** Parses backend `LyricDocument` tracks via Folia's `LyricParserFactory` (falling back safely in non-Worker runtimes). */
+export async function parseHaloBackendLyrics(
+    providerId: string,
+    doc: BackendLyricDocDto,
+): Promise<ProviderLyricsResult> {
+    const tracks = doc.tracks ?? [];
+    const wbw = tracks.find(t => t.role === 'main' && ['yrc', 'qrc', 'krc'].includes((t.format ?? '').toLowerCase()));
+    const main = tracks.find(t => t.role === 'main' && !['yrc', 'qrc', 'krc'].includes((t.format ?? '').toLowerCase()))
+        ?? tracks.find(t => t.role === 'main');
+    const trans = tracks.find(t => t.role === 'translation');
+    const roma = tracks.find(t => t.role === 'romanization');
+
+    const mainText = main?.content ?? main?.fallbackText ?? null;
+    const wordByWordText = wbw?.content ?? null;
+    const translationText = trans?.content ?? null;
+    const romanizationText = roma?.content ?? null;
+    const isPureMusic = Boolean(doc.pureMusic);
+
+    let parsedLyrics: LyricData | null = null;
+    if (!isPureMusic && (mainText?.trim() || wordByWordText?.trim())) {
+        const wbwFmt = (wbw?.format ?? '').toLowerCase();
+        const detectedYrcInMain = !wordByWordText && mainText
+            ? /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(mainText)
+            : false;
+        const primaryRawSource: RawLyricSource = providerId === 'netease'
+            ? {
+                type: 'netease',
+                ...(wbwFmt === 'yrc' && wordByWordText
+                    ? { yrc: { lyric: wordByWordText } }
+                    : (detectedYrcInMain && mainText ? { yrc: { lyric: mainText } } : {})),
+                ...(mainText && !detectedYrcInMain ? { lrc: { lyric: mainText } } : {}),
+                ...(translationText ? { tlyric: { lyric: translationText } } : {}),
+                ...(romanizationText ? { romalrc: { lyric: romanizationText } } : {}),
+                pureMusic: false,
+            }
+            : (wbwFmt === 'qrc' && wordByWordText
+                ? {
+                    type: 'qrc',
+                    qrcContent: wordByWordText,
+                    ...(translationText ? { translationContent: translationText } : {}),
+                }
+                : {
+                    type: 'local',
+                    lrcContent: (wbwFmt === 'krc' ? wordByWordText : mainText) ?? mainText ?? wordByWordText ?? '',
+                    ...(translationText ? { tLrcContent: translationText } : {}),
+                    ...(romanizationText ? { rLrcContent: romanizationText } : {}),
+                    ...(wbwFmt === 'krc' ? { formatHint: 'krc' as const } : {}),
+                });
+
+        try {
+            const primary = await parseRawLyricSource(primaryRawSource, romanizationText ?? undefined);
+            if (primary && primary.lines.length > 0) {
+                parsedLyrics = primary;
+            }
+        } catch {
+            // Fall through to plain LRC fallback if available
+        }
+
+        if (!parsedLyrics && mainText?.trim() && primaryRawSource.type !== 'local') {
+            try {
+                const fallback = await parseRawLyricSource({
+                    type: 'local',
+                    lrcContent: mainText,
+                    ...(translationText ? { tLrcContent: translationText } : {}),
+                    ...(romanizationText ? { rLrcContent: romanizationText } : {}),
+                }, romanizationText ?? undefined);
+                if (fallback && fallback.lines.length > 0) {
+                    parsedLyrics = fallback;
+                }
+            } catch {
+                // Keep raw text fields even when parser rejects malformed lines
+            }
+        }
+    }
+
+    return {
+        lyrics: parsedLyrics,
+        mainText,
+        wordByWordText,
+        translationText,
+        romanizationText,
+        isPureMusic,
+    };
+}
+
 export function createHaloOnlineProvider(
     desc: HaloProviderDescriptorDto,
     options: HaloOnlineProviderOptions = {},
 ): OnlineMusicProvider {
     const providerId = desc.id;
+    registerHaloProviderBadgeColor(providerId, desc.badge?.color || '#2563EB');
     const caps = new Set(desc.capabilities ?? []);
     const defaultServerId = desc.effective?.serverId ?? null;
     const cfg = getHaloRuntimeConfig();
@@ -692,19 +830,7 @@ export function createHaloOnlineProvider(
                 const serverId = extractServerId(song, defaultServerId);
                 const encoded = makeRef('TRACK', itemId, serverId);
                 const doc = await haloFetchJson<BackendLyricDocDto>(`${cfg.apiBase}/lyrics/${encoded}`);
-                const tracks = doc.tracks ?? [];
-                const main = tracks.find(t => t.role === 'main');
-                const wbw = tracks.find(t => t.role === 'main' && ['yrc', 'qrc', 'krc'].includes(t.format));
-                const trans = tracks.find(t => t.role === 'translation');
-                const roma = tracks.find(t => t.role === 'romanization');
-                return {
-                    lyrics: null,
-                    mainText: main?.content ?? main?.fallbackText ?? null,
-                    wordByWordText: wbw?.content ?? null,
-                    translationText: trans?.content ?? null,
-                    romanizationText: roma?.content ?? null,
-                    isPureMusic: Boolean(doc.pureMusic),
-                };
+                return parseHaloBackendLyrics(providerId, doc);
             },
         } : undefined,
         auth: hasAuth ? buildAuthProvider() : undefined,

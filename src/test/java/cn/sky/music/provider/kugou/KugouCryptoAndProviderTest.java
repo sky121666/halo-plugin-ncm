@@ -1,8 +1,13 @@
 package cn.sky.music.provider.kugou;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
@@ -176,5 +181,25 @@ class KugouCryptoAndProviderTest {
         assertThat(lyric).isNotNull();
         assertThat(lyric.tracks()).hasSize(1);
         assertThat(lyric.tracks().get(0).fallbackText()).isEqualTo("窗外的麻雀");
+        assertThat(tracks.get(0).coverProxyRef()).isNotNull();
+        assertThat(tracks.get(0).coverProxyRef().kind()).isEqualTo(ResourceKind.COVER);
+
+        var proxyReq = provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            tracks.get(0).coverProxyRef(), null, null, null).block();
+        assertThat(proxyReq).isNotNull();
+        assertThat(proxyReq.expectImage()).isTrue();
+        assertThat(proxyReq.url()).isEqualTo("https://imge.kugou.com/stdmusic/480/cover.jpg");
+
+        // 拒绝非 COVER 与非酷狗域名
+        assertThatThrownBy(() -> provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            new ResourceRef("kugou", null, ResourceKind.TRACK, "abc"), null, null, null).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN);
+
+        String evilB64 = Base64.getUrlEncoder().withoutPadding().encodeToString("https://169.254.169.254/a.jpg".getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> provider.buildMediaRequest(CallerContext.guest(Map.of()),
+            new ResourceRef("kugou", null, ResourceKind.COVER, "u:" + evilB64), null, null, null).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.INVALID_REF);
     }
 }

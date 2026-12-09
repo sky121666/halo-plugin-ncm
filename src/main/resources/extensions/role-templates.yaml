@@ -186,6 +186,10 @@ rules:
     resourceNames: [ "*" ]
     verbs: [ "create" ]
   - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "featured-playlists/refresh-metadata" ]
+    resourceNames: [ "*" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
     resources: [ "preflight-jobs" ]
     verbs: [ "list", "get", "delete" ]
 ---

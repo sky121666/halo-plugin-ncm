@@ -43,7 +43,8 @@ import {
     purgeOwnerEphemeralIndexedDbCache,
     purgeProviderIndexedDbCache,
 } from '../../../src/halo/haloAuthRevocation';
-import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
+import { createHaloOnlineProvider, parseHaloBackendLyrics } from '../../../src/halo/haloSourceAdapter';
+import { buildHaloTopHomeTabs, registerHaloProviderBadgeColor } from '../../../src/halo/haloHomeTabs';
 import {
     canonicalCloudPlaylistId,
     clearHaloCloudLibrary,
@@ -1784,5 +1785,164 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
 
         await provider.library!.getUserAlbums!('alice', 500, 0);
         expect(requestedUrls).toContain('/apis/uc.api.music.5ee.net/v1alpha1/providers/fnmusic/me/albums?offset=0&limit=200');
+    });
+
+    it('parses NetEase/QQ/Kugou backend lyrics via LyricParserFactory instead of leaving lyrics null', async () => {
+        const neteaseLrc = await parseHaloBackendLyrics('netease', {
+            pureMusic: false,
+            tracks: [
+                {
+                    language: 'orig',
+                    role: 'main',
+                    format: 'lrc',
+                    content: '{"t":0,"c":[{"tx":"作词: 方文山"}]}\n[00:10.00]故事的小黄花\n[00:15.50]从出生那年就飘着',
+                },
+                {
+                    language: 'zh-CN',
+                    role: 'translation',
+                    format: 'lrc',
+                    content: '[00:10.00]Little yellow flower of the story\n[00:15.50]Floating since the year of birth',
+                },
+            ],
+        });
+        expect(neteaseLrc.lyrics).not.toBeNull();
+        const yellowFlowerLine = neteaseLrc.lyrics!.lines.find(l => l.fullText === '故事的小黄花');
+        expect(yellowFlowerLine).toBeDefined();
+        expect(yellowFlowerLine?.translation).toBe('Little yellow flower of the story');
+        expect(neteaseLrc.lyrics!.lines.some(l => l.fullText === '从出生那年就飘着')).toBe(true);
+
+        const neteaseYrc = await parseHaloBackendLyrics('netease', {
+            pureMusic: false,
+            tracks: [
+                {
+                    language: 'orig',
+                    role: 'main',
+                    format: 'yrc',
+                    content: '[1000,1500](1000,500,0)晴(1500,1000,0)天',
+                },
+            ],
+        });
+        expect(neteaseYrc.lyrics).not.toBeNull();
+        expect(neteaseYrc.lyrics!.isWordByWord).toBe(true);
+        expect(neteaseYrc.lyrics!.lines[0]!.words.map(w => w.text).join('')).toBe('晴天');
+
+        const qqQrc = await parseHaloBackendLyrics('qq', {
+            pureMusic: false,
+            tracks: [
+                {
+                    language: 'orig',
+                    role: 'main',
+                    format: 'qrc',
+                    content: '[1000,1200]木(1000,600)兰(1600,600)',
+                },
+            ],
+        });
+        expect(qqQrc.lyrics).not.toBeNull();
+        expect(qqQrc.lyrics!.lines.length).toBeGreaterThan(0);
+
+        const kugouKrc = await parseHaloBackendLyrics('kugou', {
+            pureMusic: false,
+            tracks: [
+                {
+                    language: 'orig',
+                    role: 'main',
+                    format: 'krc',
+                    content: '[1000,1200]<0,600,0>七里<600,600,0>香',
+                },
+            ],
+        });
+        expect(kugouKrc.lyrics).not.toBeNull();
+        expect(kugouKrc.lyrics!.lines[0]!.fullText).toBe('七里香');
+
+        const pure = await parseHaloBackendLyrics('netease', {
+            pureMusic: true,
+            tracks: [{ language: 'orig', role: 'main', format: 'lrc', content: '[00:00.00]纯音乐' }],
+        });
+        expect(pure.isPureMusic).toBe(true);
+        expect(pure.lyrics).toBeNull();
+    });
+
+    it('builds top-level home tabs promoting logged-in online providers in order', () => {
+        registerHaloProviderBadgeColor('fnmusic', '#0EA5E9');
+        registerHaloProviderBadgeColor('qq', '#16A34A');
+        const selectedGroups: string[] = [];
+        const selectedProviders: string[] = [];
+
+        const groups = [
+            { key: 'folia' as const, label: '我的歌单', active: false, tabs: [{ key: 'folia' as const, label: '我的歌单' }], target: 'folia' as const },
+            { key: 'online' as const, label: '网易云音乐', active: true, tabs: [{ key: 'playlist' as const, label: '歌单' }], target: 'playlist' as const },
+            { key: 'local' as const, label: '本地', active: false, tabs: [{ key: 'local' as const, label: '本地' }], target: 'local' as const },
+        ];
+        const featuredTab = { id: 'halo-featured', label: '精选', active: false, select: () => undefined };
+        const fnSummary = {
+            providerId: 'fnmusic', displayName: '飞牛音乐 (fnOS)', shortName: '飞牛音乐 (fnOS)',
+            availability: { configured: true }, status: 'authenticated' as const,
+            user: { id: '1', nickname: 'u1' }, collections: [],
+        };
+        const qqSummary = {
+            providerId: 'qq', displayName: 'QQ 音乐', shortName: 'QQ 音乐',
+            availability: { configured: true }, status: 'authenticated' as const,
+            user: { id: '2', nickname: 'u2' }, collections: [],
+        };
+        const ncmSummary = {
+            providerId: 'netease', displayName: '网易云音乐', shortName: '网易云音乐',
+            availability: { configured: true }, status: 'anonymous' as const,
+            user: null, collections: [],
+        };
+
+        // 0 logged-in providers keeps single online fallback tab
+        const guestTabs = buildHaloTopHomeTabs({
+            featuredTab,
+            isFeaturedActive: false,
+            groups,
+            providers: [ncmSummary],
+            activeProviderId: 'netease',
+            isOnlineTab: true,
+            noOnlineSources: false,
+            onSelectGroup: g => selectedGroups.push(g.key),
+            onSelectProvider: pid => selectedProviders.push(pid),
+        });
+        expect(guestTabs.map(t => t.label)).toEqual(['精选', '我的歌单', '网易云音乐', '本地']);
+        expect(guestTabs.find(t => t.label === '网易云音乐')?.active).toBe(true);
+
+        // Multiple logged-in providers promote directly to top bar with colored dot indicators
+        const multiTabs = buildHaloTopHomeTabs({
+            featuredTab,
+            isFeaturedActive: false,
+            groups,
+            providers: [fnSummary, qqSummary, ncmSummary],
+            activeProviderId: 'qq',
+            isOnlineTab: true,
+            noOnlineSources: false,
+            onSelectGroup: g => selectedGroups.push(g.key),
+            onSelectProvider: pid => selectedProviders.push(pid),
+        });
+        expect(multiTabs.map(t => t.label)).toEqual(['精选', '我的歌单', '飞牛音乐 (fnOS)', 'QQ 音乐', '本地']);
+        const fnTab = multiTabs.find(t => t.providerId === 'fnmusic')!;
+        const qqTab = multiTabs.find(t => t.providerId === 'qq')!;
+        expect(fnTab.dotColor).toBe('#0EA5E9');
+        expect(qqTab.dotColor).toBe('#16A34A');
+        expect(qqTab.active).toBe(true);
+        fnTab.select();
+        expect(selectedProviders).toEqual(['fnmusic']);
+        multiTabs.find(t => t.groupKey === 'local')!.select();
+        expect(selectedGroups).toEqual(['local']);
+
+        // Active unlogged provider still appears in top tabs while browsing it
+        const browsingUnloggedTabs = buildHaloTopHomeTabs({
+            featuredTab,
+            isFeaturedActive: false,
+            groups,
+            providers: [fnSummary, qqSummary, ncmSummary],
+            activeProviderId: 'netease',
+            isOnlineTab: true,
+            noOnlineSources: false,
+            onSelectGroup: g => selectedGroups.push(g.key),
+            onSelectProvider: pid => selectedProviders.push(pid),
+        });
+        expect(browsingUnloggedTabs.map(t => t.label)).toEqual(['精选', '我的歌单', '飞牛音乐 (fnOS)', 'QQ 音乐', '网易云音乐', '本地']);
+        const ncmTab = browsingUnloggedTabs.find(t => t.providerId === 'netease')!;
+        expect(ncmTab.active).toBe(true);
+        expect(ncmTab.dotColor).toBeUndefined();
     });
 });

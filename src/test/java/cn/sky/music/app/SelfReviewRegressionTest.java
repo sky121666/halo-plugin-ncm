@@ -8,10 +8,12 @@ import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.PoolAdmission;
+import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.core.security.SecretBox;
 import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.provider.qq.QqProvider;
 import cn.sky.music.provider.subsonic.SubsonicProvider;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
@@ -449,5 +451,302 @@ class SelfReviewRegressionTest {
             chunkSink.tryEmitComplete();
             throw new AssertionError(e);
         }
+    }
+
+    @Test
+    void mediaProxyIsolatesCoverPoolFromAudioStreamConcurrencyLimit() throws Exception {
+        byte[] png = new byte[] {
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D
+        };
+        Sinks.Many<byte[]> chunkSink = Sinks.many().unicast().onBackpressureBuffer();
+        java.util.concurrent.CountDownLatch audioEntered = new java.util.concurrent.CountDownLatch(1);
+        SafeHttpClient stubHttp = new SafeHttpClient() {
+            @Override public Mono<Response> execute(Request req) {
+                return Mono.error(new AssertionError("Unexpected buffered call: " + req.url()));
+            }
+
+            @Override public <T> Mono<T> executeStream(Request req, Function<StreamResponse, Mono<T>> handler) {
+                if (req.url().contains("getCoverArt")) {
+                    return handler.apply(new StreamResponse(200, Map.of("Content-Type", List.of("image/png")),
+                        Flux.just(png), () -> {}));
+                }
+                audioEntered.countDown();
+                return handler.apply(new StreamResponse(206,
+                    Map.of("Content-Type", List.of("audio/mpeg"), "Content-Range", List.of("bytes 0-5/100")),
+                    chunkSink.asFlux(), () -> {}));
+            }
+        };
+        var subsonic = new SubsonicProvider(stubHttp, clock);
+        var registry = new ProviderRegistry(List.of(subsonic));
+        var tickets = new MediaTicketService(secretBox.deriveSubKeyOrNull("media-ticket-hmac-v1"), clock);
+        access = new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock);
+
+        var tightSettings = new MusicSettings(null) {
+            @Override public Mono<Network> network() {
+                return Mono.just(new Network("", "", false, List.of(), 1, 120, 120, 30, 300, 600, 16, 1));
+            }
+        };
+
+        String srvId = UUID.randomUUID().toString();
+        ServerDefinition.Spec ss = new ServerDefinition.Spec();
+        ss.setDisplayName("NAS-Cover");
+        ss.setBaseUrl("https://nas.example.com");
+        ss.setMaxConcurrentStreams(4);
+        fake.client().create(ServerDefinition.create("subsonic", srvId, ss)).block();
+        poolService.registerServer("subsonic", srvId).block();
+
+        String op = UUID.randomUUID().toString();
+        String scSecret = poolService.prepareShowcaseSecret("subsonic", srvId, op).block();
+        secretStore.createImmutable(new V1SecretStore.SecretMeta(
+            scSecret, "subsonic", "showcase", srvId, op, NOW.plusSeconds(3600), true, "sc"),
+            Map.of("authType", "apiKey", "apiKey", "ro-key")).block();
+        poolService.commitShowcase("subsonic", srvId, op, "ro-user", "k1").block();
+
+        ResourceRef trRef = new ResourceRef("subsonic", srvId, ResourceKind.TRACK, "tr-1");
+        ResourceRef covRef = new ResourceRef("subsonic", srvId, ResourceKind.COVER, "cov-1");
+        access.recordShowcasePublishedItems(srvId, Set.of("tr-1", "cov-1"));
+        var resTr = access.resolvePlaybackOrRead("subsonic", srvId, RequestGuard.ResolvedCaller.anonymous(), false, true, trRef).block();
+        var resCov = access.resolvePlaybackOrRead("subsonic", srvId, RequestGuard.ResolvedCaller.anonymous(), false, true, covRef).block();
+        String trUrl = "/music/v1/media/" + ResourceRefCodec.encode(trRef) + "?ticket=" + access.issueMediaTicket(resTr, trRef);
+        String covUrl = "/music/v1/media/" + ResourceRefCodec.encode(covRef) + "?ticket=" + access.issueMediaTicket(resCov, covRef);
+
+        var proxy = new MediaProxyHandler(access, guard, tightSettings, stubHttp, fake.client());
+        var front = new MusicFrontstageRouter(registry, poolService, access, proxy, guard, tightSettings, new RateLimiter(1024, clock), fake.client());
+        WebTestClient web = WebTestClient.bindToRouterFunction(front.musicV1Routes()).build();
+
+        var activeAudio = java.util.concurrent.CompletableFuture.supplyAsync(() ->
+            web.get().uri(trUrl).header(HttpHeaders.RANGE, "bytes=0-5")
+                .exchange().expectStatus().isEqualTo(206).expectBody(byte[].class).returnResult().getResponseBody());
+        assertThat(audioEntered.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+        // 并发第二路音频受限返回 429，但封面代理池独立放行返回 200 PNG
+        web.get().uri(trUrl).header(HttpHeaders.RANGE, "bytes=0-5").exchange().expectStatus().isEqualTo(429);
+        web.get().uri(covUrl).exchange().expectStatus().isOk()
+            .expectHeader().contentType("image/png")
+            .expectBody(byte[].class).isEqualTo(png);
+
+        chunkSink.tryEmitNext(new byte[] {1, 2, 3, 4, 5, 6});
+        chunkSink.tryEmitComplete();
+        assertThat(activeAudio.get(3, java.util.concurrent.TimeUnit.SECONDS)).containsExactly(1, 2, 3, 4, 5, 6);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void featuredPlaylistsAutoHydrateOnCreateSignCoverTicketsAndRefreshMetadata() {
+        java.util.concurrent.atomic.AtomicReference<String> qqTitle = new java.util.concurrent.atomic.AtomicReference<>("我喜欢");
+        java.util.concurrent.atomic.AtomicInteger qqTotal = new java.util.concurrent.atomic.AtomicInteger(38);
+        SafeHttpClient stubHttp = req -> {
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            if (body.contains("uniform_get_Dissinfo")) {
+                String json = """
+                    {"req":{"code":0,"data":{
+                      "dirinfo":{
+                        "title":"%s","desc":"QQ 收藏","songnum":%d,
+                        "picurl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg",
+                        "creator":{"nick":"Sky","uin":"100"}
+                      },
+                      "songlist":[]
+                    }}}""".formatted(qqTitle.get(), qqTotal.get());
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected request: " + req.url()));
+        };
+
+        var adminUser = new User();
+        var adminMeta = new Metadata();
+        adminMeta.setName("admin");
+        adminMeta.setCreationTimestamp(NOW);
+        adminMeta.setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[\"" + AudiencePolicy.ROLE_SUPER + "\", \"authenticated\"]"));
+        adminUser.setMetadata(adminMeta);
+        var adminSpec = new User.UserSpec();
+        adminSpec.setDisabled(false);
+        adminUser.setSpec(adminSpec);
+        fake.client().create(adminUser).block();
+
+        var qq = new QqProvider(stubHttp, clock, null);
+        var registry = new ProviderRegistry(List.of(qq));
+        var tickets = new MediaTicketService(secretBox.deriveSubKeyOrNull("media-ticket-hmac-v1"), clock);
+        access = new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock);
+        var consoleEndpoint = new MusicConsoleEndpoint(registry, poolService, secretStore, fake.client(), access, null, guard, clock, null, settings);
+        var proxy = new MediaProxyHandler(access, guard, settings, stubHttp, fake.client());
+        var front = new MusicFrontstageRouter(registry, poolService, access, proxy, guard, settings, new RateLimiter(1024, clock), fake.client());
+
+        var adminAuth = new UsernamePasswordAuthenticationToken("admin", "n/a", List.of(
+            new SimpleGrantedAuthority("ROLE_" + AudiencePolicy.ROLE_SUPER),
+            new SimpleGrantedAuthority("ROLE_authenticated")
+        ));
+        WebTestClient consoleWeb = WebTestClient.bindToRouterFunction(consoleEndpoint.endpoint())
+            .webFilter((ex, ch) -> ch.filter(ex).contextWrite(ReactiveSecurityContextHolder.withAuthentication(adminAuth)))
+            .build();
+        WebTestClient frontWeb = WebTestClient.bindToRouterFunction(front.musicV1Routes()).build();
+
+        // 1. 新增精选（仅传 providerId + playlistId，且模拟误传入 /music/v1/media 临时地址），后端自动补全并剥离临时 URL
+        Map<String, Object> created = consoleWeb.post().uri("/featured-playlists")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of(
+                "providerId", "qq",
+                "playlistId", "2719032046",
+                "title", "2719032046",
+                "coverUrl", "/music/v1/media/stale?ticket=expired"))
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody(Map.class)
+            .returnResult().getResponseBody();
+        assertThat(created).isNotNull();
+        String fpId = String.valueOf(created.get("id"));
+        assertThat(created.get("title")).isEqualTo("我喜欢");
+        assertThat(created.get("creatorName")).isEqualTo("Sky");
+        assertThat(created.get("trackCount")).isEqualTo(38);
+        assertThat(String.valueOf(created.get("coverUrl"))).startsWith("/music/v1/media/").contains("?ticket=");
+        assertThat(created.get("coverRef")).isNull();
+
+        // 验证数据库存储不含 ?ticket= 且保留稳定 upstream coverUrl 与 coverRef
+        FeaturedPlaylist stored = fake.client().fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(fpId)).block();
+        assertThat(stored).isNotNull();
+        assertThat(stored.getSpec().getCoverUrl()).isEqualTo("https://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg");
+        assertThat(stored.getSpec().getCoverRef()).isNotBlank();
+
+        // 2. 前台 /music/v1/featured 动态签发媒体代理封面，且禁入公共 CDN 缓存
+        frontWeb.get().uri("/music/v1/featured")
+            .exchange()
+            .expectStatus().isOk()
+            .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+            .expectBody()
+            .jsonPath("$.items[0].title").isEqualTo("我喜欢")
+            .jsonPath("$.items[0].trackCount").isEqualTo(38)
+            .jsonPath("$.items[0].coverUrl").value(v ->
+                assertThat(String.valueOf(v)).startsWith("/music/v1/media/").contains("?ticket="));
+
+        // 3. 上游更新后调用 POST /featured-playlists/{id}/refresh-metadata 重同步并持久化
+        qqTitle.set("我喜欢 · 重命名");
+        qqTotal.set(42);
+        consoleWeb.post().uri("/featured-playlists/" + fpId + "/refresh-metadata")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.title").isEqualTo("我喜欢 · 重命名")
+            .jsonPath("$.trackCount").isEqualTo(42)
+            .jsonPath("$.coverUrl").value(v ->
+                assertThat(String.valueOf(v)).startsWith("/music/v1/media/").contains("?ticket="));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aiEndpointsEnforceAdminDefaultCacheValidationFirstQuotaRefundAndRpmLimit() {
+        assertThat(MusicSettings.Ai.DEFAULT.audience()).isEqualTo(AudiencePolicy.Mode.ADMIN_ONLY);
+
+        var adminUser = new User();
+        var adminMeta = new Metadata();
+        adminMeta.setName("admin");
+        adminMeta.setCreationTimestamp(NOW);
+        adminMeta.setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[\"" + AudiencePolicy.ROLE_SUPER + "\", \"authenticated\"]"));
+        adminUser.setMetadata(adminMeta);
+        var adminSpec = new User.UserSpec();
+        adminSpec.setDisabled(false);
+        adminUser.setSpec(adminSpec);
+        fake.client().create(adminUser).block();
+
+        var readerUser = new User();
+        var readerMeta = new Metadata();
+        readerMeta.setName("reader");
+        readerMeta.setCreationTimestamp(NOW);
+        readerMeta.setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[\"authenticated\"]"));
+        readerUser.setMetadata(readerMeta);
+        var readerSpec = new User.UserSpec();
+        readerSpec.setDisabled(false);
+        readerUser.setSpec(readerSpec);
+        fake.client().create(readerUser).block();
+
+        var qq = new QqProvider(req -> Mono.empty(), clock, null);
+        var registry = new ProviderRegistry(List.of(qq));
+        var tickets = new MediaTicketService(secretBox.deriveSubKeyOrNull("media-ticket-hmac-v1"), clock);
+        access = new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock);
+
+        var aiEnabledAdminSettings = new MusicSettings(null) {
+            @Override public Mono<Frontstage> frontstage() { return Mono.just(Frontstage.DEFAULT); }
+            @Override public Mono<Player> player() { return Mono.just(Player.DEFAULT); }
+            @Override public Mono<Network> network() { return Mono.just(Network.DEFAULT); }
+            @Override public Mono<Ai> ai() {
+                return Mono.just(new Ai(true, "demo-model", AudiencePolicy.Mode.ADMIN_ONLY, Set.of(), 5));
+            }
+        };
+
+        java.util.concurrent.atomic.AtomicInteger aiCalls = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean failNextAi = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var publicEndpoint = new MusicPublicEndpoint(
+            registry, poolService, access, guard, fake.client(), aiEnabledAdminSettings, null, new RateLimiter(1024, clock)
+        ) {
+            @Override boolean isAiRuntimeAvailable() { return true; }
+
+            @Override Mono<Object> invokeOptionalAi(
+                String kind, String modelName, String title, String snippet, boolean pureMusic, List<String> lines
+            ) {
+                aiCalls.incrementAndGet();
+                if (failNextAi.getAndSet(false)) {
+                    return Mono.error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "simulated llm outage"));
+                }
+                return Mono.just(Map.of("light", Map.of("name", "Sky " + title), "calls", aiCalls.get()));
+            }
+        };
+
+        var adminAuth = new UsernamePasswordAuthenticationToken("admin", "n/a", List.of(
+            new SimpleGrantedAuthority("ROLE_" + AudiencePolicy.ROLE_SUPER),
+            new SimpleGrantedAuthority("ROLE_authenticated")
+        ));
+        var userAuth = new UsernamePasswordAuthenticationToken("reader", "n/a", List.of(
+            new SimpleGrantedAuthority("ROLE_authenticated")
+        ));
+        WebTestClient adminWeb = WebTestClient.bindToRouterFunction(publicEndpoint.endpoint())
+            .webFilter((ex, ch) -> ch.filter(ex).contextWrite(ReactiveSecurityContextHolder.withAuthentication(adminAuth)))
+            .build();
+        WebTestClient userWeb = WebTestClient.bindToRouterFunction(publicEndpoint.endpoint())
+            .webFilter((ex, ch) -> ch.filter(ex).contextWrite(ReactiveSecurityContextHolder.withAuthentication(userAuth)))
+            .build();
+
+        // 普通登录用户默认无权使用 ADMIN_ONLY AI 能力（/ai-status 报告 available=false，调用返 403）
+        userWeb.get().uri("/ai-status").exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.available").isEqualTo(false);
+        userWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("title", "晴天", "snippet", "故事的小黄花"))
+            .exchange().expectStatus().isForbidden();
+
+        // 空载荷先于配额扣减校验，返回 400 且 usedToday 仍为 0
+        adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("title", "", "snippet", ""))
+            .exchange().expectStatus().isBadRequest();
+        adminWeb.get().uri("/ai-status").exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.usedToday").isEqualTo(0);
+
+        // 调用失败退还当日配额
+        failNextAi.set(true);
+        adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("title", "七里香", "snippet", "窗外的麻雀"))
+            .exchange().expectStatus().isEqualTo(503);
+        adminWeb.get().uri("/ai-status").exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.usedToday").isEqualTo(0);
+
+        // 首次成功消耗 1 次配额；同输入第二次命中 24h 缓存，不再调用 LLM、不消耗配额
+        adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("title", "晴天", "snippet", "故事的小黄花"))
+            .exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.calls").isEqualTo(2);
+        adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("title", "晴天", "snippet", "故事的小黄花"))
+            .exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.calls").isEqualTo(2);
+        assertThat(aiCalls.get()).isEqualTo(2);
+        adminWeb.get().uri("/ai-status").exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.usedToday").isEqualTo(1);
+
+        // 第 3~12 次不同请求放行后，第 13 次同分钟内命中单用户 12 RPM 限流返回 429
+        for (int i = 0; i < 10; i++) {
+            adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+                .bodyValue(Map.of("title", "Track-" + i, "snippet", "Lyric-" + i))
+                .exchange();
+        }
+        adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("title", "Track-limit", "snippet", "Lyric-limit"))
+            .exchange().expectStatus().isEqualTo(429);
     }
 }
