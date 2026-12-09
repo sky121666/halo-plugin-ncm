@@ -24,9 +24,17 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 // @ts-ignore
 import type { MusicAiActionResponse } from '../models';
 // @ts-ignore
+import type { MusicAiStatusResponse } from '../models';
+// @ts-ignore
 import type { MusicConfigDefaultsView } from '../models';
 // @ts-ignore
+import type { MusicDeleteConfigResponse } from '../models';
+// @ts-ignore
 import type { MusicProviderListResponse } from '../models';
+// @ts-ignore
+import type { MusicResolveLinkRequest } from '../models';
+// @ts-ignore
+import type { MusicResolveLinkResponse } from '../models';
 // @ts-ignore
 import type { MusicUserConfigUpdateRequest } from '../models';
 // @ts-ignore
@@ -37,6 +45,52 @@ import type { MusicUserConfigView } from '../models';
  */
 export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         * 清除当前登录用户的云端偏好配置，回退继承站点默认。
+         * @param {string} client 客户端标识（如 folia）
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteMyMusicConfig: async (client: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'client' is not null or undefined
+            assertParamExists('deleteMyMusicConfig', 'client', client)
+            const localVarPath = `/apis/api.music.5ee.net/v1alpha1/my-configs/{client}`
+                .replace(`{${"client"}}`, encodeURIComponent(String(client)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'DELETE', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicRequest != null) {
+                localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          * 可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
@@ -123,6 +177,43 @@ export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configu
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(body, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 查询音乐 AI 能力开关、运行时插件状态、已选模型、受众范围与当日全站额度使用情况。
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getMusicAiStatus: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/apis/api.music.5ee.net/v1alpha1/ai-status`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -250,6 +341,152 @@ export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configu
             };
         },
         /**
+         * 由已注册音源解析分享链接/文案或原生 ID，并尽力拉取公开预览元数据。
+         * @param {MusicResolveLinkRequest} musicResolveLinkRequest 
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        resolveMusicLink: async (musicResolveLinkRequest: MusicResolveLinkRequest, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'musicResolveLinkRequest' is not null or undefined
+            assertParamExists('resolveMusicLink', 'musicResolveLinkRequest', musicResolveLinkRequest)
+            const localVarPath = `/apis/api.music.5ee.net/v1alpha1/link-resolve`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicRequest != null) {
+                localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(musicResolveLinkRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 管理员将站点默认前端偏好恢复至上一版本。
+         * @param {string} client 客户端标识（如 folia）
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        rollbackMusicConfigDefaults: async (client: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'client' is not null or undefined
+            assertParamExists('rollbackMusicConfigDefaults', 'client', client)
+            const localVarPath = `/apis/api.music.5ee.net/v1alpha1/config-defaults/{client}/rollback`
+                .replace(`{${"client"}}`, encodeURIComponent(String(client)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicRequest != null) {
+                localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。
+         * @param {string} client 客户端标识（如 folia）
+         * @param {MusicUserConfigUpdateRequest} musicUserConfigUpdateRequest 
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateMusicConfigDefaults: async (client: string, musicUserConfigUpdateRequest: MusicUserConfigUpdateRequest, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'client' is not null or undefined
+            assertParamExists('updateMusicConfigDefaults', 'client', client)
+            // verify required parameter 'musicUserConfigUpdateRequest' is not null or undefined
+            assertParamExists('updateMusicConfigDefaults', 'musicUserConfigUpdateRequest', musicUserConfigUpdateRequest)
+            const localVarPath = `/apis/api.music.5ee.net/v1alpha1/config-defaults/{client}`
+                .replace(`{${"client"}}`, encodeURIComponent(String(client)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicRequest != null) {
+                localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+
+    
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(musicUserConfigUpdateRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 保存当前登录用户的客户端偏好配置（强类型白名单 + 64 KiB 上限 + 乐观锁 revision + 未知键优雅忽略）。
          * @param {string} client 客户端标识（如 folia）
          * @param {MusicUserConfigUpdateRequest} musicUserConfigUpdateRequest 
@@ -312,6 +549,19 @@ export const ApiMusic5eeNetV1alpha1MusicApiFp = function(configuration?: Configu
     const localVarAxiosParamCreator = ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator(configuration)
     return {
         /**
+         * 清除当前登录用户的云端偏好配置，回退继承站点默认。
+         * @param {string} client 客户端标识（如 folia）
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async deleteMyMusicConfig(client: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicDeleteConfigResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteMyMusicConfig(client, xMusicRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.deleteMyMusicConfig']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {string} [body] 
@@ -335,6 +585,17 @@ export const ApiMusic5eeNetV1alpha1MusicApiFp = function(configuration?: Configu
             const localVarAxiosArgs = await localVarAxiosParamCreator.generateMusicAiTheme(xMusicRequest, body, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.generateMusicAiTheme']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 查询音乐 AI 能力开关、运行时插件状态、已选模型、受众范围与当日全站额度使用情况。
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getMusicAiStatus(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicAiStatusResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getMusicAiStatus(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.getMusicAiStatus']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -373,6 +634,46 @@ export const ApiMusic5eeNetV1alpha1MusicApiFp = function(configuration?: Configu
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * 由已注册音源解析分享链接/文案或原生 ID，并尽力拉取公开预览元数据。
+         * @param {MusicResolveLinkRequest} musicResolveLinkRequest 
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async resolveMusicLink(musicResolveLinkRequest: MusicResolveLinkRequest, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicResolveLinkResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.resolveMusicLink(musicResolveLinkRequest, xMusicRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.resolveMusicLink']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 管理员将站点默认前端偏好恢复至上一版本。
+         * @param {string} client 客户端标识（如 folia）
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async rollbackMusicConfigDefaults(client: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicConfigDefaultsView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.rollbackMusicConfigDefaults(client, xMusicRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.rollbackMusicConfigDefaults']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。
+         * @param {string} client 客户端标识（如 folia）
+         * @param {MusicUserConfigUpdateRequest} musicUserConfigUpdateRequest 
+         * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async updateMusicConfigDefaults(client: string, musicUserConfigUpdateRequest: MusicUserConfigUpdateRequest, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicConfigDefaultsView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateMusicConfigDefaults(client, musicUserConfigUpdateRequest, xMusicRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.updateMusicConfigDefaults']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 保存当前登录用户的客户端偏好配置（强类型白名单 + 64 KiB 上限 + 乐观锁 revision + 未知键优雅忽略）。
          * @param {string} client 客户端标识（如 folia）
          * @param {MusicUserConfigUpdateRequest} musicUserConfigUpdateRequest 
@@ -397,6 +698,15 @@ export const ApiMusic5eeNetV1alpha1MusicApiFactory = function (configuration?: C
     const localVarFp = ApiMusic5eeNetV1alpha1MusicApiFp(configuration)
     return {
         /**
+         * 清除当前登录用户的云端偏好配置，回退继承站点默认。
+         * @param {ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        deleteMyMusicConfig(requestParameters: ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicDeleteConfigResponse> {
+            return localVarFp.deleteMyMusicConfig(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。
          * @param {ApiMusic5eeNetV1alpha1MusicApiGenerateMusicAiSegmentationRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -413,6 +723,14 @@ export const ApiMusic5eeNetV1alpha1MusicApiFactory = function (configuration?: C
          */
         generateMusicAiTheme(requestParameters: ApiMusic5eeNetV1alpha1MusicApiGenerateMusicAiThemeRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<MusicAiActionResponse> {
             return localVarFp.generateMusicAiTheme(requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 查询音乐 AI 能力开关、运行时插件状态、已选模型、受众范围与当日全站额度使用情况。
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getMusicAiStatus(options?: RawAxiosRequestConfig): AxiosPromise<MusicAiStatusResponse> {
+            return localVarFp.getMusicAiStatus(options).then((request) => request(axios, basePath));
         },
         /**
          * 读取按客户端白名单清洗后的站点默认前端偏好。
@@ -441,6 +759,33 @@ export const ApiMusic5eeNetV1alpha1MusicApiFactory = function (configuration?: C
             return localVarFp.listMusicProviders(options).then((request) => request(axios, basePath));
         },
         /**
+         * 由已注册音源解析分享链接/文案或原生 ID，并尽力拉取公开预览元数据。
+         * @param {ApiMusic5eeNetV1alpha1MusicApiResolveMusicLinkRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        resolveMusicLink(requestParameters: ApiMusic5eeNetV1alpha1MusicApiResolveMusicLinkRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicResolveLinkResponse> {
+            return localVarFp.resolveMusicLink(requestParameters.musicResolveLinkRequest, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 管理员将站点默认前端偏好恢复至上一版本。
+         * @param {ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        rollbackMusicConfigDefaults(requestParameters: ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicConfigDefaultsView> {
+            return localVarFp.rollbackMusicConfigDefaults(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。
+         * @param {ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaultsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        updateMusicConfigDefaults(requestParameters: ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicConfigDefaultsView> {
+            return localVarFp.updateMusicConfigDefaults(requestParameters.client, requestParameters.musicUserConfigUpdateRequest, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
          * 保存当前登录用户的客户端偏好配置（强类型白名单 + 64 KiB 上限 + 乐观锁 revision + 未知键优雅忽略）。
          * @param {ApiMusic5eeNetV1alpha1MusicApiUpdateMyMusicConfigRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -451,6 +796,27 @@ export const ApiMusic5eeNetV1alpha1MusicApiFactory = function (configuration?: C
         },
     };
 };
+
+/**
+ * Request parameters for deleteMyMusicConfig operation in ApiMusic5eeNetV1alpha1MusicApi.
+ * @export
+ * @interface ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest
+ */
+export interface ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest {
+    /**
+     * 客户端标识（如 folia）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfig
+     */
+    readonly client: string
+
+    /**
+     * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfig
+     */
+    readonly xMusicRequest?: string
+}
 
 /**
  * Request parameters for generateMusicAiSegmentation operation in ApiMusic5eeNetV1alpha1MusicApi.
@@ -523,6 +889,76 @@ export interface ApiMusic5eeNetV1alpha1MusicApiGetMyMusicConfigRequest {
 }
 
 /**
+ * Request parameters for resolveMusicLink operation in ApiMusic5eeNetV1alpha1MusicApi.
+ * @export
+ * @interface ApiMusic5eeNetV1alpha1MusicApiResolveMusicLinkRequest
+ */
+export interface ApiMusic5eeNetV1alpha1MusicApiResolveMusicLinkRequest {
+    /**
+     * 
+     * @type {MusicResolveLinkRequest}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiResolveMusicLink
+     */
+    readonly musicResolveLinkRequest: MusicResolveLinkRequest
+
+    /**
+     * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiResolveMusicLink
+     */
+    readonly xMusicRequest?: string
+}
+
+/**
+ * Request parameters for rollbackMusicConfigDefaults operation in ApiMusic5eeNetV1alpha1MusicApi.
+ * @export
+ * @interface ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest
+ */
+export interface ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest {
+    /**
+     * 客户端标识（如 folia）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaults
+     */
+    readonly client: string
+
+    /**
+     * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaults
+     */
+    readonly xMusicRequest?: string
+}
+
+/**
+ * Request parameters for updateMusicConfigDefaults operation in ApiMusic5eeNetV1alpha1MusicApi.
+ * @export
+ * @interface ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaultsRequest
+ */
+export interface ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaultsRequest {
+    /**
+     * 客户端标识（如 folia）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaults
+     */
+    readonly client: string
+
+    /**
+     * 
+     * @type {MusicUserConfigUpdateRequest}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaults
+     */
+    readonly musicUserConfigUpdateRequest: MusicUserConfigUpdateRequest
+
+    /**
+     * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaults
+     */
+    readonly xMusicRequest?: string
+}
+
+/**
  * Request parameters for updateMyMusicConfig operation in ApiMusic5eeNetV1alpha1MusicApi.
  * @export
  * @interface ApiMusic5eeNetV1alpha1MusicApiUpdateMyMusicConfigRequest
@@ -558,6 +994,17 @@ export interface ApiMusic5eeNetV1alpha1MusicApiUpdateMyMusicConfigRequest {
  */
 export class ApiMusic5eeNetV1alpha1MusicApi extends BaseAPI {
     /**
+     * 清除当前登录用户的云端偏好配置，回退继承站点默认。
+     * @param {ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApi
+     */
+    public deleteMyMusicConfig(requestParameters: ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest, options?: RawAxiosRequestConfig) {
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).deleteMyMusicConfig(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * 可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。
      * @param {ApiMusic5eeNetV1alpha1MusicApiGenerateMusicAiSegmentationRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -577,6 +1024,16 @@ export class ApiMusic5eeNetV1alpha1MusicApi extends BaseAPI {
      */
     public generateMusicAiTheme(requestParameters: ApiMusic5eeNetV1alpha1MusicApiGenerateMusicAiThemeRequest = {}, options?: RawAxiosRequestConfig) {
         return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).generateMusicAiTheme(requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 查询音乐 AI 能力开关、运行时插件状态、已选模型、受众范围与当日全站额度使用情况。
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApi
+     */
+    public getMusicAiStatus(options?: RawAxiosRequestConfig) {
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).getMusicAiStatus(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -609,6 +1066,39 @@ export class ApiMusic5eeNetV1alpha1MusicApi extends BaseAPI {
      */
     public listMusicProviders(options?: RawAxiosRequestConfig) {
         return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).listMusicProviders(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 由已注册音源解析分享链接/文案或原生 ID，并尽力拉取公开预览元数据。
+     * @param {ApiMusic5eeNetV1alpha1MusicApiResolveMusicLinkRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApi
+     */
+    public resolveMusicLink(requestParameters: ApiMusic5eeNetV1alpha1MusicApiResolveMusicLinkRequest, options?: RawAxiosRequestConfig) {
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).resolveMusicLink(requestParameters.musicResolveLinkRequest, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 管理员将站点默认前端偏好恢复至上一版本。
+     * @param {ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApi
+     */
+    public rollbackMusicConfigDefaults(requestParameters: ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).rollbackMusicConfigDefaults(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。
+     * @param {ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaultsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApi
+     */
+    public updateMusicConfigDefaults(requestParameters: ApiMusic5eeNetV1alpha1MusicApiUpdateMusicConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).updateMusicConfigDefaults(requestParameters.client, requestParameters.musicUserConfigUpdateRequest, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

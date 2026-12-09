@@ -353,7 +353,12 @@ function initMiniPlayer(): MusicPlayerApi {
 
   const scriptEl = document.currentScript as HTMLScriptElement | null
     ?? document.querySelector<HTMLScriptElement>('script[src*="mini-player/index.js"]')
-  const defaultPosition = scriptEl?.dataset.position || 'bottom-right'
+  const widePosition = scriptEl?.dataset.position || scriptEl?.dataset.ncmPositionWide || 'bottom-right'
+  const compactPosition =
+    scriptEl?.dataset.positionCompact || scriptEl?.dataset.ncmPositionCompact || widePosition
+  const isCompactViewport = () =>
+    typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches
+  const defaultPosition = isCompactViewport() ? compactPosition : widePosition
   const showVinyl = scriptEl?.dataset.showVinyl !== 'false'
   const autoPlay = scriptEl?.dataset.autoPlay === 'true'
   const resumeEnabled = scriptEl?.dataset.resume !== 'false'

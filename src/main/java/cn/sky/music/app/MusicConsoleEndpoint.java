@@ -177,8 +177,11 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     MusicApiDtos.FeaturedReorderRequest.class, true),
                 MusicApiDtos.FeaturedReorderResponse.class))
             .POST("/featured-playlists/{id}/preflight", this::startPreflight, b -> okJson(
-                writeHeader(pathParam(b.operationId("StartConsoleFeaturedPreflight").tag(TAG).description("启动纯游客可播率后台预检任务"), "id", "精选歌单 ID")),
+                writeHeader(pathParam(b.operationId("StartConsoleFeaturedPreflight").tag(TAG).description("启动或续跑纯游客可播率后台预检任务"), "id", "精选歌单 ID")),
                 MusicApiDtos.PreflightJobView.class))
+            .GET("/preflight-jobs", this::listPreflight, b -> okJson(
+                b.operationId("ListConsolePreflightJobs").tag(TAG).description("列出各精选歌单最近一次（含运行中）的预检任务"),
+                MusicApiDtos.PreflightJobListResponse.class))
             .GET("/preflight-jobs/{jobId}", this::getPreflight, b -> okJson(
                 pathParam(b.operationId("GetConsolePreflightJob").tag(TAG).description("查询预检任务进度"), "jobId", "预检任务 ID"),
                 MusicApiDtos.PreflightJobView.class))
@@ -214,7 +217,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             String p = req.pathVariable("p");
-            registry.require(p);
+            MusicProvider provider = registry.require(p);
             return guard.requireAuthenticated(req)
                 .then(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
                 .flatMap(body -> {
@@ -223,8 +226,18 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                             "Update quota via PUT /providers/{p}/quota with expectedPoolVersion"));
                     }
                     boolean enabled = !Boolean.FALSE.equals(body.get("enabled"));
-                    var pubMode = parseMode(body.get("publicReadMode"), AudiencePolicy.Mode.ALL);
+                    boolean accountOnly = provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY;
+                    var pubMode = parseMode(body.get("publicReadMode"),
+                        accountOnly ? AudiencePolicy.Mode.DISABLED : AudiencePolicy.Mode.ALL);
+                    if (accountOnly && pubMode != AudiencePolicy.Mode.DISABLED) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "ACCOUNT_ONLY providers do not support publicReadMode other than DISABLED"));
+                    }
                     var bindMode = parseMode(body.get("bindMode"), AudiencePolicy.Mode.ADMIN_ONLY);
+                    if (bindMode == AudiencePolicy.Mode.ALL) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "bindMode cannot be ALL; anonymous guests cannot bind personal accounts"));
+                    }
                     var writeMode = parseWriteMode(body.get("libraryWriteMode"), LibraryWriteMode.INHERIT_BIND);
                     Long expectedVer = body.get("expectedPoolVersion") instanceof Number n ? n.longValue() : null;
                     return poolService.updatePolicy(p, new PolicyUpdate(
@@ -316,6 +329,9 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         spec.setAllowLan(allowLan);
                         spec.setAllowedLanCidrs(cidrs);
                         spec.setSpkiSha256Pins(new LinkedHashSet<>(toStringSet(body.get("spkiSha256Pins"))));
+                        if (body.get("maxConcurrentStreams") instanceof Number n) {
+                            spec.setMaxConcurrentStreams(Math.max(1, Math.min(n.intValue(), 64)));
+                        }
                         spec.setCreatedAt(clock.now());
                         return poolService.registerServer(p, serverId)
                             .then(client.create(ServerDefinition.create(p, serverId, spec)))
@@ -651,15 +667,41 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     spec.setEncodedRef(ResourceRefCodec.encode(ref));
                     spec.setTitle(String.valueOf(body.getOrDefault("title", playlistId)));
                     spec.setDescription(String.valueOf(body.getOrDefault("description", "")));
+                    if (body.get("coverUrl") != null) {
+                        String cov = String.valueOf(body.get("coverUrl")).trim();
+                        if (!cov.isEmpty()) spec.setCoverUrl(cov);
+                    }
+                    if (body.get("creatorName") != null) {
+                        String creator = String.valueOf(body.get("creatorName")).trim();
+                        if (!creator.isEmpty()) spec.setCreatorName(creator);
+                    }
+                    if (body.get("trackCount") instanceof Number tc) {
+                        spec.setTrackCount(Math.max(0, tc.intValue()));
+                    }
                     spec.setPublished(!Boolean.FALSE.equals(body.get("published")));
-                    spec.setGuestDefaultPlayer(Boolean.TRUE.equals(body.get("guestDefaultPlayer")));
+                    boolean makeDefault = Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
+                    spec.setGuestDefaultPlayer(makeDefault);
                     spec.setUsesShowcase(provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE);
                     spec.setSortOrder(body.get("sortOrder") instanceof Number n ? n.intValue() : 100);
                     spec.setUpdatedAt(clock.now());
-                    return client.create(FeaturedPlaylist.create(id, spec));
+                    Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
+                    return clearOthers.then(client.create(FeaturedPlaylist.create(id, spec)));
                 })
                 .flatMap(saved -> HttpSupport.okJson(saved.getSpec(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<Void> clearOtherGuestDefaults(String keepId) {
+        return client.listAll(FeaturedPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
+            .filter(other -> other.getSpec() != null
+                && !keepId.equals(other.getSpec().getId())
+                && other.getSpec().isGuestDefaultPlayer())
+            .concatMap(other -> {
+                other.getSpec().setGuestDefaultPlayer(false);
+                other.getSpec().setUpdatedAt(clock.now());
+                return client.update(other);
+            })
+            .then();
     }
 
     private Mono<ServerResponse> updateFeatured(ServerRequest req) {
@@ -673,10 +715,23 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     .flatMap(fp -> {
                         if (body.containsKey("title")) fp.getSpec().setTitle(String.valueOf(body.get("title")));
                         if (body.containsKey("description")) fp.getSpec().setDescription(String.valueOf(body.get("description")));
+                        if (body.containsKey("coverUrl")) {
+                            String cov = body.get("coverUrl") == null ? "" : String.valueOf(body.get("coverUrl")).trim();
+                            fp.getSpec().setCoverUrl(cov.isEmpty() ? null : cov);
+                        }
+                        if (body.containsKey("creatorName")) {
+                            String creator = body.get("creatorName") == null ? "" : String.valueOf(body.get("creatorName")).trim();
+                            fp.getSpec().setCreatorName(creator.isEmpty() ? null : creator);
+                        }
+                        if (body.get("trackCount") instanceof Number tc) {
+                            fp.getSpec().setTrackCount(Math.max(0, tc.intValue()));
+                        }
                         if (body.containsKey("published")) fp.getSpec().setPublished(Boolean.TRUE.equals(body.get("published")));
-                        if (body.containsKey("guestDefaultPlayer")) fp.getSpec().setGuestDefaultPlayer(Boolean.TRUE.equals(body.get("guestDefaultPlayer")));
+                        boolean makeDefault = body.containsKey("guestDefaultPlayer") && Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
+                        if (body.containsKey("guestDefaultPlayer")) fp.getSpec().setGuestDefaultPlayer(makeDefault);
                         fp.getSpec().setUpdatedAt(clock.now());
-                        return client.update(fp).doOnSuccess(updated -> {
+                        Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
+                        return clearOthers.then(client.update(fp)).doOnSuccess(updated -> {
                             if (updated.getSpec() != null && updated.getSpec().isUsesShowcase()
                                 && !updated.getSpec().isPublished()) {
                                 access.evictShowcasePlaylist(updated.getSpec().getServerId(), updated.getSpec().getPlaylistId());
@@ -754,11 +809,27 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                                     latest.getSpec().setPreflight(summary);
                                     latest.getSpec().setTrackCount(detail.total());
                                     latest.getSpec().setRevision(detail.summary().revision());
+                                    if ((latest.getSpec().getCoverUrl() == null || latest.getSpec().getCoverUrl().isBlank())
+                                        && detail.summary().coverUrl() != null && !detail.summary().coverUrl().isBlank()) {
+                                        latest.getSpec().setCoverUrl(detail.summary().coverUrl());
+                                    }
+                                    if ((latest.getSpec().getCreatorName() == null || latest.getSpec().getCreatorName().isBlank())
+                                        && detail.summary().creatorName() != null && !detail.summary().creatorName().isBlank()) {
+                                        latest.getSpec().setCreatorName(detail.summary().creatorName());
+                                    }
                                     return client.update(latest);
                                 }).then()));
                 })
                 .flatMap(job -> HttpSupport.okJson(job, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> listPreflight(ServerRequest req) {
+        return guard.requireAuthenticated(req)
+            .flatMap(c -> HttpSupport.okJson(
+                Map.of("items", preflight.listLatestByFeatured()),
+                HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> getPreflight(ServerRequest req) {

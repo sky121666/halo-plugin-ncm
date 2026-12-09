@@ -1,7 +1,8 @@
 /**
  * Halo 默认编辑器多源插歌卡片扩展（MIT）。
- * - 新插入卡片输出：<div class="music-card" data-music-card="" data-ref="..." data-provider="..."><a href="...">标题</a></div>
- * - 完整兼容解析旧版 v0.1.1 文章的 <div class="ncm-card" data-ncm-card data-type="song|playlist|album" data-id="..."> 避免编辑旧文章时丢数据。
+ * - 新插入卡片严禁硬编码默认 providerId，由运行时 `/apis/api.music.5ee.net/v1alpha1/providers` 动态提供；
+ * - 输出：<div class="music-card" data-music-card="" data-ref="..." data-provider="..."><a href="...">标题</a></div>
+ * - 兼容解析旧版 v0.1.1 文章的 <div class="ncm-card" data-ncm-card data-type="song|playlist|album" data-id="...">（仅该历史分支固定映射 netease）。
  */
 import {
   Node,
@@ -33,11 +34,13 @@ export const ExtensionMusicCard = Node.create<ExtensionOptions>({
   addAttributes() {
     return {
       encodedRef: { default: '' },
-      provider: { default: 'netease' },
+      provider: { default: '' },
       serverId: { default: '' },
       kind: { default: 'TRACK' },
       itemId: { default: '' },
       title: { default: '' },
+      subtitle: { default: '' },
+      coverUrl: { default: '' },
       href: { default: '/music' },
       legacyType: { default: '' },
       legacyId: { default: '' },
@@ -53,13 +56,14 @@ export const ExtensionMusicCard = Node.create<ExtensionOptions>({
           const a = el.querySelector('a[href]')
           return {
             encodedRef: el.getAttribute('data-ref') || '',
-            provider: el.getAttribute('data-provider') || 'netease',
+            provider: el.getAttribute('data-provider') || '',
             title: a?.textContent?.trim() || '',
             href: a?.getAttribute('href') || '/music',
           }
         },
       },
       {
+        // 旧版 v0.1.1 历史文章卡片兼容分支：仅此分支固定映射至 netease
         tag: 'div[data-ncm-card]',
         getAttrs: (el) => {
           if (!(el instanceof HTMLElement)) return false
@@ -98,7 +102,7 @@ export const ExtensionMusicCard = Node.create<ExtensionOptions>({
         class: 'music-card',
         'data-music-card': '',
         'data-ref': attrs.encodedRef || '',
-        'data-provider': attrs.provider || 'netease',
+        'data-provider': attrs.provider || '',
       },
       ['a', { href }, attrs.title || '音乐卡片'],
     ]

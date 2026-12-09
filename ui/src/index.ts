@@ -1,8 +1,9 @@
-import { definePlugin } from '@halo-dev/ui-shared'
-import { markRaw } from 'vue'
+import { definePlugin, type PluginTab } from '@halo-dev/ui-shared'
+import { defineAsyncComponent, markRaw } from 'vue'
 import RiMusic2Line from '~icons/ri/music-2-line'
 
 const DISPLAY_NAME = '网抑云'
+const statusTab = markRaw(defineAsyncComponent(() => import('./views/ConsoleStatusTab.vue')))
 
 export default definePlugin({
   components: {},
@@ -60,6 +61,14 @@ export default definePlugin({
     },
   ],
   extensionPoints: {
+    'plugin:self:tabs:create': (): PluginTab[] => [
+      {
+        id: 'status',
+        label: '运行状态',
+        component: statusTab,
+        permissions: ['system:plugins:view', 'system:plugins:manage'],
+      },
+    ],
     'default:editor:extension:create': async () => {
       const { ExtensionMusicCard } = await import('./editor')
       return [ExtensionMusicCard]

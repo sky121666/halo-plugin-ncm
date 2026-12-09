@@ -103,10 +103,22 @@ export interface MusicProviderView {
     'serverModel': MusicProviderViewServerModelEnum;
     /**
      * 
+     * @type {Array<MusicAuthFlowView>}
+     * @memberof MusicProviderView
+     */
+    'showcaseAuthFlows': Array<MusicAuthFlowView>;
+    /**
+     * 
      * @type {boolean}
      * @memberof MusicProviderView
      */
     'supportsGuestPreflight': boolean;
+    /**
+     * 
+     * @type {boolean}
+     * @memberof MusicProviderView
+     */
+    'supportsRelayDiscovery': boolean;
 }
 
 export const MusicProviderViewAccessModelEnum = {

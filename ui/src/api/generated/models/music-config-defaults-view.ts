@@ -34,6 +34,24 @@ export interface MusicConfigDefaultsView {
     'config': { [key: string]: object; };
     /**
      * 
+     * @type {boolean}
+     * @memberof MusicConfigDefaultsView
+     */
+    'hasPrevious': boolean;
+    /**
+     * 
+     * @type {Array<string>}
+     * @memberof MusicConfigDefaultsView
+     */
+    'ignoredUnknownKeys'?: Array<string>;
+    /**
+     * 
+     * @type {number}
+     * @memberof MusicConfigDefaultsView
+     */
+    'revision': number;
+    /**
+     * 
      * @type {number}
      * @memberof MusicConfigDefaultsView
      */

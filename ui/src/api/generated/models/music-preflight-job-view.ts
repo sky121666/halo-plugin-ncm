@@ -13,6 +13,9 @@
  */
 
 
+// May contain unused imports in some cases
+// @ts-ignore
+import type { MusicPreflightTrackIssueView } from './music-preflight-track-issue-view';
 
 /**
  * 
@@ -38,6 +41,12 @@ export interface MusicPreflightJobView {
      * @memberof MusicPreflightJobView
      */
     'full': number;
+    /**
+     * 
+     * @type {Array<MusicPreflightTrackIssueView>}
+     * @memberof MusicPreflightJobView
+     */
+    'issues': Array<MusicPreflightTrackIssueView>;
     /**
      * 
      * @type {string}

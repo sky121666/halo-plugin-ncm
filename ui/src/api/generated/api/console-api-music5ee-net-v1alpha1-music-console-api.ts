@@ -54,6 +54,8 @@ import type { MusicNasServerUpdateRequest } from '../models';
 // @ts-ignore
 import type { MusicNasServerView } from '../models';
 // @ts-ignore
+import type { MusicPreflightJobListResponse } from '../models';
+// @ts-ignore
 import type { MusicPreflightJobView } from '../models';
 // @ts-ignore
 import type { MusicProviderPolicyUpdateRequest } from '../models';
@@ -666,6 +668,43 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiAxiosParamCreator = fun
             };
         },
         /**
+         * 列出各精选歌单最近一次（含运行中）的预检任务
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listConsolePreflightJobs: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/apis/console.api.music.5ee.net/v1alpha1/preflight-jobs`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
          * 列出已绑定账号与进行中占位（脱敏审计）
          * @param {string} p 音源 ID
          * @param {*} [options] Override http request option.
@@ -917,7 +956,7 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiAxiosParamCreator = fun
             };
         },
         /**
-         * 启动纯游客可播率后台预检任务
+         * 启动或续跑纯游客可播率后台预检任务
          * @param {string} id 精选歌单 ID
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
@@ -1401,6 +1440,17 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp = function(configura
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * 列出各精选歌单最近一次（含运行中）的预检任务
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listConsolePreflightJobs(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicPreflightJobListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listConsolePreflightJobs(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi.listConsolePreflightJobs']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 列出已绑定账号与进行中占位（脱敏审计）
          * @param {string} p 音源 ID
          * @param {*} [options] Override http request option.
@@ -1470,7 +1520,7 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp = function(configura
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 启动纯游客可播率后台预检任务
+         * 启动或续跑纯游客可播率后台预检任务
          * @param {string} id 精选歌单 ID
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
@@ -1680,6 +1730,14 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFactory = function (con
             return localVarFp.listConsoleNasServers(requestParameters.p, options).then((request) => request(axios, basePath));
         },
         /**
+         * 列出各精选歌单最近一次（含运行中）的预检任务
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listConsolePreflightJobs(options?: RawAxiosRequestConfig): AxiosPromise<MusicPreflightJobListResponse> {
+            return localVarFp.listConsolePreflightJobs(options).then((request) => request(axios, basePath));
+        },
+        /**
          * 列出已绑定账号与进行中占位（脱敏审计）
          * @param {ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiListConsoleProviderAccountsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -1725,7 +1783,7 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFactory = function (con
             return localVarFp.revokeConsoleBinding(requestParameters.p, requestParameters.bindingId, requestParameters.xMusicRequest, requestParameters.deny, requestParameters.reason, options).then((request) => request(axios, basePath));
         },
         /**
-         * 启动纯游客可播率后台预检任务
+         * 启动或续跑纯游客可播率后台预检任务
          * @param {ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiStartConsoleFeaturedPreflightRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2463,6 +2521,16 @@ export class ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi extends BaseAPI {
     }
 
     /**
+     * 列出各精选歌单最近一次（含运行中）的预检任务
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi
+     */
+    public listConsolePreflightJobs(options?: RawAxiosRequestConfig) {
+        return ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp(this.configuration).listConsolePreflightJobs(options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
      * 列出已绑定账号与进行中占位（脱敏审计）
      * @param {ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiListConsoleProviderAccountsRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -2518,7 +2586,7 @@ export class ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi extends BaseAPI {
     }
 
     /**
-     * 启动纯游客可播率后台预检任务
+     * 启动或续跑纯游客可播率后台预检任务
      * @param {ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiStartConsoleFeaturedPreflightRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}

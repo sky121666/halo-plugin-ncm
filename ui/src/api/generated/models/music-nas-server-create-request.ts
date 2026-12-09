@@ -52,6 +52,12 @@ export interface MusicNasServerCreateRequest {
     'fnId'?: string;
     /**
      * 
+     * @type {number}
+     * @memberof MusicNasServerCreateRequest
+     */
+    'maxConcurrentStreams'?: number;
+    /**
+     * 
      * @type {Array<string>}
      * @memberof MusicNasServerCreateRequest
      */

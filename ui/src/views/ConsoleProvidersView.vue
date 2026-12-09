@@ -4,22 +4,36 @@ import {
   Dialog,
   Toast,
   VAlert,
+  VAvatar,
   VButton,
   VCard,
+  VDescription,
+  VDescriptionItem,
+  VDropdown,
+  VDropdownDivider,
+  VDropdownItem,
+  VEmpty,
   VEntity,
   VEntityContainer,
   VEntityField,
   VLoading,
+  VMenu,
+  VMenuItem,
   VModal,
+  VPagination,
   VSpace,
   VStatusDot,
+  VSwitch,
+  VTabbar,
+  VTag,
+  vClosePopper,
 } from '@halo-dev/components'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import RiAddCircleLine from '~icons/ri/add-circle-line'
-import RiArrowRightSLine from '~icons/ri/arrow-right-s-line'
+import RiCloseLine from '~icons/ri/close-line'
+import RiFilter3Line from '~icons/ri/filter-3-line'
 import RiRefreshLine from '~icons/ri/refresh-line'
-import RiServerLine from '~icons/ri/server-line'
-import RiUserLine from '~icons/ri/user-line'
+import RiSearchLine from '~icons/ri/search-line'
 import {
   formatApiError,
   formatBytes,
@@ -28,8 +42,8 @@ import {
   musicPublicApi,
   MusicProviderPolicyViewBindModeEnum,
   MusicProviderPolicyViewLibraryWriteModeEnum,
-  splitCommaList,
   type MusicAccountBindingAuditView,
+  type MusicAuthFlowView,
   type MusicDenylistEntryView,
   type MusicNasServerView,
   type MusicProviderPolicyView,
@@ -40,10 +54,29 @@ import {
   type MusicReservationAuditView,
   type MusicShowcaseView,
 } from '@/api'
-import { formatAccessModel, formatBindingStatus, formatCapability } from './musicLabels'
+import InfoTip from '@/components/InfoTip.vue'
+import StringListInput from '@/components/StringListInput.vue'
+import { useUnsavedChangesWarning } from '@/composables/useUnsavedChangesWarning'
+import {
+  formatAccessModel,
+  formatAudienceMode,
+  formatBindingStatus,
+  formatCapability,
+  formatDateTime,
+  formatFieldLabel,
+  isSensitiveField,
+} from './musicLabels'
 
-const AUDIENCE_OPTIONS: Array<{ value: AudienceMode; label: string }> = [
+const PUBLIC_READ_ALL_OPTIONS: Array<{ value: AudienceMode; label: string }> = [
   { value: MusicProviderPolicyViewBindModeEnum.All, label: '所有人（含游客）' },
+  { value: MusicProviderPolicyViewBindModeEnum.Authenticated, label: '仅已登录用户' },
+  { value: MusicProviderPolicyViewBindModeEnum.RoleAllowlist, label: '指定角色' },
+  { value: MusicProviderPolicyViewBindModeEnum.AdminOnly, label: '仅管理员' },
+  { value: MusicProviderPolicyViewBindModeEnum.Disabled, label: '关闭' },
+]
+
+/** 账号绑定严格排除 ALL：匿名游客无法绑定个人账号。 */
+const BIND_AUDIENCE_OPTIONS: Array<{ value: AudienceMode; label: string }> = [
   { value: MusicProviderPolicyViewBindModeEnum.Authenticated, label: '仅已登录用户' },
   { value: MusicProviderPolicyViewBindModeEnum.RoleAllowlist, label: '指定角色' },
   { value: MusicProviderPolicyViewBindModeEnum.AdminOnly, label: '仅管理员' },
@@ -56,130 +89,312 @@ const WRITE_OPTIONS: Array<{ value: LibraryWriteMode; label: string }> = [
   { value: MusicProviderPolicyViewLibraryWriteModeEnum.Disabled, label: '全局只读' },
 ]
 
-const SHOWCASE_FLOW_OPTIONS = [
-  { value: 'password', label: '只读用户名 / 密码' },
-  { value: 'apikey', label: 'OpenSubsonic API Key' },
-]
-
-interface ServerFormState {
-  displayName: string
-  baseUrl: string
-  fnId: string
-  allowLan: boolean
-  allowedLanCidrsText: string
-  spkiPinsText: string
-}
-
-interface ShowcaseFormState {
-  serverId: string
-  flowId: string
-  username: string
-  password: string
-  apiKey: string
-  ack: boolean
-}
-
-function emptyServerForm(): ServerFormState {
-  return {
-    displayName: '',
-    baseUrl: '',
-    fnId: '',
-    allowLan: false,
-    allowedLanCidrsText: '',
-    spkiPinsText: '',
-  }
-}
-
-function emptyShowcaseForm(serverId = ''): ShowcaseFormState {
-  return {
-    serverId,
-    flowId: 'password',
-    username: '',
-    password: '',
-    apiKey: '',
-    ack: false,
-  }
-}
+const PIN_TAGS = ['主 Pin', '下一把 Pin']
 
 const providers = ref<MusicProviderView[]>([])
 const selectedId = ref('')
+const loading = ref(false)
+const detailLoading = ref(false)
+const busy = ref(false)
+const loadError = ref('')
+
 const policy = ref<MusicProviderPolicyView | null>(null)
 const quota = ref<MusicProviderQuotaView | null>(null)
+const servers = ref<MusicNasServerView[]>([])
+const showcases = ref<MusicShowcaseView[]>([])
 const bindings = ref<MusicAccountBindingAuditView[]>([])
 const reservations = ref<MusicReservationAuditView[]>([])
 const denylist = ref<MusicDenylistEntryView[]>([])
-const servers = ref<MusicNasServerView[]>([])
-const showcases = ref<MusicShowcaseView[]>([])
-
-const loading = ref(false)
-const busy = ref(false)
-const loadError = ref('')
-const serverModalVisible = ref(false)
-const showcaseModalVisible = ref(false)
 
 const policyForm = reactive<{
   enabled: boolean
   publicReadMode: AudienceMode
-  publicReadRolesText: string
+  publicReadRoles: string[]
   bindMode: AudienceMode
-  bindRolesText: string
+  bindRoles: string[]
   libraryWriteMode: LibraryWriteMode
 }>({
   enabled: true,
   publicReadMode: MusicProviderPolicyViewBindModeEnum.All,
-  publicReadRolesText: '',
+  publicReadRoles: [],
   bindMode: MusicProviderPolicyViewBindModeEnum.AdminOnly,
-  bindRolesText: '',
+  bindRoles: [],
   libraryWriteMode: MusicProviderPolicyViewLibraryWriteModeEnum.InheritBind,
 })
 
 const quotaInput = ref(1)
-const serverForm = ref<ServerFormState>(emptyServerForm())
-const showcaseForm = ref<ShowcaseFormState>(emptyShowcaseForm())
+const savedPolicySnap = ref('')
+const savedQuotaSnap = ref(1)
+
+// 账号池子页签、搜索、筛选与分页
+const poolTab = ref<'bindings' | 'reservations' | 'denylist'>('bindings')
+const poolQuery = ref('')
+const statusFilter = ref<string>('ALL')
+const poolPage = ref(1)
+const poolSize = ref(10)
+
+// 弹窗状态使用 ref，规避 vue-tsc 3.3 多根 VModal 中对 reactive 的解包误报
+const createServerVisible = ref(false)
+const createServerForm = ref({
+  displayName: '',
+  baseUrl: '',
+  fnId: '',
+  maxConcurrentStreams: 8,
+  allowLan: false,
+  allowedLanCidrs: [] as string[],
+  spkiPins: [] as string[],
+})
+
+// 编辑 NAS 服务器弹窗（非身份属性与双 SPKI Pin 轮换）
+const editServerVisible = ref(false)
+const editingServer = ref<MusicNasServerView | null>(null)
+const editServerForm = ref({
+  displayName: '',
+  maxConcurrentStreams: 8,
+  spkiPins: [] as string[],
+})
+
+// Showcase 展柜配置弹窗（完全由后端 showcaseAuthFlows 驱动）
+const showcaseVisible = ref(false)
+const showcaseForm = ref<{
+  serverId: string
+  flowId: string
+  credentials: Record<string, string>
+  ack: boolean
+}>({
+  serverId: '',
+  flowId: '',
+  credentials: {},
+  ack: false,
+})
+
+// 强退 / 取消占位弹窗（含审计原因与 deny 开关）
+const actionModal = ref<{
+  visible: boolean
+  mode: 'revoke' | 'cancel-res'
+  bindingId: string
+  ownerKey: string
+  opId: string
+  label: string
+  deny: boolean
+  reason: string
+}>({
+  visible: false,
+  mode: 'revoke',
+  bindingId: '',
+  ownerKey: '',
+  opId: '',
+  label: '',
+  deny: false,
+  reason: '',
+})
+
+const showTechDetails = ref(false)
 
 const current = computed(() => providers.value.find((p) => p.id === selectedId.value) ?? null)
-const isNas = computed(() => current.value?.serverModel === 'ADMIN_MANAGED_SERVER')
-const supportsShowcase = computed(
-  () => current.value?.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE',
-)
-const activeServerOptions = computed(() =>
-  servers.value
-    .filter((s) => !s.retired)
-    .map((s) => ({ value: s.serverId, label: `${s.displayName} (${s.serverId.slice(0, 8)})` })),
-)
-const showRoleInputs = computed(
+const isManagedServer = computed(() => current.value?.serverModel === 'ADMIN_MANAGED_SERVER')
+const isAccountOnly = computed(() => current.value?.accessModel === 'ACCOUNT_ONLY')
+const supportsShowcase = computed(() => current.value?.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE')
+const supportsRelay = computed(() => Boolean(current.value?.supportsRelayDiscovery))
+
+const showcaseFlows = computed<MusicAuthFlowView[]>(() => current.value?.showcaseAuthFlows ?? [])
+const selectedShowcaseFlow = computed<MusicAuthFlowView | null>(
   () =>
-    policyForm.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist ||
-    policyForm.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist,
+    showcaseFlows.value.find((f) => f.id === showcaseForm.value.flowId) ??
+    showcaseFlows.value[0] ??
+    null,
 )
-const quotaRatio = computed(() => {
-  if (!quota.value) return 0
-  const max = quota.value.effectiveMaxBindings
-  if (max <= 0) return quota.value.occupied > 0 ? 100 : 0
-  return Math.min(100, Math.round((quota.value.occupied / max) * 100))
-})
-const quotaMeterClass = computed(() => {
-  if (quotaRatio.value >= 100) return 'music-meter__fill--full'
-  if (quotaRatio.value >= 80) return 'music-meter__fill--warn'
-  return ''
-})
+const showcaseFlowOptions = computed(() =>
+  showcaseFlows.value.map((f) => ({ value: f.id, label: f.label })),
+)
 
-function badgeStyle(provider: MusicProviderView) {
-  return { '--music-badge-color': provider.badge?.color || '#4b5563' }
+const publicReadOptions = computed(() =>
+  isAccountOnly.value
+    ? [{ value: MusicProviderPolicyViewBindModeEnum.Disabled, label: '关闭（仅个人绑定音源）' }]
+    : PUBLIC_READ_ALL_OPTIONS,
+)
+
+const maxAllowedBindings = computed(() => quota.value?.maxAllowedBindings ?? 1024)
+
+const showPublicRoleSelect = computed(
+  () =>
+    !isAccountOnly.value &&
+    policyForm.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist,
+)
+const showBindRoleSelect = computed(
+  () => policyForm.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist,
+)
+
+function serializePolicy(): string {
+  return JSON.stringify({
+    enabled: policyForm.enabled,
+    publicReadMode: policyForm.publicReadMode,
+    publicReadRoles: [...normalizeStringArray(policyForm.publicReadRoles)].sort(),
+    bindMode: policyForm.bindMode,
+    bindRoles: [...normalizeStringArray(policyForm.bindRoles)].sort(),
+    libraryWriteMode: policyForm.libraryWriteMode,
+  })
 }
 
-function badgeGlyph(provider: MusicProviderView): string {
-  return provider.badge?.glyph || provider.displayName.slice(0, 1)
+const isPolicyDirty = computed(() => savedPolicySnap.value !== '' && serializePolicy() !== savedPolicySnap.value)
+const isQuotaDirty = computed(() => quota.value !== null && Number(quotaInput.value) !== savedQuotaSnap.value)
+const hasUnsavedChanges = computed(() => isPolicyDirty.value || isQuotaDirty.value)
+
+useUnsavedChangesWarning(hasUnsavedChanges)
+
+const showcaseByServer = computed(() => {
+  const m = new Map<string, MusicShowcaseView>()
+  for (const s of showcases.value) m.set(s.serverId, s)
+  return m
+})
+
+const deleteSlotPct = computed(() => {
+  if (!quota.value || quota.value.hardDeleteQueueCap <= 0) return 0
+  return Math.min(100, Math.round((quota.value.totalWorstCaseDeleteSlots / quota.value.hardDeleteQueueCap) * 100))
+})
+
+const poolBytesPct = computed(() => {
+  if (!quota.value || quota.value.maxPoolBytes <= 0) return 0
+  return Math.min(
+    100,
+    Math.round(((quota.value.serializedBytes + quota.value.reservedRevokeBytes) / quota.value.maxPoolBytes) * 100),
+  )
+})
+
+const poolTabs = computed(() => [
+  { id: 'bindings', label: `已绑定 (${bindings.value.length})` },
+  { id: 'reservations', label: `占位 (${reservations.value.length})` },
+  { id: 'denylist', label: `黑名单 (${denylist.value.length})` },
+])
+
+const filteredBindings = computed(() => {
+  const q = poolQuery.value.trim().toLowerCase()
+  return bindings.value.filter((b) => {
+    if (statusFilter.value !== 'ALL' && b.status !== statusFilter.value) return false
+    if (!q) return true
+    return (
+      b.ownerKey.toLowerCase().includes(q) ||
+      b.accountId.toLowerCase().includes(q) ||
+      (b.profile?.nickname ?? '').toLowerCase().includes(q) ||
+      (b.serverId ?? '').toLowerCase().includes(q)
+    )
+  })
+})
+
+const filteredReservations = computed(() => {
+  const q = poolQuery.value.trim().toLowerCase()
+  if (!q) return reservations.value
+  return reservations.value.filter(
+    (r) =>
+      r.ownerKey.toLowerCase().includes(q) ||
+      r.flowId.toLowerCase().includes(q) ||
+      r.opId.toLowerCase().includes(q),
+  )
+})
+
+const filteredDenylist = computed(() => {
+  const q = poolQuery.value.trim().toLowerCase()
+  if (!q) return denylist.value
+  return denylist.value.filter(
+    (d) =>
+      d.ownerKey.toLowerCase().includes(q) ||
+      (d.reason ?? '').toLowerCase().includes(q) ||
+      (d.by ?? '').toLowerCase().includes(q),
+  )
+})
+
+const activePoolTotal = computed(() => {
+  if (poolTab.value === 'bindings') return filteredBindings.value.length
+  if (poolTab.value === 'reservations') return filteredReservations.value.length
+  return filteredDenylist.value.length
+})
+
+const pagedBindings = computed(() => {
+  const start = (poolPage.value - 1) * poolSize.value
+  return filteredBindings.value.slice(start, start + poolSize.value)
+})
+
+const pagedReservations = computed(() => {
+  const start = (poolPage.value - 1) * poolSize.value
+  return filteredReservations.value.slice(start, start + poolSize.value)
+})
+
+const pagedDenylist = computed(() => {
+  const start = (poolPage.value - 1) * poolSize.value
+  return filteredDenylist.value.slice(start, start + poolSize.value)
+})
+
+const hasPoolFilter = computed(
+  () => poolQuery.value.trim().length > 0 || (poolTab.value === 'bindings' && statusFilter.value !== 'ALL'),
+)
+
+watch([poolTab, poolQuery, statusFilter], () => {
+  poolPage.value = 1
+})
+
+function clearPoolFilters() {
+  poolQuery.value = ''
+  statusFilter.value = 'ALL'
+  poolPage.value = 1
 }
 
-async function loadAllProviders() {
+function normalizeStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) {
+    return val.map((x) => String(x ?? '').trim()).filter(Boolean)
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val
+      .split(/[,，\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function bindingDotState(status?: string): 'success' | 'warning' | 'error' | 'default' {
+  if (status === 'ACTIVE') return 'success'
+  if (status === 'PENDING_RECOVERY') return 'warning'
+  if (status === 'REBIND_REQUIRED') return 'error'
+  return 'default'
+}
+
+function onSidebarKeydown(e: KeyboardEvent) {
+  if (providers.value.length < 2) return
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+  e.preventDefault()
+  const idx = providers.value.findIndex((p) => p.id === selectedId.value)
+  const step = e.key === 'ArrowDown' ? 1 : -1
+  const next = providers.value[(idx + step + providers.value.length) % providers.value.length]
+  if (next) requestSelectProvider(next.id)
+}
+
+function requestSelectProvider(id: string) {
+  if (id === selectedId.value) return
+  if (!hasUnsavedChanges.value) {
+    selectedId.value = id
+    return
+  }
+  Dialog.warning({
+    title: '放弃未保存修改',
+    description: '当前音源的策略或名额尚未保存，切换后将丢失修改。',
+    confirmType: 'danger',
+    confirmText: '放弃并切换',
+    cancelText: '留在当前',
+    onConfirm: () => {
+      selectedId.value = id
+    },
+  })
+}
+
+async function loadProviders() {
   loading.value = true
   loadError.value = ''
   try {
     const { data } = await musicPublicApi.listMusicProviders()
-    providers.value = [...(data.items ?? [])].sort((a, b) => a.order - b.order)
-    if (!selectedId.value && providers.value.length > 0) {
-      selectedId.value = providers.value[0]!.id
+    providers.value = (data.items ?? []).slice().sort((a, b) => a.order - b.order)
+    const firstProv = providers.value[0]
+    if (!selectedId.value && firstProv) {
+      selectedId.value = firstProv.id
     }
   } catch (e) {
     loadError.value = formatApiError(e, '加载音源列表失败')
@@ -189,63 +404,70 @@ async function loadAllProviders() {
 }
 
 async function loadSelected() {
-  if (!selectedId.value) return
   const p = selectedId.value
-  loading.value = true
+  if (!p) return
+  detailLoading.value = true
   loadError.value = ''
   try {
-    const [polRes, qRes, accRes, denyRes] = await Promise.all([
+    const [polRes, quoRes, accRes, denyRes] = await Promise.all([
       musicConsoleApi.getConsoleProviderPolicy({ p }),
       musicConsoleApi.getConsoleProviderQuota({ p }),
       musicConsoleApi.listConsoleProviderAccounts({ p }),
       musicConsoleApi.listConsoleDenylist({ p }),
     ])
     const pol = polRes.data
-    const q = qRes.data
     policy.value = pol
-    quota.value = q
+    policyForm.enabled = pol.enabled
+    policyForm.publicReadMode = isAccountOnly.value
+      ? MusicProviderPolicyViewBindModeEnum.Disabled
+      : pol.publicReadMode
+    policyForm.publicReadRoles = Array.isArray(pol.publicReadRoles) ? [...pol.publicReadRoles] : []
+    policyForm.bindMode =
+      pol.bindMode === MusicProviderPolicyViewBindModeEnum.All
+        ? MusicProviderPolicyViewBindModeEnum.AdminOnly
+        : pol.bindMode
+    policyForm.bindRoles = Array.isArray(pol.bindRoles) ? [...pol.bindRoles] : []
+    policyForm.libraryWriteMode = pol.libraryWriteMode
+    savedPolicySnap.value = serializePolicy()
+
+    quota.value = quoRes.data
+    quotaInput.value = quoRes.data.effectiveMaxBindings
+    savedQuotaSnap.value = quoRes.data.effectiveMaxBindings
+
     bindings.value = accRes.data.bindings ?? []
     reservations.value = accRes.data.reservations ?? []
     denylist.value = denyRes.data.items ?? []
 
-    policyForm.enabled = pol.enabled
-    policyForm.publicReadMode = pol.publicReadMode
-    policyForm.publicReadRolesText = (pol.publicReadRoles ?? []).join(', ')
-    policyForm.bindMode = pol.bindMode
-    policyForm.bindRolesText = (pol.bindRoles ?? []).join(', ')
-    policyForm.libraryWriteMode = pol.libraryWriteMode
-    quotaInput.value = q.effectiveMaxBindings
-
-    if (current.value?.serverModel === 'ADMIN_MANAGED_SERVER') {
-      const [srvRes, scRes] = await Promise.all([
-        musicConsoleApi.listConsoleNasServers({ p }),
-        supportsShowcase.value
-          ? musicConsoleApi.getConsoleShowcase({ p })
-          : Promise.resolve({ data: { items: [] as MusicShowcaseView[] } }),
-      ])
+    if (isManagedServer.value) {
+      const srvRes = await musicConsoleApi.listConsoleNasServers({ p })
       servers.value = srvRes.data.items ?? []
-      showcases.value = scRes.data.items ?? []
-      if (!showcaseForm.value.serverId && servers.value.some((s) => !s.retired)) {
-        showcaseForm.value.serverId = servers.value.find((s) => !s.retired)!.serverId
-      }
     } else {
       servers.value = []
+    }
+    if (supportsShowcase.value) {
+      const scRes = await musicConsoleApi.getConsoleShowcase({ p })
+      showcases.value = scRes.data.items ?? []
+    } else {
       showcases.value = []
     }
   } catch (e) {
-    loadError.value = formatApiError(e, '加载音源配置失败')
+    loadError.value = formatApiError(e, '加载音源详情失败')
   } finally {
-    loading.value = false
+    detailLoading.value = false
   }
 }
 
-function selectProvider(id: string) {
-  if (id === selectedId.value) return
-  selectedId.value = id
+async function refreshAll() {
+  await loadProviders()
+  await loadSelected()
 }
 
 async function savePolicy() {
   if (!selectedId.value || !policy.value) return
+  if (policyForm.bindMode === MusicProviderPolicyViewBindModeEnum.All) {
+    Toast.error('游客不可绑定个人账号')
+    return
+  }
   busy.value = true
   try {
     await musicConsoleApi.updateConsoleProviderPolicy({
@@ -253,17 +475,20 @@ async function savePolicy() {
       p: selectedId.value,
       musicProviderPolicyUpdateRequest: {
         enabled: policyForm.enabled,
-        publicReadMode: policyForm.publicReadMode,
-        publicReadRoles: splitCommaList(policyForm.publicReadRolesText),
+        publicReadMode: isAccountOnly.value
+          ? MusicProviderPolicyViewBindModeEnum.Disabled
+          : policyForm.publicReadMode,
+        publicReadRoles: showPublicRoleSelect.value
+          ? normalizeStringArray(policyForm.publicReadRoles)
+          : [],
         bindMode: policyForm.bindMode,
-        bindRoles: splitCommaList(policyForm.bindRolesText),
+        bindRoles: showBindRoleSelect.value ? normalizeStringArray(policyForm.bindRoles) : [],
         libraryWriteMode: policyForm.libraryWriteMode,
-        expectedPoolVersion: policy.value.poolVersion,
+        expectedPoolVersion: quota.value?.poolVersion ?? policy.value.poolVersion,
       },
     })
     Toast.success('策略已保存')
-    await loadAllProviders()
-    await loadSelected()
+    await refreshAll()
   } catch (e) {
     Toast.error(formatApiError(e, '保存策略失败'))
   } finally {
@@ -274,13 +499,14 @@ async function savePolicy() {
 async function saveQuota() {
   if (!selectedId.value || !quota.value) return
   const val = Number(quotaInput.value)
-  if (!Number.isInteger(val) || val < 0 || val > 5000) {
-    Toast.error('名额上限须为 0–5000 的整数')
+  const cap = maxAllowedBindings.value
+  if (!Number.isInteger(val) || val < 0 || val > cap) {
+    Toast.error(`名额须为 0–${cap} 的整数`)
     return
   }
   busy.value = true
   try {
-    await musicConsoleApi.updateConsoleProviderQuota({
+    const { data } = await musicConsoleApi.updateConsoleProviderQuota({
       ...MUSIC_WRITE_HEADER,
       p: selectedId.value,
       musicProviderQuotaUpdateRequest: {
@@ -288,8 +514,10 @@ async function saveQuota() {
         expectedPoolVersion: quota.value.poolVersion,
       },
     })
-    Toast.success('名额上限已更新')
-    await loadSelected()
+    quota.value = data
+    quotaInput.value = data.effectiveMaxBindings
+    savedQuotaSnap.value = data.effectiveMaxBindings
+    Toast.success('名额已更新')
   } catch (e) {
     Toast.error(formatApiError(e, '更新名额失败'))
   } finally {
@@ -297,30 +525,90 @@ async function saveQuota() {
   }
 }
 
-function revokeBinding(bindingId: string, deny: boolean) {
+function openRevokeModal(b: MusicAccountBindingAuditView, deny: boolean) {
+  actionModal.value = {
+    visible: true,
+    mode: 'revoke',
+    bindingId: b.bindingId,
+    ownerKey: b.ownerKey,
+    opId: '',
+    label: b.profile?.nickname || b.accountId,
+    deny,
+    reason: '',
+  }
+}
+
+function openCancelResModal(r: MusicReservationAuditView) {
+  actionModal.value = {
+    visible: true,
+    mode: 'cancel-res',
+    bindingId: '',
+    ownerKey: r.ownerKey,
+    opId: r.opId,
+    label: r.ownerKey,
+    deny: false,
+    reason: '',
+  }
+}
+
+async function confirmPoolAction() {
   if (!selectedId.value) return
   const p = selectedId.value
-  Dialog.warning({
-    title: deny ? '强制解绑并拉黑' : '强制解绑账号',
-    description: deny
-      ? '该用户的加密凭据与媒体票据将立即失效，且无法再次绑定此音源。'
-      : '该用户的加密凭据与媒体票据将立即失效。',
-    confirmType: 'danger',
-    confirmText: deny ? '强退并拉黑' : '强制解绑',
+  const modal = actionModal.value
+  const reason = modal.reason.trim() || undefined
+  busy.value = true
+  try {
+    if (modal.mode === 'revoke') {
+      await musicConsoleApi.revokeConsoleBinding({
+        ...MUSIC_WRITE_HEADER,
+        p,
+        bindingId: modal.bindingId,
+        deny: modal.deny ? '1' : '0',
+        reason,
+      })
+      Toast.success(modal.deny ? '已强退并拉黑' : '已强制解绑')
+    } else {
+      await musicConsoleApi.cancelConsoleReservation({
+        ...MUSIC_WRITE_HEADER,
+        p,
+        musicAdminCancelReservationRequest: {
+          ownerKey: modal.ownerKey,
+          opId: modal.opId,
+          deny: modal.deny,
+          reason,
+        },
+      })
+      Toast.success(modal.deny ? '已取消并拉黑' : '已取消占位')
+    }
+    actionModal.value.visible = false
+    await loadSelected()
+  } catch (e) {
+    Toast.error(formatApiError(e, '操作失败'))
+  } finally {
+    busy.value = false
+  }
+}
+
+function unblockOwner(ownerKey: string) {
+  if (!selectedId.value) return
+  const p = selectedId.value
+  Dialog.info({
+    title: '移出黑名单',
+    description: `恢复 ${ownerKey} 绑定此音源的资格？`,
+    confirmText: '确认移出',
     cancelText: '取消',
     onConfirm: async () => {
       busy.value = true
       try {
-        await musicConsoleApi.revokeConsoleBinding({
+        await musicConsoleApi.removeConsoleDenylist({
           ...MUSIC_WRITE_HEADER,
           p,
-          bindingId,
-          deny: deny ? '1' : '0',
+          musicRemoveDenylistRequest: { ownerKey },
         })
-        Toast.success(deny ? '已强退并加入黑名单' : '已强制解绑')
+        Toast.success('已移出黑名单')
         await loadSelected()
       } catch (e) {
-        Toast.error(formatApiError(e, '操作失败'))
+        Toast.error(formatApiError(e, '移出失败'))
       } finally {
         busy.value = false
       }
@@ -328,80 +616,103 @@ function revokeBinding(bindingId: string, deny: boolean) {
   })
 }
 
-async function cancelRes(ownerKey: string, opId: string) {
-  if (!selectedId.value) return
-  busy.value = true
-  try {
-    await musicConsoleApi.cancelConsoleReservation({
-      ...MUSIC_WRITE_HEADER,
-      p: selectedId.value,
-      musicAdminCancelReservationRequest: { ownerKey, opId, deny: false },
-    })
-    Toast.success('已取消占位')
-    await loadSelected()
-  } catch (e) {
-    Toast.error(formatApiError(e, '取消占位失败'))
-  } finally {
-    busy.value = false
+function openCreateServerModal() {
+  createServerForm.value = {
+    displayName: '',
+    baseUrl: '',
+    fnId: '',
+    maxConcurrentStreams: 8,
+    allowLan: false,
+    allowedLanCidrs: [],
+    spkiPins: [],
   }
+  createServerVisible.value = true
 }
 
-async function unblockOwner(ownerKey: string) {
+async function registerServer() {
   if (!selectedId.value) return
-  busy.value = true
-  try {
-    await musicConsoleApi.removeConsoleDenylist({
-      ...MUSIC_WRITE_HEADER,
-      p: selectedId.value,
-      musicRemoveDenylistRequest: { ownerKey },
-    })
-    Toast.success(`已移出黑名单：${ownerKey}`)
-    await loadSelected()
-  } catch (e) {
-    Toast.error(formatApiError(e, '解除黑名单失败'))
-  } finally {
-    busy.value = false
+  const draft = createServerForm.value
+  const baseUrl = draft.baseUrl.trim()
+  const fnId = supportsRelay.value ? draft.fnId.trim() : ''
+  if (!baseUrl && !fnId) {
+    Toast.error(supportsRelay.value ? '请填写服务器地址或中继短 ID' : '请填写服务器地址')
+    return
   }
-}
-
-function openServerModal() {
-  serverForm.value = emptyServerForm()
-  serverModalVisible.value = true
-}
-
-async function createNasServer() {
-  if (!selectedId.value) return
+  const cidrs = draft.allowedLanCidrs.map((s) => s.trim()).filter(Boolean)
+  if (draft.allowLan && cidrs.length === 0) {
+    Toast.error('允许内网访问须配置 CIDR')
+    return
+  }
+  const pins = draft.spkiPins.map((s) => s.trim()).filter(Boolean)
+  const maxStreams = Math.max(1, Math.min(64, Math.trunc(Number(draft.maxConcurrentStreams) || 8)))
   busy.value = true
   try {
-    const draft = serverForm.value
     await musicConsoleApi.createConsoleNasServer({
       ...MUSIC_WRITE_HEADER,
       p: selectedId.value,
       musicNasServerCreateRequest: {
-        displayName: draft.displayName.trim() || draft.baseUrl.trim() || draft.fnId.trim(),
-        baseUrl: draft.baseUrl.trim() || undefined,
-        fnId: draft.fnId.trim() || undefined,
+        displayName: draft.displayName.trim() || baseUrl || fnId,
+        baseUrl: baseUrl || undefined,
+        fnId: fnId || undefined,
         allowLan: draft.allowLan,
-        allowedLanCidrs: splitCommaList(draft.allowedLanCidrsText),
-        spkiSha256Pins: splitCommaList(draft.spkiPinsText),
+        allowedLanCidrs: draft.allowLan ? cidrs : [],
+        spkiSha256Pins: pins,
+        maxConcurrentStreams: maxStreams,
       },
     })
-    serverModalVisible.value = false
+    createServerVisible.value = false
     Toast.success('服务器已注册')
     await loadSelected()
   } catch (e) {
-    Toast.error(formatApiError(e, '注册服务器失败'))
+    Toast.error(formatApiError(e, '注册失败'))
   } finally {
     busy.value = false
   }
 }
 
-function retireNasServer(serverId: string) {
+function openEditServerModal(srv: MusicNasServerView) {
+  editingServer.value = srv
+  editServerForm.value = {
+    displayName: srv.displayName,
+    maxConcurrentStreams: srv.maxConcurrentStreams || 8,
+    spkiPins: Array.from(srv.spkiSha256Pins ?? []),
+  }
+  editServerVisible.value = true
+}
+
+async function saveServerEdit() {
+  if (!selectedId.value || !editingServer.value) return
+  const draft = editServerForm.value
+  const pins = draft.spkiPins.map((s) => s.trim()).filter(Boolean)
+  const maxStreams = Math.max(1, Math.min(64, Math.trunc(Number(draft.maxConcurrentStreams) || 8)))
+  busy.value = true
+  try {
+    await musicConsoleApi.updateConsoleNasServer({
+      ...MUSIC_WRITE_HEADER,
+      p: selectedId.value,
+      serverId: editingServer.value.serverId,
+      musicNasServerUpdateRequest: {
+        displayName: draft.displayName.trim() || editingServer.value.displayName,
+        maxConcurrentStreams: maxStreams,
+        spkiSha256Pins: pins,
+      },
+    })
+    editServerVisible.value = false
+    Toast.success('服务器已更新')
+    await loadSelected()
+  } catch (e) {
+    Toast.error(formatApiError(e, '更新失败'))
+  } finally {
+    busy.value = false
+  }
+}
+
+function retireServer(srv: MusicNasServerView) {
   if (!selectedId.value) return
   const p = selectedId.value
   Dialog.warning({
-    title: '退役托管服务器',
-    description: '退役后将立即阻断关联请求并撤销绑定与展柜账号，操作不可恢复。',
+    title: '永久退役服务器',
+    description: `「${srv.displayName}」退役后立即阻断所有续期与媒体流，serverId 永不复用。`,
     confirmType: 'danger',
     confirmText: '确认退役',
     cancelText: '取消',
@@ -411,7 +722,7 @@ function retireNasServer(serverId: string) {
         await musicConsoleApi.retireConsoleNasServer({
           ...MUSIC_WRITE_HEADER,
           p,
-          serverId,
+          serverId: srv.serverId,
         })
         Toast.success('服务器已退役')
         await loadSelected()
@@ -424,54 +735,68 @@ function retireNasServer(serverId: string) {
   })
 }
 
-function openShowcaseModal() {
-  showcaseForm.value = emptyShowcaseForm(activeServerOptions.value[0]?.value ?? '')
-  showcaseModalVisible.value = true
+function openShowcaseModal(serverId: string) {
+  showcaseForm.value = {
+    serverId,
+    flowId: showcaseFlows.value[0]?.id ?? '',
+    credentials: {},
+    ack: false,
+  }
+  showcaseVisible.value = true
+}
+
+function clearShowcaseSecrets() {
+  showcaseForm.value.credentials = {}
+  showcaseForm.value.ack = false
 }
 
 async function saveShowcase() {
-  if (!selectedId.value) return
   const draft = showcaseForm.value
+  if (!selectedId.value || !draft.serverId || !selectedShowcaseFlow.value) return
   if (!draft.ack) {
-    Toast.error('请先勾选版权与带宽风险确认')
+    Toast.error('请先确认版权与带宽声明')
     return
+  }
+  const credentials: Record<string, string> = {}
+  for (const field of selectedShowcaseFlow.value.fields) {
+    const val = (draft.credentials[field] ?? '').trim()
+    if (!val) {
+      Toast.error(`请填写${formatFieldLabel(field)}`)
+      return
+    }
+    credentials[field] = val
   }
   busy.value = true
   try {
-    const credentials: Record<string, string> =
-      draft.flowId === 'apikey'
-        ? { apiKey: draft.apiKey.trim() }
-        : { username: draft.username.trim(), password: draft.password }
     await musicConsoleApi.updateConsoleShowcase({
       ...MUSIC_WRITE_HEADER,
       p: selectedId.value,
       musicShowcaseSaveRequest: {
         serverId: draft.serverId,
-        flowId: draft.flowId,
+        flowId: selectedShowcaseFlow.value.id,
         credentials,
         acknowledgeCopyrightAndBandwidth: true,
       },
     })
-    showcaseForm.value.password = ''
-    showcaseForm.value.apiKey = ''
-    showcaseModalVisible.value = false
-    Toast.success('只读展柜账号已启用')
+    clearShowcaseSecrets()
+    showcaseVisible.value = false
+    Toast.success('展柜已启用')
     await loadSelected()
   } catch (e) {
-    Toast.error(formatApiError(e, '保存展柜账号失败'))
+    Toast.error(formatApiError(e, '保存展柜失败'))
   } finally {
     busy.value = false
   }
 }
 
-function removeShowcase(serverId: string) {
+function disableShowcase(serverId: string) {
   if (!selectedId.value) return
   const p = selectedId.value
   Dialog.warning({
-    title: '停用展柜账号',
-    description: '停用后已签发的展柜媒体票据将立即失效。',
+    title: '停用只读展柜',
+    description: '停用后销毁展柜凭据，匿名访客将无法访问该服务器精选歌单。',
     confirmType: 'danger',
-    confirmText: '立即停用',
+    confirmText: '确认停用',
     cancelText: '取消',
     onConfirm: async () => {
       busy.value = true
@@ -481,7 +806,7 @@ function removeShowcase(serverId: string) {
           p,
           serverId,
         })
-        Toast.success('展柜账号已停用')
+        Toast.success('展柜已停用')
         await loadSelected()
       } catch (e) {
         Toast.error(formatApiError(e, '停用失败'))
@@ -493,523 +818,678 @@ function removeShowcase(serverId: string) {
 }
 
 watch(selectedId, () => {
+  clearPoolFilters()
+  poolTab.value = 'bindings'
+  showTechDetails.value = false
   void loadSelected()
 })
 
+watch(showcaseVisible, (v) => {
+  if (!v) clearShowcaseSecrets()
+})
+
 onMounted(() => {
-  void loadAllProviders()
+  void loadProviders()
 })
 </script>
 
 <template>
-  <section class="music-stack" aria-label="音源管理">
-    <VAlert v-if="loadError" type="error" :title="loadError" :closable="false">
-      <template #actions>
-        <VButton size="sm" @click="selectedId ? loadSelected() : loadAllProviders()">重试</VButton>
-      </template>
-    </VAlert>
+  <VAlert
+    v-if="loadError"
+    type="error"
+    title="加载失败"
+    :description="loadError"
+    closable
+    @close="loadError = ''"
+  />
 
-    <VLoading v-if="loading && providers.length === 0" />
+  <VLoading v-if="loading && providers.length === 0" />
 
-    <div v-else-if="providers.length > 0" class="music-workspace">
-      <!-- 左侧音源列表 -->
-      <aside class="music-rail" aria-label="音源列表">
-        <VCard :body-class="['!p-0']">
-          <div class="music-rail-list" role="tablist">
-            <button
-              v-for="item in providers"
-              :key="item.id"
-              type="button"
-              role="tab"
-              :aria-selected="item.id === selectedId"
-              class="music-rail-item"
-              :class="{ 'music-rail-item--active': item.id === selectedId }"
-              @click="selectProvider(item.id)"
-            >
-              <span class="music-badge" :style="badgeStyle(item)" aria-hidden="true">
-                {{ badgeGlyph(item) }}
+  <VEmpty v-else-if="providers.length === 0" title="暂无已注册音源" message="请检查插件运行状态。" />
+
+  <div v-else class="music-split">
+    <aside class="music-sidebar" aria-label="音源列表" @keydown="onSidebarKeydown">
+      <p class="music-sidebar-title">音源列表</p>
+      <VCard :body-class="['!p-1.5']">
+        <VMenu>
+          <VMenuItem
+            v-for="p in providers"
+            :id="p.id"
+            :key="p.id"
+            :active="p.id === selectedId"
+            @select="requestSelectProvider"
+          >
+            <template #icon>
+              <span class="music-glyph music-glyph--sm" :style="{ backgroundColor: p.badge.color }">
+                {{ p.badge.glyph }}
               </span>
-              <span class="music-rail-label">{{ item.displayName }}</span>
+            </template>
+            <span class="music-nav-row">
+              <span class="music-nav-name">{{ p.displayName }}</span>
               <span
-                class="music-rail-dot"
-                :class="item.enabled ? 'music-rail-dot--on' : 'music-rail-dot--off'"
-                :title="item.enabled ? '已启用' : '已停用'"
-                :aria-label="item.enabled ? '已启用' : '已停用'"
+                class="music-nav-dot"
+                :class="{ 'music-nav-dot--on': p.enabled }"
+                :title="p.enabled ? '已启用' : '已停用'"
               />
-            </button>
-          </div>
-        </VCard>
-      </aside>
+            </span>
+          </VMenuItem>
+        </VMenu>
+      </VCard>
+    </aside>
 
-      <!-- 右侧音源详情 -->
-      <div class="music-stack">
-        <VLoading v-if="loading && !policy" />
+    <section v-if="current" class="music-main">
+      <VLoading v-if="detailLoading && !policy" />
 
-        <template v-else-if="current && policy && quota">
-          <!-- 1. 开关与访问策略 -->
-          <VCard :body-class="['!p-0']">
-            <template #header>
-              <div class="music-card-header">
-                <div class="music-card-header-main">
-                  <span class="music-badge" :style="badgeStyle(current)" aria-hidden="true">
-                    {{ badgeGlyph(current) }}
-                  </span>
-                  <h3 class="music-card-title">{{ current.displayName }}</h3>
-                  <VStatusDot
-                    :state="current.enabled ? 'success' : 'default'"
-                    :text="current.enabled ? '已启用' : '已停用'"
-                  />
-                </div>
-                <span class="music-card-meta">{{ formatAccessModel(current.accessModel) }}</span>
+      <template v-else>
+        <!-- 1. 访问与绑定策略 -->
+        <VCard :body-class="['!p-0']">
+          <template #header>
+            <div class="music-head-row">
+              <div class="music-head-title">
+                <span class="music-glyph" :style="{ backgroundColor: current.badge.color }">
+                  {{ current.badge.glyph }}
+                </span>
+                <span>{{ current.displayName }}</span>
+                <VTag>{{ formatAccessModel(current.accessModel) }}</VTag>
+                <VStatusDot
+                  :state="policyForm.enabled ? 'success' : 'default'"
+                  :text="policyForm.enabled ? '已启用' : '已停用'"
+                />
               </div>
-            </template>
-
-            <div class="music-form-clean">
-              <FormKit
-                id="music-policy-form"
-                type="form"
-                :actions="false"
-                @submit="savePolicy"
-              >
-                <div class="music-card-pad">
-                  <div class="music-switch-row">
-                    <FormKit
-                      v-model="policyForm.enabled"
-                      type="checkbox"
-                      name="enabled"
-                      label="启用此音源"
-                    />
-                  </div>
-
-                  <div class="music-form-grid">
-                    <FormKit
-                      v-model="policyForm.publicReadMode"
-                      type="select"
-                      name="publicReadMode"
-                      label="公开读取"
-                      :options="AUDIENCE_OPTIONS"
-                    />
-                    <FormKit
-                      v-model="policyForm.bindMode"
-                      type="select"
-                      name="bindMode"
-                      label="账号绑定"
-                      :options="AUDIENCE_OPTIONS"
-                    />
-                    <FormKit
-                      v-model="policyForm.libraryWriteMode"
-                      type="select"
-                      name="libraryWriteMode"
-                      label="曲库写入"
-                      :options="WRITE_OPTIONS"
-                    />
-                  </div>
-
-                  <div v-if="showRoleInputs" class="music-role-row">
-                    <FormKit
-                      v-if="
-                        policyForm.publicReadMode ===
-                        MusicProviderPolicyViewBindModeEnum.RoleAllowlist
-                      "
-                      v-model="policyForm.publicReadRolesText"
-                      type="text"
-                      name="publicReadRolesText"
-                      label="公开读取角色白名单"
-                      placeholder="多个角色用逗号分隔"
-                    />
-                    <FormKit
-                      v-if="
-                        policyForm.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist
-                      "
-                      v-model="policyForm.bindRolesText"
-                      type="text"
-                      name="bindRolesText"
-                      label="允许绑定角色白名单"
-                      placeholder="多个角色用逗号分隔"
-                    />
-                  </div>
-                </div>
-
-                <div class="music-card-footer music-card-footer--end">
-                  <VButton
-                    type="secondary"
-                    :loading="busy"
-                    @click="submitForm('music-policy-form')"
-                  >
-                    保存策略
-                  </VButton>
-                </div>
-              </FormKit>
-            </div>
-          </VCard>
-
-          <!-- 2. 托管服务器与展柜（仅 NAS 类音源） -->
-          <VCard v-if="isNas" :body-class="['!p-0']">
-            <template #header>
-              <div class="music-card-header">
-                <div class="music-card-header-main">
-                  <h3 class="music-card-title">托管服务器</h3>
-                  <span class="music-card-count">{{ servers.length }}</span>
-                </div>
-                <VSpace spacing="xs">
-                  <VButton
-                    v-if="supportsShowcase"
-                    size="sm"
-                    :disabled="activeServerOptions.length === 0"
-                    @click="openShowcaseModal"
-                  >
-                    配置展柜
-                  </VButton>
-                  <VButton type="secondary" size="sm" @click="openServerModal">
-                    <template #icon><RiAddCircleLine /></template>
-                    注册服务器
-                  </VButton>
-                </VSpace>
-              </div>
-            </template>
-
-            <div v-if="servers.length === 0" class="music-empty-compact">
-              <RiServerLine class="music-empty-compact__icon" aria-hidden="true" />
-              <p class="music-empty-compact__title">尚未注册服务器</p>
-              <div class="music-empty-compact__action">
-                <VButton size="sm" @click="openServerModal">注册服务器</VButton>
-              </div>
-            </div>
-
-            <VEntityContainer v-else>
-              <VEntity v-for="s in servers" :key="s.serverId">
-                <template #start>
-                  <VEntityField
-                    :title="s.displayName"
-                    :description="`${s.baseUrl} · ${s.serverId.slice(0, 8)}`"
-                  />
-                </template>
-                <template #end>
-                  <VEntityField>
-                    <template #description>
-                      <VStatusDot
-                        :state="s.retired ? 'error' : 'success'"
-                        :text="s.retired ? '已退役' : '运行中'"
-                      />
-                    </template>
-                  </VEntityField>
-                  <VEntityField v-if="!s.retired">
-                    <template #description>
-                      <VButton
-                        size="xs"
-                        type="danger"
-                        :disabled="busy"
-                        @click="retireNasServer(s.serverId)"
-                      >
-                        退役
-                      </VButton>
-                    </template>
-                  </VEntityField>
-                </template>
-              </VEntity>
-            </VEntityContainer>
-
-            <template v-if="supportsShowcase && showcases.length > 0">
-              <div class="music-sub-header">
-                <span>只读展柜账号</span>
-                <span class="music-num">{{ showcases.length }}</span>
-              </div>
-              <VEntityContainer>
-                <VEntity v-for="sc in showcases" :key="sc.serverId">
-                  <template #start>
-                    <VEntityField
-                      :title="sc.upstreamSubject"
-                      :description="`服务器 ${sc.serverId.slice(0, 8)}`"
-                    />
-                  </template>
-                  <template #end>
-                    <VEntityField>
-                      <template #description>
-                        <VStatusDot
-                          :state="sc.active ? 'success' : 'default'"
-                          :text="sc.active ? '启用中' : '已停用'"
-                        />
-                      </template>
-                    </VEntityField>
-                    <VEntityField v-if="sc.active">
-                      <template #description>
-                        <VButton
-                          size="xs"
-                          type="danger"
-                          :disabled="busy"
-                          @click="removeShowcase(sc.serverId)"
-                        >
-                          停用
-                        </VButton>
-                      </template>
-                    </VEntityField>
-                  </template>
-                </VEntity>
-              </VEntityContainer>
-            </template>
-          </VCard>
-
-          <!-- 3. 账号池名额与绑定记录 -->
-          <VCard :body-class="['!p-0']">
-            <template #header>
-              <div class="music-card-header">
-                <div class="music-card-header-main">
-                  <h3 class="music-card-title">账号池与绑定</h3>
-                  <span class="music-card-count">{{ bindings.length }}</span>
-                </div>
-                <VButton size="sm" :loading="loading" @click="loadSelected">
+              <VSpace>
+                <VTag v-if="isPolicyDirty" theme="secondary">未保存</VTag>
+                <VButton size="sm" :loading="detailLoading" @click="refreshAll">
                   <template #icon><RiRefreshLine /></template>
                   刷新
                 </VButton>
-              </div>
-            </template>
+              </VSpace>
+            </div>
+          </template>
 
-            <div class="music-quota-strip music-form-clean">
-              <div class="music-quota-metric">
-                <div class="music-quota-headline">
-                  <span class="music-muted">
-                    绑定 <span class="music-num">{{ quota.activeBindings }}</span> · 占位
-                    <span class="music-num">{{ quota.activeReservations }}</span>
-                  </span>
-                  <span class="music-quota-value">
-                    {{ quota.occupied }} / {{ quota.effectiveMaxBindings }}
-                  </span>
+          <FormKit
+            id="music-provider-policy-form"
+            type="form"
+            :actions="false"
+            @submit="savePolicy"
+          >
+            <div class="music-body">
+              <div class="music-inline-switch">
+                <div class="music-head-title" style="font-size: 0.875rem; font-weight: 500">
+                  <span>启用此音源</span>
+                  <InfoTip text="关闭后，独立音乐页与个人中心都将停止响应此音源请求。" />
                 </div>
-                <div class="music-meter" aria-hidden="true">
-                  <div
-                    class="music-meter__fill"
-                    :class="quotaMeterClass"
-                    :style="{ width: `${quotaRatio}%` }"
+                <VSwitch v-model="policyForm.enabled" :disabled="busy" />
+              </div>
+
+              <div class="music-grid-3">
+                <div>
+                  <FormKit
+                    v-model="policyForm.publicReadMode"
+                    type="select"
+                    name="publicReadMode"
+                    label="公开读取"
+                    :options="publicReadOptions"
+                    :disabled="busy || isAccountOnly"
+                    :help="isAccountOnly ? '此音源仅支持个人账号访问，不支持公开读取。' : undefined"
+                  />
+                </div>
+                <div>
+                  <FormKit
+                    v-model="policyForm.bindMode"
+                    type="select"
+                    name="bindMode"
+                    label="账号绑定"
+                    :options="BIND_AUDIENCE_OPTIONS"
+                    :disabled="busy"
+                  />
+                </div>
+                <div>
+                  <FormKit
+                    v-model="policyForm.libraryWriteMode"
+                    type="select"
+                    name="libraryWriteMode"
+                    label="曲库写入"
+                    :options="WRITE_OPTIONS"
+                    :disabled="busy"
                   />
                 </div>
               </div>
 
-              <FormKit id="music-quota-form" type="form" :actions="false" @submit="saveQuota">
-                <div class="music-quota-editor">
-                  <label class="music-quota-editor-label" for="music-quota-max">名额上限</label>
-                  <div class="music-quota-input">
-                    <FormKit
-                      id="music-quota-max"
-                      v-model.number="quotaInput"
-                      type="number"
-                      name="effectiveMaxBindings"
-                      min="0"
-                      max="5000"
-                      number="integer"
-                      validation="required|min:0|max:5000"
-                    />
-                  </div>
-                  <VButton
-                    size="sm"
-                    type="secondary"
-                    :loading="busy"
-                    @click="submitForm('music-quota-form')"
-                  >
-                    更新
-                  </VButton>
+              <div v-if="showPublicRoleSelect || showBindRoleSelect" class="music-grid-2">
+                <FormKit
+                  v-if="showPublicRoleSelect"
+                  v-model="policyForm.publicReadRoles"
+                  type="roleSelect"
+                  name="publicReadRoles"
+                  label="公开读取允许的角色"
+                  multiple
+                  validation="required"
+                  :disabled="busy"
+                />
+                <FormKit
+                  v-if="showBindRoleSelect"
+                  v-model="policyForm.bindRoles"
+                  type="roleSelect"
+                  name="bindRoles"
+                  label="允许绑定的角色"
+                  multiple
+                  validation="required"
+                  :disabled="busy"
+                />
+              </div>
+            </div>
+
+            <div class="music-footer">
+              <span class="music-muted">
+                当前生效：公开 {{ formatAudienceMode(policy?.publicReadMode) }} · 绑定
+                {{ formatAudienceMode(policy?.bindMode) }}
+              </span>
+              <VButton
+                type="secondary"
+                size="sm"
+                :loading="busy"
+                :disabled="!isPolicyDirty"
+                @click="submitForm('music-provider-policy-form')"
+              >
+                保存策略
+              </VButton>
+            </div>
+          </FormKit>
+        </VCard>
+
+        <!-- 2. 托管 NAS 服务器与只读展柜（仅 ADMIN_MANAGED_SERVER 音源） -->
+        <VCard v-if="isManagedServer" :body-class="['!p-0']">
+          <template #header>
+            <div class="music-head-row">
+              <div class="music-head-title">
+                <span>托管服务器 ({{ servers.length }})</span>
+                <InfoTip text="地址创建后不可修改；变更主机或端口时请永久退役旧服务器并新建，防止外部卡片引用错位。" />
+              </div>
+              <VButton size="sm" type="secondary" @click="openCreateServerModal">
+                <template #icon><RiAddCircleLine /></template>
+                注册服务器
+              </VButton>
+            </div>
+          </template>
+
+          <VEmpty
+            v-if="servers.length === 0"
+            title="尚未注册服务器"
+            message="注册后用户可在个人中心下拉选择该服务器完成绑定。"
+          >
+            <template #actions>
+              <VButton size="sm" type="secondary" @click="openCreateServerModal">注册服务器</VButton>
+            </template>
+          </VEmpty>
+
+          <VEntityContainer v-else>
+            <VEntity v-for="srv in servers" :key="srv.serverId">
+              <template #start>
+                <VEntityField :title="srv.displayName" :description="srv.baseUrl" />
+              </template>
+              <template #end>
+                <VEntityField>
+                  <template #description>
+                    <VSpace spacing="xs">
+                      <VTag>并发 {{ srv.maxConcurrentStreams }}</VTag>
+                      <VTag v-if="srv.allowLan" theme="secondary">内网</VTag>
+                      <VTag v-if="srv.spkiSha256Pins.length > 0" theme="primary">
+                        SPKI ×{{ srv.spkiSha256Pins.length }}
+                      </VTag>
+                      <VTag
+                        v-if="supportsShowcase && showcaseByServer.get(srv.serverId)?.active"
+                        theme="primary"
+                      >
+                        展柜 · {{ showcaseByServer.get(srv.serverId)?.upstreamSubject }}
+                      </VTag>
+                      <VStatusDot
+                        :state="srv.retired ? 'default' : 'success'"
+                        :text="srv.retired ? '已退役' : '运行中'"
+                      />
+                    </VSpace>
+                  </template>
+                </VEntityField>
+              </template>
+              <template v-if="!srv.retired" #dropdownItems>
+                <VDropdownItem v-close-popper @click="openEditServerModal(srv)">
+                  编辑与轮换 Pin
+                </VDropdownItem>
+                <VDropdownItem
+                  v-if="supportsShowcase"
+                  v-close-popper
+                  @click="openShowcaseModal(srv.serverId)"
+                >
+                  {{ showcaseByServer.get(srv.serverId)?.active ? '更新只读展柜' : '配置只读展柜' }}
+                </VDropdownItem>
+                <VDropdownItem
+                  v-if="supportsShowcase && showcaseByServer.get(srv.serverId)?.active"
+                  v-close-popper
+                  type="danger"
+                  @click="disableShowcase(srv.serverId)"
+                >
+                  停用展柜
+                </VDropdownItem>
+                <VDropdownDivider />
+                <VDropdownItem v-close-popper type="danger" @click="retireServer(srv)">
+                  永久退役
+                </VDropdownItem>
+              </template>
+            </VEntity>
+          </VEntityContainer>
+        </VCard>
+
+        <!-- 3. 账号池名额与安全预算 -->
+        <VCard v-if="quota" :body-class="['!p-0']">
+          <template #header>
+            <div class="music-head-row">
+              <div class="music-head-title">
+                <span>名额与安全预算</span>
+                <InfoTip
+                  :text="`单池硬顶为 ${quota.hardDeleteQueueCap} 个待删槽位与 ${formatBytes(quota.maxPoolBytes)} 体积，系统据此将安全名额上界锁为 ${maxAllowedBindings}。`"
+                />
+              </div>
+              <VTag v-if="isQuotaDirty" theme="secondary">未保存</VTag>
+            </div>
+          </template>
+
+          <div class="music-body">
+            <div class="music-metrics">
+              <div class="music-metric">
+                <span class="music-metric-label">已占用 / 名额</span>
+                <span class="music-metric-val">
+                  {{ quota.occupied }} / {{ quota.effectiveMaxBindings }}
+                </span>
+                <span class="music-soft music-num">
+                  正式 {{ quota.activeBindings }} · 占位 {{ quota.activeReservations }}
+                </span>
+              </div>
+              <div class="music-metric">
+                <span class="music-metric-label">
+                  待删队列槽位
+                  <InfoTip text="含已退待 GC 与在用账号未来彻底撤权预留的最坏槽位数。" />
+                </span>
+                <span class="music-metric-val">
+                  {{ quota.totalWorstCaseDeleteSlots }} / {{ quota.hardDeleteQueueCap }}
+                </span>
+                <div class="music-progress" aria-hidden="true">
+                  <span
+                    class="music-progress-seg"
+                    :class="deleteSlotPct > 80 ? 'music-progress-seg--danger' : 'music-progress-seg--accent'"
+                    :style="{ width: `${deleteSlotPct}%` }"
+                  />
                 </div>
-              </FormKit>
+              </div>
+              <div class="music-metric">
+                <span class="music-metric-label">
+                  单池体积
+                  <InfoTip :text="`撤权预留 ${formatBytes(quota.reservedRevokeBytes)}，确保池满时仍可强退任意账号。`" />
+                </span>
+                <span class="music-metric-val">
+                  {{ formatBytes(quota.serializedBytes) }}
+                </span>
+                <div class="music-progress" aria-hidden="true">
+                  <span
+                    class="music-progress-seg"
+                    :class="poolBytesPct > 80 ? 'music-progress-seg--warn' : 'music-progress-seg--ok'"
+                    :style="{ width: `${poolBytesPct}%` }"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div
-              v-if="bindings.length === 0 && reservations.length === 0 && denylist.length === 0"
-              class="music-empty-compact"
+            <FormKit
+              id="music-provider-quota-form"
+              type="form"
+              :actions="false"
+              @submit="saveQuota"
             >
-              <RiUserLine class="music-empty-compact__icon" aria-hidden="true" />
-              <p class="music-empty-compact__title">暂无已绑定账号</p>
-            </div>
+              <div class="music-toolbar-group" style="align-items: flex-end">
+                <div style="width: 14rem">
+                  <FormKit
+                    v-model.number="quotaInput"
+                    type="number"
+                    name="effectiveMaxBindings"
+                    :label="`名额上限（0–${maxAllowedBindings}）`"
+                    min="0"
+                    :max="maxAllowedBindings"
+                    :validation="`required|number|min:0|max:${maxAllowedBindings}`"
+                    :disabled="busy"
+                  />
+                </div>
+                <VButton
+                  type="secondary"
+                  size="sm"
+                  style="margin-bottom: 1rem"
+                  :loading="busy"
+                  :disabled="!isQuotaDirty"
+                  @click="submitForm('music-provider-quota-form')"
+                >
+                  更新名额
+                </VButton>
+              </div>
+            </FormKit>
+          </div>
+        </VCard>
 
-            <VEntityContainer v-if="bindings.length > 0">
-              <VEntity v-for="b in bindings" :key="b.bindingId">
+        <!-- 4. 账号池审计（绑定 / 占位 / 黑名单，含搜索、筛选、分页） -->
+        <VCard :body-class="['!p-0']">
+          <template #header>
+            <div class="music-head-row">
+              <VTabbar
+                :active-id="poolTab"
+                :items="poolTabs"
+                type="outline"
+                @update:active-id="(id) => (poolTab = id as 'bindings' | 'reservations' | 'denylist')"
+              />
+            </div>
+          </template>
+
+          <div class="music-toolbar">
+            <div class="music-toolbar-group">
+              <div class="music-search-box">
+                <RiSearchLine class="music-search-icon" aria-hidden="true" />
+                <input
+                  v-model="poolQuery"
+                  type="search"
+                  class="music-search-input"
+                  placeholder="搜索用户、昵称或原因…"
+                  aria-label="搜索账号池记录"
+                />
+                <button
+                  v-if="poolQuery"
+                  type="button"
+                  class="music-search-clear"
+                  aria-label="清空搜索"
+                  @click="poolQuery = ''"
+                >
+                  <RiCloseLine />
+                </button>
+              </div>
+
+              <VDropdown v-if="poolTab === 'bindings'">
+                <VButton size="sm">
+                  <template #icon><RiFilter3Line /></template>
+                  {{ statusFilter === 'ALL' ? '全部状态' : formatBindingStatus(statusFilter) }}
+                </VButton>
+                <template #popper>
+                  <VDropdownItem
+                    v-close-popper
+                    :selected="statusFilter === 'ALL'"
+                    @click="statusFilter = 'ALL'"
+                  >
+                    全部状态
+                  </VDropdownItem>
+                  <VDropdownItem
+                    v-close-popper
+                    :selected="statusFilter === 'ACTIVE'"
+                    @click="statusFilter = 'ACTIVE'"
+                  >
+                    正常
+                  </VDropdownItem>
+                  <VDropdownItem
+                    v-close-popper
+                    :selected="statusFilter === 'PENDING_RECOVERY'"
+                    @click="statusFilter = 'PENDING_RECOVERY'"
+                  >
+                    恢复中
+                  </VDropdownItem>
+                  <VDropdownItem
+                    v-close-popper
+                    :selected="statusFilter === 'REBIND_REQUIRED'"
+                    @click="statusFilter = 'REBIND_REQUIRED'"
+                  >
+                    需重绑
+                  </VDropdownItem>
+                </template>
+              </VDropdown>
+            </div>
+            <span class="music-soft music-num">共 {{ activePoolTotal }} 条</span>
+          </div>
+
+          <!-- 已绑定 -->
+          <template v-if="poolTab === 'bindings'">
+            <VEmpty
+              v-if="filteredBindings.length === 0"
+              :title="hasPoolFilter ? '没有匹配的绑定记录' : '暂无已绑定账号'"
+              :message="hasPoolFilter ? '尝试更换关键词或清除筛选条件。' : '用户可在个人中心自助绑定此音源。'"
+            >
+              <template v-if="hasPoolFilter" #actions>
+                <VButton size="sm" @click="clearPoolFilters">清除筛选</VButton>
+              </template>
+            </VEmpty>
+
+            <VEntityContainer v-else>
+              <VEntity v-for="b in pagedBindings" :key="b.bindingId">
                 <template #start>
+                  <VEntityField>
+                    <template #description>
+                      <VAvatar
+                        :src="b.profile?.avatarUrl || undefined"
+                        :alt="b.profile?.nickname || b.ownerKey"
+                        size="sm"
+                        circle
+                      />
+                    </template>
+                  </VEntityField>
                   <VEntityField
                     :title="b.profile?.nickname || b.accountId"
-                    :description="`${b.ownerKey} · ${b.accountId}`"
+                    :description="`${b.ownerKey}${b.serverId ? ` · 服务器 ${b.serverId.slice(0, 8)}` : ''}`"
                   />
                 </template>
                 <template #end>
+                  <VEntityField
+                    title="绑定时间"
+                    :description="formatDateTime(b.boundAt)"
+                  />
                   <VEntityField>
                     <template #description>
                       <VStatusDot
-                        :state="b.status === 'ACTIVE' ? 'success' : 'warning'"
+                        :state="bindingDotState(b.status)"
                         :text="formatBindingStatus(b.status)"
                       />
                     </template>
                   </VEntityField>
-                  <VEntityField>
-                    <template #description>
-                      <VSpace spacing="xs">
-                        <VButton
-                          size="xs"
-                          :disabled="busy"
-                          @click="revokeBinding(b.bindingId, false)"
-                        >
-                          解绑
-                        </VButton>
-                        <VButton
-                          size="xs"
-                          type="danger"
-                          :disabled="busy"
-                          @click="revokeBinding(b.bindingId, true)"
-                        >
-                          拉黑
-                        </VButton>
-                      </VSpace>
-                    </template>
-                  </VEntityField>
+                </template>
+                <template #dropdownItems>
+                  <VDropdownItem v-close-popper @click="openRevokeModal(b, false)">
+                    强制解绑
+                  </VDropdownItem>
+                  <VDropdownItem v-close-popper type="danger" @click="openRevokeModal(b, true)">
+                    强退并拉黑
+                  </VDropdownItem>
                 </template>
               </VEntity>
             </VEntityContainer>
+          </template>
 
-            <template v-if="reservations.length > 0">
-              <div class="music-sub-header">
-                <span>进行中占位</span>
-                <span class="music-num">{{ reservations.length }}</span>
-              </div>
-              <VEntityContainer>
-                <VEntity v-for="r in reservations" :key="r.opId">
-                  <template #start>
-                    <VEntityField
-                      :title="r.ownerKey"
-                      :description="`通道 ${r.flowId} · ${r.opId.slice(0, 8)}`"
-                    />
-                  </template>
-                  <template #end>
-                    <VEntityField>
-                      <template #description>
-                        <VButton size="xs" :disabled="busy" @click="cancelRes(r.ownerKey, r.opId)">
-                          取消占位
-                        </VButton>
-                      </template>
-                    </VEntityField>
-                  </template>
-                </VEntity>
-              </VEntityContainer>
-            </template>
+          <!-- 进行中占位 -->
+          <template v-else-if="poolTab === 'reservations'">
+            <VEmpty
+              v-if="filteredReservations.length === 0"
+              :title="hasPoolFilter ? '没有匹配的占位记录' : '暂无进行中占位'"
+              :message="hasPoolFilter ? '尝试清空搜索关键词。' : '当前无待确认的绑号流程。'"
+            >
+              <template v-if="hasPoolFilter" #actions>
+                <VButton size="sm" @click="clearPoolFilters">清除筛选</VButton>
+              </template>
+            </VEmpty>
 
-            <template v-if="denylist.length > 0">
-              <div class="music-sub-header">
-                <span>黑名单</span>
-                <span class="music-num">{{ denylist.length }}</span>
-              </div>
-              <VEntityContainer>
-                <VEntity v-for="d in denylist" :key="d.ownerKey">
-                  <template #start>
-                    <VEntityField
-                      :title="d.ownerKey"
-                      :description="`操作人 ${d.by || '-'} · ${d.reason || '管理员限制'}`"
-                    />
-                  </template>
-                  <template #end>
-                    <VEntityField>
-                      <template #description>
-                        <VButton size="xs" :disabled="busy" @click="unblockOwner(d.ownerKey)">
-                          解除
-                        </VButton>
-                      </template>
-                    </VEntityField>
-                  </template>
-                </VEntity>
-              </VEntityContainer>
-            </template>
-          </VCard>
+            <VEntityContainer v-else>
+              <VEntity v-for="r in pagedReservations" :key="r.opId">
+                <template #start>
+                  <VEntityField :title="r.ownerKey" :description="`通道 ${r.flowId}`" />
+                </template>
+                <template #end>
+                  <VEntityField title="过期时间" :description="formatDateTime(r.slotDeadline)" />
+                </template>
+                <template #dropdownItems>
+                  <VDropdownItem v-close-popper type="danger" @click="openCancelResModal(r)">
+                    取消占位…
+                  </VDropdownItem>
+                </template>
+              </VEntity>
+            </VEntityContainer>
+          </template>
 
-          <!-- 4. L3 可折叠技术详情（默认收起，保持主界面安静） -->
-          <details class="music-details">
-            <summary class="music-details__summary">
-              <span>能力与诊断详情</span>
-              <RiArrowRightSLine class="music-details__chevron" aria-hidden="true" />
-            </summary>
-            <div class="music-details__body">
-              <div class="music-cap-list">
-                <span v-for="cap in current.capabilities" :key="cap" class="music-cap-chip">
-                  {{ formatCapability(cap) }}
-                </span>
-              </div>
-              <div class="music-kv-grid">
-                <div>
-                  <div class="music-kv__label">音源 ID</div>
-                  <div class="music-kv__val">{{ current.id }}</div>
-                </div>
-                <div>
-                  <div class="music-kv__label">策略 / 账号池版本</div>
-                  <div class="music-kv__val">v{{ policy.policyVersion }} / v{{ policy.poolVersion }}</div>
-                </div>
-                <div>
-                  <div class="music-kv__label">授权代次 (authzEpoch)</div>
-                  <div class="music-kv__val">{{ quota.authzEpoch }}</div>
-                </div>
-                <div>
-                  <div class="music-kv__label">待删凭据队列</div>
-                  <div class="music-kv__val">
-                    {{ quota.pendingSecretDeletes }} / {{ quota.totalWorstCaseDeleteSlots }}（上限
-                    {{ quota.hardDeleteQueueCap }}）
-                  </div>
-                </div>
-                <div>
-                  <div class="music-kv__label">序列化体积</div>
-                  <div class="music-kv__val">{{ formatBytes(quota.serializedBytes) }}</div>
-                </div>
-              </div>
+          <!-- 黑名单 -->
+          <template v-else>
+            <VEmpty
+              v-if="filteredDenylist.length === 0"
+              :title="hasPoolFilter ? '没有匹配的黑名单记录' : '禁绑黑名单为空'"
+              :message="hasPoolFilter ? '尝试清空搜索关键词。' : '被拉黑的用户无法再次绑定此音源。'"
+            >
+              <template v-if="hasPoolFilter" #actions>
+                <VButton size="sm" @click="clearPoolFilters">清除筛选</VButton>
+              </template>
+            </VEmpty>
+
+            <VEntityContainer v-else>
+              <VEntity v-for="d in pagedDenylist" :key="d.ownerKey">
+                <template #start>
+                  <VEntityField
+                    :title="d.ownerKey"
+                    :description="d.reason || '未填写原因'"
+                  />
+                </template>
+                <template #end>
+                  <VEntityField
+                    :title="d.by ? `操作人 ${d.by}` : '拉黑时间'"
+                    :description="formatDateTime(d.deniedAt)"
+                  />
+                </template>
+                <template #dropdownItems>
+                  <VDropdownItem v-close-popper @click="unblockOwner(d.ownerKey)">
+                    移出黑名单
+                  </VDropdownItem>
+                </template>
+              </VEntity>
+            </VEntityContainer>
+          </template>
+
+          <template v-if="activePoolTotal > poolSize" #footer>
+            <VPagination
+              v-model:page="poolPage"
+              v-model:size="poolSize"
+              :total="activePoolTotal"
+              :size-options="[10, 20, 50]"
+              show-total
+              total-label="共"
+              size-label="条/页"
+            />
+          </template>
+        </VCard>
+
+        <!-- 5. 能力与版本信息（官方 VDescription + VTag） -->
+        <VCard :body-class="['!p-0']">
+          <template #header>
+            <div class="music-head-row">
+              <span class="music-head-title" style="font-size: 0.875rem">能力与版本信息</span>
+              <VButton size="xs" @click="showTechDetails = !showTechDetails">
+                {{ showTechDetails ? '收起' : '展开' }}
+              </VButton>
             </div>
-          </details>
-        </template>
-      </div>
-    </div>
-  </section>
+          </template>
 
-  <!-- 注册 NAS 服务器弹窗 -->
-  <VModal v-model:visible="serverModalVisible" :width="520" title="注册托管服务器">
-    <div class="music-modal-body">
+          <VDescription v-if="showTechDetails">
+            <VDescriptionItem label="支持能力">
+              <div class="music-tag-wrap">
+                <VTag v-for="cap in current.capabilities" :key="cap">
+                  {{ formatCapability(cap) }}
+                </VTag>
+              </div>
+            </VDescriptionItem>
+            <VDescriptionItem label="歌词格式">
+              <span class="music-mono">{{ current.lyricFormats.join(', ') || '—' }}</span>
+            </VDescriptionItem>
+            <VDescriptionItem label="游客预检">
+              <span>{{ current.supportsGuestPreflight ? '支持' : '不支持' }}</span>
+            </VDescriptionItem>
+            <VDescriptionItem v-if="quota" label="策略版本">
+              <span class="music-mono">v{{ quota.policyVersion }}</span>
+            </VDescriptionItem>
+            <VDescriptionItem v-if="quota" label="授权代次">
+              <VSpace spacing="xs">
+                <span class="music-mono">{{ quota.authzEpoch }}</span>
+                <InfoTip text="策略变更或服务器退役时递增，立即令旧媒体票据失效。" />
+              </VSpace>
+            </VDescriptionItem>
+            <VDescriptionItem v-if="quota" label="待删密钥数">
+              <span class="music-mono">{{ quota.pendingSecretDeletes }}</span>
+            </VDescriptionItem>
+          </VDescription>
+        </VCard>
+      </template>
+    </section>
+  </div>
+
+  <!-- 弹窗：注册托管 NAS 服务器 -->
+  <VModal v-model:visible="createServerVisible" :width="560" title="注册托管服务器">
+    <div class="music-modal-stack">
       <FormKit
         id="music-create-server-form"
         type="form"
         :actions="false"
-        @submit="createNasServer"
+        :config="{ validationVisibility: 'submit' }"
+        @submit="registerServer"
       >
         <FormKit
-          v-model="serverForm.displayName"
+          v-model="createServerForm.displayName"
           type="text"
           name="displayName"
           label="展示名称"
-          placeholder="家用 Navidrome / 飞牛"
+          placeholder="例如：家用音乐库"
+          validation="length:0,60"
         />
         <FormKit
-          v-model="serverForm.baseUrl"
+          v-model="createServerForm.baseUrl"
           type="url"
           name="baseUrl"
           label="HTTPS 地址"
           placeholder="https://music.example.com"
-          help="创建后不可更改；填写中继短 ID 时可留空。"
+          validation="url"
+          :help="supportsRelay ? '创建后不可修改；使用中继短 ID 时可留空。' : '创建后不可修改。'"
         />
         <FormKit
-          v-model="serverForm.fnId"
+          v-if="supportsRelay"
+          v-model="createServerForm.fnId"
           type="text"
           name="fnId"
-          label="中继短 ID（可选）"
-          placeholder="如 FN Connect ID"
+          label="中继短 ID"
+          placeholder="填写中继连接标识"
+          help="仅在未填写直连地址时用于发现官方中继节点。"
         />
         <FormKit
-          v-model="serverForm.spkiPinsText"
-          type="text"
-          name="spkiPinsText"
+          v-model.number="createServerForm.maxConcurrentStreams"
+          type="number"
+          name="maxConcurrentStreams"
+          label="单服最大并发流"
+          min="1"
+          max="64"
+          validation="required|number|min:1|max:64"
+        />
+        <StringListInput
+          v-model="createServerForm.spkiPins"
           label="TLS 公钥指纹（可选）"
-          placeholder="sha256/...，多个用逗号分隔"
+          placeholder="sha256/..."
+          add-label="添加指纹"
+          :item-tags="PIN_TAGS"
+          :max="4"
+          tip="自签名证书建议同时填入主 Pin 与下一把预置公钥，便于后续无停机轮换。"
         />
         <FormKit
-          v-model="serverForm.allowLan"
-          type="checkbox"
+          v-model="createServerForm.allowLan"
+          type="switch"
           name="allowLan"
-          label="允许访问内网（需配置 CIDR 白名单）"
+          label="允许访问内网地址"
         />
-        <FormKit
-          v-if="serverForm.allowLan"
-          v-model="serverForm.allowedLanCidrsText"
-          type="text"
-          name="allowedLanCidrsText"
+        <StringListInput
+          v-if="createServerForm.allowLan"
+          v-model="createServerForm.allowedLanCidrs"
           label="内网 CIDR 白名单"
-          placeholder="192.168.1.0/24, 10.0.0.10/32"
-          validation="required"
+          placeholder="192.168.1.0/24"
+          add-label="添加 CIDR"
+          required
+          tip="必须精确限定可访问的内网主机或网段，防止 SSRF。"
         />
       </FormKit>
     </div>
@@ -1018,20 +1498,74 @@ onMounted(() => {
         <VButton type="secondary" :loading="busy" @click="submitForm('music-create-server-form')">
           注册
         </VButton>
-        <VButton :disabled="busy" @click="serverModalVisible = false">取消</VButton>
+        <VButton @click="createServerVisible = false">取消</VButton>
       </VSpace>
     </template>
   </VModal>
 
-  <!-- 配置只读展柜弹窗 -->
-  <VModal v-model:visible="showcaseModalVisible" :width="500" title="配置只读展柜账号">
-    <div class="music-modal-body">
+  <!-- 弹窗：编辑 NAS 服务器与双 SPKI Pin 轮换 -->
+  <VModal v-model:visible="editServerVisible" :width="540" title="编辑服务器与 Pin 轮换">
+    <div v-if="editingServer" class="music-modal-stack">
+      <VDescription>
+        <VDescriptionItem label="服务器地址">
+          <span class="music-mono">{{ editingServer.baseUrl }}</span>
+        </VDescriptionItem>
+        <VDescriptionItem label="服务器 ID">
+          <span class="music-mono">{{ editingServer.serverId }}</span>
+        </VDescriptionItem>
+      </VDescription>
+      <FormKit
+        id="music-edit-server-form"
+        type="form"
+        :actions="false"
+        :config="{ validationVisibility: 'submit' }"
+        @submit="saveServerEdit"
+      >
+        <FormKit
+          v-model="editServerForm.displayName"
+          type="text"
+          name="displayName"
+          label="展示名称"
+          validation="required|length:1,60"
+        />
+        <FormKit
+          v-model.number="editServerForm.maxConcurrentStreams"
+          type="number"
+          name="maxConcurrentStreams"
+          label="单服最大并发流"
+          min="1"
+          max="64"
+          validation="required|number|min:1|max:64"
+        />
+        <StringListInput
+          v-model="editServerForm.spkiPins"
+          label="TLS 公钥指纹（双 Pin 轮换）"
+          placeholder="sha256/..."
+          add-label="追加下一把 Pin"
+          :item-tags="PIN_TAGS"
+          :max="4"
+          tip="轮换步骤：先追加新证书公钥 → 切换服务端证书 → 再移除旧公钥。"
+        />
+      </FormKit>
+    </div>
+    <template #footer>
+      <VSpace>
+        <VButton type="secondary" :loading="busy" @click="submitForm('music-edit-server-form')">
+          保存
+        </VButton>
+        <VButton @click="editServerVisible = false">取消</VButton>
+      </VSpace>
+    </template>
+  </VModal>
+
+  <!-- 弹窗：只读展柜配置（100% 由 showcaseAuthFlows 驱动） -->
+  <VModal v-model:visible="showcaseVisible" :width="500" title="配置只读展柜">
+    <div class="music-modal-stack">
       <VAlert
         type="info"
-        title="仅用于已发布精选歌单的只读试听"
-        description="与个人绑定账号互相隔离，不开放任意搜索。"
+        title="建议使用独立只读子账号"
+        description="切勿复用站长个人主账号；展柜仅用于公开精选歌单试听。"
         :closable="false"
-        style="margin-bottom: 1rem"
       />
       <FormKit
         id="music-showcase-form"
@@ -1041,59 +1575,93 @@ onMounted(() => {
         @submit="saveShowcase"
       >
         <FormKit
-          v-model="showcaseForm.serverId"
-          type="select"
-          name="serverId"
-          label="服务器"
-          :options="activeServerOptions"
-          validation="required"
-        />
-        <FormKit
+          v-if="showcaseFlowOptions.length > 1"
           v-model="showcaseForm.flowId"
           type="select"
           name="flowId"
           label="认证方式"
-          :options="SHOWCASE_FLOW_OPTIONS"
+          :options="showcaseFlowOptions"
+          validation="required"
         />
-        <template v-if="showcaseForm.flowId !== 'apikey'">
+        <template v-if="selectedShowcaseFlow">
           <FormKit
-            v-model="showcaseForm.username"
-            type="text"
-            name="username"
-            label="只读用户名"
+            v-for="field in selectedShowcaseFlow.fields"
+            :key="field"
+            v-model="showcaseForm.credentials[field]"
+            :type="isSensitiveField(field) ? 'password' : 'text'"
+            :name="field"
+            :label="formatFieldLabel(field)"
             validation="required"
-          />
-          <FormKit
-            v-model="showcaseForm.password"
-            type="password"
-            name="password"
-            label="密码"
-            validation="required"
+            autocomplete="off"
           />
         </template>
         <FormKit
-          v-else
-          v-model="showcaseForm.apiKey"
-          type="password"
-          name="apiKey"
-          label="API Key"
-          validation="required"
-        />
-        <FormKit
           v-model="showcaseForm.ack"
-          type="checkbox"
+          type="switch"
           name="ack"
-          label="我已确认发布曲目符合版权规范，并知晓服务器代理带宽开销。"
+          label="我确认已评估版权与出站带宽风险"
           validation="accepted"
         />
       </FormKit>
     </div>
     <template #footer>
       <VSpace>
-        <VButton type="secondary" :loading="busy" @click="submitForm('music-showcase-form')">
-          保存并启用
+        <VButton
+          type="secondary"
+          :loading="busy"
+          :disabled="!selectedShowcaseFlow"
+          @click="submitForm('music-showcase-form')"
+        >
+          验证并启用
         </VButton>
-        <VButton :disabled="busy" @click="showcaseModalVisible = false">取消</VButton>
+        <VButton @click="showcaseVisible = false">取消</VButton>
+      </VSpace>
+    </template>
+  </VModal>
+
+  <!-- 弹窗：强退账号 / 取消占位（带审计原因与同时拉黑） -->
+  <VModal
+    v-model:visible="actionModal.visible"
+    :width="440"
+    :title="actionModal.mode === 'revoke' ? (actionModal.deny ? '强退并拉黑' : '强制解绑') : '取消绑号占位'"
+  >
+    <div class="music-modal-stack">
+      <p class="music-muted" style="margin: 0">
+        对象：<strong style="font-weight: 600">{{ actionModal.label }}</strong>。
+        {{
+          actionModal.mode === 'revoke'
+            ? '凭据与在途媒体票据将立即失效。'
+            : '将释放该用户的待确认绑号名额。'
+        }}
+      </p>
+      <FormKit
+        id="music-pool-action-form"
+        type="form"
+        :actions="false"
+        @submit="confirmPoolAction"
+      >
+        <FormKit
+          v-model="actionModal.deny"
+          type="switch"
+          name="deny"
+          label="同时加入禁绑黑名单"
+        />
+        <FormKit
+          v-model="actionModal.reason"
+          type="text"
+          name="reason"
+          label="原因（可选）"
+          placeholder="记录至审计或黑名单备注"
+          validation="length:0,120"
+        />
+      </FormKit>
+    </div>
+    <template #footer>
+      <VSpace>
+        <VButton type="danger" :loading="busy" @click="submitForm('music-pool-action-form')">
+          {{ actionModal.deny ? '确认并拉黑' : '确认执行' }}
+        </VButton>
+        <VButton @click="actionModal.visible = false">取消</VButton>
       </VSpace>
     </template>
   </VModal>

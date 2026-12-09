@@ -39,17 +39,35 @@ public final class OptionalAiFoundationBridge {
     }
 
     public static Mono<Object> generateTheme(ExtensionGetter extensions, String title, String snippet, boolean pureMusic) {
+        return generateTheme(extensions, null, title, snippet, pureMusic);
+    }
+
+    public static Mono<Object> generateTheme(
+        ExtensionGetter extensions,
+        String modelName,
+        String title,
+        String snippet,
+        boolean pureMusic
+    ) {
         if (extensions == null || !isRuntimePresent()) {
             return Mono.error(unavailable("Optional ai-foundation plugin is not installed"));
         }
-        return SdkDelegate.generateTheme(extensions, title, snippet, pureMusic);
+        return SdkDelegate.generateTheme(extensions, modelName, title, snippet, pureMusic);
     }
 
     public static Mono<Object> generateSegmentation(ExtensionGetter extensions, List<String> lines) {
+        return generateSegmentation(extensions, null, lines);
+    }
+
+    public static Mono<Object> generateSegmentation(
+        ExtensionGetter extensions,
+        String modelName,
+        List<String> lines
+    ) {
         if (extensions == null || !isRuntimePresent()) {
             return Mono.error(unavailable("Optional ai-foundation plugin is not installed"));
         }
-        return SdkDelegate.generateSegmentation(extensions, lines);
+        return SdkDelegate.generateSegmentation(extensions, modelName, lines);
     }
 
     private static MusicException unavailable(String message) {
@@ -89,14 +107,21 @@ public final class OptionalAiFoundationBridge {
             .required("lines")
             .toMap());
 
-        private static Mono<LanguageModel> resolveModel(ExtensionGetter extensions) {
+        private static Mono<LanguageModel> resolveModel(ExtensionGetter extensions, String modelName) {
+            String trimmed = modelName == null ? "" : modelName.trim();
             return Mono.defer(() -> extensions.getEnabledExtension(AiModelService.class))
-                .flatMap(AiModelService::languageModel)
+                .flatMap(svc -> trimmed.isEmpty() ? svc.languageModel() : svc.languageModel(trimmed))
                 .timeout(MODEL_LOOKUP_TIMEOUT)
                 .onErrorResume(err -> Mono.empty());
         }
 
-        static Mono<Object> generateTheme(ExtensionGetter extensions, String title, String snippet, boolean pureMusic) {
+        static Mono<Object> generateTheme(
+            ExtensionGetter extensions,
+            String modelName,
+            String title,
+            String snippet,
+            boolean pureMusic
+        ) {
             String safeTitle = title == null ? "" : title.substring(0, Math.min(title.length(), 120));
             String safeSnippet = snippet == null ? "" : snippet.substring(0, Math.min(snippet.length(), 3000));
             var request = GenerateTextRequest.builder()
@@ -108,10 +133,10 @@ public final class OptionalAiFoundationBridge {
                 .maxOutputTokens(2048)
                 .maxRetries(0)
                 .build();
-            return invoke(extensions, request, false);
+            return invoke(extensions, modelName, request, false);
         }
 
-        static Mono<Object> generateSegmentation(ExtensionGetter extensions, List<String> lines) {
+        static Mono<Object> generateSegmentation(ExtensionGetter extensions, String modelName, List<String> lines) {
             if (lines == null || lines.isEmpty() || lines.size() > MAX_LINES) {
                 return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
                     "lines must contain 1.." + MAX_LINES + " items"));
@@ -124,11 +149,16 @@ public final class OptionalAiFoundationBridge {
                 .maxOutputTokens(6144)
                 .maxRetries(0)
                 .build();
-            return invoke(extensions, request, true);
+            return invoke(extensions, modelName, request, true);
         }
 
-        private static Mono<Object> invoke(ExtensionGetter extensions, GenerateTextRequest request, boolean seg) {
-            return resolveModel(extensions)
+        private static Mono<Object> invoke(
+            ExtensionGetter extensions,
+            String modelName,
+            GenerateTextRequest request,
+            boolean seg
+        ) {
+            return resolveModel(extensions, modelName)
                 .switchIfEmpty(Mono.error(unavailable("No active ai-foundation language model configured")))
                 .flatMap(model -> Mono.defer(() -> model.generateText(request))
                     .timeout(GENERATION_TIMEOUT)

@@ -1,32 +1,65 @@
 package cn.sky.music.app;
 
+import cn.sky.music.core.http.SafeHttpClientImpl;
+import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.SafeNetworkGuard;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import reactor.core.publisher.Mono;
+import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.extension.Secret;
 import run.halo.app.plugin.ReactiveSettingFetcher;
+import tools.jackson.databind.JsonNode;
 
 /**
- * 读取 {@code plugin-ncm-v1-settings}（FormKit 声明式设置）并提供可信客户端 IP 解析。
+ * 读取 {@code plugin-ncm-v1-settings}（Halo 官方 FormKit 声明式设置），
+ * 从 Halo {@link Secret} 解析代理认证凭据，并提供 fail-closed 的可信客户端 IP 解析。
  */
 @Component
 public class MusicSettings {
 
+    public static final String DEFAULT_PAGE_TITLE = "网抑云";
+
     public record Frontstage(boolean pageEnabled, String pageTitle, String publicSearchAudience) {
-        public static final Frontstage DEFAULT = new Frontstage(true, "音乐", "ALL");
+        public static final Frontstage DEFAULT = new Frontstage(true, DEFAULT_PAGE_TITLE, "ALL");
     }
 
-    public record Player(boolean enabled, boolean showMiniVinyl, String position,
-                         boolean autoPlayOnEnter, boolean resumeAcrossPages) {
-        public static final Player DEFAULT = new Player(false, true, "bottom-right", false, true);
+    public record Player(
+        boolean enabled,
+        boolean showMiniVinyl,
+        String position,
+        String compactPosition,
+        boolean autoPlayOnEnter,
+        boolean resumeAcrossPages
+    ) {
+        public static final Player DEFAULT = new Player(false, true, "bottom-right", "bottom-right", false, true);
+
+        public Player(
+            boolean enabled,
+            boolean showMiniVinyl,
+            String position,
+            boolean autoPlayOnEnter,
+            boolean resumeAcrossPages
+        ) {
+            this(enabled, showMiniVinyl, position, position, autoPlayOnEnter, resumeAcrossPages);
+        }
     }
 
     public record Network(
         String outboundProxy,
+        String outboundProxySecret,
         boolean trustProxyHeaders,
         List<SafeNetworkGuard.Cidr> trustedProxies,
         int proxyHops,
@@ -38,47 +71,113 @@ public class MusicSettings {
         int proxyMaxConcurrentSite,
         int proxyMaxConcurrentPerIp
     ) {
-        public static final Network DEFAULT = new Network("", false, List.of(), 1, 120, 120, 30, 300, 600, 16, 2);
+        public static final Network DEFAULT = new Network(
+            "", "", false, List.of(), 1, 120, 120, 30, 300, 600, 16, 2);
+
+        public Network(
+            String outboundProxy,
+            boolean trustProxyHeaders,
+            List<SafeNetworkGuard.Cidr> trustedProxies,
+            int proxyHops,
+            int rateLimitPublicPerMinute,
+            int rateLimitUserPerMinute,
+            int searchPerMinute,
+            int publicCacheSeconds,
+            int siteContentCacheSeconds,
+            int proxyMaxConcurrentSite,
+            int proxyMaxConcurrentPerIp
+        ) {
+            this(outboundProxy, "", trustProxyHeaders, trustedProxies, proxyHops,
+                rateLimitPublicPerMinute, rateLimitUserPerMinute, searchPerMinute,
+                publicCacheSeconds, siteContentCacheSeconds, proxyMaxConcurrentSite, proxyMaxConcurrentPerIp);
+        }
     }
 
-    public record Ai(boolean enabled, int dailyCallLimit) {
-        public static final Ai DEFAULT = new Ai(false, 100);
+    public record Ai(
+        boolean enabled,
+        String modelName,
+        AudiencePolicy.Mode audience,
+        Set<String> allowedRoles,
+        int dailyCallLimit
+    ) {
+        public static final Ai DEFAULT = new Ai(false, "", AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 100);
+
+        public Ai {
+            modelName = modelName == null ? "" : modelName.trim();
+            audience = (audience == null || audience == AudiencePolicy.Mode.ALL)
+                ? AudiencePolicy.Mode.AUTHENTICATED : audience;
+            allowedRoles = allowedRoles == null ? Set.of() : Set.copyOf(allowedRoles);
+        }
+
+        public Ai(boolean enabled, int dailyCallLimit) {
+            this(enabled, "", AudiencePolicy.Mode.AUTHENTICATED, Set.of(), dailyCallLimit);
+        }
+
+        public AudiencePolicy.AudienceRule toAudienceRule() {
+            return new AudiencePolicy.AudienceRule(audience, allowedRoles);
+        }
     }
 
     private final ReactiveSettingFetcher fetcher;
+    private final ReactiveExtensionClient extensionClient;
+
+    @Autowired
+    public MusicSettings(
+        ReactiveSettingFetcher fetcher,
+        ObjectProvider<ReactiveExtensionClient> extensionClientProvider
+    ) {
+        this(fetcher, extensionClientProvider == null ? null : extensionClientProvider.getIfAvailable());
+    }
 
     public MusicSettings(ReactiveSettingFetcher fetcher) {
+        this(fetcher, (ReactiveExtensionClient) null);
+    }
+
+    public MusicSettings(ReactiveSettingFetcher fetcher, ReactiveExtensionClient extensionClient) {
         this.fetcher = fetcher;
+        this.extensionClient = extensionClient;
     }
 
     public Mono<Frontstage> frontstage() {
+        if (fetcher == null) return Mono.just(Frontstage.DEFAULT);
         return fetcher.getSettingValue("frontstage")
-            .map(n -> new Frontstage(
-                n.path("pageEnabled").asBoolean(true),
-                n.path("pageTitle").asString("音乐"),
-                n.path("publicSearchAudience").asString("ALL")))
+            .map(n -> {
+                String title = n.path("pageTitle").asString(DEFAULT_PAGE_TITLE).trim();
+                return new Frontstage(
+                    n.path("pageEnabled").asBoolean(true),
+                    title.isEmpty() ? DEFAULT_PAGE_TITLE : title,
+                    normalizeSearchAudience(n.path("publicSearchAudience").asString("ALL")));
+            })
             .defaultIfEmpty(Frontstage.DEFAULT)
             .onErrorReturn(Frontstage.DEFAULT);
     }
 
     public Mono<Player> player() {
+        if (fetcher == null) return Mono.just(Player.DEFAULT);
         return fetcher.getSettingValue("player")
-            .map(n -> new Player(
-                n.path("enabled").asBoolean(false),
-                n.path("showMiniVinyl").asBoolean(true),
-                n.path("position").asString("bottom-right"),
-                n.path("autoPlayOnEnter").asBoolean(false),
-                n.path("resumeAcrossPages").asBoolean(true)))
+            .map(n -> {
+                String wide = normalizePosition(n.path("position").asString("bottom-right"));
+                String compact = normalizePosition(n.path("compactPosition").asString(wide));
+                return new Player(
+                    n.path("enabled").asBoolean(false),
+                    n.path("showMiniVinyl").asBoolean(true),
+                    wide,
+                    compact,
+                    n.path("autoPlayOnEnter").asBoolean(false),
+                    n.path("resumeAcrossPages").asBoolean(true));
+            })
             .defaultIfEmpty(Player.DEFAULT)
             .onErrorReturn(Player.DEFAULT);
     }
 
     public Mono<Network> network() {
+        if (fetcher == null) return Mono.just(Network.DEFAULT);
         return fetcher.getSettingValue("network")
             .map(n -> new Network(
-                n.path("outboundProxy").asString(""),
+                n.path("outboundProxy").asString("").trim(),
+                n.path("outboundProxySecret").asString("").trim(),
                 n.path("trustProxyHeaders").asBoolean(false),
-                parseCidrs(n.path("trustedProxies").asString("")),
+                parseCidrs(n.path("trustedProxies")),
                 clamp(n.path("proxyHops").asInt(1), 1, 10),
                 clamp(n.path("rateLimitPublicPerMinute").asInt(120), 1, 6000),
                 clamp(n.path("rateLimitUserPerMinute").asInt(120), 1, 6000),
@@ -91,15 +190,46 @@ public class MusicSettings {
             .onErrorReturn(Network.DEFAULT);
     }
 
+    /** 解析出站代理地址与来自 Halo {@link Secret} 的可选认证凭据。 */
+    public Mono<SafeHttpClientImpl.OutboundProxy> resolveOutboundProxy() {
+        return network().flatMap(net -> {
+            String url = net.outboundProxy() == null ? "" : net.outboundProxy().trim();
+            if (url.isEmpty()) {
+                return Mono.just(SafeHttpClientImpl.OutboundProxy.NONE);
+            }
+            String secretName = net.outboundProxySecret() == null ? "" : net.outboundProxySecret().trim();
+            if (secretName.isEmpty() || extensionClient == null) {
+                return Mono.just(new SafeHttpClientImpl.OutboundProxy(url, "", ""));
+            }
+            return extensionClient.fetch(Secret.class, secretName)
+                .map(sec -> {
+                    Map<String, String> data = sec.getStringData() == null ? Map.of() : sec.getStringData();
+                    String user = Objects.requireNonNullElse(data.get("username"), "");
+                    String pass = Objects.requireNonNullElse(data.get("password"), "");
+                    return new SafeHttpClientImpl.OutboundProxy(url, user, pass);
+                })
+                .defaultIfEmpty(new SafeHttpClientImpl.OutboundProxy(url, "", ""))
+                .onErrorReturn(new SafeHttpClientImpl.OutboundProxy(url, "", ""));
+        });
+    }
+
     public Mono<Ai> ai() {
+        if (fetcher == null) return Mono.just(Ai.DEFAULT);
         return fetcher.getSettingValue("ai")
             .map(n -> new Ai(
                 n.path("enabled").asBoolean(false),
+                n.path("modelName").asString("").trim(),
+                parseAiAudience(n.path("audience").asString("AUTHENTICATED")),
+                parseStringSet(n.path("allowedRoles")),
                 clamp(n.path("dailyCallLimit").asInt(100), 0, 10000)))
             .defaultIfEmpty(Ai.DEFAULT)
             .onErrorReturn(Ai.DEFAULT);
     }
 
+    /**
+     * fail-closed 解析客户端 IP：仅在显式开启 {@code trustProxyHeaders} 且配置了至少一条
+     * {@code trustedProxies} CIDR，且当前 TCP 对端命中白名单时，才采信 {@code X-Forwarded-For}。
+     */
     public static String resolveClientIp(ServerRequest req, Network net) {
         InetSocketAddress remote = req.remoteAddress().orElse(null);
         String peerIp = remote != null && remote.getAddress() != null
@@ -107,11 +237,12 @@ public class MusicSettings {
         if (!net.trustProxyHeaders() || remote == null || remote.getAddress() == null) {
             return peerIp;
         }
-        if (!net.trustedProxies().isEmpty()) {
-            InetAddress peerAddr = remote.getAddress();
-            boolean trusted = net.trustedProxies().stream().anyMatch(c -> c.matches(peerAddr));
-            if (!trusted) return peerIp;
+        if (net.trustedProxies() == null || net.trustedProxies().isEmpty()) {
+            return peerIp;
         }
+        InetAddress peerAddr = remote.getAddress();
+        boolean trusted = net.trustedProxies().stream().anyMatch(c -> c.matches(peerAddr));
+        if (!trusted) return peerIp;
         String xff = req.headers().firstHeader("X-Forwarded-For");
         if (xff == null || xff.isBlank()) return peerIp;
         String[] parts = Arrays.stream(xff.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toArray(String[]::new);
@@ -120,9 +251,43 @@ public class MusicSettings {
         return parts[idx];
     }
 
-    private static List<SafeNetworkGuard.Cidr> parseCidrs(String raw) {
-        if (raw == null || raw.isBlank()) return List.of();
-        return Arrays.stream(raw.split(","))
+    private static String normalizeSearchAudience(String raw) {
+        return "AUTHENTICATED".equalsIgnoreCase(raw) ? "AUTHENTICATED" : "ALL";
+    }
+
+    private static String normalizePosition(String raw) {
+        return "bottom-left".equalsIgnoreCase(raw) ? "bottom-left" : "bottom-right";
+    }
+
+    private static AudiencePolicy.Mode parseAiAudience(String raw) {
+        if (raw == null || raw.isBlank()) return AudiencePolicy.Mode.AUTHENTICATED;
+        return switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "ROLE_ALLOWLIST" -> AudiencePolicy.Mode.ROLE_ALLOWLIST;
+            case "ADMIN_ONLY" -> AudiencePolicy.Mode.ADMIN_ONLY;
+            case "DISABLED" -> AudiencePolicy.Mode.DISABLED;
+            default -> AudiencePolicy.Mode.AUTHENTICATED;
+        };
+    }
+
+    /** 兼容 FormKit {@code array}（对象列表 / 字符串列表）与旧逗号分隔文本。 */
+    static List<SafeNetworkGuard.Cidr> parseCidrs(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) return List.of();
+        List<String> rawItems = new ArrayList<>();
+        if (node.isArray()) {
+            for (JsonNode el : node) {
+                if (el.isString()) {
+                    rawItems.add(el.asString(""));
+                } else if (el.isObject() && el.has("cidr")) {
+                    rawItems.add(el.path("cidr").asString(""));
+                }
+            }
+        } else {
+            String raw = node.asString("");
+            if (!raw.isBlank()) {
+                rawItems.addAll(Arrays.asList(raw.split("[,，\\n]")));
+            }
+        }
+        return rawItems.stream()
             .map(String::trim)
             .filter(s -> !s.isEmpty())
             .map(s -> {
@@ -132,8 +297,27 @@ public class MusicSettings {
                     return null;
                 }
             })
-            .filter(java.util.Objects::nonNull)
+            .filter(Objects::nonNull)
             .toList();
+    }
+
+    /** 兼容 FormKit {@code roleSelect}（字符串或字符串数组）与逗号分隔文本。 */
+    static Set<String> parseStringSet(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) return Set.of();
+        Set<String> out = new LinkedHashSet<>();
+        if (node.isArray()) {
+            for (JsonNode el : node) {
+                String v = el.asString("").trim();
+                if (!v.isEmpty()) out.add(v);
+            }
+        } else {
+            String raw = node.asString("");
+            for (String s : raw.split("[,，\\n]")) {
+                String v = s.trim();
+                if (!v.isEmpty()) out.add(v);
+            }
+        }
+        return Set.copyOf(out);
     }
 
     private static int clamp(int v, int min, int max) {

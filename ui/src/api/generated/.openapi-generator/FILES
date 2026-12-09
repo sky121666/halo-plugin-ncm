@@ -20,9 +20,11 @@ models/music-account-binding-audit-view.ts
 models/music-accounts-audit-response.ts
 models/music-admin-cancel-reservation-request.ts
 models/music-ai-action-response.ts
+models/music-ai-status-response.ts
 models/music-auth-flow-view.ts
 models/music-cancel-result-response.ts
 models/music-config-defaults-view.ts
+models/music-delete-config-response.ts
 models/music-denylist-entry-view.ts
 models/music-denylist-response.ts
 models/music-effective-access.ts
@@ -38,8 +40,10 @@ models/music-nas-server-list-response.ts
 models/music-nas-server-retire-response.ts
 models/music-nas-server-update-request.ts
 models/music-nas-server-view.ts
+models/music-preflight-job-list-response.ts
 models/music-preflight-job-view.ts
 models/music-preflight-summary-view.ts
+models/music-preflight-track-issue-view.ts
 models/music-profile-summary-view.ts
 models/music-provider-badge.ts
 models/music-provider-list-response.ts
@@ -52,6 +56,8 @@ models/music-provider-view.ts
 models/music-remove-denylist-request.ts
 models/music-remove-denylist-response.ts
 models/music-reservation-audit-view.ts
+models/music-resolve-link-request.ts
+models/music-resolve-link-response.ts
 models/music-revoke-binding-response.ts
 models/music-showcase-disable-response.ts
 models/music-showcase-list-response.ts
@@ -65,6 +71,8 @@ models/music-uc-binding-poll-view.ts
 models/music-uc-binding-start-request.ts
 models/music-uc-binding-start-view.ts
 models/music-uc-binding-status-view.ts
+models/music-uc-nas-server-list-response.ts
+models/music-uc-nas-server-view.ts
 models/music-uc-reservation-info.ts
 models/music-uc-reset-device-response.ts
 models/music-uc-risk-ack-view.ts

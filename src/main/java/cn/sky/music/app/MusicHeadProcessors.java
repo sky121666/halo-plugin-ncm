@@ -99,6 +99,7 @@ public final class MusicHeadProcessors {
                     js.put("type", "module");
                     js.put("src", ASSETS + "mini-player/index.js" + v);
                     js.put("data-position", cfg.position());
+                    js.put("data-position-compact", cfg.compactPosition());
                     js.put("data-show-vinyl", String.valueOf(cfg.showMiniVinyl()));
                     js.put("data-auto-play", String.valueOf(cfg.autoPlayOnEnter()));
                     js.put("data-resume", String.valueOf(cfg.resumeAcrossPages()));
@@ -108,7 +109,7 @@ public final class MusicHeadProcessors {
                     js.put("data-ncm-autoplay-on-entry", String.valueOf(cfg.autoPlayOnEnter()));
                     js.put("data-ncm-resume", String.valueOf(cfg.resumeAcrossPages()));
                     js.put("data-ncm-position-wide", cfg.position());
-                    js.put("data-ncm-position-compact", cfg.position());
+                    js.put("data-ncm-position-compact", cfg.compactPosition());
                     model.add(f.createOpenElementTag("script", js, AttributeValueQuotes.DOUBLE, false));
                     model.add(f.createCloseElementTag("script"));
                 });

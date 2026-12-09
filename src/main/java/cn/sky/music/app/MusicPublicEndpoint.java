@@ -13,8 +13,14 @@ import cn.sky.music.core.cache.HierarchicalCache;
 import cn.sky.music.core.config.ClientConfigPolicy;
 import cn.sky.music.core.model.ClientConfigExtension;
 import cn.sky.music.core.pool.AccountPoolService;
+import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
+import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.ResourceRefCodec;
+import cn.sky.music.spi.model.CallerContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
@@ -115,12 +121,12 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     .description("管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。"),
                     "client", "客户端标识（如 folia）")),
                     MusicApiDtos.UserConfigUpdateRequest.class, true),
-                Map.class))
+                MusicApiDtos.ConfigDefaultsView.class))
             .POST("/config-defaults/{client}/rollback", this::rollbackConfigDefaults, b -> okJson(
                 writeHeader(pathParam(b.operationId("RollbackMusicConfigDefaults").tag(TAG)
                     .description("管理员将站点默认前端偏好恢复至上一版本。"),
                     "client", "客户端标识（如 folia）")),
-                Map.class))
+                MusicApiDtos.ConfigDefaultsView.class))
             .GET("/my-configs/{client}", this::getMyConfig, b -> okJson(
                 pathParam(b.operationId("GetMyMusicConfig").tag(TAG)
                     .description("读取当前登录用户的客户端偏好配置（含 revision 与 schemaVersion）。"),
@@ -136,11 +142,16 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                 writeHeader(pathParam(b.operationId("DeleteMyMusicConfig").tag(TAG)
                     .description("清除当前登录用户的云端偏好配置，回退继承站点默认。"),
                     "client", "客户端标识（如 folia）")),
-                Map.class))
+                MusicApiDtos.DeleteConfigResponse.class))
+            .POST("/link-resolve", this::resolveLink, b -> okJson(
+                jsonBody(writeHeader(b.operationId("ResolveMusicLink").tag(TAG)
+                    .description("由已注册音源解析分享链接/文案或原生 ID，并尽力拉取公开预览元数据。")),
+                    MusicApiDtos.ResolveLinkRequest.class, true),
+                MusicApiDtos.ResolveLinkResponse.class))
             .GET("/ai-status", this::aiStatus, b -> okJson(
                 b.operationId("GetMusicAiStatus").tag(TAG)
-                    .description("查询音乐 AI 能力开关、运行时插件状态与当日全站额度使用情况。"),
-                Map.class))
+                    .description("查询音乐 AI 能力开关、运行时插件状态、已选模型、受众范围与当日全站额度使用情况。"),
+                MusicApiDtos.AiStatusResponse.class))
             .POST("/ai-themes", this::aiTheme, b -> okJson(
                 jsonBody(writeHeader(b.operationId("GenerateMusicAiTheme").tag(TAG)
                     .description("可选 AI 主题配色生成（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。")),
@@ -376,21 +387,181 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         }).onErrorResume(HttpSupport::handleError);
     }
 
+    private Mono<ServerResponse> resolveLink(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .then(req.bodyToMono(String.class).defaultIfEmpty("{}"))
+                .flatMap(raw -> {
+                    final JsonNode payload;
+                    try {
+                        payload = MAPPER.readTree(raw);
+                    } catch (Exception e) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
+                    }
+                    String text = payload.path("text").asText("").trim();
+                    String hintProvider = payload.path("providerId").asText("").trim();
+                    String serverId = payload.path("serverId").asText("").trim();
+                    String preferredKindRaw = payload.path("preferredKind").asText("").trim();
+                    if (text.isEmpty()) {
+                        return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
+                            false, null, null, null, null, null, null, null, null, null, "请输入分享链接或资源 ID"),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                    }
+                    if (text.length() > 2048) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Input text too long"));
+                    }
+
+                    // 1. 数据驱动调用各已注册音源自身的 parseShareLink（严禁在 app 层写 providerId 分支）
+                    MusicProvider matchedProvider = null;
+                    MusicProvider.ParsedLink parsed = null;
+                    String resolvedServerId = serverId.isEmpty() ? null : serverId;
+
+                    java.util.List<MusicProvider> candidates = new java.util.ArrayList<>();
+                    if (!hintProvider.isEmpty()) {
+                        registry.find(hintProvider).ifPresent(candidates::add);
+                    }
+                    for (MusicProvider p : registry.all()) {
+                        if (candidates.stream().noneMatch(c -> c.descriptor().id().equals(p.descriptor().id()))) {
+                            candidates.add(p);
+                        }
+                    }
+                    for (MusicProvider p : candidates) {
+                        var hit = p.parseShareLink(text);
+                        if (hit.isPresent()) {
+                            matchedProvider = p;
+                            parsed = hit.get();
+                            break;
+                        }
+                    }
+
+                    // 3. 若未命中 URL，但调用方指定了音源且输入是干净原生 ID，则按 preferredKind 组装
+                    if (parsed == null && !hintProvider.isEmpty()
+                        && text.matches("^[A-Za-z0-9_\\-:.]{1,128}$")
+                        && !text.contains("://")) {
+                        var opt = registry.find(hintProvider);
+                        if (opt.isPresent()) {
+                            matchedProvider = opt.get();
+                            ResourceKind kind = parsePreferredKind(preferredKindRaw);
+                            parsed = new MusicProvider.ParsedLink(kind, text);
+                        }
+                    }
+
+                    if (matchedProvider == null || parsed == null) {
+                        return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
+                            false, null, null, null, null, null, null, null, null, null,
+                            "未能识别该链接，请粘贴完整分享链接或先选择音源后填写原生 ID"),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                    }
+
+                    final MusicProvider provider = matchedProvider;
+                    final MusicProvider.ParsedLink link = parsed;
+                    final String pid = provider.descriptor().id();
+                    if (provider.descriptor().serverModel() == MusicProvider.ServerModel.FIXED_UPSTREAM) {
+                        resolvedServerId = null;
+                    }
+                    final String finalServerId = resolvedServerId;
+                    String encodedRef = (provider.descriptor().serverModel() == MusicProvider.ServerModel.ADMIN_MANAGED_SERVER
+                        && finalServerId == null)
+                        ? null
+                        : ResourceRefCodec.encode(new ResourceRef(pid, finalServerId, link.kind(), link.itemId()));
+
+                    // 尽力用纯游客身份拉取公开预览元数据（失败不阻断解析结果）
+                    var catalogOpt = provider.capability(MusicProvider.CatalogCapability.class);
+                    if (catalogOpt.isEmpty()
+                        || provider.descriptor().accessModel() != MusicProvider.AccessModel.PUBLIC_GUEST_AND_ACCOUNT) {
+                        return HttpSupport.okJson(new MusicApiDtos.ResolveLinkResponse(
+                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                            null, null, null, null, null),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                    }
+                    CallerContext guest = CallerContext.guest(Map.of());
+                    var catalog = catalogOpt.get();
+                    Mono<MusicApiDtos.ResolveLinkResponse> previewMono = switch (link.kind()) {
+                        case PLAYLIST -> catalog.getPlaylist(guest, link.itemId(), 0, 1)
+                            .map(detail -> new MusicApiDtos.ResolveLinkResponse(
+                                true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                detail.summary().title(),
+                                detail.summary().creatorName(),
+                                detail.summary().coverUrl(),
+                                detail.total(),
+                                null));
+                        case TRACK -> catalog.getTracks(guest, java.util.List.of(link.itemId()))
+                            .map(list -> {
+                                var track = list == null || list.isEmpty() ? null : list.get(0);
+                                if (track == null) {
+                                    return new MusicApiDtos.ResolveLinkResponse(
+                                        true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                        null, null, null, null, "已识别 ID，未查到公开曲目信息");
+                                }
+                                String artists = track.artists() == null ? null : String.join(" / ",
+                                    track.artists().stream().map(a -> a.name()).filter(n -> n != null && !n.isBlank()).toList());
+                                return new MusicApiDtos.ResolveLinkResponse(
+                                    true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                    track.title(), artists, track.coverUrl(), null, null);
+                            });
+                        case ALBUM -> catalog.getAlbum(guest, link.itemId())
+                            .map(album -> {
+                                String artistHint = (album.tracks() == null || album.tracks().isEmpty()
+                                    || album.tracks().get(0).artists() == null)
+                                    ? null
+                                    : String.join(" / ", album.tracks().get(0).artists().stream()
+                                        .map(a -> a.name()).filter(n -> n != null && !n.isBlank()).toList());
+                                return new MusicApiDtos.ResolveLinkResponse(
+                                    true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                                    album.summary().title(),
+                                    artistHint,
+                                    album.summary().coverUrl(),
+                                    album.tracks() == null ? null : album.tracks().size(),
+                                    null);
+                            });
+                        default -> Mono.just(new MusicApiDtos.ResolveLinkResponse(
+                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                            null, null, null, null, null));
+                    };
+                    return previewMono
+                        .timeout(java.time.Duration.ofSeconds(6))
+                        .onErrorReturn(new MusicApiDtos.ResolveLinkResponse(
+                            true, pid, finalServerId, link.kind().name(), link.itemId(), encodedRef,
+                            null, null, null, null, "已识别 ID，公开预览暂不可用"))
+                        .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private static ResourceKind parsePreferredKind(String raw) {
+        if (raw == null || raw.isBlank()) return ResourceKind.PLAYLIST;
+        return switch (raw.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "TRACK", "SONG" -> ResourceKind.TRACK;
+            case "ALBUM" -> ResourceKind.ALBUM;
+            case "ARTIST" -> ResourceKind.ARTIST;
+            default -> ResourceKind.PLAYLIST;
+        };
+    }
+
     private Mono<ServerResponse> aiStatus(ServerRequest req) {
         return guard.requireAuthenticated(req)
-            .then(settings.ai())
-            .flatMap(cfg -> {
+            .zipWith(settings.ai())
+            .flatMap(tuple -> {
+                var caller = tuple.getT1();
+                var cfg = tuple.getT2();
                 boolean runtime = OptionalAiFoundationBridge.isRuntimePresent();
+                boolean allowed = AudiencePolicy.matches(
+                    cfg.toAudienceRule(), AudiencePolicy.RuleAction.BIND,
+                    caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
                 String dayKey = Instant.now().toString().substring(0, 10);
                 AtomicInteger counter = dailyAiUsage.get(dayKey);
                 int used = counter == null ? 0 : counter.get();
                 boolean withinBudget = cfg.dailyCallLimit() <= 0 || used < cfg.dailyCallLimit();
-                return HttpSupport.okJson(Map.of(
-                    "enabled", cfg.enabled(),
-                    "runtimePresent", runtime,
-                    "available", cfg.enabled() && runtime && withinBudget,
-                    "dailyCallLimit", cfg.dailyCallLimit(),
-                    "usedToday", used),
+                return HttpSupport.okJson(new MusicApiDtos.AiStatusResponse(
+                    cfg.enabled(),
+                    runtime,
+                    cfg.enabled() && runtime && allowed && withinBudget,
+                    cfg.modelName(),
+                    cfg.audience(),
+                    cfg.allowedRoles(),
+                    cfg.dailyCallLimit(),
+                    used),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
             })
             .onErrorResume(HttpSupport::handleError);
@@ -408,10 +579,16 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         return Mono.<ServerResponse>defer(() -> {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
-                .then(settings.ai())
-                .flatMap(cfg -> {
+                .zipWith(settings.ai())
+                .flatMap(tuple -> {
+                    var caller = tuple.getT1();
+                    var cfg = tuple.getT2();
                     if (!cfg.enabled()) {
                         return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "AI feature is disabled"));
+                    }
+                    if (!AudiencePolicy.matches(cfg.toAudienceRule(), AudiencePolicy.RuleAction.BIND,
+                        caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS)) {
+                        return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.FORBIDDEN, "Current account is not allowed to use AI features"));
                     }
                     String dayKey = Instant.now().toString().substring(0, 10);
                     int used = dailyAiUsage.computeIfAbsent(dayKey, k -> new AtomicInteger()).incrementAndGet();
@@ -431,13 +608,15 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 String title = payload.path("title").asText("");
                                 String snippet = payload.path("snippet").asText("");
                                 boolean pureMusic = payload.path("pureMusic").asBoolean(false);
-                                call = OptionalAiFoundationBridge.generateTheme(extensionGetter, title, snippet, pureMusic);
+                                call = OptionalAiFoundationBridge.generateTheme(
+                                    extensionGetter, cfg.modelName(), title, snippet, pureMusic);
                             } else {
                                 java.util.List<String> lines = new java.util.ArrayList<>();
                                 for (JsonNode n : payload.path("lines")) {
                                     lines.add(n.asText(""));
                                 }
-                                call = OptionalAiFoundationBridge.generateSegmentation(extensionGetter, lines);
+                                call = OptionalAiFoundationBridge.generateSegmentation(
+                                    extensionGetter, cfg.modelName(), lines);
                             }
                             return call.flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                         });

@@ -66,7 +66,22 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         }
     }
 
-    private record CachedPublicClient(String proxySpec, ConnectionProvider pool, HttpClient client) {
+    /** 出站代理配置：地址与凭据分离，凭据由 Halo Secret 注入，避免明文写入 ConfigMap。 */
+    public record OutboundProxy(String url, String username, String password) {
+        public static final OutboundProxy NONE = new OutboundProxy("", "", "");
+
+        public OutboundProxy {
+            url = url == null ? "" : url.trim();
+            username = username == null ? "" : username;
+            password = password == null ? "" : password;
+        }
+
+        public boolean isBlank() {
+            return url.isBlank();
+        }
+    }
+
+    private record CachedPublicClient(OutboundProxy proxySpec, ConnectionProvider pool, HttpClient client) {
         void disposeLater() {
             pool.disposeLater().subscribe(null, err -> { /* ignore */ });
         }
@@ -76,7 +91,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         URI.create("https://public.invalid"), false, List.of(), Set.of());
 
     private final Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup;
-    private final Supplier<Mono<String>> outboundProxySupplier;
+    private final Supplier<Mono<OutboundProxy>> outboundProxySupplier;
     private final Map<String, CachedClient> serverClients = new ConcurrentHashMap<>();
     private volatile CachedPublicClient publicClient;
 
@@ -89,8 +104,31 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         Supplier<Mono<String>> outboundProxySupplier
     ) {
         this.serverPolicyLookup = serverPolicyLookup;
-        this.outboundProxySupplier = outboundProxySupplier == null ? () -> Mono.just("") : outboundProxySupplier;
-        this.publicClient = createPublicClient("");
+        this.outboundProxySupplier = outboundProxySupplier == null
+            ? () -> Mono.just(OutboundProxy.NONE)
+            : () -> outboundProxySupplier.get()
+                .defaultIfEmpty("")
+                .map(raw -> new OutboundProxy(raw, "", ""));
+        this.publicClient = createPublicClient(OutboundProxy.NONE);
+    }
+
+    public static SafeHttpClientImpl withProxyConfig(
+        Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup,
+        Supplier<Mono<OutboundProxy>> proxyConfigSupplier
+    ) {
+        return new SafeHttpClientImpl(serverPolicyLookup, proxyConfigSupplier, true);
+    }
+
+    private SafeHttpClientImpl(
+        Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup,
+        Supplier<Mono<OutboundProxy>> proxyConfigSupplier,
+        boolean typed
+    ) {
+        this.serverPolicyLookup = serverPolicyLookup;
+        this.outboundProxySupplier = proxyConfigSupplier == null
+            ? () -> Mono.just(OutboundProxy.NONE)
+            : proxyConfigSupplier;
+        this.publicClient = createPublicClient(OutboundProxy.NONE);
     }
 
     @PreDestroy
@@ -150,10 +188,10 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
 
     private Mono<HttpClient> resolvePublicClient() {
         return outboundProxySupplier.get()
-            .defaultIfEmpty("")
-            .onErrorReturn("")
+            .defaultIfEmpty(OutboundProxy.NONE)
+            .onErrorReturn(OutboundProxy.NONE)
             .map(raw -> {
-                String normalized = raw == null ? "" : raw.trim();
+                OutboundProxy normalized = raw == null ? OutboundProxy.NONE : raw;
                 CachedPublicClient cur = this.publicClient;
                 if (cur != null && Objects.equals(cur.proxySpec(), normalized)) {
                     return cur.client();
@@ -201,7 +239,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         return created.client();
     }
 
-    private CachedPublicClient createPublicClient(String proxySpec) {
+    private CachedPublicClient createPublicClient(OutboundProxy proxySpec) {
         ConnectionProvider pool = ConnectionProvider.builder("music-public")
             .maxConnections(128)
             .maxIdleTime(Duration.ofSeconds(60))
@@ -321,7 +359,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         return Map.copyOf(respHeaders);
     }
 
-    private static HttpClient buildClient(ConnectionProvider pool, ServerTrustPolicy policy, String proxySpec) {
+    private static HttpClient buildClient(ConnectionProvider pool, ServerTrustPolicy policy, OutboundProxy proxySpec) {
         AddressResolverGroup<InetSocketAddress> pinnedResolver = new AddressResolverGroup<>() {
             @Override
             protected AddressResolver<InetSocketAddress> newResolver(EventExecutor executor) {
@@ -434,10 +472,10 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         };
     }
 
-    private static HttpClient applyOutboundProxy(HttpClient base, String proxySpec) {
+    private static HttpClient applyOutboundProxy(HttpClient base, OutboundProxy proxySpec) {
         final URI p;
         try {
-            p = URI.create(proxySpec.trim());
+            p = URI.create(proxySpec.url().trim());
         } catch (RuntimeException e) {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid outbound proxy URL", e);
         }
@@ -457,16 +495,18 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
             default -> throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
                 "Unsupported outbound proxy scheme: " + scheme);
         };
-        String userInfo = p.getRawUserInfo();
+        if (p.getRawUserInfo() != null && !p.getRawUserInfo().isEmpty()) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                "Do not embed credentials in outboundProxy URL; configure outboundProxySecret instead");
+        }
+        String username = proxySpec.username();
+        String password = proxySpec.password();
         return base.proxy(spec -> {
             var b = spec.type(type).host(host).port(port);
-            if (userInfo != null && !userInfo.isEmpty()) {
-                int colon = userInfo.indexOf(':');
-                if (colon >= 0) {
-                    b.username(userInfo.substring(0, colon))
-                        .password(u -> userInfo.substring(colon + 1));
-                } else {
-                    b.username(userInfo);
+            if (!username.isEmpty()) {
+                b.username(username);
+                if (!password.isEmpty()) {
+                    b.password(u -> password);
                 }
             }
         });

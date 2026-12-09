@@ -1,679 +1,679 @@
 /*
- * 严格限定在 .music-scope / .music-modal-body / .music-card-node 内的布局与 FormKit 对齐修正。
- * 不替代 @halo-dev/components 控件，不污染 Halo 宿主样式。
+ * 网抑云 Console / UC / 编辑器轻量布局样式（MIT）
+ * - 零 !important，不覆写 Halo 宿主 FormKit / @halo-dev/components 基础输入样式
+ * - 全部表面/边框/文字色通过 CSS 变量与 color-mix() 适配浅色与深色模式
+ * - 遵循 visual-first-ui：同心圆角、CJK 排版开关、tabular-nums、不对称退场动效
  */
 
-.music-scope,
-.music-modal-body {
-  --music-border: #eaecf0;
-  --music-border-strong: #d0d5dd;
-  --music-surface-subtle: #f9fafb;
-  --music-surface-active: #f2f4f7;
-  --music-ink: #111827;
-  --music-ink-secondary: #4b5563;
-  --music-ink-muted: #6b7280;
-  --music-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+.music-scope {
+  --m-surface: var(--halo-color-bg, var(--color-surface, canvas));
+  --m-surface-subtle: color-mix(in srgb, currentColor 3.5%, transparent);
+  --m-surface-hover: color-mix(in srgb, currentColor 6%, transparent);
+  --m-surface-active: color-mix(in srgb, currentColor 9%, transparent);
+  --m-border: color-mix(in srgb, currentColor 12%, transparent);
+  --m-border-strong: color-mix(in srgb, currentColor 20%, transparent);
+  --m-text: inherit;
+  --m-text-muted: color-mix(in srgb, currentColor 62%, transparent);
+  --m-text-soft: color-mix(in srgb, currentColor 48%, transparent);
+  --m-accent: var(--color-primary, #4c6ef5);
+  --m-ok: #10b981;
+  --m-warn: #f59e0b;
+  --m-danger: #ef4444;
+  --m-radius-lg: 12px;
+  --m-radius-md: 8px;
+  --m-radius-sm: 6px;
+  --m-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --m-dur-in: 200ms;
+  --m-dur-out: 135ms;
+
   box-sizing: border-box;
-  min-width: 0;
-  width: 100%;
-  max-width: 100%;
+  scrollbar-gutter: stable;
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
 }
 
 .music-scope *,
-.music-modal-body * {
+.music-scope *::before,
+.music-scope *::after {
   box-sizing: border-box;
 }
 
-.music-page-container {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  padding: 1rem;
-  max-width: 1320px;
-  width: 100%;
-  min-width: 0;
+.music-scope :is(code, pre, input, textarea, select, .music-mono) {
+  text-autospace: no-autospace;
+  text-spacing-trim: normal;
 }
 
-.music-page-tabs {
-  justify-self: start;
-  max-width: 100%;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-/* 防止任何 VCard 撑破视口宽度 */
-.music-scope .card-wrapper,
-.music-scope .card-header,
-.music-scope .card-body,
-.music-scope .card-footer {
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* 补齐 Halo VCard #header 插槽默认缺失的内边距（与原生 .card-header-title 12px 16px 对齐） */
-.music-scope .music-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem 1rem;
-  flex-wrap: wrap;
-  width: 100%;
-  min-width: 0;
-  min-height: 3.25rem;
-  padding: 0.75rem 1rem;
-}
-
-.music-scope .music-card-header-main {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.music-scope .music-card-title {
-  margin: 0;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--music-ink);
+.music-scope :is(h1, h2, h3, h4) {
   text-wrap: balance;
 }
 
-.music-scope .music-card-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.375rem;
-  height: 1.25rem;
-  padding: 0 0.375rem;
-  border-radius: 9999px;
-  background: var(--music-surface-active);
-  color: var(--music-ink-secondary);
-  font-size: 0.75rem;
-  font-weight: 500;
+.music-scope :is(p, li) {
+  text-wrap: pretty;
+}
+
+.music-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
 }
 
-.music-scope .music-card-meta {
-  font-size: 0.8125rem;
-  color: var(--music-ink-muted);
-  white-space: nowrap;
+.music-num {
+  font-variant-numeric: tabular-nums;
 }
 
-.music-scope .music-card-footer {
+.music-muted {
+  font-size: 0.8125rem;
+  color: var(--m-text-muted);
+}
+
+.music-soft {
+  font-size: 0.75rem;
+  color: var(--m-text-soft);
+}
+
+/* 页面容器与主副双栏 */
+.music-page {
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.music-page-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.music-split {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.music-sidebar {
+  position: sticky;
+  top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.music-sidebar-title {
+  margin: 0;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--m-text-soft);
+  letter-spacing: 0.02em;
+}
+
+.music-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  min-width: 0;
+}
+
+/* 音源标识微章（支持自定义品牌底色，圆角同心） */
+.music-glyph {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--m-radius-sm);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.music-glyph--sm {
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 5px;
+  font-size: 0.6875rem;
+}
+
+.music-glyph--lg {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--m-radius-md);
+  font-size: 0.9375rem;
+}
+
+/* 卡片头部/工具条/底栏 */
+.music-head-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   flex-wrap: wrap;
   padding: 0.75rem 1rem;
-  border-top: 1px solid var(--music-border);
-  background: var(--music-surface-subtle);
 }
 
-.music-scope .music-card-footer--end {
+.music-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.music-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--m-border);
+  background: var(--m-surface-subtle);
+}
+
+.music-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.music-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 12rem;
+}
+
+.music-search-icon {
+  position: absolute;
+  left: 0.625rem;
+  width: 0.9375rem;
+  height: 0.9375rem;
+  color: var(--m-text-soft);
+  pointer-events: none;
+}
+
+.music-search-input {
+  width: 100%;
+  height: 2rem;
+  padding: 0 1.75rem 0 1.95rem;
+  border: 1px solid var(--m-border-strong);
+  border-radius: var(--m-radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 0.8125rem;
+  transition: border-color var(--m-dur-out) var(--m-ease-in);
+}
+
+.music-search-input:focus {
+  outline: none;
+  border-color: var(--m-accent);
+  transition: border-color var(--m-dur-in) var(--m-ease-out);
+}
+
+.music-search-clear {
+  position: absolute;
+  right: 0.375rem;
+  border: 0;
+  background: transparent;
+  color: var(--m-text-soft);
+  cursor: pointer;
+  padding: 0.125rem;
+  display: inline-flex;
+  border-radius: 4px;
+}
+
+.music-search-clear:hover {
+  color: inherit;
+  background: var(--m-surface-hover);
+}
+
+.music-body {
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.music-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--m-border);
+}
+
+.music-footer--end {
   justify-content: flex-end;
 }
 
-.music-scope .music-card-pad {
-  padding: 1rem;
-}
-
-.music-scope .music-stack {
+/* 栅格布局 */
+.music-grid-3 {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.875rem;
 }
 
-.music-scope .music-num {
-  font-variant-numeric: tabular-nums;
-}
-
-.music-scope .music-muted {
-  color: var(--music-ink-muted);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
-
-/* 左栏音源切换 + 右栏主内容 */
-.music-scope .music-workspace {
+.music-grid-2 {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  gap: 1rem;
-  align-items: start;
-  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.875rem;
 }
 
-.music-scope .music-rail {
-  position: sticky;
-  top: 4.5rem;
-  min-width: 0;
+/* 指标条（零多余渐变，干净数字） */
+.music-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
 }
 
-.music-scope .music-rail-list {
+.music-metric {
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-md);
+  background: var(--m-surface-subtle);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  padding: 0.375rem;
 }
 
-.music-scope .music-rail-item {
+.music-metric-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--m-text-muted);
+}
+
+.music-metric-val {
+  font-size: 1.125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+/* 进度条 */
+.music-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--m-surface-active);
+  overflow: hidden;
+  display: flex;
+}
+
+.music-progress-seg {
+  height: 100%;
+  transition: width var(--m-dur-in) var(--m-ease-out);
+}
+
+.music-progress-seg--ok {
+  background: var(--m-ok);
+}
+
+.music-progress-seg--warn {
+  background: var(--m-warn);
+}
+
+.music-progress-seg--danger {
+  background: var(--m-danger);
+}
+
+.music-progress-seg--accent {
+  background: var(--m-accent);
+}
+
+/* 侧栏 VMenu 微调（保持恒定宽度，零布局抖动） */
+.music-nav-row {
   display: flex;
   align-items: center;
-  gap: 0.625rem;
+  justify-content: space-between;
+  gap: 0.5rem;
   width: 100%;
   min-width: 0;
-  padding: 0.5625rem 0.625rem;
-  border: 1px solid transparent;
-  border-radius: 0.5rem;
-  background: transparent;
-  color: var(--music-ink-secondary);
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.3;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 160ms var(--music-ease-out),
-    border-color 160ms var(--music-ease-out),
-    color 160ms var(--music-ease-out),
-    transform 120ms var(--music-ease-out);
 }
 
-.music-scope .music-rail-item:hover {
-  background: var(--music-surface-subtle);
-  color: var(--music-ink);
-}
-
-.music-scope .music-rail-item:active {
-  transform: scale(0.99);
-}
-
-.music-scope .music-rail-item:focus-visible {
-  outline: 2px solid #111827;
-  outline-offset: -2px;
-}
-
-.music-scope .music-rail-item--active {
-  background: var(--music-surface-active);
-  border-color: var(--music-border);
-  color: var(--music-ink);
-}
-
-.music-scope .music-rail-item--active:hover {
-  background: var(--music-surface-active);
-}
-
-.music-scope .music-rail-label {
-  flex: 1;
-  min-width: 0;
+.music-nav-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.music-scope .music-rail-dot {
-  flex: none;
+.music-nav-dot {
   width: 6px;
   height: 6px;
-  border-radius: 9999px;
-  background: #d1d5db;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--m-text-soft);
 }
 
-.music-scope .music-rail-dot--on {
-  background: #10b981;
+.music-nav-dot--on {
+  background: var(--m-ok);
 }
 
-.music-scope .music-rail-dot--warn {
-  background: #f59e0b;
-}
-
-.music-scope .music-rail-dot--off {
-  background: #9ca3af;
-}
-
-.music-scope .music-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: 0.4375rem;
-  font-size: 0.75rem;
-  font-weight: 700;
-  line-height: 1;
-  background: color-mix(in srgb, var(--music-badge-color, #4b5563) 12%, #ffffff);
-  color: var(--music-badge-color, #374151);
-  border: 1px solid color-mix(in srgb, var(--music-badge-color, #4b5563) 20%, transparent);
-}
-
-.music-scope .music-badge--sm {
-  width: 1.375rem;
-  height: 1.375rem;
-  border-radius: 0.3125rem;
-  font-size: 0.6875rem;
-}
-
-/* 消除 Halo 全局 FormKit 的垂直内边距、first:pt-0 与 divide-y 造成的错位与孤立横线 */
-.music-scope .music-form-clean .formkit-form,
-.music-modal-body .formkit-form {
-  display: block;
-}
-
-.music-scope .music-form-clean .formkit-form > * + *,
-.music-modal-body .formkit-form > * + * {
-  border-top-width: 0 !important;
-}
-
-.music-scope .music-form-clean .formkit-outer,
-.music-card-node .formkit-outer {
-  margin: 0 !important;
-  padding: 0 !important;
-  border-top-width: 0 !important;
-  border-bottom-width: 0 !important;
-  max-width: none !important;
-  min-width: 0;
-}
-
-.music-scope .music-form-clean .formkit-wrapper,
-.music-modal-body .formkit-wrapper,
-.music-card-node .formkit-wrapper {
-  max-width: none !important;
-  width: 100%;
-  margin: 0 !important;
-  padding: 0 !important;
-}
-
-.music-scope .music-form-clean .formkit-label,
-.music-modal-body .formkit-label,
-.music-card-node .formkit-label {
-  margin-top: 0 !important;
-  margin-bottom: 0.375rem !important;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: #374151;
-}
-
-.music-scope .music-form-clean .formkit-inner,
-.music-modal-body .formkit-inner,
-.music-card-node .formkit-inner {
-  margin: 0 !important;
-}
-
-.music-scope .music-form-clean .formkit-help,
-.music-modal-body .formkit-help,
-.music-card-node .formkit-help {
-  margin-top: 0.25rem !important;
-  margin-bottom: 0 !important;
-  font-size: 0.75rem;
-  color: var(--music-ink-muted);
-}
-
-.music-scope .music-form-clean .formkit-messages,
-.music-modal-body .formkit-messages,
-.music-card-node .formkit-messages {
-  margin: 0.25rem 0 0 !important;
-  padding: 0 !important;
-}
-
-.music-scope .music-form-clean .formkit-messages:empty,
-.music-modal-body .formkit-messages:empty,
-.music-card-node .formkit-messages:empty {
-  display: none !important;
-}
-
-.music-modal-body .formkit-outer {
-  margin: 0 0 0.875rem !important;
-  padding: 0 !important;
-  border-top-width: 0 !important;
-  max-width: none !important;
-}
-
-.music-modal-body .formkit-outer:last-child {
-  margin-bottom: 0 !important;
-}
-
-/* 策略三列等齐表单网格 */
-.music-scope .music-form-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem;
-  align-items: start;
-  min-width: 0;
-}
-
-.music-scope .music-form-grid--2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.music-scope .music-switch-row {
+/* 行内开关条与列表输入 */
+.music-inline-switch {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-bottom: 1rem;
-  margin-bottom: 1rem;
-  border-bottom: 1px solid var(--music-border);
-}
-
-.music-scope .music-role-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 1rem;
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px dashed var(--music-border);
-}
-
-/* 账号池顶部名额条（4px 细进度条 + 像素对齐的内联修改控件） */
-.music-scope .music-quota-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem 1.5rem;
-  flex-wrap: wrap;
-  padding: 0.875rem 1rem;
-  border-bottom: 1px solid var(--music-border);
-  background: var(--music-surface-subtle);
-}
-
-.music-scope .music-quota-metric {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  min-width: 200px;
-  flex: 1 1 240px;
-  max-width: 380px;
-}
-
-.music-scope .music-quota-headline {
-  display: flex;
-  align-items: baseline;
   justify-content: space-between;
   gap: 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-md);
+  background: var(--m-surface-subtle);
 }
 
-.music-scope .music-quota-value {
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--music-ink);
-  font-variant-numeric: tabular-nums;
+.music-list-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-bottom: 0.875rem;
 }
 
-.music-scope .music-meter {
-  width: 100%;
-  height: 4px;
-  border-radius: 9999px;
-  background: #e5e7eb;
-  overflow: hidden;
+.music-list-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
 }
 
-.music-scope .music-meter__fill {
-  height: 100%;
-  border-radius: 9999px;
-  background: #10b981;
-  transition: width 220ms var(--music-ease-out);
-}
-
-.music-scope .music-meter__fill--warn {
-  background: #f59e0b;
-}
-
-.music-scope .music-meter__fill--full {
-  background: #ef4444;
-}
-
-.music-scope .music-quota-editor {
+.music-list-row {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  flex-wrap: wrap;
 }
 
-.music-scope .music-quota-editor-label {
+.music-list-input {
+  flex: 1;
+  min-width: 0;
+  height: 2.125rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--m-border-strong);
+  border-radius: var(--m-radius-sm);
+  background: transparent;
+  color: inherit;
   font-size: 0.8125rem;
-  font-weight: 500;
-  color: #374151;
-  white-space: nowrap;
 }
 
-.music-scope .music-quota-input {
-  width: 5.5rem;
+.music-list-input:focus {
+  outline: none;
+  border-color: var(--m-accent);
 }
 
-.music-scope .music-quota-input input {
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 次级分组头 */
-.music-scope .music-sub-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.5625rem 1rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--music-ink-secondary);
-  background: var(--music-surface-subtle);
-  border-top: 1px solid var(--music-border);
-  border-bottom: 1px solid var(--music-border);
-}
-
-/* 紧凑安静的空状态（避免整屏空白插画） */
-.music-scope .music-empty-compact {
+/* 扫码区与预览卡 */
+.music-qr-panel {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 0.375rem;
-  padding: 2.25rem 1rem;
-  color: var(--music-ink-muted);
+  gap: 0.625rem;
+  padding: 1.25rem;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-surface-subtle);
   text-align: center;
 }
 
-.music-scope .music-empty-compact__icon {
-  font-size: 1.5rem;
-  color: #9ca3af;
-}
-
-.music-scope .music-empty-compact__title {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--music-ink-secondary);
-}
-
-.music-scope .music-empty-compact__action {
-  margin-top: 0.5rem;
-}
-
-/* L3 折叠技术详情 */
-.music-scope .music-details {
-  border: 1px solid var(--music-border);
-  border-radius: 0.5rem;
-  background: #ffffff;
-  overflow: hidden;
-}
-
-.music-scope .music-details__summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.625rem 1rem;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--music-ink-muted);
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-  transition: color 140ms var(--music-ease-out), background-color 140ms var(--music-ease-out);
-}
-
-.music-scope .music-details__summary::-webkit-details-marker {
-  display: none;
-}
-
-.music-scope .music-details__summary:hover {
-  color: var(--music-ink);
-  background: var(--music-surface-subtle);
-}
-
-.music-scope .music-details__chevron {
-  transition: transform 180ms var(--music-ease-out);
-  font-size: 1rem;
-}
-
-.music-scope .music-details[open] .music-details__chevron {
-  transform: rotate(90deg);
-}
-
-.music-scope .music-details__body {
-  padding: 0.875rem 1rem;
-  border-top: 1px solid var(--music-border);
-  background: var(--music-surface-subtle);
-  display: grid;
-  gap: 0.875rem;
-}
-
-.music-scope .music-kv-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 0.75rem 1rem;
-}
-
-.music-scope .music-kv__label {
-  font-size: 0.75rem;
-  color: var(--music-ink-muted);
-}
-
-.music-scope .music-kv__val {
-  margin-top: 0.125rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--music-ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.music-scope .music-cap-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-
-.music-scope .music-cap-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.125rem 0.5rem;
-  border-radius: 9999px;
-  border: 1px solid var(--music-border);
-  background: #ffffff;
-  font-size: 0.75rem;
-  color: var(--music-ink-secondary);
-}
-
-/* 个人中心二维码与绑定态 */
-.music-scope .music-bound-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem 1rem;
-  flex-wrap: wrap;
-}
-
-.music-scope .music-qr-panel {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 1rem 1.25rem;
-  border: 1px solid var(--music-border);
-  border-radius: 0.625rem;
-  background: var(--music-surface-subtle);
-  margin-top: 1rem;
-}
-
-.music-scope .music-qr-img {
-  display: block;
+.music-qr-frame {
   width: 184px;
   height: 184px;
-  border-radius: 0.375rem;
-  background: #ffffff;
-  padding: 0.375rem;
-  border: 1px solid var(--music-border);
+  padding: 10px;
+  border-radius: var(--m-radius-md);
+  background: #fff;
+  border: 1px solid var(--m-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-/* 精选歌单预检紧凑指标 */
-.music-scope .music-preflight-line {
-  display: inline-flex;
+.music-qr-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.music-preview-card {
+  display: flex;
   align-items: center;
-  gap: 0.5rem;
-  font-size: 0.75rem;
-  color: var(--music-ink-secondary);
-  font-variant-numeric: tabular-nums;
+  gap: 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-md);
+  background: var(--m-surface-subtle);
+  min-width: 0;
+}
+
+.music-preview-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.music-preview-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.music-scope .music-preflight-ok {
-  color: #059669;
-  font-weight: 500;
+.music-preview-tracks {
+  max-height: 11rem;
+  overflow-y: auto;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-sm);
+  font-size: 0.75rem;
 }
 
-.music-scope .music-preflight-bad {
-  color: #dc2626;
+.music-preview-track-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0.625rem;
+  border-bottom: 1px solid var(--m-border);
 }
 
-@media (max-width: 1120px) {
-  .music-scope .music-form-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.music-preview-track-row:last-child {
+  border-bottom: 0;
+}
+
+/* 弹窗与 JSON 快照 */
+.music-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 0.125rem;
+}
+
+.music-code-box {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-md);
+  background: var(--m-surface-subtle);
+  max-height: 18rem;
+  overflow: auto;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 编辑器节点卡片 */
+.music-editor-node {
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--m-border-strong);
+  border-radius: var(--m-radius-lg);
+  background: var(--m-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.music-editor-node--selected {
+  border-color: var(--m-accent);
+}
+
+.music-search-hits {
+  max-height: 13rem;
+  overflow-y: auto;
+  border: 1px solid var(--m-border);
+  border-radius: var(--m-radius-md);
+  display: flex;
+  flex-direction: column;
+}
+
+.music-search-hit {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.45rem 0.625rem;
+  border: 0;
+  border-bottom: 1px solid var(--m-border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  transition: background-color var(--m-dur-out) var(--m-ease-in);
+}
+
+.music-search-hit:last-child {
+  border-bottom: 0;
+}
+
+@media (hover: hover) {
+  .music-search-hit:hover {
+    background: var(--m-surface-hover);
+    transition: background-color var(--m-dur-in) var(--m-ease-out);
   }
+}
+
+/* 渐进披露 InfoTip（Tip 025 悬停意图 + 桥接区 + 视口安全） */
+.music-infotip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.music-infotip-btn {
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--m-text-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color var(--m-dur-out) var(--m-ease-in), background-color var(--m-dur-out) var(--m-ease-in);
+}
+
+.music-infotip-btn:hover,
+.music-infotip-btn:focus-visible {
+  color: inherit;
+  background: var(--m-surface-hover);
+  outline: none;
+}
+
+.music-infotip-pop {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  width: min(17.5rem, calc(100vw - 2rem));
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--m-radius-sm);
+  border: 1px solid var(--m-border-strong);
+  background: var(--m-surface);
+  color: inherit;
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.45;
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
+  z-index: 40;
+  text-wrap: pretty;
+}
+
+.music-infotip-pop::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+}
+
+.music-infotip-pop--bottom {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+.music-infotip-pop--bottom::after {
+  top: auto;
+  bottom: 100%;
+}
+
+.music-infotip-enter-active {
+  transition: opacity var(--m-dur-in) var(--m-ease-out), transform var(--m-dur-in) var(--m-ease-out);
+}
+
+.music-infotip-leave-active {
+  transition: opacity var(--m-dur-out) var(--m-ease-in), transform var(--m-dur-out) var(--m-ease-in);
+}
+
+.music-infotip-enter-from,
+.music-infotip-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(3px);
+}
+
+.music-tag-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
 }
 
 @media (max-width: 960px) {
-  .music-scope .music-workspace {
-    grid-template-columns: minmax(0, 1fr);
+  .music-split {
+    grid-template-columns: 1fr;
   }
 
-  .music-scope .music-rail {
+  .music-sidebar {
     position: static;
   }
 
-  .music-scope .music-rail-list {
-    flex-direction: row;
-    overflow-x: auto;
-    padding: 0.375rem;
-  }
-
-  .music-scope .music-rail-item {
-    width: auto;
-    flex: none;
-    padding: 0.4375rem 0.75rem;
+  .music-grid-3 {
+    grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 640px) {
-  .music-page-container {
-    padding: 0.75rem;
+  .music-grid-2 {
+    grid-template-columns: 1fr;
   }
 
-  .music-scope .music-form-grid,
-  .music-scope .music-form-grid--2 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .music-scope .music-rail-item,
-  .music-scope .music-meter__fill,
-  .music-scope .music-details__chevron {
-    transition: none;
-  }
-
-  .music-scope .music-rail-item:active {
-    transform: none;
+  .music-search-box {
+    width: 100%;
   }
 }

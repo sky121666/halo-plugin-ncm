@@ -67,7 +67,13 @@ export interface MusicProviderQuotaView {
      * @type {number}
      * @memberof MusicProviderQuotaView
      */
-    'hardLimitBytes'?: number;
+    'maxAllowedBindings': number;
+    /**
+     * 
+     * @type {number}
+     * @memberof MusicProviderQuotaView
+     */
+    'maxPoolBytes': number;
     /**
      * 
      * @type {number}
@@ -103,13 +109,13 @@ export interface MusicProviderQuotaView {
      * @type {number}
      * @memberof MusicProviderQuotaView
      */
-    'serializedBytes': number;
+    'reservedRevokeBytes': number;
     /**
      * 
      * @type {number}
      * @memberof MusicProviderQuotaView
      */
-    'softLimitBytes'?: number;
+    'serializedBytes': number;
     /**
      * 
      * @type {number}

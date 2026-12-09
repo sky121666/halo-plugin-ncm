@@ -836,6 +836,35 @@ public class NeteaseProvider implements
         return sb.toString();
     }
 
+    @Override
+    public java.util.Optional<ParsedLink> parseShareLink(String rawInput) {
+        if (rawInput == null || rawInput.isBlank()) return java.util.Optional.empty();
+        var m = java.util.regex.Pattern.compile(
+            "(?:https?://)?(?:y\\.|m\\.)?music\\.163\\.com/(?:#/)?(?:m/)?(song|playlist|album)(?:/([0-9]{1,20})|\\?[^\\s#]*?(?:^|[?&])id=([0-9]{1,20}))",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(rawInput);
+        if (!m.find()) {
+            var q = java.util.regex.Pattern.compile(
+                "music\\.163\\.com/[^\\s]*?(song|playlist|album)[^\\s]*?[?&]id=([0-9]{1,20})",
+                java.util.regex.Pattern.CASE_INSENSITIVE
+            ).matcher(rawInput);
+            if (!q.find()) return java.util.Optional.empty();
+            return toParsedLink(q.group(1), q.group(2));
+        }
+        String id = m.group(2) != null ? m.group(2) : m.group(3);
+        return toParsedLink(m.group(1), id);
+    }
+
+    private static java.util.Optional<ParsedLink> toParsedLink(String type, String id) {
+        if (id == null || id.isBlank()) return java.util.Optional.empty();
+        return switch (type.toLowerCase(java.util.Locale.ROOT)) {
+            case "song" -> java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, id));
+            case "playlist" -> java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, id));
+            case "album" -> java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.ALBUM, id));
+            default -> java.util.Optional.empty();
+        };
+    }
+
     private static String urlEncode(String s) {
         return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8);
     }

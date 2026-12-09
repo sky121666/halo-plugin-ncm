@@ -1,0 +1,232 @@
+package cn.sky.music.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import cn.sky.music.core.FakeExtensionClient;
+import cn.sky.music.core.featured.PreflightJobService;
+import cn.sky.music.core.http.SafeHttpClientImpl;
+import cn.sky.music.core.pool.AccountPoolService;
+import cn.sky.music.core.pool.PoolAdmission;
+import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
+import cn.sky.music.core.security.AudiencePolicy;
+import cn.sky.music.core.security.SafeNetworkGuard;
+import cn.sky.music.core.security.SecretBox;
+import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.provider.kugou.KugouProvider;
+import cn.sky.music.provider.netease.NeteaseProvider;
+import cn.sky.music.provider.qq.QqProvider;
+import cn.sky.music.spi.MusicException;
+import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.model.MediaModels;
+import cn.sky.music.spi.model.MusicModels.ArtistSummary;
+import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
+import cn.sky.music.spi.model.MusicModels.Track;
+import java.net.InetSocketAddress;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.reactive.function.server.ServerRequest;
+import reactor.core.publisher.Mono;
+import run.halo.app.extension.Metadata;
+import run.halo.app.extension.Secret;
+
+/**
+ * 覆盖 P0/P1 后台 UI 契约与安全边界：
+ * bindMode 禁 ALL、名额上限绑定 HARD_DELETE_QUEUE_CAP/2、代理凭据走 Secret 且禁止 URL 明文 userinfo、
+ * resolveClientIp 空 CIDR fail-closed、分享链接数据驱动解析、预检取消续跑与问题明细。
+ */
+class UiContractAndSecurityTest {
+
+    private static final MusicProvider.MusicClock FIXED_CLOCK = () -> Instant.parse("2026-12-09T02:00:00Z");
+
+    private AccountPoolService newPoolService() {
+        var fake = new FakeExtensionClient();
+        var box = SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32]));
+        var store = new V1SecretStore(fake.client(), box);
+        return new AccountPoolService(fake.client(), store, FIXED_CLOCK, PoolAdmission.defaults(), "node-test");
+    }
+
+    @Test
+    void rejectsBindModeAllAndQuotaAboveHardDeleteSafeCap() {
+        AccountPoolService svc = newPoolService();
+        var quota = svc.readQuota("netease").block();
+        assertThat(quota).isNotNull();
+        assertThat(quota.maxAllowedBindings()).isEqualTo(PoolAdmission.defaults().hardDeleteQueueCap() / 2);
+
+        assertThatThrownBy(() -> svc.updatePolicy("netease", new AccountPoolService.PolicyUpdate(
+            true, AudiencePolicy.Mode.ALL, Set.of(),
+            AudiencePolicy.Mode.ALL, Set.of(),
+            LibraryWriteMode.INHERIT_BIND, quota.poolVersion())).block())
+            .isInstanceOf(MusicException.class)
+            .hasMessageContaining("bindMode cannot be ALL");
+
+        assertThatThrownBy(() -> svc.updateQuota("netease", quota.maxAllowedBindings() + 1, quota.poolVersion()).block())
+            .isInstanceOf(MusicException.class)
+            .hasMessageContaining("maxBindings must be between 0 and " + quota.maxAllowedBindings());
+
+        var updated = svc.updateQuota("netease", 5, quota.poolVersion()).block();
+        assertThat(updated).isNotNull();
+        assertThat(updated.effectiveMaxBindings()).isEqualTo(5);
+    }
+
+    @Test
+    void outboundProxyResolvesHaloSecretAndRejectsPlaintextUrlUserInfo() {
+        var fake = new FakeExtensionClient();
+        Secret sec = new Secret();
+        Metadata meta = new Metadata();
+        meta.setName("proxy-auth-secret");
+        sec.setMetadata(meta);
+        sec.setStringData(Map.of("username", "alice", "password", "p@ss:word"));
+        fake.client().create(sec).block();
+
+        MusicSettings settings = new MusicSettings(null, fake.client()) {
+            @Override
+            public Mono<Network> network() {
+                return Mono.just(new Network(
+                    "http://127.0.0.1:7890", "proxy-auth-secret", false, List.of(), 1,
+                    120, 120, 30, 300, 600, 16, 2));
+            }
+        };
+        SafeHttpClientImpl.OutboundProxy resolved = settings.resolveOutboundProxy().block();
+        assertThat(resolved).isNotNull();
+        assertThat(resolved.url()).isEqualTo("http://127.0.0.1:7890");
+        assertThat(resolved.username()).isEqualTo("alice");
+        assertThat(resolved.password()).isEqualTo("p@ss:word");
+
+        // URL 内嵌 user:pass@ 必须被拒绝
+        var badHttp = SafeHttpClientImpl.withProxyConfig(
+            id -> Mono.empty(),
+            () -> Mono.just(new SafeHttpClientImpl.OutboundProxy("http://user:pass@127.0.0.1:7890", "", "")));
+        assertThatThrownBy(() -> badHttp.execute(
+            MusicProvider.SafeHttpClient.Request.get("https://example.com/", Map.of(), null)).block())
+            .isInstanceOf(MusicException.class)
+            .hasMessageContaining("outboundProxySecret");
+        badHttp.shutdown();
+    }
+
+    @Test
+    void resolveClientIpFailsClosedWhenTrustedProxiesEmpty() {
+        var req = MockServerHttpRequest.get("/music/v1/providers")
+            .remoteAddress(new InetSocketAddress("203.0.113.5", 12345))
+            .header("X-Forwarded-For", "198.51.100.7")
+            .build();
+        ServerRequest sr = ServerRequest.create(MockServerWebExchange.from(req), List.of());
+
+        var unsafeEnabledEmpty = new MusicSettings.Network(
+            "", "", true, List.of(), 1, 120, 120, 30, 300, 600, 16, 2);
+        assertThat(MusicSettings.resolveClientIp(sr, unsafeEnabledEmpty)).isEqualTo("203.0.113.5");
+
+        var trusted = new MusicSettings.Network(
+            "", "", true, List.of(SafeNetworkGuard.Cidr.parse("203.0.113.0/24")), 1, 120, 120, 30, 300, 600, 16, 2);
+        assertThat(MusicSettings.resolveClientIp(sr, trusted)).isEqualTo("198.51.100.7");
+    }
+
+    @Test
+    void defaultPageTitleIsWangYiYun() {
+        assertThat(MusicSettings.Frontstage.DEFAULT.pageTitle()).isEqualTo("网抑云");
+    }
+
+    @Test
+    void providersParseTheirOwnShareLinksWithoutCentralHardcoding() {
+        var noop = new SafeHttpClientImpl(id -> Mono.empty());
+        var ncm = new NeteaseProvider(noop, FIXED_CLOCK);
+        var qq = new QqProvider(noop, FIXED_CLOCK);
+        var kugou = new KugouProvider(noop, FIXED_CLOCK);
+        try {
+            assertThat(ncm.parseShareLink("分享歌单 https://music.163.com/#/playlist?id=24381616&userid=1"))
+                .contains(new MusicProvider.ParsedLink(ResourceKind.PLAYLIST, "24381616"));
+            assertThat(ncm.parseShareLink("https://y.music.163.com/m/song?id=186016"))
+                .contains(new MusicProvider.ParsedLink(ResourceKind.TRACK, "186016"));
+            assertThat(qq.parseShareLink("https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV"))
+                .contains(new MusicProvider.ParsedLink(ResourceKind.TRACK, "0039MnYb0qxYhV"));
+            assertThat(qq.parseShareLink("https://y.qq.com/n/ryqq/playlist/8812345678"))
+                .contains(new MusicProvider.ParsedLink(ResourceKind.PLAYLIST, "8812345678"));
+            assertThat(kugou.parseShareLink("https://www.kugou.com/yy/special/single/123456.html"))
+                .contains(new MusicProvider.ParsedLink(ResourceKind.PLAYLIST, "123456"));
+            assertThat(ncm.parseShareLink("https://y.qq.com/n/ryqq/playlist/8812345678")).isEmpty();
+        } finally {
+            noop.shutdown();
+        }
+    }
+
+    @Test
+    void preflightJobResumesFromCanceledAndExposesIssuesAndListing() throws Exception {
+        var svc = new PreflightJobService(FIXED_CLOCK);
+        Track t1 = sampleTrack("1", "晴天", AvailabilityHint.UNKNOWN);
+        Track t2 = sampleTrack("2", "VIP 曲目", AvailabilityHint.TRIAL_ONLY);
+        Track t3 = sampleTrack("3", "无版权", AvailabilityHint.UNAVAILABLE);
+        AtomicInteger probesForT1 = new AtomicInteger();
+        CountDownLatch t1Done = new CountDownLatch(1);
+        CountDownLatch blockT4 = new CountDownLatch(1);
+        Track t4 = sampleTrack("4", "慢探针", AvailabilityHint.UNKNOWN);
+
+        var first = svc.startOrReuse("fp-1", "rev-1", List.of(t1, t2, t3, t4), 1, id -> {
+            if ("1".equals(id)) {
+                probesForT1.incrementAndGet();
+                t1Done.countDown();
+                return Mono.just(MediaModels.PlayStatus.FULL);
+            }
+            return Mono.fromCallable(() -> {
+                blockT4.await(2, TimeUnit.SECONDS);
+                return MediaModels.PlayStatus.FULL;
+            });
+        }, null);
+
+        assertThat(t1Done.await(3, TimeUnit.SECONDS)).isTrue();
+        // 等待 t1/t2/t3 推进后取消
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            var cur = svc.get(first.jobId()).orElseThrow();
+            if (cur.full() + cur.trial() + cur.unavailable() >= 3) break;
+            Thread.sleep(20);
+        }
+        assertThat(svc.cancel(first.jobId())).isTrue();
+        blockT4.countDown();
+
+        // 同版本续跑：已核验的 t1 不应重复探测
+        CountDownLatch finished = new CountDownLatch(1);
+        var resumed = svc.startOrReuse("fp-1", "rev-1", List.of(t1, t2, t3, t4), 2, id -> {
+            if ("1".equals(id)) probesForT1.incrementAndGet();
+            return Mono.just(MediaModels.PlayStatus.FULL);
+        }, summary -> {
+            finished.countDown();
+            return Mono.empty();
+        });
+
+        assertThat(finished.await(3, TimeUnit.SECONDS)).isTrue();
+        var done = svc.get(resumed.jobId()).orElseThrow();
+        assertThat(done.state()).isEqualTo(PreflightJobService.JobState.COMPLETED);
+        assertThat(done.full()).isEqualTo(2);
+        assertThat(done.trial()).isEqualTo(1);
+        assertThat(done.unavailable()).isEqualTo(1);
+        assertThat(done.issues()).extracting(PreflightJobService.TrackIssue::itemId)
+            .containsExactlyInAnyOrder("2", "3");
+        assertThat(probesForT1.get()).isEqualTo(1);
+        assertThat(svc.listLatestByFeatured()).extracting(PreflightJobService.JobStatus::jobId)
+            .contains(resumed.jobId());
+    }
+
+    private static Track sampleTrack(String id, String title, AvailabilityHint hint) {
+        return new Track(
+            new ResourceRef("netease", null, ResourceKind.TRACK, id),
+            title,
+            List.of(new ArtistSummary(new ResourceRef("netease", null, ResourceKind.ARTIST, "a1"), "周杰伦", null, null)),
+            null,
+            240000L,
+            null,
+            null,
+            false,
+            hint,
+            Map.of());
+    }
+}

@@ -53,7 +53,7 @@ public class MusicCoreConfig {
 
     @Bean
     public SafeHttpClientImpl safeHttpClient(ReactiveExtensionClient client, MusicSettings settings) {
-        return new SafeHttpClientImpl(
+        return SafeHttpClientImpl.withProxyConfig(
             serverId -> client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
                 .filter(def -> def.getSpec() != null && !def.getSpec().isRetired())
                 .map(def -> {
@@ -64,7 +64,7 @@ public class MusicCoreConfig {
                     return new SafeNetworkGuard.ServerTrustPolicy(
                         URI.create(s.getBaseUrl()), s.isAllowLan(), cidrs, s.getSpkiSha256Pins());
                 }),
-            () -> settings.network().map(MusicSettings.Network::outboundProxy));
+            settings::resolveOutboundProxy);
     }
 
     @Bean

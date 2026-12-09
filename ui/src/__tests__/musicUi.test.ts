@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   formatApiError,
@@ -6,8 +8,13 @@ import {
   splitCommaList,
 } from '@/api'
 import { buildSharePath, decodeResourceRef, encodeResourceRef } from '@/api/resourceRef'
+import {
+  formatAudienceMode,
+  formatIssueStatus,
+  isSensitiveField,
+} from '@/views/musicLabels'
 
-describe('UI v1 official API & resourceRef helpers', () => {
+describe('UI v1 official API, constraints, and resourceRef helpers', () => {
   it('round-trips canonical binary unpadded Base64URL ResourceRef including / % + : and NAS serverId', () => {
     const ref = {
       provider: 'fnmusic',
@@ -30,7 +37,7 @@ describe('UI v1 official API & resourceRef helpers', () => {
     expect(() => decodeResourceRef(`${encoded}=`)).toThrow(/ResourceRef/)
   })
 
-  it('formats byte counts, parses role lists, formats errors, and uses generated enums', () => {
+  it('formats byte counts, audience labels, issue statuses, and detects sensitive fields', () => {
     expect(formatBytes(512)).toBe('512 B')
     expect(formatBytes(2048)).toBe('2.0 KiB')
     expect(formatBytes(1024 * 1024)).toBe('1.00 MiB')
@@ -43,5 +50,59 @@ describe('UI v1 official API & resourceRef helpers', () => {
     expect(formatApiError(new Error('boom'), 'fallback')).toBe('boom')
     expect(formatApiError(null, 'fallback')).toBe('fallback')
     expect(MusicProviderPolicyViewBindModeEnum.RoleAllowlist).toBe('ROLE_ALLOWLIST')
+    expect(formatAudienceMode('ROLE_ALLOWLIST')).toBe('指定角色')
+    expect(formatIssueStatus('TRIAL')).toBe('仅试听')
+    expect(isSensitiveField('password')).toBe(true)
+    expect(isSensitiveField('apiKey')).toBe(true)
+    expect(isSensitiveField('username')).toBe(false)
+  })
+
+  it('keeps consoleLayout.css free of !important overrides and light-only inline hex traps', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../views/consoleLayout.css'), 'utf8')
+    const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(cssNoComments).not.toContain('!important')
+    expect(cssNoComments).toContain('text-autospace')
+    expect(cssNoComments).toContain('scrollbar-gutter: stable')
+  })
+
+  it('preserves official Halo UI capabilities and eliminates provider hardcoding in views/editor', () => {
+    const providersSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/ConsoleProvidersView.vue'),
+      'utf8',
+    )
+    expect(providersSrc).toContain('type="roleSelect"')
+    expect(providersSrc).toContain('VSwitch')
+    expect(providersSrc).toContain('VDescription')
+    expect(providersSrc).toContain('VPagination')
+    expect(providersSrc).not.toContain('SHOWCASE_FLOW_OPTIONS')
+    expect(providersSrc).not.toContain('max="5000"')
+    // BIND_AUDIENCE_OPTIONS must never include ALL
+    const bindBlock = providersSrc.match(/BIND_AUDIENCE_OPTIONS[\s\S]*?\]/)?.[0] ?? ''
+    expect(bindBlock).not.toContain('.All')
+
+    const editorIndex = readFileSync(resolve(import.meta.dirname, '../editor/index.ts'), 'utf8')
+    const editorIndexCode = editorIndex
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+    expect(editorIndexCode).toContain("provider: { default: '' }")
+    // Only legacy data-ncm-card compatibility branch may reference netease
+    expect(editorIndexCode.match(/netease/g)?.length ?? 0).toBe(1)
+
+    const editorView = readFileSync(
+      resolve(import.meta.dirname, '../editor/MusicCardNodeView.vue'),
+      'utf8',
+    )
+    expect(editorView).not.toContain('netease')
+    expect(editorView).toContain('submitForm(')
+
+    const ucSrc = readFileSync(resolve(import.meta.dirname, '../views/UcBindingView.vue'), 'utf8')
+    expect(ucSrc).toContain('listUcAvailableServers')
+    expect(ucSrc).toContain('submitForm(')
+    expect(ucSrc).not.toContain('#111827')
+    expect(ucSrc).not.toContain('type="checkbox"')
+
+    const entrySrc = readFileSync(resolve(import.meta.dirname, '../index.ts'), 'utf8')
+    expect(entrySrc).toContain("DISPLAY_NAME = '网抑云'")
+    expect(entrySrc).toContain("'plugin:self:tabs:create'")
   })
 })

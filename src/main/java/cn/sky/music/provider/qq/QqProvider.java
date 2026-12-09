@@ -1144,6 +1144,41 @@ public class QqProvider implements
         return url;
     }
 
+    @Override
+    public java.util.Optional<ParsedLink> parseShareLink(String rawInput) {
+        if (rawInput == null || rawInput.isBlank()) return java.util.Optional.empty();
+        var lower = rawInput;
+        var song = java.util.regex.Pattern.compile(
+            "y\\.qq\\.com/[^\\s]*?(?:songDetail/|song/)([A-Za-z0-9]{6,32})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(lower);
+        if (song.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, song.group(1)));
+        }
+        var songParam = java.util.regex.Pattern.compile(
+            "y\\.qq\\.com/[^\\s]*?[?&]songmid=([A-Za-z0-9]{6,32})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(lower);
+        if (songParam.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, songParam.group(1)));
+        }
+        var playlist = java.util.regex.Pattern.compile(
+            "y\\.qq\\.com/[^\\s]*?(?:playlist/|playsquare/|details\\.html\\?[^\\s]*?(?:id|tid)=|taoge\\.html\\?[^\\s]*?id=)([0-9]{4,20})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(lower);
+        if (playlist.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, playlist.group(1)));
+        }
+        var album = java.util.regex.Pattern.compile(
+            "y\\.qq\\.com/[^\\s]*?(?:albumDetail/|album/)([A-Za-z0-9]{6,32})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(lower);
+        if (album.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.ALBUM, album.group(1)));
+        }
+        return java.util.Optional.empty();
+    }
+
     private static String randomHex(int chars) {
         byte[] b = new byte[(chars + 1) / 2];
         RANDOM.nextBytes(b);

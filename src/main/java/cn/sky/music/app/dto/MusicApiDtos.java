@@ -74,6 +74,8 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<AuthFlowView> authFlows,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<String> lyricFormats,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean supportsGuestPreflight,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean supportsRelayDiscovery,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<AuthFlowView> showcaseAuthFlows,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) EffectiveAccess effective
     ) {
     }
@@ -88,7 +90,57 @@ public final class MusicApiDtos {
     public record ConfigDefaultsView(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String client,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int schemaVersion,
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Object> config
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean hasPrevious,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Object> config,
+        List<String> ignoredUnknownKeys
+    ) {
+    }
+
+    @Schema(name = "MusicDeleteConfigResponse")
+    public record DeleteConfigResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String client,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean cleared,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean existed,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision
+    ) {
+    }
+
+    @Schema(name = "MusicAiStatusResponse")
+    public record AiStatusResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean enabled,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean runtimePresent,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean available,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String modelName,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) AudiencePolicy.Mode audience,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Set<String> allowedRoles,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int dailyCallLimit,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int usedToday
+    ) {
+    }
+
+    @Schema(name = "MusicResolveLinkRequest")
+    public record ResolveLinkRequest(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String text,
+        String providerId,
+        String serverId,
+        String preferredKind
+    ) {
+    }
+
+    @Schema(name = "MusicResolveLinkResponse")
+    public record ResolveLinkResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean matched,
+        String providerId,
+        String serverId,
+        String kind,
+        String itemId,
+        String encodedRef,
+        String title,
+        String subtitle,
+        String coverUrl,
+        Integer trackCount,
+        String message
     ) {
     }
 
@@ -158,6 +210,7 @@ public final class MusicApiDtos {
     public record ProviderQuotaView(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String providerId,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int effectiveMaxBindings,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxAllowedBindings,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int activeBindings,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int activeReservations,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int occupied,
@@ -170,8 +223,8 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int totalWorstCaseDeleteSlots,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int hardDeleteQueueCap,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int serializedBytes,
-        Integer softLimitBytes,
-        Integer hardLimitBytes
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int reservedRevokeBytes,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int maxPoolBytes
     ) {
     }
 
@@ -214,7 +267,8 @@ public final class MusicApiDtos {
         String fnId,
         Boolean allowLan,
         List<String> allowedLanCidrs,
-        List<String> spkiSha256Pins
+        List<String> spkiSha256Pins,
+        Integer maxConcurrentStreams
     ) {
     }
 
@@ -409,6 +463,9 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String playlistId,
         String title,
         String description,
+        String coverUrl,
+        String creatorName,
+        Integer trackCount,
         Boolean published,
         Boolean guestDefaultPlayer,
         Integer sortOrder
@@ -419,6 +476,9 @@ public final class MusicApiDtos {
     public record FeaturedPlaylistUpdateRequest(
         String title,
         String description,
+        String coverUrl,
+        String creatorName,
+        Integer trackCount,
         Boolean published,
         Boolean guestDefaultPlayer
     ) {
@@ -443,6 +503,15 @@ public final class MusicApiDtos {
     ) {
     }
 
+    @Schema(name = "MusicPreflightTrackIssueView")
+    public record PreflightTrackIssueView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String itemId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String title,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String artist,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String status
+    ) {
+    }
+
     @Schema(name = "MusicPreflightJobView")
     public record PreflightJobView(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String jobId,
@@ -456,11 +525,32 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int pending,
         Instant startedAt,
         Instant updatedAt,
-        String error
+        String error,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<PreflightTrackIssueView> issues
     ) {
     }
 
-    // ---------- UC: Personal Binding Lifecycle ----------
+    @Schema(name = "MusicPreflightJobListResponse")
+    public record PreflightJobListResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<PreflightJobView> items
+    ) {
+    }
+
+    // ---------- UC: Available Managed NAS Servers & Personal Binding ----------
+
+    @Schema(name = "MusicUcNasServerView")
+    public record UcNasServerView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String serverId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String displayName,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String hostHint
+    ) {
+    }
+
+    @Schema(name = "MusicUcNasServerListResponse")
+    public record UcNasServerListResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<UcNasServerView> items
+    ) {
+    }
 
     @Schema(name = "MusicUcBindingInfo")
     public record UcBindingInfo(

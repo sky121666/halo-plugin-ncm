@@ -713,6 +713,40 @@ public class KugouProvider implements
             .collect(Collectors.joining("&"));
     }
 
+    @Override
+    public java.util.Optional<ParsedLink> parseShareLink(String rawInput) {
+        if (rawInput == null || rawInput.isBlank()) return java.util.Optional.empty();
+        var gcid = java.util.regex.Pattern.compile(
+            "kugou\\.com/[^\\s]*?(?:global_collection_id=|special/single/)([A-Za-z0-9_\\-]{4,64})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(rawInput);
+        if (gcid.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, gcid.group(1).replace(".html", "")));
+        }
+        var mix = java.util.regex.Pattern.compile(
+            "kugou\\.com/[^\\s]*?mixsong/([A-Za-z0-9]{4,32})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(rawInput);
+        if (mix.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, mix.group(1)));
+        }
+        var hash = java.util.regex.Pattern.compile(
+            "kugou\\.com/[^\\s]*?[?&]hash=([A-Fa-f0-9]{32})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(rawInput);
+        if (hash.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, hash.group(1).toUpperCase(java.util.Locale.ROOT)));
+        }
+        var album = java.util.regex.Pattern.compile(
+            "kugou\\.com/[^\\s]*?album/(?:info/)?([A-Za-z0-9]{4,32})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(rawInput);
+        if (album.find()) {
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.ALBUM, album.group(1)));
+        }
+        return java.util.Optional.empty();
+    }
+
     private static String enc(String s) {
         return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8);
     }

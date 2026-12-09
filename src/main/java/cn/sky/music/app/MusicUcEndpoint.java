@@ -44,6 +44,7 @@ import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -51,6 +52,7 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.endpoint.CustomEndpoint;
 import run.halo.app.extension.GroupVersion;
+import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ReactiveExtensionClient;
 
 /**
@@ -113,6 +115,9 @@ public class MusicUcEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
+            .GET("/providers/{p}/servers/list", this::listAvailableServers, b -> okJson(
+                pathParam(b.operationId("ListUcAvailableServers").tag(TAG).description("列出该托管音源当前可用（未退役）的服务器脱敏摘要"), "p", "音源 ID"),
+                MusicApiDtos.UcNasServerListResponse.class))
             .GET("/providers/{p}/binding/status", this::bindingStatus, b -> okJson(
                 pathParam(b.operationId("GetUcBindingStatus").tag(TAG).description("读取当前用户在该音源的绑定与占位状态"), "p", "音源 ID"),
                 MusicApiDtos.UcBindingStatusView.class))
@@ -160,6 +165,45 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     "p", "音源 ID"), "action", "写操作名")), Map.class, false),
                 Map.class))
             .build();
+    }
+
+    private Mono<ServerResponse> listAvailableServers(ServerRequest req) {
+        String p = req.pathVariable("p");
+        MusicProvider provider = registry.require(p);
+        return guard.requireAuthenticated(req)
+            .flatMap(caller -> {
+                if (provider.descriptor().serverModel() != MusicProvider.ServerModel.ADMIN_MANAGED_SERVER) {
+                    return HttpSupport.okJson(new MusicApiDtos.UcNasServerListResponse(List.of()),
+                        HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                }
+                return client.listAll(ServerDefinition.class, ListOptions.builder().build(), Sort.unsorted())
+                    .filter(d -> d.getSpec() != null
+                        && p.equals(d.getSpec().getProviderId())
+                        && !d.getSpec().isRetired())
+                    .map(d -> new MusicApiDtos.UcNasServerView(
+                        d.getSpec().getServerId(),
+                        d.getSpec().getDisplayName() != null && !d.getSpec().getDisplayName().isBlank()
+                            ? d.getSpec().getDisplayName()
+                            : redactHostHint(d.getSpec().getBaseUrl()),
+                        redactHostHint(d.getSpec().getBaseUrl())))
+                    .collectList()
+                    .flatMap(items -> HttpSupport.okJson(new MusicApiDtos.UcNasServerListResponse(items),
+                        HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+            })
+            .onErrorResume(HttpSupport::handleError);
+    }
+
+    private static String redactHostHint(String baseUrl) {
+        if (baseUrl == null || baseUrl.isBlank()) return "";
+        try {
+            java.net.URI u = java.net.URI.create(baseUrl);
+            String host = u.getHost();
+            if (host == null || host.isBlank()) return "";
+            int port = u.getPort();
+            return port > 0 ? host + ":" + port : host;
+        } catch (RuntimeException e) {
+            return "";
+        }
     }
 
     private Mono<ServerResponse> bindingStatus(ServerRequest req) {

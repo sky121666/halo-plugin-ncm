@@ -38,6 +38,8 @@ import type { MusicUcBindingStartView } from '../models';
 // @ts-ignore
 import type { MusicUcBindingStatusView } from '../models';
 // @ts-ignore
+import type { MusicUcNasServerListResponse } from '../models';
+// @ts-ignore
 import type { MusicUcResetDeviceResponse } from '../models';
 // @ts-ignore
 import type { MusicUcRiskAckView } from '../models';
@@ -393,6 +395,47 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 列出该托管音源当前可用（未退役）的服务器脱敏摘要
+         * @param {string} p 音源 ID
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listUcAvailableServers: async (p: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'p' is not null or undefined
+            assertParamExists('listUcAvailableServers', 'p', p)
+            const localVarPath = `/apis/uc.api.music.5ee.net/v1alpha1/providers/{p}/servers/list`
+                .replace(`{${"p"}}`, encodeURIComponent(String(p)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
 
     
@@ -766,6 +809,18 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * 列出该托管音源当前可用（未退役）的服务器脱敏摘要
+         * @param {string} p 音源 ID
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async listUcAvailableServers(p: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcNasServerListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.listUcAvailableServers(p, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.listUcAvailableServers']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 只读轮询扫码状态
          * @param {string} p 音源 ID
          * @param {string} opId 绑号操作 ID
@@ -906,6 +961,15 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          */
         issueUcRiskAck(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiIssueUcRiskAckRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicUcRiskAckView> {
             return localVarFp.issueUcRiskAck(requestParameters.p, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 列出该托管音源当前可用（未退役）的服务器脱敏摘要
+         * @param {UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServersRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        listUcAvailableServers(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServersRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicUcNasServerListResponse> {
+            return localVarFp.listUcAvailableServers(requestParameters.p, options).then((request) => request(axios, basePath));
         },
         /**
          * 只读轮询扫码状态
@@ -1152,6 +1216,20 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiIssueUcRiskAckRequest {
 }
 
 /**
+ * Request parameters for listUcAvailableServers operation in UcApiMusic5eeNetV1alpha1MusicUcApi.
+ * @export
+ * @interface UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServersRequest
+ */
+export interface UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServersRequest {
+    /**
+     * 音源 ID
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServers
+     */
+    readonly p: string
+}
+
+/**
  * Request parameters for pollUcBinding operation in UcApiMusic5eeNetV1alpha1MusicUcApi.
  * @export
  * @interface UcApiMusic5eeNetV1alpha1MusicUcApiPollUcBindingRequest
@@ -1366,6 +1444,17 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      */
     public issueUcRiskAck(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiIssueUcRiskAckRequest, options?: RawAxiosRequestConfig) {
         return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).issueUcRiskAck(requestParameters.p, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 列出该托管音源当前可用（未退役）的服务器脱敏摘要
+     * @param {UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServersRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
+     */
+    public listUcAvailableServers(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiListUcAvailableServersRequest, options?: RawAxiosRequestConfig) {
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).listUcAvailableServers(requestParameters.p, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

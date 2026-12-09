@@ -25,6 +25,14 @@ public interface MusicProvider {
         return type.isInstance(this) ? Optional.of(type.cast(this)) : Optional.empty();
     }
 
+    /** 解析该音源的分享链接或分享文案（仅在各自 provider 内实现，core/app/ui 严禁按 providerId 硬编码正则）。 */
+    default Optional<ParsedLink> parseShareLink(String rawInput) {
+        return Optional.empty();
+    }
+
+    record ParsedLink(ResourceKind kind, String itemId) {
+    }
+
     /** 能力族标记父接口。 */
     sealed interface ProviderCapability permits
         CatalogCapability, SearchCapability, ExploreCapability,

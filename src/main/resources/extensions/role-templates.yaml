@@ -39,6 +39,9 @@ rules:
     resourceNames: [ "folia" ]
     verbs: [ "get", "update", "delete" ]
   - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "link-resolve" ]
+    verbs: [ "create" ]
+  - apiGroups: [ "api.music.5ee.net" ]
     resources: [ "ai-status" ]
     verbs: [ "list" ]
   - apiGroups: [ "api.music.5ee.net" ]
@@ -47,6 +50,11 @@ rules:
   - apiGroups: [ "api.music.5ee.net" ]
     resources: [ "ai-segmentations" ]
     verbs: [ "create" ]
+  # UC 可用托管 NAS 服务器脱敏列表（不含 SPKI pin 与内网 CIDR）
+  - apiGroups: [ "uc.api.music.5ee.net" ]
+    resources: [ "providers/servers" ]
+    resourceNames: [ "*/list" ]
+    verbs: [ "get" ]
   # UC 绑定动作（实际是否允许绑定由服务端按单池 bindPolicy + 双边 PAT 再次裁决，默认 ADMIN_ONLY）
   - apiGroups: [ "uc.api.music.5ee.net" ]
     resources: [ "providers/binding" ]
@@ -152,7 +160,7 @@ rules:
     verbs: [ "create" ]
   - apiGroups: [ "console.api.music.5ee.net" ]
     resources: [ "preflight-jobs" ]
-    verbs: [ "get", "delete" ]
+    verbs: [ "list", "get", "delete" ]
 ---
 apiVersion: v1alpha1
 kind: Role

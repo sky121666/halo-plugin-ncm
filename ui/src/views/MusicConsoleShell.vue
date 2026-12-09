@@ -6,6 +6,8 @@ import { computed, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiMusic2Line from '~icons/ri/music-2-line'
+import RiPulseLine from '~icons/ri/pulse-line'
+import RiSettings3Line from '~icons/ri/settings-3-line'
 
 const ConsoleProvidersView = defineAsyncComponent(() => import('./ConsoleProvidersView.vue'))
 const ConsoleFeaturedView = defineAsyncComponent(() => import('./ConsoleFeaturedView.vue'))
@@ -36,6 +38,12 @@ const settingsRoute = {
   query: { tab: 'frontstage' },
 }
 
+const statusRoute = {
+  name: 'PluginDetail',
+  params: { name: 'plugin-ncm' },
+  query: { tab: 'status' },
+}
+
 function selectTab(id: string | number) {
   if (id === activeTab.value) return
   void router.push({ query: { ...route.query, tab: String(id) } })
@@ -53,7 +61,18 @@ function openMusicPage() {
     </template>
     <template #actions>
       <VSpace>
-        <VButton v-if="canEditSettings" :route="settingsRoute">插件设置</VButton>
+        <VButton v-if="canEditSettings" :route="statusRoute">
+          <template #icon>
+            <RiPulseLine />
+          </template>
+          运行状态
+        </VButton>
+        <VButton v-if="canEditSettings" :route="settingsRoute">
+          <template #icon>
+            <RiSettings3Line />
+          </template>
+          插件设置
+        </VButton>
         <VButton @click="openMusicPage">
           <template #icon>
             <RiExternalLinkLine />
@@ -64,7 +83,7 @@ function openMusicPage() {
     </template>
   </VPageHeader>
 
-  <div class="music-scope music-page-container">
+  <div class="music-scope music-page">
     <nav v-if="tabs.length > 1" aria-label="网抑云管理分区" class="music-page-tabs">
       <VTabbar
         :active-id="activeTab"

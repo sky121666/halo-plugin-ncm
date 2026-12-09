@@ -108,6 +108,7 @@ public class AccountPoolService {
     public record QuotaSummary(
         String providerId,
         int effectiveMaxBindings,
+        int maxAllowedBindings,
         int activeBindings,
         int activeReservations,
         int occupied,
@@ -125,6 +126,13 @@ public class AccountPoolService {
     ) {
     }
 
+    /**
+     * 按单对象待删 Secret 物理硬顶（每条绑定最坏预留 2 个待删槽位）推导的安全名额上界。
+     */
+    public int maxAllowedBindings() {
+        return Math.max(1, admission.hardDeleteQueueCap() / 2);
+    }
+
     public Mono<QuotaSummary> readQuota(String providerId) {
         return getOrCreatePool(providerId).map(pool -> {
             Spec spec = pool.getSpec();
@@ -138,6 +146,7 @@ public class AccountPoolService {
             return new QuotaSummary(
                 providerId,
                 spec.getEffectiveMaxBindings(),
+                maxAllowedBindings(),
                 spec.getBindings().size(),
                 activeRes,
                 occupied,
@@ -842,6 +851,10 @@ public class AccountPoolService {
     }
 
     public Mono<ProviderAccountPool> updatePolicy(String providerId, PolicyUpdate req) {
+        if (req.bindMode() == AudiencePolicy.Mode.ALL) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                "bindMode cannot be ALL; anonymous guests cannot bind personal accounts"));
+        }
         return updatePoolSingleCasOrRetry(providerId, req.expectedPoolVersion(), spec -> {
             spec.setEnabled(req.enabled());
             spec.setPublicReadMode(req.publicReadMode());
@@ -856,8 +869,10 @@ public class AccountPoolService {
     }
 
     public Mono<QuotaSummary> updateQuota(String providerId, int newMaxBindings, long expectedPoolVersion) {
-        if (newMaxBindings < 0) {
-            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "maxBindings must be >= 0"));
+        int cap = maxAllowedBindings();
+        if (newMaxBindings < 0 || newMaxBindings > cap) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                "maxBindings must be between 0 and " + cap + " (hard delete queue cap=" + admission.hardDeleteQueueCap() + ")"));
         }
         return updatePoolSingleCasOrRetry(providerId, expectedPoolVersion, spec -> {
             spec.setEffectiveMaxBindings(newMaxBindings);

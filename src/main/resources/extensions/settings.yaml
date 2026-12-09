@@ -10,50 +10,71 @@ spec:
     - group: frontstage
       label: 音乐页与公开访问
       formSchema:
-        - $formkit: checkbox
+        - $formkit: switch
+          id: frontstagePageEnabled
           name: pageEnabled
           label: 启用独立音乐页（/music）
           value: true
         - $formkit: text
+          if: "$get(frontstagePageEnabled).value"
           name: pageTitle
           label: 音乐页标题
-          value: "音乐"
+          value: "网抑云"
+          validation: "required|length:1,40"
         - $formkit: select
+          if: "$get(frontstagePageEnabled).value"
           name: publicSearchAudience
           label: 匿名自由搜歌与点播
-          help: 小带宽或遭遇爬虫刷出口 IP 时可一键切换为「仅登录用户」，精选歌单与文章卡片不受影响。
+          help: 小带宽或遭遇爬虫刷出口 IP 时可切换为「仅登录用户」，精选歌单与文章卡片不受影响。
           value: "ALL"
           options:
-            - label: 允许所有访客（纯游客态 + 限流 + 缓存）
+            - label: 允许所有访客（纯游客态）
               value: "ALL"
-            - label: 仅登录用户（匿名访客仅看精选与卡片）
+            - label: 仅登录用户
               value: "AUTHENTICATED"
     - group: player
       label: 主题播放器
       formSchema:
-        - $formkit: checkbox
+        - $formkit: switch
+          id: playerEnabled
           name: enabled
           label: 启用主题播放器
-          help: 为博客主题页面注入共享播放接口 window.MusicPlayer。
+          help: 为博客主题注入共享播放接口（window.NcmThemePlayer / window.MusicPlayer）。
           value: false
-        - $formkit: checkbox
+        - $formkit: switch
+          id: playerShowMiniVinyl
+          if: "$get(playerEnabled).value"
           name: showMiniVinyl
           label: 显示悬浮黑胶
           value: true
         - $formkit: select
+          if: "$get(playerEnabled).value && $get(playerShowMiniVinyl).value"
           name: position
-          label: 悬浮位置
+          label: 宽屏默认位置
           value: "bottom-right"
           options:
             - label: 右下角
               value: "bottom-right"
             - label: 左下角
               value: "bottom-left"
-        - $formkit: checkbox
+        - $formkit: select
+          if: "$get(playerEnabled).value && $get(playerShowMiniVinyl).value"
+          name: compactPosition
+          label: 窄屏默认位置
+          help: 视口宽度 ≤ 767px 时生效，访客手动切换角落后优先使用访客偏好。
+          value: "bottom-right"
+          options:
+            - label: 右下角
+              value: "bottom-right"
+            - label: 左下角
+              value: "bottom-left"
+        - $formkit: switch
+          if: "$get(playerEnabled).value"
           name: autoPlayOnEnter
           label: 进站自动播放
           value: false
-        - $formkit: checkbox
+        - $formkit: switch
+          if: "$get(playerEnabled).value"
           name: resumeAcrossPages
           label: 跨页自动续播
           value: true
@@ -61,76 +82,151 @@ spec:
       label: 网络、缓存与限流
       formSchema:
         - $formkit: text
+          id: networkOutboundProxy
           name: outboundProxy
-          label: 出站 HTTP 代理
-          help: 可选，例如 http://127.0.0.1:7890。
+          label: 出站代理地址
+          placeholder: "http://127.0.0.1:7890"
+          help: 仅支持 http / https / socks4 / socks5，禁止在地址中内嵌账号密码；需要认证请选择下方密钥。
           value: ""
-        - $formkit: checkbox
+          validation: "matches:/^(|(https?|socks[45]):\\/\\/[^@\\s]+)$/"
+          validation-messages:
+            matches: "请输入合法代理地址（不含 user:pass@），凭据请使用下方 Halo 密钥。"
+        - $formkit: secret
+          if: "$get(networkOutboundProxy).value"
+          name: outboundProxySecret
+          label: 代理认证密钥（可选）
+          help: 敏感凭据加密存放于 Halo Secret，不写入 ConfigMap。
+          descriptionPreset: "网抑云出站代理凭据"
+          requiredKeys:
+            - key: username
+              help: 代理用户名
+            - key: password
+              help: 代理密码
+          value: ""
+        - $formkit: switch
+          id: networkTrustProxyHeaders
           name: trustProxyHeaders
           label: 信任反向代理 IP 头
+          help: 开启后必须配置至少一条受信任代理 CIDR，否则默认拒绝采信 X-Forwarded-For。
           value: false
-        - $formkit: text
+        - $formkit: array
+          if: "$get(networkTrustProxyHeaders).value"
           name: trustedProxies
-          label: 受信任代理 CIDR（逗号分隔）
-          value: ""
+          label: 受信任代理 CIDR
+          min: 1
+          addLabel: "添加 CIDR"
+          emptyText: "尚未添加受信任代理网段"
+          itemLabels:
+            - type: text
+              label: "$value.cidr"
+          value: []
+          children:
+            - $formkit: text
+              name: cidr
+              label: "CIDR 网段"
+              placeholder: "127.0.0.1/32"
+              validation: "required"
         - $formkit: number
+          if: "$get(networkTrustProxyHeaders).value"
           name: proxyHops
           label: 代理跳数
           value: 1
           min: 1
           max: 10
+          validation: "required|number|min:1|max:10"
         - $formkit: number
           name: rateLimitPublicPerMinute
           label: 公开接口每 IP 每分钟请求上限
           value: 120
           min: 1
           max: 6000
+          validation: "required|number|min:1|max:6000"
         - $formkit: number
           name: rateLimitUserPerMinute
           label: 个人接口每用户每分钟请求上限
           value: 120
           min: 1
           max: 6000
+          validation: "required|number|min:1|max:6000"
         - $formkit: number
           name: searchPerMinute
           label: 自由搜索每 IP 每分钟请求上限
           value: 30
           min: 1
           max: 1200
+          validation: "required|number|min:1|max:1200"
         - $formkit: number
           name: publicCacheSeconds
           label: 公开目录缓存时长（秒）
           value: 300
           min: 0
           max: 3600
+          validation: "required|number|min:0|max:3600"
         - $formkit: number
           name: siteContentCacheSeconds
           label: 精选与卡片缓存时长（秒）
           value: 600
           min: 0
           max: 7200
+          validation: "required|number|min:0|max:7200"
         - $formkit: number
           name: proxyMaxConcurrentSite
           label: 媒体代理全站最大并发流
           value: 16
           min: 1
           max: 256
+          validation: "required|number|min:1|max:256"
         - $formkit: number
           name: proxyMaxConcurrentPerIp
           label: 媒体代理单 IP 最大并发流
           value: 2
           min: 1
           max: 16
+          validation: "required|number|min:1|max:16"
     - group: ai
-      label: AI 辅助（可选 ai-foundation）
+      label: AI 辅助
       formSchema:
-        - $formkit: checkbox
+        - $formkit: switch
+          id: aiEnabled
           name: enabled
           label: 启用 AI 主题与歌词分段
+          help: 依赖可选插件 AI Foundation（>=1.4.0）；未安装时自动隐藏并降级。
           value: false
+        - $formkit: aiModelSelector
+          if: "$get(aiEnabled).value"
+          name: modelName
+          label: 语言模型
+          modelType: language
+          clearable: true
+          fullWidth: true
+          placeholder: "留空则使用 AI Foundation 默认语言模型"
+          value: ""
+        - $formkit: select
+          id: aiAudience
+          if: "$get(aiEnabled).value"
+          name: audience
+          label: 允许使用的用户范围
+          value: "AUTHENTICATED"
+          options:
+            - label: 仅已登录用户
+              value: "AUTHENTICATED"
+            - label: 指定角色
+              value: "ROLE_ALLOWLIST"
+            - label: 仅管理员
+              value: "ADMIN_ONLY"
+        - $formkit: roleSelect
+          if: "$get(aiEnabled).value && $get(aiAudience).value === 'ROLE_ALLOWLIST'"
+          name: allowedRoles
+          label: 允许使用的角色
+          multiple: true
+          validation: "required"
+          value: []
         - $formkit: number
+          if: "$get(aiEnabled).value"
           name: dailyCallLimit
           label: 每日全站调用上限
+          help: 0 表示不限制每日次数。
           value: 100
           min: 0
           max: 10000
+          validation: "required|number|min:0|max:10000"

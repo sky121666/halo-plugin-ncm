@@ -25,6 +25,18 @@ export interface MusicFeaturedPlaylistUpdateRequest {
      * @type {string}
      * @memberof MusicFeaturedPlaylistUpdateRequest
      */
+    'coverUrl'?: string;
+    /**
+     * 
+     * @type {string}
+     * @memberof MusicFeaturedPlaylistUpdateRequest
+     */
+    'creatorName'?: string;
+    /**
+     * 
+     * @type {string}
+     * @memberof MusicFeaturedPlaylistUpdateRequest
+     */
     'description'?: string;
     /**
      * 
@@ -44,5 +56,11 @@ export interface MusicFeaturedPlaylistUpdateRequest {
      * @memberof MusicFeaturedPlaylistUpdateRequest
      */
     'title'?: string;
+    /**
+     * 
+     * @type {number}
+     * @memberof MusicFeaturedPlaylistUpdateRequest
+     */
+    'trackCount'?: number;
 }
 

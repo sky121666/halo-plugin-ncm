@@ -253,7 +253,7 @@ class AccountPoolServiceTest {
         PoolAdmission tight = new PoolAdmission(64 * 1024, 12, 100, 100);
         var svc = new AccountPoolService(fake.client(), secretStore, clockRef::get, tight, "node-a");
         svc.updatePolicy("kugou", new PolicyUpdate(true, Mode.ALL, Set.of(), Mode.AUTHENTICATED, Set.of(), LibraryWriteMode.INHERIT_BIND, null)).block();
-        svc.updateQuota("kugou", 10, svc.readQuota("kugou").block().poolVersion()).block();
+        svc.updateQuota("kugou", svc.maxAllowedBindings(), svc.readQuota("kugou").block().poolVersion()).block();
 
         // 模拟 GC 完全停摆
         fake.setFailSecretDelete(true);

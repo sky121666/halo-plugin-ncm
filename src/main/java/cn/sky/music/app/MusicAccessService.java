@@ -610,6 +610,13 @@ public class MusicAccessService {
         out.put("authFlows", d.authFlows());
         out.put("lyricFormats", d.lyricFormats().stream().sorted().toList());
         out.put("supportsGuestPreflight", d.supportsGuestPreflight());
+        out.put("supportsRelayDiscovery", !d.allowedRelaySuffixes().isEmpty());
+        out.put("showcaseAuthFlows", d.accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE
+            ? d.authFlows().stream()
+                .filter(f -> f.kind() == MusicProvider.AuthFlowKind.SERVER_FORM
+                    || f.kind() == MusicProvider.AuthFlowKind.PASSWORD)
+                .toList()
+            : List.of());
         out.put("effective", effective);
         return out;
     }
