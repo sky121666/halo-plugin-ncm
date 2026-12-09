@@ -47,6 +47,8 @@ export interface BuildHaloTopHomeTabsInput {
     activeProviderId: string;
     isOnlineTab: boolean;
     noOnlineSources: boolean;
+    showMyPlaylistsTab?: boolean;
+    showLocalTab?: boolean;
     onSelectGroup: (group: LibraryHomeGroupView) => void;
     onSelectProvider: (providerId: string) => void;
 }
@@ -74,6 +76,8 @@ export function buildHaloTopHomeTabs(input: BuildHaloTopHomeTabsInput): HaloTopH
         activeProviderId,
         isOnlineTab,
         noOnlineSources,
+        showMyPlaylistsTab = true,
+        showLocalTab = true,
         onSelectGroup,
         onSelectProvider,
     } = input;
@@ -89,7 +93,7 @@ export function buildHaloTopHomeTabs(input: BuildHaloTopHomeTabsInput): HaloTopH
         });
     }
 
-    const foliaGroup = groups.find(g => g.key === 'folia');
+    const foliaGroup = showMyPlaylistsTab ? groups.find(g => g.key === 'folia') : undefined;
     if (foliaGroup) {
         result.push({
             id: foliaGroup.target ?? 'folia',
@@ -142,7 +146,8 @@ export function buildHaloTopHomeTabs(input: BuildHaloTopHomeTabsInput): HaloTopH
         }
     }
 
-    for (const key of ['local', 'navidrome'] as const) {
+    const secondaryKeys = showLocalTab ? (['local', 'navidrome'] as const) : (['navidrome'] as const);
+    for (const key of secondaryKeys) {
         const grp = groups.find(g => g.key === key);
         if (!grp) continue;
         result.push({
@@ -165,5 +170,42 @@ export function buildHaloTopHomeTabs(input: BuildHaloTopHomeTabsInput): HaloTopH
         });
     }
 
+    // Safety fallback: if administrator hid every tab and no featured/online tab remained, restore 我的歌单.
+    if (result.length === 0) {
+        const fallbackFolia = groups.find(g => g.key === 'folia');
+        if (fallbackFolia) {
+            result.push({
+                id: fallbackFolia.target ?? 'folia',
+                label: fallbackFolia.label,
+                active: fallbackFolia.active,
+                disabledReason: fallbackFolia.disabledReason,
+                groupKey: 'folia',
+                select: () => { if (fallbackFolia.target) onSelectGroup(fallbackFolia); },
+            });
+        }
+    }
+
     return result;
+}
+
+export function countHaloTopHomeTabs(
+    input: Omit<BuildHaloTopHomeTabsInput, 'onSelectGroup' | 'onSelectProvider'>,
+): number {
+    return buildHaloTopHomeTabs({
+        ...input,
+        onSelectGroup: () => {},
+        onSelectProvider: () => {},
+    }).length;
+}
+
+/**
+ * Returns the viewport width (px) below which Halo's multi-tab Grid3D header should switch
+ * into compact menu mode so top-left brand/action icons never collide with the centered pill.
+ * Returns 0 when 4 or fewer tabs fit cleanly under Folia's default <960px breakpoint.
+ */
+export function resolveHaloCompactHeaderBreakpoint(tabCount: number): number {
+    if (tabCount >= 7) return 1240;
+    if (tabCount === 6) return 1140;
+    if (tabCount === 5) return 1040;
+    return 0;
 }

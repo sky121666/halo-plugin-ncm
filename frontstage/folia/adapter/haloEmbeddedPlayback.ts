@@ -180,6 +180,20 @@ function toQueueTrack(song: SongResult): QueueTrack {
     });
 }
 
+function filterMiniPlayerNote(
+    status: { type?: string; text?: string } | null | undefined,
+    loading: boolean,
+    isError: boolean,
+): string {
+    if (loading) return '正在加载音源…';
+    const raw = typeof status?.text === 'string' ? status.text.trim() : '';
+    if (!raw) return '';
+    if (/(?:AI|分词|循环|顺序|随机|单曲|列表|主题配色|同步)/i.test(raw)) return '';
+    if (isError) return raw;
+    if (/(?:播放|音源|登录|试听|点击|绑定|暂停|加载)/.test(raw)) return raw;
+    return '';
+}
+
 function isBlockedAutoplayError(err: unknown): boolean {
     if (err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'AbortError')) return true;
     if (err instanceof Error && /NotAllowedError|user didn't interact/i.test(err.message)) return true;
@@ -384,7 +398,10 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                                 ? 'paused'
                                 : 'idle';
                 const encodedId = song ? songEncodedRef(song) : '';
-                const cover = selectDisplayCoverUrl(state) ?? song?.album?.coverUrl ?? '';
+                const displayCover = selectDisplayCoverUrl(state);
+                const cover = (typeof displayCover === 'string' && displayCover.trim().length > 0)
+                    ? displayCover.trim()
+                    : (song?.album?.coverUrl || '');
                 return {
                     track: song ? {
                         id: encodedId,
@@ -395,7 +412,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                         pagePath: songPagePath(song, encodedId),
                     } : {
                         id: '',
-                        title: '网抑云',
+                        title: getHaloRuntimeConfig().title,
                         artist: '',
                     },
                     size: state.playQueue.length,
@@ -404,7 +421,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                     duration: Math.max(0, dur),
                     phase,
                     trial,
-                    note: loading ? '正在加载音源…' : (status?.text ?? ''),
+                    note: filterMiniPlayerNote(status, loading, isError),
                 };
             },
             resume: async () => {

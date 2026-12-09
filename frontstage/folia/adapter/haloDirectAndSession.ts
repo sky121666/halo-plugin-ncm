@@ -417,12 +417,21 @@ export async function restoreHaloSharedPlaybackSession(
         if (songs.length === 0 || options?.isCancelled?.()) return false;
 
         const idx = Math.max(0, Math.min(songs.length - 1, saved.index ?? 0));
-        const audioSettings = useAudioSettingsStore.getState();
+        const patchAudio: Partial<{ volume: number; isMuted: boolean; loopMode: 'off' | 'all' | 'one' }> = {};
         if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
-            audioSettings.handleSetVolume(saved.volume);
+            const clampedVol = Math.max(0, Math.min(1, saved.volume));
+            patchAudio.volume = clampedVol;
+            patchAudio.isMuted = clampedVol === 0;
+            if (opts.audioRef.current) {
+                opts.audioRef.current.volume = clampedVol;
+                opts.audioRef.current.muted = clampedVol === 0;
+            }
         }
         if (saved.loopMode === 'off' || saved.loopMode === 'all' || saved.loopMode === 'one') {
-            audioSettings.handleSetLoopMode(saved.loopMode);
+            patchAudio.loopMode = saved.loopMode;
+        }
+        if (Object.keys(patchAudio).length > 0) {
+            useAudioSettingsStore.setState(patchAudio);
         }
         const resumeSec = typeof saved.positionSec === 'number' && saved.positionSec > 0.5
             ? saved.positionSec : 0;

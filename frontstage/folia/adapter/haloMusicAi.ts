@@ -28,7 +28,7 @@ interface HaloAiThemeResponse {
 }
 
 interface HaloAiSegmentationResponse {
-    lines?: string[][];
+    lines?: Array<string[] | null>;
 }
 
 let cachedAvailable: boolean | null = null;
@@ -151,7 +151,7 @@ export async function requestHaloAiTheme(
 export async function requestHaloAiSegmentation(
     lines: string[],
     signal?: AbortSignal,
-): Promise<string[][]> {
+): Promise<Array<string[] | null>> {
     const cfg = getHaloRuntimeConfig();
     if (!cfg.authenticated) {
         throw new Error('请先登录 Halo 账号后使用 AI 歌词分词');

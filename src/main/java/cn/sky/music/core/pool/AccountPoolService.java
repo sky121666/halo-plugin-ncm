@@ -458,6 +458,81 @@ public class AccountPoolService {
         });
     }
 
+    /** 若实时拉取到的昵称或原始头像较当前绑定摘要有更新，则幂等同步回 Pool 中的 {@link ProfileSummary}。 */
+    public Mono<Boolean> syncBindingProfile(
+        String providerId,
+        String ownerKey,
+        String expectedBindingId,
+        ProfileSummary nextProfile
+    ) {
+        if (providerId == null || ownerKey == null || expectedBindingId == null || nextProfile == null) {
+            return Mono.just(false);
+        }
+        String rawNick = nextProfile.getNickname() == null ? "" : nextProfile.getNickname().trim();
+        String rawAvatar = nextProfile.getAvatarUrl() == null ? "" : nextProfile.getAvatarUrl().trim();
+        // Never persist ephemeral same-origin media tickets back into storage
+        if (rawAvatar.startsWith("/music/v1/media/")) {
+            rawAvatar = "";
+        }
+        if (rawNick.isEmpty() && rawAvatar.isEmpty()) {
+            return Mono.just(false);
+        }
+        final String candidateNick = rawNick;
+        final String candidateAvatar = rawAvatar;
+        return getOrCreatePool(providerId).flatMap(pool -> {
+            Binding cur = pool.getSpec().getBindings().get(ownerKey);
+            if (!needsProfileSync(cur, expectedBindingId, candidateNick, candidateAvatar)) {
+                return Mono.just(false);
+            }
+            return updatePoolWithRetry(providerId, spec -> {
+                Binding target = spec.getBindings().get(ownerKey);
+                if (!needsProfileSync(target, expectedBindingId, candidateNick, candidateAvatar)) {
+                    return false;
+                }
+                ProfileSummary merged = target.getProfile() != null ? target.getProfile() : new ProfileSummary();
+                String prevNick = merged.getNickname() == null ? "" : merged.getNickname();
+                String prevAvatar = merged.getAvatarUrl() == null ? "" : merged.getAvatarUrl();
+                if (!candidateNick.isEmpty() && !isFallbackNickname(providerId, target.getAccountId(), candidateNick)) {
+                    merged.setNickname(candidateNick);
+                } else if (prevNick.isBlank() && !candidateNick.isEmpty()) {
+                    merged.setNickname(candidateNick);
+                }
+                if (!candidateAvatar.isEmpty()) {
+                    merged.setAvatarUrl(candidateAvatar);
+                }
+                target.setProfile(merged);
+                return !Objects.equals(prevNick, merged.getNickname()) || !Objects.equals(prevAvatar, merged.getAvatarUrl());
+            });
+        });
+    }
+
+    private static boolean needsProfileSync(
+        Binding b,
+        String expectedBindingId,
+        String candidateNick,
+        String candidateAvatar
+    ) {
+        if (b == null || !Objects.equals(expectedBindingId, b.getBindingId())) {
+            return false;
+        }
+        ProfileSummary cur = b.getProfile();
+        String curNick = cur == null || cur.getNickname() == null ? "" : cur.getNickname().trim();
+        String curAvatar = cur == null || cur.getAvatarUrl() == null ? "" : cur.getAvatarUrl().trim();
+        boolean nickChanged = !candidateNick.isEmpty() && !candidateNick.equals(curNick)
+            && !isFallbackNickname(b.getAccountId(), candidateNick);
+        boolean avatarChanged = !candidateAvatar.isEmpty() && !candidateAvatar.equals(curAvatar);
+        return nickChanged || avatarChanged;
+    }
+
+    private static boolean isFallbackNickname(String providerId, String accountId, String nick) {
+        return isFallbackNickname(accountId, nick);
+    }
+
+    private static boolean isFallbackNickname(String accountId, String nick) {
+        if (accountId == null || accountId.isBlank() || nick == null || nick.isBlank()) return false;
+        return nick.equals("QQ-" + accountId) || nick.equals("KG-" + accountId);
+    }
+
     public enum RecoveryOutcome {
         ALREADY_COMMITTED,
         STILL_PENDING,

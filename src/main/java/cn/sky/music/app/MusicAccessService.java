@@ -9,6 +9,7 @@ import cn.sky.music.core.pool.ProviderAccountPool;
 import cn.sky.music.core.pool.ProviderAccountPool.Binding;
 import cn.sky.music.core.pool.ProviderAccountPool.BindingStatus;
 import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
+import cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary;
 import cn.sky.music.core.pool.ProviderAccountPool.ServerEntry;
 import cn.sky.music.core.pool.ProviderAccountPool.ServerStatus;
 import cn.sky.music.core.pool.ProviderAccountPool.ShowcaseEntry;
@@ -374,27 +375,90 @@ public class MusicAccessService {
         if (auth == null || profile == null || profile.avatarUrl() == null || profile.avatarUrl().isBlank()) {
             return profile;
         }
-        String providerId = auth.provider().descriptor().id();
-        if ((!"qq".equals(providerId) && !"kugou".equals(providerId))
-            || auth.provider().capability(MusicProvider.MediaProxyCapability.class).isEmpty()) {
+        String scope = switch (auth.callerContext().identityKind()) {
+            case GUEST -> "guest";
+            case SHOWCASE -> "showcase";
+            case USER -> auth.callerContext().ownerKey();
+        };
+        String proxied = proxyAvatarUrl(
+            auth.provider(),
+            auth.poolSpec(),
+            scope,
+            auth.callerContext().bindingId(),
+            auth.authzEpoch(),
+            auth.showcaseEpoch(),
+            profile.avatarUrl());
+        if (Objects.equals(proxied, profile.avatarUrl())) {
             return profile;
         }
-        String raw = profile.avatarUrl().trim();
+        return new UserProfile(profile.accountId(), profile.nickname(), proxied, profile.vip(), profile.extras());
+    }
+
+    /** 为个人中心 / 控制台池摘要中的 {@link ProfileSummary} 签发同源头像代理 URL（不修改持久化对象）。 */
+    public ProfileSummary withProxiedProfileAvatar(
+        MusicProvider provider,
+        Spec spec,
+        String callerOwnerKey,
+        AudiencePolicy.CallerRoles callerRoles,
+        ProfileSummary profile
+    ) {
+        if (provider == null || spec == null || profile == null) {
+            return profile;
+        }
+        String rawAvatar = profile.getAvatarUrl();
+        if (rawAvatar == null || rawAvatar.isBlank()) {
+            return profile;
+        }
+        String proxied = rawAvatar;
+        Binding callerBinding = (callerOwnerKey != null && !spec.getDeniedOwners().containsKey(callerOwnerKey))
+            ? spec.getBindings().get(callerOwnerKey)
+            : null;
+        if (callerBinding != null && callerBinding.getStatus() != BindingStatus.REBIND_REQUIRED && spec.isEnabled()) {
+            proxied = proxyAvatarUrl(
+                provider, spec, callerOwnerKey, callerBinding.getBindingId(), callerBinding.getAuthzEpoch(), 0L, rawAvatar);
+        } else if (spec.isEnabled() && AudiencePolicy.matches(
+            spec.toPublicReadRule(), RuleAction.PUBLIC_READ, callerRoles, RequestGuard.DEFAULT_ROLE_CONTAINS)) {
+            proxied = proxyAvatarUrl(provider, spec, "guest", null, spec.getAuthzEpoch(), 0L, rawAvatar);
+        }
+        ProfileSummary copy = new ProfileSummary();
+        copy.setNickname(profile.getNickname());
+        copy.setAvatarUrl(proxied);
+        return copy;
+    }
+
+    private String proxyAvatarUrl(
+        MusicProvider provider,
+        Spec spec,
+        String ticketScope,
+        String bindingId,
+        long authzEpoch,
+        long showcaseEpoch,
+        String rawAvatarUrl
+    ) {
+        if (provider == null || spec == null || rawAvatarUrl == null || rawAvatarUrl.isBlank()) {
+            return rawAvatarUrl;
+        }
+        String providerId = provider.descriptor().id();
+        if ((!"qq".equals(providerId) && !"kugou".equals(providerId))
+            || provider.capability(MusicProvider.MediaProxyCapability.class).isEmpty()) {
+            return rawAvatarUrl;
+        }
+        String raw = rawAvatarUrl.trim();
         String norm = raw.startsWith("//")
             ? "https:" + raw
             : (raw.startsWith("http://") ? "https://" + raw.substring("http://".length()) : raw);
         try {
             URI uri = URI.create(norm);
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null) {
-                return profile;
+                return rawAvatarUrl;
             }
             int port = uri.getPort();
             if (port != -1 && port != 443) {
-                return profile;
+                return rawAvatarUrl;
             }
             String host = uri.getHost();
             if (host == null) {
-                return profile;
+                return rawAvatarUrl;
             }
             String lower = host.toLowerCase(Locale.ROOT);
             boolean hostAllowed = "qq".equals(providerId)
@@ -402,19 +466,27 @@ public class MusicAccessService {
                     || lower.endsWith(".qpic.cn") || "q.qlogo.cn".equals(lower) || lower.endsWith(".qlogo.cn"))
                 : (lower.endsWith(".kugou.com") || lower.endsWith(".kgimg.com") || lower.endsWith(".kugou.net"));
             if (!hostAllowed) {
-                return profile;
+                return rawAvatarUrl;
             }
             byte[] urlBytes = uri.toString().getBytes(StandardCharsets.UTF_8);
             if (urlBytes.length > 360) {
-                return profile;
+                return rawAvatarUrl;
             }
             ResourceRef proxyRef = new ResourceRef(
                 providerId, null, ResourceKind.COVER,
                 "u:" + Base64.getUrlEncoder().withoutPadding().encodeToString(urlBytes));
-            String proxied = resolveCoverUrl(auth, profile.avatarUrl(), proxyRef);
-            return new UserProfile(profile.accountId(), profile.nickname(), proxied, profile.vip(), profile.extras());
+            String encoded = cn.sky.music.spi.ResourceRefCodec.encode(proxyRef);
+            String ticket = ticketService.issue(new MediaTicketService.TicketClaims(
+                ticketScope,
+                bindingId,
+                authzEpoch,
+                showcaseEpoch,
+                spec.getAuthzEpoch(),
+                proxyRef,
+                clock.now().plus(TICKET_TTL)));
+            return "/music/v1/media/" + encoded + "?ticket=" + ticket;
         } catch (IllegalArgumentException e) {
-            return profile;
+            return rawAvatarUrl;
         }
     }
 

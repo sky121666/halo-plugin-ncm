@@ -10,6 +10,10 @@ export interface HaloRuntimeConfig {
     icon: string;
     version: string;
     title: string;
+    subtitle: string;
+    defaultHomeTab: 'auto' | 'featured' | 'online' | 'folia' | 'local';
+    showMyPlaylistsTab: boolean;
+    showLocalTab: boolean;
     authenticated: boolean;
     isAdmin: boolean;
     ownerKey: string;
@@ -87,6 +91,10 @@ const DEFAULT_CONFIG: HaloRuntimeConfig = {
     icon: '/plugins/plugin-ncm/assets/static/brand-mark.png',
     version: '1.0.0',
     title: '网抑云',
+    subtitle: '',
+    defaultHomeTab: 'auto',
+    showMyPlaylistsTab: true,
+    showLocalTab: true,
     authenticated: false,
     isAdmin: false,
     ownerKey: 'guest',
@@ -105,6 +113,12 @@ function readStr(val: unknown, fallback: string): string {
     return typeof val === 'string' && val.trim().length > 0 ? val : fallback;
 }
 
+function normalizeDefaultHomeTab(val: unknown): HaloRuntimeConfig['defaultHomeTab'] {
+    const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+    if (s === 'featured' || s === 'online' || s === 'folia' || s === 'local') return s;
+    return 'auto';
+}
+
 export function getHaloRuntimeConfig(): HaloRuntimeConfig {
     if (typeof document === 'undefined') return DEFAULT_CONFIG;
     const el = document.getElementById('halo-music-config');
@@ -121,6 +135,10 @@ export function getHaloRuntimeConfig(): HaloRuntimeConfig {
             icon: readStr(parsed.icon, DEFAULT_CONFIG.icon),
             version: readStr(parsed.version, DEFAULT_CONFIG.version),
             title: readStr(parsed.title, DEFAULT_CONFIG.title),
+            subtitle: typeof parsed.subtitle === 'string' ? parsed.subtitle.trim() : DEFAULT_CONFIG.subtitle,
+            defaultHomeTab: normalizeDefaultHomeTab(parsed.defaultHomeTab),
+            showMyPlaylistsTab: parsed.showMyPlaylistsTab !== false,
+            showLocalTab: parsed.showLocalTab !== false,
             authenticated: parsed.authenticated === true,
             isAdmin: parsed.isAdmin === true,
             ownerKey: readStr(parsed.ownerKey, DEFAULT_CONFIG.ownerKey),

@@ -383,4 +383,35 @@ class AccountPoolServiceTest {
         assertThat(nodeA.commit(new CommitRequest("netease", "u1#t1", r1.opId(), null, "k1", USER, ROLES, "a1", null)).block()).isNotNull();
         assertThat(nodeA.commit(new CommitRequest("netease", "u2#t1", r2.opId(), null, "k1", USER, ROLES, "a2", null)).block()).isNotNull();
     }
+
+    @Test
+    void syncBindingProfileUpdatesChangedFieldsAndIgnoresProxyUrls() {
+        nodeA.updatePolicy("qq", new PolicyUpdate(true, Mode.ALL, Set.of(), Mode.AUTHENTICATED, Set.of(), LibraryWriteMode.INHERIT_BIND, null)).block();
+        var res = nodeA.reserve(new ReserveRequest("qq", "u1#t1", USER, ROLES, "qr", null, Duration.ofMinutes(5))).block();
+        var staleProfile = new cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary();
+        staleProfile.setNickname("QQ-121303867");
+        staleProfile.setAvatarUrl("");
+        var binding = nodeA.commit(new CommitRequest("qq", "u1#t1", res.opId(), null, "k1", USER, ROLES, "121303867", staleProfile)).block();
+        assertThat(binding).isNotNull();
+
+        // Update with real nickname and upstream CDN avatar succeeds
+        var liveProfile = new cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary();
+        liveProfile.setNickname("sky");
+        liveProfile.setAvatarUrl("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
+        assertThat(nodeA.syncBindingProfile("qq", "u1#t1", binding.getBindingId(), liveProfile).block()).isTrue();
+
+        var stored = nodeA.getOrCreatePool("qq").block().getSpec().getBindings().get("u1#t1").getProfile();
+        assertThat(stored.getNickname()).isEqualTo("sky");
+        assertThat(stored.getAvatarUrl()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
+
+        // Re-sync with fallback nick + /music/v1/media/ proxy URL must NOT overwrite stored profile
+        var downgradeAttempt = new cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary();
+        downgradeAttempt.setNickname("QQ-121303867");
+        downgradeAttempt.setAvatarUrl("/music/v1/media/abc?ticket=temp");
+        assertThat(nodeA.syncBindingProfile("qq", "u1#t1", binding.getBindingId(), downgradeAttempt).block()).isFalse();
+
+        var preserved = nodeA.getOrCreatePool("qq").block().getSpec().getBindings().get("u1#t1").getProfile();
+        assertThat(preserved.getNickname()).isEqualTo("sky");
+        assertThat(preserved.getAvatarUrl()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
+    }
 }

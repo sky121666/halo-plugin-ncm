@@ -48,7 +48,12 @@ import {
     purgeProviderIndexedDbCache,
 } from '../../../src/halo/haloAuthRevocation';
 import { createHaloOnlineProvider, parseHaloBackendLyrics } from '../../../src/halo/haloSourceAdapter';
-import { buildHaloTopHomeTabs, registerHaloProviderBadgeColor } from '../../../src/halo/haloHomeTabs';
+import {
+    buildHaloTopHomeTabs,
+    countHaloTopHomeTabs,
+    registerHaloProviderBadgeColor,
+    resolveHaloCompactHeaderBreakpoint,
+} from '../../../src/halo/haloHomeTabs';
 import {
     canonicalCloudPlaylistId,
     clearHaloCloudLibrary,
@@ -2085,5 +2090,161 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         peerChannel.removeEventListener('message', onPeerMessage);
         peerChannel.close();
         owner.dispose();
+    });
+
+    it('buildHaloTopHomeTabs hides 我的歌单 and 本地 when disabled by backend settings with fallback', () => {
+        const groups = [
+            { key: 'folia' as const, label: '我的歌单', active: true, tabs: [{ key: 'folia' as const, label: '我的歌单' }], target: 'folia' as const },
+            { key: 'online' as const, label: '在线音乐', active: false, tabs: [{ key: 'playlist' as const, label: '歌单' }], target: 'playlist' as const },
+            { key: 'local' as const, label: '本地', active: false, tabs: [{ key: 'local' as const, label: '本地' }], target: 'local' as const },
+        ];
+        const providers = [
+            {
+                providerId: 'netease',
+                displayName: '网易云音乐',
+                shortName: '网易云',
+                availability: { configured: true },
+                status: 'authenticated' as const,
+                user: { id: '1', nickname: 'u1' },
+                collections: [],
+            },
+        ];
+
+        const hiddenTabs = buildHaloTopHomeTabs({
+            featuredTab: { id: 'halo-featured', label: '精选', active: false, select: () => {} },
+            isFeaturedActive: false,
+            groups,
+            providers,
+            activeProviderId: 'netease',
+            isOnlineTab: false,
+            noOnlineSources: false,
+            showMyPlaylistsTab: false,
+            showLocalTab: false,
+            onSelectGroup: () => {},
+            onSelectProvider: () => {},
+        });
+        expect(hiddenTabs.map(t => t.label)).toEqual(['精选', '网易云']);
+
+        // Safety fallback if everything is disabled
+        const fallbackTabs = buildHaloTopHomeTabs({
+            featuredTab: null,
+            isFeaturedActive: false,
+            groups: [groups[0]],
+            providers: [],
+            activeProviderId: '',
+            isOnlineTab: false,
+            noOnlineSources: true,
+            showMyPlaylistsTab: false,
+            showLocalTab: false,
+            onSelectGroup: () => {},
+            onSelectProvider: () => {},
+        });
+        expect(fallbackTabs.map(t => t.label)).toEqual(['我的歌单']);
+    });
+
+    it('resolveSmartLandingTarget honors explicit backend defaultHomeTab and redirects hidden stored tabs', () => {
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: false,
+            userPickedInSession: false,
+            currentTab: 'folia',
+            hasFeatured: true,
+            hasBoundProvider: true,
+            activeSupportsExplore: true,
+            defaultHomeTab: 'online',
+        })).toBe('online');
+
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: false,
+            userPickedInSession: false,
+            currentTab: 'folia',
+            hasFeatured: true,
+            hasBoundProvider: false,
+            activeSupportsExplore: true,
+            defaultHomeTab: 'local',
+            showLocalTab: true,
+        })).toBe('local');
+
+        // Hidden stored tab forces redirect even when hadStoredTab=true
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: true,
+            userPickedInSession: false,
+            currentTab: 'folia',
+            hasFeatured: true,
+            hasBoundProvider: false,
+            activeSupportsExplore: false,
+            defaultHomeTab: 'auto',
+            showMyPlaylistsTab: false,
+        })).toBe('featured');
+
+        // Explicit user selection in current session is never overridden
+        expect(resolveSmartLandingTarget({
+            hadStoredTab: true,
+            userPickedInSession: true,
+            currentTab: 'local',
+            hasFeatured: true,
+            hasBoundProvider: false,
+            activeSupportsExplore: true,
+            defaultHomeTab: 'featured',
+        })).toBe('keep');
+    });
+
+    it('resolveHaloCompactHeaderBreakpoint and countHaloTopHomeTabs scale thresholds for multi-tab Halo headers', () => {
+        expect(resolveHaloCompactHeaderBreakpoint(0)).toBe(0);
+        expect(resolveHaloCompactHeaderBreakpoint(4)).toBe(0);
+        expect(resolveHaloCompactHeaderBreakpoint(5)).toBe(1040);
+        expect(resolveHaloCompactHeaderBreakpoint(6)).toBe(1140);
+        expect(resolveHaloCompactHeaderBreakpoint(7)).toBe(1240);
+        expect(resolveHaloCompactHeaderBreakpoint(8)).toBe(1240);
+
+        const groups = [
+            { key: 'folia' as const, label: '我的歌单', active: false, tabs: [{ key: 'folia' as const, label: '我的歌单' }], target: 'folia' as const },
+            { key: 'online' as const, label: '在线音乐', active: true, tabs: [{ key: 'playlist' as const, label: '歌单' }], target: 'playlist' as const },
+            { key: 'local' as const, label: '本地', active: false, tabs: [{ key: 'local' as const, label: '本地' }], target: 'local' as const },
+        ];
+        const signedIn4 = ['netease', 'kugou', 'qq', 'fnmusic'].map(id => ({
+            providerId: id,
+            displayName: id,
+            shortName: id,
+            availability: { configured: true },
+            status: 'authenticated' as const,
+            user: { id: `${id}-u`, nickname: id },
+            collections: [],
+        }));
+
+        // 7 tabs: 精选 + 我的歌单 + 4 signed-in providers + 本地 -> 1240px compact threshold
+        const sevenInput = {
+            featuredTab: { id: 'halo-featured', label: '精选', active: false, select: () => {} },
+            isFeaturedActive: false,
+            groups,
+            providers: signedIn4,
+            activeProviderId: 'netease',
+            isOnlineTab: true,
+            noOnlineSources: false,
+            showMyPlaylistsTab: true,
+            showLocalTab: true,
+        };
+        expect(countHaloTopHomeTabs(sevenInput)).toBe(7);
+        expect(countHaloTopHomeTabs(sevenInput)).toBe(
+            buildHaloTopHomeTabs({ ...sevenInput, onSelectGroup: () => {}, onSelectProvider: () => {} }).length,
+        );
+        expect(resolveHaloCompactHeaderBreakpoint(countHaloTopHomeTabs(sevenInput))).toBe(1240);
+
+        // Guest (no signed-in providers, 1 online fallback + featured + 我的歌单 + 本地 = 4 tabs) -> default Folia <960px
+        const guestInput = {
+            ...sevenInput,
+            providers: [],
+            activeProviderId: '',
+        };
+        expect(countHaloTopHomeTabs(guestInput)).toBe(4);
+        expect(resolveHaloCompactHeaderBreakpoint(countHaloTopHomeTabs(guestInput))).toBe(0);
+
+        // Hiding 我的歌单 + 本地 reduces 7 tabs to 5 tabs -> 1040px threshold
+        const fiveInput = {
+            ...sevenInput,
+            showMyPlaylistsTab: false,
+            showLocalTab: false,
+        };
+        expect(countHaloTopHomeTabs(fiveInput)).toBe(5);
+        expect(resolveHaloCompactHeaderBreakpoint(countHaloTopHomeTabs(fiveInput))).toBe(1040);
     });
 });

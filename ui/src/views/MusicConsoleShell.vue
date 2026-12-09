@@ -2,17 +2,20 @@
 import './consoleLayout.css'
 import { VButton, VEmpty, VPageHeader, VSpace, VTabbar } from '@halo-dev/components'
 import { utils } from '@halo-dev/ui-shared'
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiMusic2Line from '~icons/ri/music-2-line'
 import RiSettings3Line from '~icons/ri/settings-3-line'
+import { useMusicBranding } from '@/composables/useMusicBranding'
 
 const ConsoleProvidersView = defineAsyncComponent(() => import('./ConsoleProvidersView.vue'))
 const ConsoleFeaturedView = defineAsyncComponent(() => import('./ConsoleFeaturedView.vue'))
 
 const route = useRoute()
 const router = useRouter()
+const { branding, hasCustomIcon } = useMusicBranding()
+const iconFailed = ref(false)
 
 const canManageProviders = computed(() =>
   utils.permission.has(['plugin:music:providers:manage']),
@@ -48,9 +51,16 @@ function openMusicPage() {
 </script>
 
 <template>
-  <VPageHeader title="网抑云">
+  <VPageHeader :title="branding.title">
     <template #icon>
-      <RiMusic2Line />
+      <img
+        v-if="hasCustomIcon && !iconFailed"
+        :src="branding.icon"
+        :alt="branding.title"
+        class="wb-brand-icon"
+        @error="iconFailed = true"
+      />
+      <RiMusic2Line v-else />
     </template>
     <template #actions>
       <VSpace spacing="xs">

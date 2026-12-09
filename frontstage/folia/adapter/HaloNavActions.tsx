@@ -1,6 +1,6 @@
 // AGPL-3.0 · Header brand icon, return-to-blog link, and admin console shortcut for Halo /music
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { House, SlidersHorizontal } from 'lucide-react';
 import { getHaloRuntimeConfig } from './haloApi';
 
@@ -20,12 +20,18 @@ export interface HaloNavActionsProps {
     compact?: boolean;
 }
 
-const btnClass = 'relative inline-flex shrink-0 items-center justify-center rounded-full p-2 opacity-50 transition-all hover:bg-white/10 hover:opacity-100 focus-visible:opacity-100';
+const btnClass = 'relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full opacity-55 transition-all hover:bg-white/10 hover:opacity-100 focus-visible:opacity-100';
 
-export const HaloBrandMark: React.FC<{ className?: string }> = ({ className = 'h-5 w-5 shrink-0 rounded object-contain' }) => {
+export const HaloBrandMark: React.FC<{ className?: string }> = ({ className = 'h-6 w-6 shrink-0 rounded-md object-contain' }) => {
     const cfg = getHaloRuntimeConfig();
-    if (!cfg.icon) return null;
-    return <img src={cfg.icon} alt={cfg.title} className={className} />;
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        setFailed(false);
+    }, [cfg.icon]);
+
+    if (!cfg.icon || failed) return null;
+    return <img src={cfg.icon} alt={cfg.title} className={className} onError={() => setFailed(true)} />;
 };
 
 export const HaloNavActions: React.FC<HaloNavActionsProps> = ({ onBeforeLeave }) => {
@@ -48,6 +54,8 @@ export const HaloNavActions: React.FC<HaloNavActionsProps> = ({ onBeforeLeave })
         }
     };
 
+    const consoleTitle = `管理 ${cfg.title}`;
+
     return (
         <span className="inline-flex shrink-0 items-center gap-0.5" data-halo-nav-actions>
             <a
@@ -59,19 +67,19 @@ export const HaloNavActions: React.FC<HaloNavActionsProps> = ({ onBeforeLeave })
                 className={btnClass}
                 style={{ color: 'var(--text-primary)' }}
             >
-                <House size={18} aria-hidden="true" />
+                <House size={19} aria-hidden="true" />
             </a>
             {cfg.isAdmin && (
                 <a
                     href={cfg.consoleUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    title="管理网抑云插件"
-                    aria-label="管理网抑云插件"
+                    title={consoleTitle}
+                    aria-label={consoleTitle}
                     className={btnClass}
                     style={{ color: 'var(--text-primary)' }}
                 >
-                    <SlidersHorizontal size={18} aria-hidden="true" />
+                    <SlidersHorizontal size={19} aria-hidden="true" />
                 </a>
             )}
         </span>

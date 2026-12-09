@@ -24,16 +24,20 @@ import RiMusic2Line from '~icons/ri/music-2-line'
 import RiRefreshLine from '~icons/ri/refresh-line'
 import {
   formatApiError,
+  getUcProviderProfile,
   MUSIC_WRITE_HEADER,
   musicPublicApi,
   musicUcApi,
   type MusicProviderView,
   type MusicUcBindingStatusView,
 } from '@/api'
+import { useMusicBranding } from '@/composables/useMusicBranding'
 import { formatBindingStatus, formatDateTime } from './musicLabels'
 import UcBindModal from './uc/UcBindModal.vue'
 
 const route = useRoute()
+const { branding, hasCustomIcon } = useMusicBranding()
+const iconFailed = ref(false)
 const providers = ref<MusicProviderView[]>([])
 const statuses = reactive<Record<string, MusicUcBindingStatusView>>({})
 const loading = ref(false)
@@ -71,7 +75,24 @@ async function loadAll() {
       list.map(async (p) => {
         try {
           const res = await musicUcApi.getUcBindingStatus({ p: p.id })
-          statuses[p.id] = res.data
+          const status = res.data
+          if (status.bound && status.binding && p.capabilities.includes('LIBRARY_READ')) {
+            try {
+              const profRes = await getUcProviderProfile(p.id)
+              const liveProf = profRes.data
+              if (liveProf) {
+                const cur = status.binding.profile ?? {}
+                status.binding.profile = {
+                  ...cur,
+                  nickname: liveProf.nickname?.trim() || cur.nickname,
+                  avatarUrl: liveProf.avatarUrl?.trim() || cur.avatarUrl,
+                }
+              }
+            } catch {
+              // ignore live profile fetch fallback
+            }
+          }
+          statuses[p.id] = status
         } catch {
           // ignore per-provider read error
         }
@@ -163,8 +184,17 @@ onMounted(() => void loadAll())
 </script>
 
 <template>
-  <VPageHeader title="网抑云">
-    <template #icon><RiMusic2Line /></template>
+  <VPageHeader :title="branding.title">
+    <template #icon>
+      <img
+        v-if="hasCustomIcon && !iconFailed"
+        :src="branding.icon"
+        :alt="branding.title"
+        class="wb-brand-icon"
+        @error="iconFailed = true"
+      />
+      <RiMusic2Line v-else />
+    </template>
     <template #actions>
       <VSpace spacing="xs">
         <button

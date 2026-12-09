@@ -21,6 +21,51 @@ spec:
           label: 页面标题
           value: "网抑云"
           validation: "required|length:1,40"
+        - $formkit: text
+          if: "$get(frontstagePageEnabled).value"
+          name: pageSubtitle
+          label: 页面简介
+          placeholder: "留空使用默认简介"
+          value: ""
+          validation: "length:0,120"
+        - $formkit: attachment
+          if: "$get(frontstagePageEnabled).value"
+          name: pageIcon
+          label: 品牌图标
+          help: "留空使用内置图标"
+          value: ""
+          accepts:
+            - image/png
+            - image/jpeg
+            - image/webp
+            - image/svg+xml
+            - image/x-icon
+        - $formkit: select
+          if: "$get(frontstagePageEnabled).value"
+          name: defaultHomeTab
+          label: 默认首页
+          value: "auto"
+          options:
+            - label: 智能推荐
+              value: "auto"
+            - label: 精选歌单
+              value: "featured"
+            - label: 在线音源
+              value: "online"
+            - label: 我的歌单
+              value: "folia"
+            - label: 本地音乐
+              value: "local"
+        - $formkit: switch
+          if: "$get(frontstagePageEnabled).value"
+          name: showMyPlaylistsTab
+          label: 显示「我的歌单」
+          value: true
+        - $formkit: switch
+          if: "$get(frontstagePageEnabled).value"
+          name: showLocalTab
+          label: 显示「本地」页签
+          value: true
         - $formkit: select
           if: "$get(frontstagePageEnabled).value"
           name: publicSearchAudience

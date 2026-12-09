@@ -449,6 +449,7 @@ function applyInitialSmartLanding(
         && (activeDesc.capabilities ?? []).includes('EXPLORE'),
     );
 
+    const runtimeCfg = getHaloRuntimeConfig();
     const target = resolveSmartLandingTarget({
         hadStoredTab,
         userPickedInSession: hasHaloUserSelectedTab(),
@@ -456,12 +457,21 @@ function applyInitialSmartLanding(
         hasFeatured: featuredCount > 0,
         hasBoundProvider,
         activeSupportsExplore,
+        defaultHomeTab: runtimeCfg.defaultHomeTab,
+        showMyPlaylistsTab: runtimeCfg.showMyPlaylistsTab,
+        showLocalTab: runtimeCfg.showLocalTab,
     });
     if (target === 'featured') {
         setHaloFeaturedTabActive(true);
     } else if (target === 'explore') {
         setHaloFeaturedTabActive(false);
         useSearchNavigationStore.setState({ homeViewTab: 'explore', homeOnlineTab: 'explore' });
+    } else if (target === 'online') {
+        setHaloFeaturedTabActive(false);
+        useSearchNavigationStore.setState({ homeViewTab: 'playlist', homeOnlineTab: 'playlist' });
+    } else if (target === 'folia' || target === 'local') {
+        setHaloFeaturedTabActive(false);
+        useSearchNavigationStore.getState().setHomeViewTab(target);
     }
 }
 

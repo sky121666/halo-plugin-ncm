@@ -553,9 +553,13 @@ public class MusicFrontstageRouter {
                 runtimeCfg.put("consoleUrl", "/console/tools/music");
                 runtimeCfg.put("sourceUrl", "/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz");
                 runtimeCfg.put("repositoryUrl", "https://github.com/sky121666/halo-plugin-ncm");
-                runtimeCfg.put("icon", "/plugins/plugin-ncm/assets/static/brand-mark.png");
+                runtimeCfg.put("icon", cfg.pageIcon());
                 runtimeCfg.put("version", pluginVersion);
                 runtimeCfg.put("title", cfg.pageTitle());
+                runtimeCfg.put("subtitle", cfg.pageSubtitle());
+                runtimeCfg.put("defaultHomeTab", cfg.defaultHomeTab());
+                runtimeCfg.put("showMyPlaylistsTab", cfg.showMyPlaylistsTab());
+                runtimeCfg.put("showLocalTab", cfg.showLocalTab());
                 runtimeCfg.put("authenticated", caller.authenticated());
                 runtimeCfg.put("isAdmin", isAdmin);
                 runtimeCfg.put("ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest");
@@ -571,24 +575,36 @@ public class MusicFrontstageRouter {
                 configJson = "{}";
             }
             String html;
+            String safeTitle = escapeHtml(cfg.pageTitle());
+            String safeIcon = escapeHtml(cfg.pageIcon());
+            String metaDesc = cfg.pageSubtitle().isBlank()
+                ? ""
+                : "<meta name=\"description\" content=\"" + escapeHtml(cfg.pageSubtitle()) + "\" />";
             if (index.exists()) {
                 try (var in = index.getInputStream()) {
-                    String safeTitle = escapeHtml(cfg.pageTitle());
-                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8)
+                        .replace("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\" />",
+                            "<link rel=\"icon\" href=\"" + safeIcon + "\" />")
+                        .replace("<link rel=\"apple-touch-icon\" href=\"/icon.svg\" />",
+                            "<link rel=\"apple-touch-icon\" href=\"" + safeIcon + "\" />");
                     if (raw.contains("<title>Folia</title>")) {
                         raw = raw.replace("<title>Folia</title>", "<title>" + safeTitle + "</title>")
-                            .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "");
+                            .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", metaDesc);
                     } else {
-                        raw = raw.replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "<title>" + safeTitle + "</title>");
+                        raw = raw.replace("<!-- __MUSIC_FOLIA_HEAD__ -->", "<title>" + safeTitle + "</title>" + metaDesc);
                     }
                     html = raw.replace("__MUSIC_FOLIA_CONFIG__", configJson);
                 } catch (Exception e) {
                     return HttpSupport.handleError(e);
                 }
             } else {
-                html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>"
-                    + escapeHtml(cfg.pageTitle())
-                    + "</title><script id=\"halo-music-config\" type=\"application/json\">"
+                html = "<!doctype html><html><head><meta charset=\"utf-8\"><link rel=\"icon\" href=\""
+                    + safeIcon
+                    + "\" /><title>"
+                    + safeTitle
+                    + "</title>"
+                    + metaDesc
+                    + "<script id=\"halo-music-config\" type=\"application/json\">"
                     + configJson
                     + "</script></head><body><div id=\"root\">Folia Web asset not bundled (-PskipFolia build).</div></body></html>";
             }
@@ -619,6 +635,11 @@ public class MusicFrontstageRouter {
     }
 
     private static String escapeHtml(String s) {
-        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        return s == null ? "" : s
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;");
     }
 }

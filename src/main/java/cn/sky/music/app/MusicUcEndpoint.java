@@ -16,6 +16,7 @@ import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.AccountPoolService.ClaimConfirmRequest;
 import cn.sky.music.core.pool.AccountPoolService.CommitRequest;
 import cn.sky.music.core.pool.AccountPoolService.ReserveRequest;
+import cn.sky.music.core.pool.ProviderAccountPool;
 import cn.sky.music.core.pool.ProviderAccountPool.Binding;
 import cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary;
 import cn.sky.music.core.pool.ProviderAccountPool.Reservation;
@@ -275,7 +276,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> bindingStatus(ServerRequest req) {
         String p = req.pathVariable("p");
-        registry.require(p);
+        MusicProvider provider = registry.require(p);
         return guard.requireAuthenticated(req)
             .flatMap(caller -> poolService.getOrCreatePool(p).map(pool -> {
                 var spec = pool.getSpec();
@@ -291,7 +292,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     bd.put("accountId", b.getAccountId());
                     bd.put("serverId", b.getServerId());
                     bd.put("status", b.getStatus().name());
-                    bd.put("profile", b.getProfile());
+                    bd.put("profile", access.withProxiedProfileAvatar(
+                        provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()));
                     bd.put("boundAt", b.getBoundAt());
                     bd.put("refreshedAt", b.getRefreshedAt());
                     out.put("binding", bd);
@@ -468,7 +470,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                 return poolService.getOrCreatePool(p).flatMap(pool -> {
                                     Binding existing = pool.getSpec().getBindings().get(caller.ownerKey());
                                     if (existing != null) {
-                                        return bindingJsonResponse(p, existing);
+                                        return bindingJsonResponse(provider, pool.getSpec(), caller, existing);
                                     }
                                     return Mono.error(new MusicException(MusicErrorCode.GONE, "Committed binding no longer active"));
                                 });
@@ -543,7 +545,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                                             confirmed.accountId(), ps));
                                                     }));
                                             })
-                                            .flatMap(b -> bindingJsonResponse(p, b));
+                                            .flatMap(b -> poolService.getOrCreatePool(p)
+                                                .flatMap(updatedPool -> bindingJsonResponse(provider, updatedPool.getSpec(), caller, b)));
                                     }));
                             });
                         });
@@ -648,7 +651,15 @@ public class MusicUcEndpoint implements CustomEndpoint {
                         .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no library read"));
                     Mono<?> data = switch (view) {
                         case "profile" -> cap.getProfile(auth.callerContext())
-                            .map(prof -> access.withAvatarUrl(auth, prof));
+                            .flatMap(prof -> {
+                                ProfileSummary ps = new ProfileSummary();
+                                ps.setNickname(prof.nickname());
+                                ps.setAvatarUrl(prof.avatarUrl());
+                                return poolService.syncBindingProfile(
+                                        p, auth.callerContext().ownerKey(), auth.callerContext().bindingId(), ps)
+                                    .onErrorReturn(false)
+                                    .thenReturn(access.withAvatarUrl(auth, prof));
+                            });
                         case "playlists" -> cap.getUserPlaylists(auth.callerContext())
                             .map(items -> Map.of("items", items.stream().map(pl -> access.withCoverUrl(auth, pl)).toList()));
                         case "likes" -> cap.getLikedTrackIds(auth.callerContext()).map(ids -> Map.of("ids", ids));
@@ -930,14 +941,20 @@ public class MusicUcEndpoint implements CustomEndpoint {
         }).onErrorResume(HttpSupport::handleError);
     }
 
-    private static Mono<ServerResponse> bindingJsonResponse(String providerId, Binding b) {
+    private Mono<ServerResponse> bindingJsonResponse(
+        MusicProvider provider,
+        ProviderAccountPool.Spec spec,
+        RequestGuard.ResolvedCaller caller,
+        Binding b
+    ) {
         return HttpSupport.okJson(Map.of(
             "bindingId", b.getBindingId(),
-            "provider", providerId,
+            "provider", provider.descriptor().id(),
             "accountId", b.getAccountId(),
             "serverId", b.getServerId() == null ? "" : b.getServerId(),
             "status", b.getStatus().name(),
-            "profile", b.getProfile(),
+            "profile", access.withProxiedProfileAvatar(
+                provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()),
             "boundAt", b.getBoundAt()),
             HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
     }

@@ -383,7 +383,10 @@ export class FoliaPlayer {
     private attempt?: { promise: Promise<PlayResult>; finish(result: PlayResult): void };
     private readonly onExpandCallbacks = new Set<(open: boolean) => void>();
 
-    constructor(private readonly publish: () => void) {
+    constructor(
+        private readonly publish: () => void,
+        private readonly brandTitle = '网抑云',
+    ) {
         const randId = typeof crypto !== 'undefined' && crypto.randomUUID
             ? crypto.randomUUID()
             : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -654,7 +657,7 @@ export class FoliaPlayer {
             trial: false,
             note: '',
         } : {
-            track: { id: '', title: '网抑云', artist: '' },
+            track: { id: '', title: this.brandTitle, artist: '' },
             size: 0,
             index: 0,
             position: 0,
@@ -884,7 +887,7 @@ export class FoliaPlayer {
     private createShell(): { dialog: HTMLDialogElement; status: HTMLDivElement } {
         const dialog = document.createElement('dialog');
         dialog.dataset.ncmFoliaView = '';
-        dialog.setAttribute('aria-label', '网抑云音乐');
+        dialog.setAttribute('aria-label', this.brandTitle);
         const status = document.createElement('div');
         status.dataset.ncmFoliaStatus = '';
         status.hidden = true;
@@ -941,7 +944,7 @@ export class FoliaPlayer {
         const shell = this.shell ??= this.createShell();
         const frame: FoliaFrame = document.createElement('iframe');
         frame.dataset.ncmFoliaFrame = '';
-        frame.title = '网抑云';
+        frame.title = this.brandTitle;
         frame.ncmDocumentOwner = this.documentOwner;
         frame.ncmReturnToBlog = () => {
             if (this.swup) this.swup.navigate(this.returnTo || '/');

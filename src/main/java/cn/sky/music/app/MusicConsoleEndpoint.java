@@ -604,25 +604,26 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
 
     private Mono<ServerResponse> listAccounts(ServerRequest req) {
         String p = req.pathVariable("p");
-        registry.require(p);
+        MusicProvider provider = registry.require(p);
         return guard.requireAuthenticated(req)
-            .then(poolService.getOrCreatePool(p))
-            .flatMap(pool -> {
+            .flatMap(caller -> poolService.getOrCreatePool(p).flatMap(pool -> {
+                var spec = pool.getSpec();
                 List<Map<String, Object>> bindings = new ArrayList<>();
-                pool.getSpec().getBindings().forEach((ownerKey, b) -> {
+                spec.getBindings().forEach((ownerKey, b) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("ownerKey", ownerKey);
                     m.put("bindingId", b.getBindingId());
                     m.put("accountId", b.getAccountId());
                     m.put("serverId", b.getServerId());
                     m.put("status", b.getStatus().name());
-                    m.put("profile", b.getProfile());
+                    m.put("profile", access.withProxiedProfileAvatar(
+                        provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()));
                     m.put("boundAt", b.getBoundAt());
                     m.put("refreshedAt", b.getRefreshedAt());
                     bindings.add(m);
                 });
                 List<Map<String, Object>> reservations = new ArrayList<>();
-                pool.getSpec().getReservations().forEach((ownerKey, r) -> reservations.add(Map.of(
+                spec.getReservations().forEach((ownerKey, r) -> reservations.add(Map.of(
                     "ownerKey", ownerKey,
                     "opId", r.getOpId(),
                     "kind", r.getKind().name(),
@@ -634,7 +635,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     "bindings", bindings,
                     "reservations", reservations),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-            })
+            }))
             .onErrorResume(HttpSupport::handleError);
     }
 

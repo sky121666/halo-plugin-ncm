@@ -146,6 +146,9 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     @Override
     public RouterFunction<ServerResponse> endpoint() {
         return SpringdocRouteBuilder.route()
+            .GET("/branding", this::branding, b -> okJson(b.operationId("GetMusicBranding").tag(TAG)
+                .description("读取站点音乐页品牌标题、图标与首页展示策略。"),
+                MusicApiDtos.BrandingResponse.class))
             .GET("/providers", this::listProviders, b -> okJson(b.operationId("ListMusicProviders").tag(TAG)
                 .description("列出已注册音源的自描述元数据与当前访问者运行时有效能力。"),
                 MusicApiDtos.ProviderListResponse.class))
@@ -201,6 +204,23 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     Map.class, false),
                 MusicApiDtos.AiActionResponse.class))
             .build();
+    }
+
+    private Mono<ServerResponse> branding(ServerRequest req) {
+        Mono<MusicSettings.Frontstage> cfgMono = settings == null
+            ? Mono.just(MusicSettings.Frontstage.DEFAULT)
+            : settings.frontstage();
+        return cfgMono.flatMap(cfg -> HttpSupport.okJson(
+            new MusicApiDtos.BrandingResponse(
+                cfg.pageTitle(),
+                cfg.pageSubtitle(),
+                cfg.pageIcon(),
+                cfg.pageEnabled(),
+                cfg.defaultHomeTab(),
+                cfg.showMyPlaylistsTab(),
+                cfg.showLocalTab()),
+            "public, max-age=0, s-maxage=30"))
+            .onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> listProviders(ServerRequest req) {

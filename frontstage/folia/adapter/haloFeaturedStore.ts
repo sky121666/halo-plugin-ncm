@@ -107,12 +107,15 @@ export function canHaloProviderPublicExplore(providerId: string): boolean {
     return Boolean(desc.effective?.canPublicRead && (desc.capabilities ?? []).includes('EXPLORE'));
 }
 
+export type SmartLandingChoice = 'featured' | 'explore' | 'online' | 'folia' | 'local' | 'keep';
+
 /**
  * Pure decision rule for smart first-visit homepage landing on `/music`:
  * - Never overrides a manual tab choice made in the current session.
- * - Triggers when `last_home_view_tab` was unset OR an unbound visitor would otherwise land on the login wall.
- * - Prefers the site's published `精选` 3D card tab when available; otherwise falls back to `'explore'`
- *   when no provider is bound and the active online provider supports `EXPLORE`.
+ * - Triggers when `last_home_view_tab` was unset, the stored tab is hidden by backend settings,
+ *   or an unbound visitor would otherwise land on the login wall.
+ * - Honors explicit backend `defaultHomeTab` when set (`featured` / `online` / `folia` / `local`).
+ * - For `auto`: prefers published `精选` when available, otherwise `online` when bound or `explore` for guests.
  */
 export function resolveSmartLandingTarget(input: {
     hadStoredTab: boolean;
@@ -121,13 +124,30 @@ export function resolveSmartLandingTarget(input: {
     hasFeatured: boolean;
     hasBoundProvider: boolean;
     activeSupportsExplore: boolean;
-}): 'featured' | 'explore' | 'keep' {
+    defaultHomeTab?: 'auto' | 'featured' | 'online' | 'folia' | 'local';
+    showMyPlaylistsTab?: boolean;
+    showLocalTab?: boolean;
+}): SmartLandingChoice {
     if (input.userPickedInSession) return 'keep';
+    const showFolia = input.showMyPlaylistsTab !== false;
+    const showLocal = input.showLocalTab !== false;
+    const currentIsHidden = (!showFolia && input.currentTab === 'folia')
+        || (!showLocal && input.currentTab === 'local');
     const wouldHitLoginWall = !input.hasBoundProvider
         && (input.currentTab === 'playlist' || input.currentTab === 'albums' || input.currentTab === 'radio');
-    if (!input.hadStoredTab || wouldHitLoginWall) {
+
+    if (!input.hadStoredTab || currentIsHidden || wouldHitLoginWall) {
+        const pref = input.defaultHomeTab ?? 'auto';
+        if (pref === 'featured' && input.hasFeatured) return 'featured';
+        if (pref === 'folia' && showFolia) return 'folia';
+        if (pref === 'local' && showLocal) return 'local';
+        if (pref === 'online') {
+            if (input.hasBoundProvider) return 'online';
+            if (input.activeSupportsExplore) return 'explore';
+        }
         if (input.hasFeatured) return 'featured';
         if (!input.hasBoundProvider && input.activeSupportsExplore) return 'explore';
+        if (pref !== 'auto' && input.hasBoundProvider) return 'online';
     }
     return 'keep';
 }

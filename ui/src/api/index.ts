@@ -25,6 +25,33 @@ export const musicConsoleApi = new ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi(
 export const musicUcApi = new UcApiMusic5eeNetV1alpha1MusicUcApi(undefined, '', axiosInstance)
 export const musicFrontstageApi = new MusicV1FrontstageApi(undefined, '', axiosInstance)
 
+export interface MusicBrandingView {
+  title: string
+  subtitle: string
+  icon: string
+  pageEnabled: boolean
+  defaultHomeTab: string
+  showMyPlaylistsTab: boolean
+  showLocalTab: boolean
+}
+
+export interface UcProviderProfileResponse {
+  accountId?: string
+  nickname?: string
+  avatarUrl?: string
+  vip?: boolean
+}
+
+export function getMusicBranding() {
+  return axiosInstance.get<MusicBrandingView>('/apis/api.music.5ee.net/v1alpha1/branding')
+}
+
+export function getUcProviderProfile(providerId: string) {
+  return axiosInstance.get<UcProviderProfileResponse>(
+    `/apis/uc.api.music.5ee.net/v1alpha1/providers/${encodeURIComponent(providerId)}/me/profile`,
+  )
+}
+
 export function refreshConsoleFeaturedMetadata(id: string) {
   return axiosInstance.post<MusicFeaturedPlaylistView>(
     `/apis/console.api.music.5ee.net/v1alpha1/featured-playlists/${encodeURIComponent(id)}/refresh-metadata`,

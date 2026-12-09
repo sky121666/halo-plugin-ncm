@@ -20,6 +20,7 @@ import cn.sky.music.provider.fnmusic.FnMusicProvider;
 import cn.sky.music.provider.kugou.KugouProvider;
 import cn.sky.music.provider.netease.NeteaseProvider;
 import cn.sky.music.provider.qq.QqProvider;
+import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.ResourceKind;
@@ -39,6 +40,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -46,10 +48,15 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.server.ServerRequest;
+import org.thymeleaf.context.ITemplateContext;
+import org.thymeleaf.model.AttributeValueQuotes;
+import org.thymeleaf.model.IModel;
+import org.thymeleaf.model.IModelFactory;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.User;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.Secret;
+import run.halo.app.plugin.PluginContext;
 
 /**
  * 覆盖 P0/P1 后台 UI 契约与安全边界：
@@ -370,6 +377,120 @@ class UiContractAndSecurityTest {
         } finally {
             safeHttp.shutdown();
         }
+    }
+
+    @Test
+    void optionalAiSegmentationAlignsShiftedAndMismatchedLinesSafely() {
+        List<String> input = List.of("第一句", "", "1: 原文数字", "第三句", "第四句");
+        // Simulate LLM skipping the blank line and echoing "3: " prefix on one line while hallucinating the last line
+        Map<String, Object> raw = Map.of("lines", List.of(
+            List.of("第一", "句"),
+            List.of("1:", " ", "原文", "数字"),
+            List.of("3: ", "第", "三句"),
+            List.of("胡说八道")
+        ));
+        Map<String, Object> normalized = OptionalAiFoundationBridge.normalizeSegmentationOutput(input, raw);
+        @SuppressWarnings("unchecked")
+        List<List<String>> rows = (List<List<String>>) normalized.get("lines");
+        assertThat(rows).hasSize(5);
+        assertThat(rows.get(0)).containsExactly("第一", "句");
+        assertThat(rows.get(1)).isEmpty();
+        assertThat(rows.get(2)).containsExactly("1:", " ", "原文", "数字");
+        assertThat(rows.get(3)).containsExactly("第", "三句");
+        assertThat(rows.get(4)).isNull();
+
+        assertThatThrownBy(() -> OptionalAiFoundationBridge.normalizeSegmentationOutput(
+            List.of("你好世界", "再见"),
+            Map.of("lines", List.of(List.of("完全无关"), List.of("也无关")))))
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode())
+            .isEqualTo(MusicErrorCode.PROTOCOL_ERROR);
+    }
+
+    @Test
+    void musicSettingsFrontstageNormalizesBrandingAndPublicBrandingEndpointReturnsConfig() {
+        var customFront = new MusicSettings.Frontstage(
+            true, " 极光音乐 ", "私人多源音乐站", "javascript:alert(1)", "local", false, true, "AUTHENTICATED");
+        assertThat(customFront.pageTitle()).isEqualTo("极光音乐");
+        assertThat(customFront.pageSubtitle()).isEqualTo("私人多源音乐站");
+        assertThat(customFront.pageIcon()).isEqualTo(MusicSettings.DEFAULT_PAGE_ICON);
+        assertThat(customFront.defaultHomeTab()).isEqualTo("local");
+        assertThat(customFront.showMyPlaylistsTab()).isFalse();
+        assertThat(customFront.showLocalTab()).isTrue();
+        assertThat(MusicSettings.normalizePageIcon("/upload/2026/brand.webp")).isEqualTo("/upload/2026/brand.webp");
+        assertThat(MusicSettings.normalizePageIcon("https://cdn.5ee.net/icon.png")).isEqualTo("https://cdn.5ee.net/icon.png");
+        assertThat(MusicSettings.normalizePageIcon("//evil.example.com/a.png")).isEqualTo(MusicSettings.DEFAULT_PAGE_ICON);
+
+        var fake = new FakeExtensionClient();
+        var pool = newPoolService();
+        var registry = new ProviderRegistry(List.of());
+        var tickets = new MediaTicketService(MediaTicketService.randomKey(), FIXED_CLOCK);
+        var access = new MusicAccessService(registry, pool,
+            new V1SecretStore(fake.client(), SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32]))),
+            fake.client(), tickets, FIXED_CLOCK);
+        var settings = new MusicSettings(null) {
+            @Override
+            public Mono<Frontstage> frontstage() {
+                return Mono.just(new Frontstage(
+                    true, "极光音乐", "多源音乐站", "/upload/brand.png", "featured", false, false, "ALL"));
+            }
+        };
+        var endpoint = new MusicPublicEndpoint(
+            registry, pool, access, new RequestGuard(fake.client(), null), fake.client(), settings,
+            (run.halo.app.plugin.extensionpoint.ExtensionGetter) null);
+        WebTestClient web = WebTestClient.bindToRouterFunction(endpoint.endpoint()).build();
+        web.get().uri("/branding")
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.title").isEqualTo("极光音乐")
+            .jsonPath("$.subtitle").isEqualTo("多源音乐站")
+            .jsonPath("$.icon").isEqualTo("/upload/brand.png")
+            .jsonPath("$.defaultHomeTab").isEqualTo("featured")
+            .jsonPath("$.showMyPlaylistsTab").isEqualTo(false)
+            .jsonPath("$.showLocalTab").isEqualTo(false);
+    }
+
+    @Test
+    void miniPlayerHeadProcessorInjectsAssetFingerprintAndBrandTitle() {
+        PluginContext ctx = Mockito.mock(PluginContext.class);
+        Mockito.when(ctx.getVersion()).thenReturn("1.2.3");
+        MusicSettings settings = new MusicSettings(null) {
+            @Override
+            public Mono<Frontstage> frontstage() {
+                return Mono.just(new Frontstage(
+                    true, "星海音乐", "", "/upload/star.png", "auto", true, true, "ALL"));
+            }
+
+            @Override
+            public Mono<Player> player() {
+                return Mono.just(new Player(true, true, "bottom-left", "bottom-right", false, true));
+            }
+        };
+        var processor = new MusicHeadProcessors.MiniPlayerHeadProcessor(ctx, settings);
+        ITemplateContext tplCtx = Mockito.mock(ITemplateContext.class);
+        IModelFactory factory = Mockito.mock(IModelFactory.class);
+        IModel model = Mockito.mock(IModel.class);
+        Mockito.when(tplCtx.getModelFactory()).thenReturn(factory);
+        List<Map<String, String>> capturedAttrs = new ArrayList<>();
+        Mockito.when(factory.createStandaloneElementTag(Mockito.anyString(), Mockito.anyMap(), Mockito.any(AttributeValueQuotes.class), Mockito.anyBoolean(), Mockito.anyBoolean()))
+            .thenAnswer(inv -> {
+                capturedAttrs.add(Map.copyOf(inv.getArgument(1)));
+                return null;
+            });
+        Mockito.when(factory.createOpenElementTag(Mockito.anyString(), Mockito.anyMap(), Mockito.any(AttributeValueQuotes.class), Mockito.anyBoolean()))
+            .thenAnswer(inv -> {
+                capturedAttrs.add(Map.copyOf(inv.getArgument(1)));
+                return null;
+            });
+
+        processor.process(tplCtx, model, null).block();
+        Map<String, String> indexScript = capturedAttrs.stream()
+            .filter(m -> "true".equals(m.get("data-ncm-mini-player")))
+            .findFirst()
+            .orElseThrow();
+        assertThat(indexScript.get("src")).matches(".*/mini-player/index\\.js\\?v=1\\.2\\.3-[0-9a-f]+");
+        assertThat(indexScript.get("data-brand-title")).isEqualTo("星海音乐");
     }
 
     private static Track sampleTrack(String id, String title, AvailabilityHint hint) {

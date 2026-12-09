@@ -1,9 +1,14 @@
 package cn.sky.music.app;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import org.thymeleaf.context.ITemplateContext;
 import org.thymeleaf.model.AttributeValueQuotes;
@@ -22,18 +27,44 @@ import run.halo.app.theme.router.ModelConst;
 public final class MusicHeadProcessors {
 
     private static final String ASSETS = "/plugins/plugin-ncm/assets/static/";
+    private static final HexFormat HEX = HexFormat.of();
     private static final Set<String> ARTICLE_TEMPLATES = Set.of(
         "post", "page", "single-page", "single_page", "singlePage", "singlepage");
 
     private MusicHeadProcessors() {
     }
 
+    static String computeAssetHash(String... classpathPaths) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            int hashed = 0;
+            ClassLoader cl = MusicHeadProcessors.class.getClassLoader();
+            for (String p : classpathPaths) {
+                md.update(p.getBytes(StandardCharsets.UTF_8));
+                ClassPathResource res = new ClassPathResource(p, cl);
+                if (res.exists()) {
+                    try (InputStream in = res.getInputStream()) {
+                        md.update(in.readAllBytes());
+                        hashed++;
+                    }
+                }
+            }
+            if (hashed > 0) {
+                return HEX.formatHex(md.digest()).substring(0, 8);
+            }
+        } catch (Exception ignored) {
+            // fallback below
+        }
+        return Long.toHexString(System.currentTimeMillis());
+    }
+
     @Component
     public static class CardHeadProcessor implements TemplateHeadProcessor {
-        private final String version;
+        private final String assetVersion;
 
         public CardHeadProcessor(PluginContext ctx) {
-            this.version = Objects.requireNonNullElse(ctx.getVersion(), "1");
+            String ver = Objects.requireNonNullElse(ctx.getVersion(), "1");
+            this.assetVersion = ver + "-" + computeAssetHash("static/card.css", "static/card.js");
         }
 
         @Override
@@ -44,7 +75,7 @@ public final class MusicHeadProcessors {
             }
             return Mono.fromRunnable(() -> {
                 IModelFactory f = context.getModelFactory();
-                String v = "?v=" + version;
+                String v = "?v=" + assetVersion;
                 Map<String, String> css = new LinkedHashMap<>();
                 css.put("rel", "stylesheet");
                 css.put("href", ASSETS + "card.css" + v);
@@ -63,11 +94,16 @@ public final class MusicHeadProcessors {
 
     @Component
     public static class MiniPlayerHeadProcessor implements TemplateHeadProcessor {
-        private final String version;
+        private final String assetVersion;
         private final MusicSettings settings;
 
         public MiniPlayerHeadProcessor(PluginContext ctx, MusicSettings settings) {
-            this.version = Objects.requireNonNullElse(ctx.getVersion(), "1");
+            String ver = Objects.requireNonNullElse(ctx.getVersion(), "1");
+            this.assetVersion = ver + "-" + computeAssetHash(
+                "static/mini-player/index.js",
+                "static/mini-player/foliaPlayer.js",
+                "static/mini-player/theme.css",
+                "static/mini-player/player.css");
             this.settings = settings;
         }
 
@@ -79,7 +115,7 @@ public final class MusicHeadProcessors {
                 if (!front.pageEnabled() && !cfg.enabled()) return Mono.empty();
                 return Mono.fromRunnable(() -> {
                     IModelFactory f = context.getModelFactory();
-                    String v = "?v=" + version;
+                    String v = "?v=" + assetVersion;
                     if (front.pageEnabled()) {
                         Map<String, String> appJs = new LinkedHashMap<>();
                         appJs.put("type", "module");
@@ -103,6 +139,7 @@ public final class MusicHeadProcessors {
                     js.put("data-show-vinyl", String.valueOf(cfg.showMiniVinyl()));
                     js.put("data-auto-play", String.valueOf(cfg.autoPlayOnEnter()));
                     js.put("data-resume", String.valueOf(cfg.resumeAcrossPages()));
+                    js.put("data-brand-title", front.pageTitle());
                     // Compatibility markers consumed by v0.1.x themes (e.g. theme-sky-blog-1 Swup persist)
                     js.put("data-ncm-mini-player", "true");
                     js.put("data-ncm-floating", String.valueOf(cfg.showMiniVinyl()));

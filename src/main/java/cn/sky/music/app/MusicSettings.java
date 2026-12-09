@@ -31,9 +31,33 @@ import tools.jackson.databind.JsonNode;
 public class MusicSettings {
 
     public static final String DEFAULT_PAGE_TITLE = "网抑云";
+    public static final String DEFAULT_PAGE_ICON = "/plugins/plugin-ncm/assets/static/brand-mark.png";
+    public static final String DEFAULT_HOME_TAB = "auto";
 
-    public record Frontstage(boolean pageEnabled, String pageTitle, String publicSearchAudience) {
-        public static final Frontstage DEFAULT = new Frontstage(true, DEFAULT_PAGE_TITLE, "ALL");
+    public record Frontstage(
+        boolean pageEnabled,
+        String pageTitle,
+        String pageSubtitle,
+        String pageIcon,
+        String defaultHomeTab,
+        boolean showMyPlaylistsTab,
+        boolean showLocalTab,
+        String publicSearchAudience
+    ) {
+        public static final Frontstage DEFAULT = new Frontstage(
+            true, DEFAULT_PAGE_TITLE, "", DEFAULT_PAGE_ICON, DEFAULT_HOME_TAB, true, true, "ALL");
+
+        public Frontstage {
+            pageTitle = (pageTitle == null || pageTitle.trim().isEmpty()) ? DEFAULT_PAGE_TITLE : pageTitle.trim();
+            pageSubtitle = normalizeSubtitle(pageSubtitle);
+            pageIcon = normalizePageIcon(pageIcon);
+            defaultHomeTab = normalizeDefaultHomeTab(defaultHomeTab);
+            publicSearchAudience = normalizeSearchAudience(publicSearchAudience);
+        }
+
+        public Frontstage(boolean pageEnabled, String pageTitle, String publicSearchAudience) {
+            this(pageEnabled, pageTitle, "", DEFAULT_PAGE_ICON, DEFAULT_HOME_TAB, true, true, publicSearchAudience);
+        }
     }
 
     public record Player(
@@ -181,6 +205,11 @@ public class MusicSettings {
                 return new Frontstage(
                     n.path("pageEnabled").asBoolean(true),
                     title.isEmpty() ? DEFAULT_PAGE_TITLE : title,
+                    n.path("pageSubtitle").asString(""),
+                    n.path("pageIcon").asString(DEFAULT_PAGE_ICON),
+                    n.path("defaultHomeTab").asString(DEFAULT_HOME_TAB),
+                    n.path("showMyPlaylistsTab").asBoolean(true),
+                    n.path("showLocalTab").asBoolean(true),
                     normalizeSearchAudience(n.path("publicSearchAudience").asString("ALL")));
             })
             .defaultIfEmpty(Frontstage.DEFAULT)
@@ -340,6 +369,45 @@ public class MusicSettings {
 
     private static String normalizeSearchAudience(String raw) {
         return "AUTHENTICATED".equalsIgnoreCase(raw) ? "AUTHENTICATED" : "ALL";
+    }
+
+    static String normalizeSubtitle(String raw) {
+        if (raw == null) return "";
+        String clean = raw.replaceAll("[\\r\\n\\u0000-\\u001f]", " ").trim();
+        return clean.length() > 120 ? clean.substring(0, 120) : clean;
+    }
+
+    static String normalizePageIcon(String raw) {
+        if (raw == null) return DEFAULT_PAGE_ICON;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return DEFAULT_PAGE_ICON;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (Character.isWhitespace(c) || Character.isISOControl(c)) {
+                return DEFAULT_PAGE_ICON;
+            }
+        }
+        if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+            return trimmed;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            String scheme = uri.getScheme();
+            if (("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) && uri.getHost() != null) {
+                return trimmed;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // fall back to built-in icon
+        }
+        return DEFAULT_PAGE_ICON;
+    }
+
+    static String normalizeDefaultHomeTab(String raw) {
+        if (raw == null || raw.isBlank()) return DEFAULT_HOME_TAB;
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "featured", "online", "folia", "local" -> raw.trim().toLowerCase(Locale.ROOT);
+            default -> DEFAULT_HOME_TAB;
+        };
     }
 
     private static String normalizePosition(String raw) {

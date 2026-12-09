@@ -88,6 +88,7 @@ function initMiniPlayer(): void {
     const showFloating = (entry?.dataset.ncmFloating ?? entry?.dataset.showVinyl) !== 'false';
     const autoPlay = (entry?.dataset.ncmAutoplayOnEntry ?? entry?.dataset.autoPlay) === 'true';
     const resumeEnabled = (entry?.dataset.ncmResume ?? entry?.dataset.resume) !== 'false';
+    const brandTitle = entry?.dataset.brandTitle?.trim() || '网抑云';
 
     const views = new Set<() => void>();
     const stateListeners = new Set<(state: MiniPlayerState) => void>();
@@ -103,7 +104,7 @@ function initMiniPlayer(): void {
                 try { fn(snap); } catch { /* isolate subscriber */ }
             }
         }
-    });
+    }, brandTitle);
 
     const controls = createThemePlayer(playback, views, showFloating);
     musicPlayer = createMusicPlayer(playback, stateListeners);
@@ -554,13 +555,13 @@ function initMiniPlayer(): void {
                 canToggle, needsUserGesture, bindingRequired, playingElsewhere,
             } = controls.getSnapshot();
             this.dataset.phase = phase;
-            this.button.title = phase === 'playing' ? track.title + ' · 正在播放' : '网抑云音乐播放器';
+            this.button.title = phase === 'playing' ? track.title + ' · 正在播放' : brandTitle + '音乐播放器';
             if (this.sleeveSource !== track.cover) {
                 this.sleeveSource = track.cover;
                 this.sleeve.style.backgroundImage = track.cover ? 'url(' + JSON.stringify(track.cover) + ')' : '';
             }
             if (this.panel.hidden) return;
-            this.trackTitle.textContent = track.title || '网抑云';
+            this.trackTitle.textContent = track.title || brandTitle;
             this.artist.textContent = playingElsewhere ? note : track.artist;
             this.member.hidden = !trial;
             if (track.id) {

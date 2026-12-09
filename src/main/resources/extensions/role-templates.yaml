@@ -12,6 +12,9 @@ metadata:
     music.5ee.net/generation: "v1"
 rules:
   - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "branding" ]
+    verbs: [ "list" ]
+  - apiGroups: [ "api.music.5ee.net" ]
     resources: [ "providers" ]
     verbs: [ "list" ]
   - apiGroups: [ "api.music.5ee.net" ]
@@ -28,6 +31,9 @@ metadata:
     rbac.authorization.halo.run/aggregate-to-authenticated: "true"
     music.5ee.net/generation: "v1"
 rules:
+  - apiGroups: [ "api.music.5ee.net" ]
+    resources: [ "branding" ]
+    verbs: [ "list" ]
   - apiGroups: [ "api.music.5ee.net" ]
     resources: [ "providers" ]
     verbs: [ "list" ]

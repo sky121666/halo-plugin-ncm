@@ -5,7 +5,6 @@ import { Download, ExternalLink } from 'lucide-react';
 import { CopyButton, Group, Link, Row, type SettingsGroupDef } from '../components/modal/settings/kit';
 import { getHaloRuntimeConfig } from './haloApi';
 
-const ABOUT_GROUP: SettingsGroupDef = { id: 'haloHelpAbout', titleKey: '网抑云 · Halo 插件' };
 const OSS_GROUP: SettingsGroupDef = { id: 'haloHelpOpenSource', titleKey: '开源许可与对应源码' };
 
 const UPSTREAM_PROJECTS = [
@@ -45,13 +44,15 @@ export const HaloHelpAbout: React.FC = () => {
     const cfg = getHaloRuntimeConfig();
     const version = cfg.version;
     const repo = cfg.repositoryUrl;
+    const aboutGroup: SettingsGroupDef = { id: 'haloHelpAbout', titleKey: `${cfg.title} · Halo 插件` };
+    const defaultHint = '多音源 Halo 音乐插件（网易云 / OpenSubsonic / 飞牛 / QQ / 酷狗），提供独立音乐页、精选歌单、文章卡片与主题播放器。';
 
     return (
         <div data-halo-help-about>
-            <Group def={ABOUT_GROUP} bare>
+            <Group def={aboutGroup} bare>
                 <Row
-                    label="关于网抑云"
-                    hint="多音源 Halo 音乐插件（网易云 / OpenSubsonic / 飞牛 / QQ / 酷狗），提供独立音乐页、精选歌单、文章卡片与主题播放器。"
+                    label={`关于${cfg.title}`}
+                    hint={cfg.subtitle || defaultHint}
                 />
                 <Row label="插件版本">
                     <span className="flex min-w-0 items-center gap-2">

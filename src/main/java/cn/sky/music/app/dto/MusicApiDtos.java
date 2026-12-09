@@ -900,6 +900,18 @@ public final class MusicApiDtos {
     ) {
     }
 
+    @Schema(name = "MusicBrandingResponse")
+    public record BrandingResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String title,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String subtitle,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String icon,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean pageEnabled,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String defaultHomeTab,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean showMyPlaylistsTab,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean showLocalTab
+    ) {
+    }
+
     @Schema(name = "MusicLibraryDeleteResponse")
     public record LibraryDeleteResponse(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean deleted,
