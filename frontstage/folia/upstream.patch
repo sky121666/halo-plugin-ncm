@@ -1867,7 +1867,23 @@ index 92e6529..af914af 100644
      worker: {
        format: 'es'
      },
-@@ -282,7 +282,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
+@@ -221,8 +221,10 @@
+     build: {
+       rollupOptions: {
+-        input: {
+-          main: 'index.html',
+-          stageClient: 'stage-client.html',
+-          modExport: 'mod-export.html',
+-        },
++        input: process.env.FOLIA_DISABLE_PWA === '1'
++          ? { main: 'index.html' }
++          : {
++              main: 'index.html',
++              stageClient: 'stage-client.html',
++              modExport: 'mod-export.html',
++            },
+         output: {
+@@ -282,7 +284,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
        icuFoliaDataPlugin(),
        nebbiaStrokesPlugin(),
        react(),
@@ -1876,7 +1892,7 @@ index 92e6529..af914af 100644
          registerType: 'autoUpdate',
          includeAssets: ['icon.svg'],
          devOptions: {
-@@ -324,7 +324,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
+@@ -324,7 +326,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
              }
            ]
          }

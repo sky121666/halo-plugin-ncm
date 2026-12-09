@@ -6,15 +6,17 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { optimizeFoliaAssets } from './optimizeAssets.mjs';
 
 /**
  * 构建并打包固定版本的 folia-major (AGPL-3.0) Web 客户端。
  * 所有上游坐标、SHA-256、基础路径与共享输入统一从 ../build-manifest.json 读取（与 Gradle 共享）。
  *
  * 用法：
- *   node build.mjs            完整构建并输出 static/folia + AGPL 源码归档
- *   node build.mjs --check    仅运行上游 typecheck 与 Halo 适配层单测
- *   node build.mjs --archive  仅生成并校验 AGPL 源码归档（不跑 vite build）
+ *   node build.mjs                         完整构建并输出 static/folia + 轻量 AGPL 源码归档
+ *   node build.mjs --check                 仅运行上游 typecheck 与 Halo 适配层单测
+ *   node build.mjs --archive               仅生成并校验 AGPL 源码归档（不跑 vite build）
+ *   node build.mjs --archive --include-upstream --out <dir> --archive-name <file>
  */
 const directory = fileURLToPath(new URL('./', import.meta.url));
 const pluginRoot = resolve(directory, '../..');
@@ -73,7 +75,7 @@ function collectGeneratedModels(destDir) {
     return copied;
 }
 
-function buildSourceNotice(targetDir, upstreamLicensePath) {
+function buildSourceNotice(targetDir, upstreamLicensePath, includeUpstream) {
     mkdirSync(targetDir, { recursive: true });
     cpSync(upstreamLicensePath, join(targetDir, 'LICENSE'));
     writeFileSync(join(targetDir, 'SOURCE.txt'), [
@@ -82,6 +84,8 @@ function buildSourceNotice(targetDir, upstreamLicensePath) {
         `Pinned commit: ${revision}`,
         `Upstream archive URL: ${upstreamUrl}`,
         `Upstream archive SHA-256: ${sha256}`,
+        `Included upstream tarball: ${includeUpstream ? 'yes' : 'no'}`,
+        'Full offline source archive: https://github.com/sky121666/halo-plugin-ncm/releases',
         `Node requirement: ${nodeRequirement}`,
         `Base path: ${basePath}`,
         '',
@@ -90,7 +94,7 @@ function buildSourceNotice(targetDir, upstreamLicensePath) {
     ].join('\n'));
 }
 
-function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath, projectDir) {
+function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath, projectDir, options = {}) {
     mkdirSync(sourceOutDir, { recursive: true });
     const bundleStage = join(workDir, 'source-bundle-root');
     mkdirSync(join(bundleStage, 'frontstage/folia'), { recursive: true });
@@ -98,6 +102,8 @@ function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath
     // 保留脚本实际依赖的相对目录结构，解压到空目录后可直接 `node frontstage/folia/build.mjs`
     cpSync(manifestPath, join(bundleStage, 'frontstage/build-manifest.json'));
     cpSync(join(directory, 'build.mjs'), join(bundleStage, 'frontstage/folia/build.mjs'));
+    const optimizerPath = join(directory, 'optimizeAssets.mjs');
+    if (existsSync(optimizerPath)) cpSync(optimizerPath, join(bundleStage, 'frontstage/folia/optimizeAssets.mjs'));
     if (existsSync(patchFile)) cpSync(patchFile, join(bundleStage, 'frontstage/folia/upstream.patch'));
     if (existsSync(adapterDir)) cpSync(adapterDir, join(bundleStage, 'frontstage/folia/adapter'), { recursive: true });
     const testsDir = join(directory, 'tests');
@@ -127,15 +133,17 @@ function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath
             cpSync(lockFile, join(bundleStage, 'upstream-package-lock.json'));
         }
     }
-    if (manifest.archive.includeUpstreamTarball && existsSync(archivePath)) {
+    const includeUpstream = Boolean(options.includeUpstream ?? manifest.archive.includeUpstreamTarball);
+    const archiveFilename = options.archiveName || manifest.archive.filename;
+    if (includeUpstream && existsSync(archivePath)) {
         const dlTarget = join(bundleStage, 'build/folia/downloads');
         mkdirSync(dlTarget, { recursive: true });
         cpSync(archivePath, join(dlTarget, basename(archivePath)));
     }
 
-    buildSourceNotice(bundleStage, upstreamLicensePath);
+    buildSourceNotice(bundleStage, upstreamLicensePath, includeUpstream);
 
-    run('tar', ['-czf', join(sourceOutDir, manifest.archive.filename), '-C', bundleStage, '.'],
+    run('tar', ['-czf', join(sourceOutDir, archiveFilename), '-C', bundleStage, '.'],
         workDir, { ...cleanEnv, COPYFILE_DISABLE: '1' });
     cpSync(join(bundleStage, 'LICENSE'), join(sourceOutDir, 'LICENSE.txt'));
     cpSync(join(bundleStage, 'SOURCE.txt'), join(sourceOutDir, 'SOURCE.txt'));
@@ -179,8 +187,26 @@ function stageProject(workDir, modelsDir) {
     return project;
 }
 
-const modeArchiveOnly = process.argv.includes('--archive');
-const modeCheck = process.argv.includes('--check');
+const cliArgs = process.argv.slice(2);
+function readArgValue(flag) {
+    const idx = cliArgs.indexOf(flag);
+    if (idx === -1) return null;
+    const value = cliArgs[idx + 1];
+    if (!value || value.startsWith('--')) {
+        throw new Error(`Missing value for ${flag}`);
+    }
+    return value;
+}
+
+const modeArchiveOnly = cliArgs.includes('--archive');
+const modeCheck = cliArgs.includes('--check');
+const includeUpstreamOverride = cliArgs.includes('--include-upstream');
+const archiveOutOverride = readArgValue('--out');
+const archiveNameOverride = readArgValue('--archive-name');
+const archiveOptions = {
+    includeUpstream: includeUpstreamOverride || Boolean(manifest.archive.includeUpstreamTarball),
+    archiveName: archiveNameOverride || manifest.archive.filename,
+};
 
 mkdirSync(cacheDir, { recursive: true });
 const workDir = mkdtempSync(join(buildDir, 'stage-'));
@@ -193,9 +219,13 @@ try {
     const upstreamLicense = join(project, 'LICENSE');
 
     if (modeArchiveOnly) {
-        const out = join(outputDir, 'static/folia/source');
-        rmSync(out, { recursive: true, force: true });
-        writeSourceBundle(out, workDir, modelsDir, upstreamLicense, project);
+        const out = archiveOutOverride
+            ? resolve(archiveOutOverride)
+            : join(outputDir, 'static/folia/source');
+        if (!archiveOutOverride) {
+            rmSync(out, { recursive: true, force: true });
+        }
+        writeSourceBundle(out, workDir, modelsDir, upstreamLicense, project, archiveOptions);
         console.log(`AGPL source archive verified and written to ${out}`);
         process.exit(0);
     }
@@ -213,6 +243,8 @@ try {
         }
         console.log(`folia-major check passed at ${revision.slice(0, 12)}`);
     } else {
+        optimizeFoliaAssets(project, workDir);
+
         const buildEnv = {
             ...cleanEnv,
             FOLIA_BASE_PATH: basePath,
@@ -226,7 +258,17 @@ try {
         const assets = join(staging, 'static/folia');
         const privateEntry = join(staging, 'folia');
         const dist = join(project, 'dist');
-        const ignored = new Set(['index.html', 'CNAME', 'folia-cover-sw.js', 'runtime-config.js', 'sw.js', 'registerSW.js']);
+        const ignored = new Set([
+            'index.html',
+            'CNAME',
+            'folia-cover-sw.js',
+            'runtime-config.js',
+            'sw.js',
+            'registerSW.js',
+            'icon.svg.bak',
+            'stage-client.html',
+            'mod-export.html',
+        ]);
         const index = readFileSync(join(dist, 'index.html'), 'utf8');
         for (const token of placeholders) {
             if (!index.includes(token)) {
@@ -240,7 +282,7 @@ try {
         mkdirSync(privateEntry, { recursive: true });
         writeFileSync(join(privateEntry, 'index.html'), index);
 
-        writeSourceBundle(join(assets, 'source'), workDir, modelsDir, upstreamLicense, project);
+        writeSourceBundle(join(assets, 'source'), workDir, modelsDir, upstreamLicense, project, archiveOptions);
         rmSync(outputDir, { recursive: true, force: true });
         renameSync(staging, outputDir);
         console.log(`folia-major packaged at ${revision.slice(0, 12)}`);

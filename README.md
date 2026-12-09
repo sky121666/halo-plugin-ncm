@@ -102,7 +102,7 @@ node frontstage/folia/build.mjs --archive
 ## 开源许可与源码隔离
 
 - **MIT**：全部 Java 后端（含 `netease`/`subsonic`/`fnmusic`/`qq`/`kugou` 实现与 `LegacyNcmCardAdapter`）、Console/UC/编辑器 Vue UI、`mini-player` 与 `card.js`。见 [LICENSE](LICENSE)。
-- **AGPL-3.0**：`/music` 独立音乐页前端，基于钉死版本的 `chthollyphile/folia-major` 构建，全部适配隔离于 `frontstage/folia/`。随插件包同路径分发独立源码归档：`/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz`（含 `LICENSE.txt`、`SOURCE.txt`、`build-manifest.json`、`build.mjs`、`upstream.patch` 与 `adapter/`）。
+- **AGPL-3.0**：`/music` 独立音乐页前端，基于钉死版本的 `chthollyphile/folia-major` 构建，全部适配隔离于 `frontstage/folia/`。随插件 JAR 同路径分发轻量对应源码与构建归档：`/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz`（含 `LICENSE.txt`、`SOURCE.txt`、`build-manifest.json`、`build.mjs`、`optimizeAssets.mjs`、`upstream.patch`、`adapter/` 与 `upstream-package-lock.json`，构建时自动拉取并按 SHA-256 校验钉死上游源码）；含上游源码压缩包的完整离线镜像 `halo-folia-source-full-<tag>.tar.gz` 随每次 GitHub Release 同步附件分发。
 - 第三方 MIT 协议参考与许可证全文见 [licenses/](licenses/)。
 
 ## 相关文档

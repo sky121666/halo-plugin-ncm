@@ -20,3 +20,29 @@ jobs:
       skip-appstore-release: ${{ vars.HALO_APPSTORE_RELEASE != 'true' }}
     secrets:
       halo-pat: ${{ vars.HALO_APPSTORE_RELEASE == 'true' && secrets.HALO_PAT || '' }}
+
+  agpl-full-source:
+    name: Upload Full AGPL Source Archive
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.21.0"
+      - name: Build Full Offline AGPL Source Archive
+        run: |
+          node frontstage/folia/build.mjs \
+            --archive \
+            --include-upstream \
+            --out /tmp/agpl-source \
+            --archive-name "halo-folia-source-full-${{ github.event.release.tag_name }}.tar.gz"
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "/tmp/agpl-source/halo-folia-source-full-${{ github.event.release.tag_name }}.tar.gz" \
+            --clobber

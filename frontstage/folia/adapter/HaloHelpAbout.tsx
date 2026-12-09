@@ -77,17 +77,22 @@ export const HaloHelpAbout: React.FC = () => {
             <Group def={OSS_GROUP} bare>
                 <Row
                     label="对应源码归档（AGPL-3.0 §13）"
-                    hint="含钉死版本的上游源码包、补丁（upstream.patch）、适配器源码、构建脚本与许可证文本。"
+                    hint="内置补丁（upstream.patch）、适配器源码、构建脚本、上游锁定提交与 SHA-256 校验、锁定依赖清单及许可证文本；含上游源码包的完整离线镜像同步附于 GitHub Releases。"
                     tag="AGPL-3.0"
                 >
-                    <a
-                        href={cfg.sourceUrl}
-                        download="halo-folia-source.tar.gz"
-                        className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium underline underline-offset-4 hover:bg-[var(--st-fill)]"
-                    >
-                        <Download size={13} aria-hidden="true" />
-                        下载完整源码包
-                    </a>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <a
+                            href={cfg.sourceUrl}
+                            download="halo-folia-source.tar.gz"
+                            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium underline underline-offset-4 hover:bg-[var(--st-fill)]"
+                        >
+                            <Download size={13} aria-hidden="true" />
+                            下载适配源码包
+                        </a>
+                        <Link href={`${repo}/releases`}>
+                            完整离线归档 <ExternalLink size={12} aria-hidden="true" className="inline-block" />
+                        </Link>
+                    </div>
                 </Row>
                 {UPSTREAM_PROJECTS.map(project => (
                     <Row key={project.name} label={project.name} hint={project.usage} tag={project.license}>
