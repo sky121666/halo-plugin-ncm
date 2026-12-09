@@ -3,13 +3,13 @@
 为 **Halo 2.27.0+** 提供**后端优先、能力自描述、统一 OpenAPI** 的多音源音乐插件，单 JAR 一体交付：
 
 - **5 个纯 `<audio>` 原生音源**：网易云音乐（`netease`）、OpenSubsonic / Navidrome（`subsonic`）、飞牛音乐（`fnmusic`，MIT 洁净室实现）、QQ 音乐（`qq`，`musicu.fcg` + 零依赖 JDK 21 MQTT 5.0-over-WS）、酷狗音乐（`kugou`）。
-- **独立音乐页 `/music`**：基于钉死版本的 `folia-major`（Folium 2.0，AGPL-3.0）最小补丁与 `adapter/` 适配层，动态发现已启用音源，内置按 `owner::` / `prov::` / 设备本地三层隔离的缓存与离线队列、个人资料库云端同步、游客本地数据一键导入、`精选` 3D 封面页、智能首屏落点与跨标签页独占音频锁。
+- **独立音乐页 `/music`**：基于钉死版本的 `folia-major`（Folium 2.0，AGPL-3.0）最小补丁与 `adapter/` 适配层，动态发现已启用音源与顶栏多已登录音源直切胶囊，支持后台自定义品牌标题/副标题/图标（含 SSR Favicon）、默认首屏落点与页签显示开关，自适应窄桌面紧凑收起及手机端（`< 640px`）纯图标模式 + 触控横向滚动优化；内置按 `owner::` / `prov::` / 设备本地三层隔离的缓存与离线队列、个人资料库云端同步、游客本地数据一键导入、`精选` 3D 封面页与跨标签页独占音频锁。
 - **任意 Halo 主题直接复用（不依赖 Folia）**：
   - 统一前台 API：`/music/v1/**`（纳入 OpenAPI `musicApis` 分组）
   - Thymeleaf Finder：`musicFinder`（只读、6s 超时优雅降级）
-  - 主题无关悬浮播放器：`window.MusicPlayer`（纯 `<audio>`、同标签页跨页续播、与 `/music` 共享跨标签页独占锁）
+  - 主题无关悬浮播放器：`window.MusicPlayer` / `window.NcmThemePlayer`（MIT Shadow DOM 液态玻璃 `<ncm-mini-player>` + 按需内嵌 `<dialog><iframe>` Swup 无刷新续播宿主，共享跨标签页独占音频锁）
   - 双格式文章插歌卡片：新版多源 `data-music-card`（`data-ref` 规范二进制无填充 Base64URL）+ 旧版 `v0.1.1` `data-ncm-card`（固定 `netease` 只读兼容）
-- **可选 AI 能力**：支持可选依赖 `ai-foundation`（`>=1.4.0 & <2.0.0`），未安装或未开启时静默降级为 HTTP 503。
+- **可选 AI 能力**：支持可选依赖 `ai-foundation`（`>=1.4.0 & <2.0.0`），默认仅管理员可用（`ADMIN_ONLY`），内置 24h 去重缓存与 12 RPM 限流，未安装或未开启时静默降级为 HTTP 503。
 
 [应用市场 (`app-lsaaxitg`)](https://www.halo.run/store/apps/app-lsaaxitg) · [正式版下载](https://github.com/sky121666/halo-plugin-ncm/releases) · [问题反馈](https://github.com/sky121666/halo-plugin-ncm/issues)
 
@@ -41,10 +41,10 @@
 
 | 入口 | 路径 | 职责 |
 | --- | --- | --- |
-| 常规设置（Halo 原生 FormKit） | 插件详情 → 设置 | 音乐页开关与标题、游客搜索受众（`ALL`/`AUTHENTICATED`）、悬浮播放器位置与行为、出站代理与密钥分离/可信反代/限流/缓存、可选 AI 开关与日额度、个人资料库存储策略与配额 |
-| 运行状态 | 插件详情 → 运行状态 | AI 就绪与用量、已启用音源统计、Folia 站点默认配置快照与回滚、个人资料库云存储活跃人数与总占用 |
-| 后台管理 | 工具 → 网抑云 (`/console/tools/music`) | 音源开关与受众策略、账号池名额与审计/强退/黑名单、NAS 服务器注册与退役、Showcase 展柜、多源精选歌单分享链接解析/排序与纯游客可播率预检 |
-| 个人中心 | 个人中心 → 网抑云 (`/uc/music`) | 扫码（浏览器本地生成二维码）/短信/密码/NAS 绑定、非等价通道显式切换、解绑（`expectedBindingId` 防误删）、设备标识重置 |
+| 常规设置（Halo 原生 FormKit） | 插件详情 → 设置 | 音乐页开关与品牌图标/标题/副标题、默认首屏与页签显隐、游客搜索受众（`ALL`/`AUTHENTICATED`）、悬浮播放器位置与行为、出站代理与密钥分离/可信反代/限流/缓存、可选 AI 开关与日额度、个人资料库存储策略与配额 |
+| 运行状态 | 插件详情 → 运行状态 | 查看 AI 就绪与用量、已启用音源统计、Folia 站点默认配置快照与回滚、个人资料库云存储活跃人数与总占用 |
+| 后台管理 | 工具 → 网抑云 (`/console/tools/music`) | 音源矩阵开关与受众策略、账号池名额与审计/强退/黑名单、NAS 服务器列表与注册/编辑/退役、Showcase 展柜、多源精选歌单分享链接解析/元信息同步/排序与纯游客可播率预检 |
+| 个人中心 | 个人中心 → 网抑云 (`/uc/music`) | 扫码（浏览器本地生成二维码）/短信/密码/NAS 绑定、非等价通道显式切换、真实昵称与同源代理头像自愈、解绑（`expectedBindingId` 防误删）、设备标识重置 |
 
 默认策略：精选卡片与公开搜索 `ALL`（可一键收紧为 `AUTHENTICATED`）；个人绑号 `ADMIN_ONLY`（默认 `effectiveMaxBindings = 1`）；个人曲库写操作策略 `INHERIT_BIND`（可收紧为 `ADMIN_ONLY` 或 `DISABLED`）；个人资料库云存储默认 `ADMIN_ONLY`（配额 `50` 歌单 / `500` 曲 / `1024 KiB`）。
 
@@ -84,8 +84,8 @@
 环境要求：**JDK 21**、**Node.js >= 24**、**pnpm 10.33.0**。
 
 ```bash
-# 完整构建（含 Java 单测、ArchUnit 边界校验、Vue UI、mini-player、folia-major 适配构建与 AGPL 源码归档）
-./gradlew check build
+# 完整构建与测试（含 Java 单测、ArchUnit 边界校验、Vue UI、mini-player、folia-major 适配构建、AGPL 源码归档与打包 JAR）
+./gradlew check jar --console=plain
 
 # 仅跑后端快速迭代
 ./gradlew test jar -PskipUi -PskipFolia
