@@ -1716,4 +1716,73 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             formatHaloLoginErrorMessage(new HaloApiError(401, 'auth_expired', '密码错误'), '登录失败'),
         ).toBe('密码错误');
     });
+
+    it('paginates user albums, respects ownedByCaller, and disables unsupported recommendations', async () => {
+        const provider = createHaloOnlineProvider({
+            id: 'fnmusic',
+            displayName: '飞牛音乐 (fnOS)',
+            badge: { glyph: '飞', color: '#0EA5E9' },
+            order: 30,
+            playbackSurface: 'audio',
+            accessModel: 'ACCOUNT_ONLY',
+            serverModel: 'ADMIN_MANAGED_SERVER',
+            capabilities: ['CATALOG', 'SEARCH', 'PLAYBACK', 'LYRICS', 'AUTH', 'LIBRARY_READ', 'LIBRARY_WRITE', 'MEDIA_PROXY'],
+            authFlows: [],
+            lyricFormats: ['folia', 'lrc', 'plain'],
+            supportsGuestPreflight: false,
+            enabled: true,
+            effective: {
+                canPublicRead: false,
+                canBind: true,
+                bound: true,
+                canWrite: true,
+                ownerKey: 'alice',
+                bindingId: 'bind-fn-1',
+                authzEpoch: 1,
+                serverId: 'srv-fn-1',
+            },
+        });
+
+        expect(provider.capabilities.recommendations).toBe(false);
+        expect(provider.normalizeCollection!({
+            ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'PLAYLIST', itemId: 'pl-1' },
+            title: 'Owned Playlist',
+            ownedByCaller: true,
+        }).isOwned).toBe(true);
+
+        const requestedUrls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            requestedUrls.push(url);
+            if (url.includes('offset=0&limit=2')) {
+                return new Response(JSON.stringify({
+                    items: [
+                        { ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-1' }, title: 'A1' },
+                        { ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-2' }, title: 'A2' },
+                    ],
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            if (url.includes('offset=2&limit=2')) {
+                return new Response(JSON.stringify({
+                    items: [
+                        { ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-3' }, title: 'A3' },
+                    ],
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }));
+
+        const page1 = await provider.library!.getUserAlbums!('alice', 2, 0);
+        expect(page1.items).toHaveLength(2);
+        expect(page1.hasMore).toBe(true);
+        expect(page1.nextOffset).toBe(2);
+
+        const page2 = await provider.library!.getUserAlbums!('alice', 2, 2);
+        expect(page2.items).toHaveLength(1);
+        expect(page2.hasMore).toBe(false);
+        expect(page2.total).toBe(3);
+
+        await provider.library!.getUserAlbums!('alice', 500, 0);
+        expect(requestedUrls).toContain('/apis/uc.api.music.5ee.net/v1alpha1/providers/fnmusic/me/albums?offset=0&limit=200');
+    });
 });

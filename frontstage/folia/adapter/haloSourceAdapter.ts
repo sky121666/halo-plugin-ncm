@@ -54,6 +54,7 @@ interface BackendPlaylistSummaryDto {
     creatorId?: string | null;
     trackCount?: number;
     owned?: boolean;
+    ownedByCaller?: boolean;
 }
 
 interface BackendAlbumSummaryDto {
@@ -198,7 +199,7 @@ function mapPlaylist(providerId: string, raw: BackendPlaylistSummaryDto): Provid
         coverUrl: raw.coverUrl ?? undefined,
         description: raw.description ?? undefined,
         trackCount: raw.trackCount ?? undefined,
-        isOwned: Boolean(raw.owned),
+        isOwned: Boolean(raw.owned ?? raw.ownedByCaller),
         creator: raw.creatorName
             ? { id: raw.creatorId || raw.creatorName, nickname: raw.creatorName }
             : undefined,
@@ -596,7 +597,7 @@ export function createHaloOnlineProvider(
             playlists: hasCatalog,
             albums: hasCatalog,
             artists: hasCatalog,
-            recommendations: hasLibRead,
+            recommendations: false,
             mutations: hasLibWrite,
             wordByWordLyrics: wordByWord,
             playlistSubscription: hasLibWrite,
@@ -723,12 +724,18 @@ export function createHaloOnlineProvider(
                 return { ids: res.ids ?? [], whole: true };
             },
             getUserAlbums: async (_userId, limit, offset) => {
+                const pageLimit = Math.max(1, Math.min(limit || 50, 200));
+                const baseOffset = Math.max(0, offset ?? 0);
                 const res = await haloFetchJson<{ items?: BackendAlbumSummaryDto[] }>(
-                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/albums?offset=${offset}&limit=${limit}`,
+                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/albums?offset=${baseOffset}&limit=${pageLimit}`,
                 );
                 const items = (res.items ?? []).map(a => mapAlbum(providerId, a));
-                const baseOffset = offset ?? 0;
-                return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
+                return {
+                    items,
+                    total: baseOffset + items.length,
+                    hasMore: items.length >= pageLimit && items.length > 0,
+                    nextOffset: baseOffset + items.length,
+                };
             },
         } : undefined,
         catalog: hasCatalog ? {

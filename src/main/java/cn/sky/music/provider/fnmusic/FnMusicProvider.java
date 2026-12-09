@@ -30,19 +30,25 @@ import cn.sky.music.spi.model.MusicModels.Track;
 import cn.sky.music.spi.model.MusicModels.UserProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -52,8 +58,9 @@ import reactor.core.publisher.Mono;
  * <ul>
  *   <li>纯私有 NAS 源（{@link AccessModel#ACCOUNT_ONLY}，无发现/推荐页，未登录不可搜索）；</li>
  *   <li>密码登录使用 SHA-256 十六进制摘要 + 32 位小写 hex 持久 {@code deviceId}；</li>
+ *   <li>全部音乐 API 与媒体代理请求均携带规范化 {@code authx} 请求签名头；</li>
  *   <li>全部音频与封面强制走 {@link SameOriginMediaRef} 同源受控代理；</li>
- *   <li>歌词子项字段标注 {@code unverifiedFormat=true}，待 P4 真机实测确认。</li>
+ *   <li>歌词子项字段标注 {@code unverifiedFormat=true}，保留多候选字段兜底。</li>
  * </ul>
  */
 @Component
@@ -69,7 +76,12 @@ public class FnMusicProvider implements
     MusicProvider.MediaProxyCapability {
 
     public static final String ID = "fnmusic";
+    public static final String VIRTUAL_ALL_TRACKS_ID = "__fn_all_tracks__";
+    public static final String VIRTUAL_FAVORITES_ID = "__fn_favorites__";
+
     private static final String API_PREFIX = "/music/api/v1";
+    private static final String AUTHX_PREFIX = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh";
+    private static final String MUSIC_API_KEY = "6D5602D4-A342-4799-A0F0-BB795E7167D0";
     private static final long MAX_COVER_BYTES = 5L * 1024 * 1024;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final HexFormat HEX = HexFormat.of();
@@ -117,47 +129,89 @@ public class FnMusicProvider implements
     @Override
     public Mono<List<Track>> getTracks(CallerContext ctx, List<String> trackIds) {
         if (trackIds == null || trackIds.isEmpty()) return Mono.just(List.of());
-        return reactor.core.publisher.Flux.fromIterable(trackIds)
+        return Flux.fromIterable(trackIds)
             .concatMap(id -> getJson(ctx, "/track/metadata?guid=" + enc(id))
-                .map(d -> mapTrack(ctx, d)))
+                .map(d -> mapTrack(ctx, unwrapTrackNode(d))))
             .collectList();
     }
 
     @Override
     public Mono<AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
-        return getJson(ctx, "/album/detail?guid=" + enc(albumId))
-            .map(d -> {
-                AlbumSummary summary = mapAlbum(ctx, d);
-                List<Track> tracks = mapTracks(ctx, d.has("tracks") ? d.path("tracks") : d.path("list"));
-                return new AlbumDetail(summary, List.of(), d.path("description").asText(""), tracks);
-            });
+        requireAuth(ctx);
+        String encoded = enc(albumId);
+        return Mono.zip(
+            getJson(ctx, "/album/detail?guid=" + encoded),
+            getJson(ctx, "/track/album-detail/list?albumGUID=" + encoded + "&page=1&size=200")
+        ).map(t -> {
+            JsonNode d = t.getT1();
+            AlbumSummary summary = mapAlbum(ctx, d);
+            List<Track> tracks = mapTracks(ctx, extractListNode(t.getT2()));
+            List<ArtistSummary> artists = mapArtists(ctx, d.path("artists"));
+            if (artists.isEmpty() && !tracks.isEmpty()) {
+                artists = collectUniqueTrackArtists(tracks);
+            }
+            return new AlbumDetail(summary, artists, d.path("description").asText(""), tracks);
+        });
     }
 
     @Override
     public Mono<ArtistDetail> getArtist(CallerContext ctx, String artistId) {
-        return getJson(ctx, "/artist/detail?guid=" + enc(artistId))
-            .map(d -> {
-                ArtistSummary summary = new ArtistSummary(
-                    new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, d.path("guid").asText(artistId)),
-                    d.path("name").asText(""), null, coverRef(ctx, d.path("cover").asText(d.path("coverId").asText(null))));
-                List<Track> tracks = mapTracks(ctx, d.path("tracks"));
-                List<AlbumSummary> albums = new ArrayList<>();
-                for (JsonNode a : d.path("albums")) albums.add(mapAlbum(ctx, a));
-                return new ArtistDetail(summary, d.path("bio").asText(""), tracks, albums);
-            });
+        requireAuth(ctx);
+        String encoded = enc(artistId);
+        return Mono.zip(
+            getJson(ctx, "/artist/detail?guid=" + encoded),
+            getJson(ctx, "/track/artist-detail/list?artistGUID=" + encoded + "&page=1&size=100"),
+            getJson(ctx, "/album/artist-detail/list?artistGUID=" + encoded + "&page=1&size=100")
+        ).map(t -> {
+            JsonNode d = t.getT1();
+            ArtistSummary summary = new ArtistSummary(
+                new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, firstTextOr(d, artistId, "guid", "id")),
+                firstTextOr(d, "", "name", "title"),
+                null,
+                coverRef(ctx, firstText(d, "coverId", "coverID", "cover")));
+            List<Track> tracks = mapTracks(ctx, extractListNode(t.getT2()));
+            List<AlbumSummary> albums = new ArrayList<>();
+            for (JsonNode a : extractListNode(t.getT3())) {
+                albums.add(mapAlbum(ctx, a));
+            }
+            return new ArtistDetail(summary, d.path("bio").asText(""), tracks, albums);
+        });
     }
 
     @Override
     public Mono<PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+        requireAuth(ctx);
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(1, Math.min(limit, 500));
-        return getJson(ctx, "/playlist/detail?guid=" + enc(playlistId) + "&offset=" + safeOffset + "&limit=" + safeLimit)
-            .map(d -> {
-                PlaylistSummary summary = mapPlaylist(ctx, d);
-                List<Track> tracks = mapTracks(ctx, d.has("tracks") ? d.path("tracks") : d.path("list"));
-                int total = d.path("total").asInt(tracks.size());
-                return new PlaylistDetail(summary, tracks, safeOffset + tracks.size() < total, total);
-            });
+        int page = (safeOffset / safeLimit) + 1;
+        if (VIRTUAL_ALL_TRACKS_ID.equals(playlistId)) {
+            return getJson(ctx, "/track/list?page=" + page + "&size=" + safeLimit + "&sort=createdAt%2Cdesc")
+                .map(d -> buildVirtualPlaylistDetail(
+                    ctx, VIRTUAL_ALL_TRACKS_ID, "全部歌曲", "飞牛音乐库全部歌曲", d, safeOffset));
+        }
+        if (VIRTUAL_FAVORITES_ID.equals(playlistId)) {
+            return getJson(ctx, "/favorite-track/list?page=" + page + "&size=" + safeLimit)
+                .map(d -> buildVirtualPlaylistDetail(
+                    ctx, VIRTUAL_FAVORITES_ID, "我喜欢的音乐", "飞牛音乐收藏曲目", d, safeOffset));
+        }
+        String encoded = enc(playlistId);
+        return Mono.zip(
+            getJson(ctx, "/playlist/detail?guid=" + encoded),
+            getJson(ctx, "/track/playlist-detail/list?playlistGUID=" + encoded + "&page=" + page + "&size=" + safeLimit)
+        ).map(t -> {
+            PlaylistSummary rawSummary = mapPlaylist(ctx, t.getT1());
+            JsonNode listNode = t.getT2();
+            List<Track> tracks = mapTracks(ctx, extractListNode(listNode));
+            int total = listNode.path("total").asInt(rawSummary.trackCount() > 0 ? rawSummary.trackCount() : tracks.size());
+            PlaylistSummary summary = rawSummary.trackCount() > 0
+                ? rawSummary
+                : new PlaylistSummary(rawSummary.ref(), rawSummary.title(), rawSummary.description(),
+                    rawSummary.coverUrl(), rawSummary.coverProxyRef(), rawSummary.creatorName(),
+                    rawSummary.creatorId(), total, rawSummary.ownedByCaller(), rawSummary.isPrivate(),
+                    rawSummary.revision());
+            boolean hasMore = !tracks.isEmpty() && safeOffset + tracks.size() < total;
+            return new PlaylistDetail(summary, tracks, hasMore, total);
+        });
     }
 
     @Override
@@ -169,39 +223,49 @@ public class FnMusicProvider implements
     public Mono<SearchResult> search(CallerContext ctx, String query, SearchScope scope, int offset, int limit) {
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(1, Math.min(limit, 100));
+        int page = (safeOffset / safeLimit) + 1;
         String seg = switch (scope) {
             case TRACK -> "track";
             case ALBUM -> "album";
             case ARTIST -> "artist";
             case PLAYLIST -> "playlist";
         };
-        return getJson(ctx, "/search/" + seg + "?keyword=" + enc(query) + "&offset=" + safeOffset + "&limit=" + safeLimit)
+        return getJson(ctx, "/search/" + seg + "?q=" + enc(query) + "&page=" + page + "&size=" + safeLimit)
             .map(d -> {
-                JsonNode arr = d.has("list") ? d.path("list") : d.path("items");
+                JsonNode arr = extractListNode(d);
                 int total = d.path("total").asInt(arr.size());
                 return switch (scope) {
                     case TRACK -> {
                         List<Track> items = mapTracks(ctx, arr);
-                        yield new SearchResult(scope, new PageResult<>(items, safeOffset, safeLimit, total, safeOffset + items.size() < total), null, null, null);
+                        yield new SearchResult(scope,
+                            new PageResult<>(items, safeOffset, safeLimit, total, !items.isEmpty() && safeOffset + items.size() < total),
+                            null, null, null);
                     }
                     case ALBUM -> {
                         List<AlbumSummary> items = new ArrayList<>();
                         for (JsonNode a : arr) items.add(mapAlbum(ctx, a));
-                        yield new SearchResult(scope, null, new PageResult<>(items, safeOffset, safeLimit, total, safeOffset + items.size() < total), null, null);
+                        yield new SearchResult(scope, null,
+                            new PageResult<>(items, safeOffset, safeLimit, total, !items.isEmpty() && safeOffset + items.size() < total),
+                            null, null);
                     }
                     case ARTIST -> {
                         List<ArtistSummary> items = new ArrayList<>();
                         for (JsonNode ar : arr) {
                             items.add(new ArtistSummary(
-                                new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, ar.path("guid").asText()),
-                                ar.path("name").asText(""), null, coverRef(ctx, ar.path("coverId").asText(null))));
+                                new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, firstTextOr(ar, "unknown", "guid", "id")),
+                                firstTextOr(ar, "", "name", "title"),
+                                null,
+                                coverRef(ctx, firstText(ar, "coverId", "coverID", "cover"))));
                         }
-                        yield new SearchResult(scope, null, null, new PageResult<>(items, safeOffset, safeLimit, total, safeOffset + items.size() < total), null);
+                        yield new SearchResult(scope, null, null,
+                            new PageResult<>(items, safeOffset, safeLimit, total, !items.isEmpty() && safeOffset + items.size() < total),
+                            null);
                     }
                     case PLAYLIST -> {
                         List<PlaylistSummary> items = new ArrayList<>();
                         for (JsonNode p : arr) items.add(mapPlaylist(ctx, p));
-                        yield new SearchResult(scope, null, null, null, new PageResult<>(items, safeOffset, safeLimit, total, safeOffset + items.size() < total));
+                        yield new SearchResult(scope, null, null, null,
+                            new PageResult<>(items, safeOffset, safeLimit, total, !items.isEmpty() && safeOffset + items.size() < total));
                     }
                 };
             });
@@ -209,13 +273,16 @@ public class FnMusicProvider implements
 
     @Override
     public Mono<List<SuggestItem>> suggest(CallerContext ctx, String query) {
-        return getJson(ctx, "/search/suggest?keyword=" + enc(query))
+        return getJson(ctx, "/search/suggest?q=" + enc(query))
             .map(d -> {
                 List<SuggestItem> items = new ArrayList<>();
-                JsonNode arr = d.isArray() ? d : d.path("list");
-                for (JsonNode n : arr) {
-                    String text = n.isTextual() ? n.asText() : n.path("keyword").asText(n.path("title").asText(""));
-                    if (!text.isEmpty()) items.add(new SuggestItem(text, SearchScope.TRACK, null));
+                appendSuggestGroup(ctx, items, d.path("track"), SearchScope.TRACK, ResourceKind.TRACK);
+                appendSuggestGroup(ctx, items, d.path("album"), SearchScope.ALBUM, ResourceKind.ALBUM);
+                appendSuggestGroup(ctx, items, d.path("artist"), SearchScope.ARTIST, ResourceKind.ARTIST);
+                appendSuggestGroup(ctx, items, d.path("playlist"), SearchScope.PLAYLIST, ResourceKind.PLAYLIST);
+                if (items.isEmpty()) {
+                    JsonNode arr = d.isArray() ? d : d.path("list");
+                    appendSuggestGroup(ctx, items, arr, SearchScope.TRACK, ResourceKind.TRACK);
                 }
                 return items;
             });
@@ -227,8 +294,19 @@ public class FnMusicProvider implements
         ResourceRef mediaRef = new ResourceRef(ID, ctx.serverId(), ResourceKind.MEDIA, trackId);
         return getJson(ctx, "/track/metadata?guid=" + enc(trackId))
             .map(d -> {
-                String fmt = d.path("format").asText(d.path("codec").asText("flac")).toLowerCase();
-                String mime = d.path("mimeType").asText("flac".equals(fmt) ? "audio/flac" : "audio/mpeg");
+                JsonNode spec = d.path("audioSpec").isObject() ? d.path("audioSpec") : d;
+                JsonNode trackNode = unwrapTrackNode(d);
+                String fmt = firstTextOr(spec, firstTextOr(trackNode, "flac", "format", "codec"), "format", "codec")
+                    .toLowerCase(Locale.ROOT);
+                String mime = firstText(spec, "mimeType", "mime");
+                if (mime == null) {
+                    mime = firstText(trackNode, "mimeType", "mime");
+                }
+                if (mime == null) {
+                    mime = inferAudioMime(fmt);
+                }
+                long bitrate = spec.has("bitrate") ? spec.path("bitrate").asLong(0L)
+                    : (spec.has("bitRate") ? spec.path("bitRate").asLong(0L) : trackNode.path("bitrate").asLong(0L));
                 return new PlayResolution(
                     PlayStatus.FULL,
                     new SameOriginMediaRef(mediaRef, mime, true),
@@ -237,7 +315,7 @@ public class FnMusicProvider implements
                     "original",
                     fmt,
                     fmt,
-                    d.path("bitrate").asLong(0L),
+                    bitrate,
                     null,
                     clock.now().plus(Duration.ofMinutes(15)),
                     ctx.identityKind(),
@@ -247,16 +325,16 @@ public class FnMusicProvider implements
 
     @Override
     public Mono<LyricDocument> getLyrics(CallerContext ctx, String trackId) {
-        return getJson(ctx, "/lyric/list?guid=" + enc(trackId))
+        return getJson(ctx, "/lyric/list?trackGUID=" + enc(trackId))
             .map(d -> {
-                // 公开协议仍标注歌词子项字段待实机确认，保留多候选字段兜底并标 unverifiedFormat=true
                 List<LyricTrack> tracks = new ArrayList<>();
                 String raw = firstText(d, "content", "lyric", "lrc", "text");
-                if (raw == null && d.path("list").isArray() && !d.path("list").isEmpty()) {
-                    JsonNode first = d.path("list").get(0);
-                    raw = firstText(first, "content", "lyric", "lrc", "text");
-                    if (raw == null && first.isObject()) {
-                        raw = first.toString();
+                JsonNode listNode = d.path("list");
+                if (raw == null && listNode.isArray() && !listNode.isEmpty()) {
+                    JsonNode chosen = pickPreferredLyric(listNode, d.path("preferred"));
+                    raw = firstText(chosen, "content", "lyric", "lrc", "text");
+                    if (raw == null && chosen.isObject()) {
+                        raw = chosen.toString();
                     }
                 }
                 if (raw != null && !raw.isBlank()) {
@@ -294,9 +372,11 @@ public class FnMusicProvider implements
             "password", sha256Hex(password),
             "deviceId", deviceId));
         String url = apiUrl(serverBaseUrl, "/user/password-login");
-        return http.execute(SafeHttpClient.Request.post(url,
-            Map.of("Content-Type", List.of("application/json"), "Accept", List.of("application/json")),
-            payload, serverId))
+        Map<String, List<String>> headers = Map.of(
+            "Content-Type", List.of("application/json"),
+            "Accept", List.of("application/json"),
+            "authx", List.of(buildAuthxHeader(url, payload)));
+        return http.execute(SafeHttpClient.Request.post(url, headers, payload, serverId))
             .flatMap(resp -> {
                 JsonNode root = parseEnvelope(resp);
                 String token = extractMusicToken(resp, root);
@@ -333,39 +413,142 @@ public class FnMusicProvider implements
 
     @Override
     public Mono<List<PlaylistSummary>> getUserPlaylists(CallerContext ctx) {
-        return getJson(ctx, "/playlist/list")
-            .map(d -> {
+        requireAuth(ctx);
+        Mono<JsonNode> playlistsMono = getJson(ctx, "/playlist/list");
+        Mono<JsonNode> allTracksMono = getJson(ctx, "/track/list?page=1&size=1&sort=createdAt%2Cdesc")
+            .onErrorResume(err -> isAuthFailure(err) ? Mono.error(err) : Mono.just(MAPPER.createObjectNode()));
+        Mono<JsonNode> favTracksMono = getJson(ctx, "/favorite-track/list?page=1&size=1")
+            .onErrorResume(err -> isAuthFailure(err) ? Mono.error(err) : Mono.just(MAPPER.createObjectNode()));
+
+        return Mono.zip(playlistsMono, allTracksMono, favTracksMono)
+            .map(t -> {
                 List<PlaylistSummary> out = new ArrayList<>();
-                JsonNode arr = d.isArray() ? d : (d.has("list") ? d.path("list") : d.path("items"));
-                for (JsonNode p : arr) out.add(mapPlaylist(ctx, p));
+                JsonNode allNode = t.getT2();
+                JsonNode allList = extractListNode(allNode);
+                int allTotal = allNode.path("total").asInt(allList.size());
+                if (allTotal > 0) {
+                    out.add(new PlaylistSummary(
+                        new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, VIRTUAL_ALL_TRACKS_ID),
+                        "全部歌曲",
+                        "飞牛音乐库全部歌曲",
+                        null,
+                        firstTrackCover(ctx, allList),
+                        "飞牛音乐",
+                        "",
+                        allTotal,
+                        false,
+                        true,
+                        ""));
+                }
+
+                JsonNode favNode = t.getT3();
+                JsonNode favList = extractListNode(favNode);
+                int favTotal = favNode.path("total").asInt(favList.size());
+                if (favTotal > 0) {
+                    out.add(new PlaylistSummary(
+                        new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, VIRTUAL_FAVORITES_ID),
+                        "我喜欢的音乐",
+                        "飞牛音乐收藏曲目",
+                        null,
+                        firstTrackCover(ctx, favList),
+                        "飞牛音乐",
+                        "",
+                        favTotal,
+                        false,
+                        true,
+                        ""));
+                }
+
+                for (JsonNode p : extractListNode(t.getT1())) {
+                    out.add(mapPlaylist(ctx, p));
+                }
                 return out;
             });
     }
 
     @Override
     public Mono<Set<String>> getLikedTrackIds(CallerContext ctx) {
-        return getJson(ctx, "/favorite-track/list")
-            .map(d -> {
+        return getJson(ctx, "/favorite-track/list?page=1&size=500")
+            .flatMap(firstPage -> {
                 Set<String> ids = new LinkedHashSet<>();
-                JsonNode arr = d.isArray() ? d : (d.has("list") ? d.path("list") : d.path("items"));
-                for (JsonNode item : arr) {
-                    String id = item.isTextual() ? item.asText() : firstText(item, "guid", "trackGuid", "id");
-                    if (id != null && !id.isEmpty()) ids.add(id);
+                JsonNode firstArr = extractListNode(firstPage);
+                collectLikedIds(firstArr, ids);
+                int total = firstPage.path("total").asInt(firstArr.size());
+                if (total <= 500 || firstArr.isEmpty()) {
+                    return Mono.just(Set.copyOf(ids));
                 }
-                return Set.copyOf(ids);
+                int maxPage = Math.min(20, (total + 499) / 500);
+                if (maxPage < 2) {
+                    return Mono.just(Set.copyOf(ids));
+                }
+                return Flux.range(2, maxPage - 1)
+                    .concatMap(pg -> getJson(ctx, "/favorite-track/list?page=" + pg + "&size=500"))
+                    .doOnNext(pgNode -> collectLikedIds(extractListNode(pgNode), ids))
+                    .then(Mono.fromSupplier(() -> Set.copyOf(ids)));
+            });
+    }
+
+    @Override
+    public Mono<List<AlbumSummary>> getSavedAlbums(CallerContext ctx, int offset, int limit) {
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        int page = (safeOffset / safeLimit) + 1;
+        return getJson(ctx, "/album/list?page=" + page + "&size=" + safeLimit + "&sort=newTrackAddedAt%2Cdesc")
+            .map(d -> {
+                List<AlbumSummary> out = new ArrayList<>();
+                for (JsonNode a : extractListNode(d)) {
+                    out.add(mapAlbum(ctx, a));
+                }
+                return out;
             });
     }
 
     @Override
     public Mono<List<Track>> getRecentTracks(CallerContext ctx, int limit) {
-        return getJson(ctx, "/play-history/list?limit=" + Math.max(1, Math.min(limit, 200)))
-            .map(d -> mapTracks(ctx, d.isArray() ? d : d.path("list")));
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        return getJson(ctx, "/play-history/list?page=1&size=" + safeLimit)
+            .map(d -> mapTracks(ctx, extractListNode(d)));
     }
 
     @Override
     public Mono<Void> setTrackLiked(CallerContext ctx, String trackId, boolean liked) {
         String path = liked ? "/favorite-track/create" : "/favorite-track/delete";
-        return postJson(ctx, path, Map.of("guid", trackId)).then();
+        return postJson(ctx, path, Map.of("trackGUID", trackId)).then();
+    }
+
+    @Override
+    public Mono<PlaylistSummary> createPlaylist(CallerContext ctx, String title, boolean isPrivate) {
+        if (title == null || title.isBlank()) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Playlist title is required"));
+        }
+        return postJson(ctx, "/playlist/create", Map.of("name", title.trim()))
+            .map(d -> mapPlaylist(ctx, d.path("playlist").isObject() ? d.path("playlist") : d));
+    }
+
+    @Override
+    public Mono<Void> deletePlaylist(CallerContext ctx, String playlistId) {
+        if (isVirtualPlaylistId(playlistId)) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Virtual playlist cannot be deleted"));
+        }
+        return postJson(ctx, "/playlist/delete", Map.of("guid", playlistId)).then();
+    }
+
+    @Override
+    public Mono<Void> addTracksToPlaylist(CallerContext ctx, String playlistId, List<String> trackIds) {
+        if (isVirtualPlaylistId(playlistId)) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Virtual playlist cannot be modified"));
+        }
+        if (trackIds == null || trackIds.isEmpty()) return Mono.empty();
+        return postJson(ctx, "/playlist/add-track", Map.of("guid", playlistId, "trackGUIDs", trackIds)).then();
+    }
+
+    @Override
+    public Mono<Void> removeTracksFromPlaylist(CallerContext ctx, String playlistId, List<String> trackIds, List<Integer> indices) {
+        if (isVirtualPlaylistId(playlistId)) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Virtual playlist cannot be modified"));
+        }
+        if (trackIds == null || trackIds.isEmpty()) return Mono.empty();
+        return postJson(ctx, "/playlist/remove-track", Map.of("guid", playlistId, "trackGUIDs", trackIds)).then();
     }
 
     @Override
@@ -380,6 +563,7 @@ public class FnMusicProvider implements
             : apiUrl(ctx.serverBaseUrl(), "/track/stream?guid=" + enc(ref.itemId()));
         Map<String, List<String>> headers = new LinkedHashMap<>();
         headers.put("Cookie", List.of("music-token=" + ctx.credentials().getOrDefault("musicToken", "")));
+        headers.put("authx", List.of(buildAuthxHeader(url, null)));
         if (!isCover && rangeHeader != null && !rangeHeader.isBlank()) {
             headers.put("Range", List.of(rangeHeader));
         }
@@ -403,12 +587,66 @@ public class FnMusicProvider implements
         return HEX.formatHex(b);
     }
 
+    static String buildAuthxHeader(String fullUrl, byte[] body, String nonce, long timestampMs) {
+        URI uri = URI.create(fullUrl);
+        String requestPath = uri.getRawPath();
+        if (requestPath == null || requestPath.isEmpty()) {
+            requestPath = "/";
+        }
+        String dataHash;
+        if (body == null) {
+            String canonicalQuery = canonicalizeQuery(uri.getRawQuery());
+            dataHash = md5Hex(canonicalQuery.getBytes(StandardCharsets.UTF_8));
+        } else {
+            dataHash = md5Hex(body);
+        }
+        String signingText = AUTHX_PREFIX
+            + "_" + requestPath
+            + "_" + nonce
+            + "_" + timestampMs
+            + "_" + dataHash
+            + "_" + MUSIC_API_KEY;
+        String sign = md5Hex(signingText.getBytes(StandardCharsets.UTF_8));
+        return "nonce=" + nonce + "&timestamp=" + timestampMs + "&sign=" + sign;
+    }
+
+    private String buildAuthxHeader(String fullUrl, byte[] body) {
+        String nonce = String.valueOf(100_000 + RANDOM.nextInt(900_000));
+        return buildAuthxHeader(fullUrl, body, nonce, clock.now().toEpochMilli());
+    }
+
+    private static String canonicalizeQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) return "";
+        List<String[]> pairs = new ArrayList<>();
+        for (String part : rawQuery.split("&")) {
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            String rawK = eq >= 0 ? part.substring(0, eq) : part;
+            String rawV = eq >= 0 ? part.substring(eq + 1) : "";
+            String k = URLDecoder.decode(rawK, StandardCharsets.UTF_8);
+            String v = URLDecoder.decode(rawV, StandardCharsets.UTF_8);
+            if (k.isEmpty() || "undefined".equals(v) || "null".equals(v)) continue;
+            pairs.add(new String[] { k, v });
+        }
+        pairs.sort(Comparator.comparing(p -> p[0]));
+        return pairs.stream().map(p -> p[0] + "=" + p[1]).collect(Collectors.joining("&"));
+    }
+
+    private static String md5Hex(byte[] bytes) {
+        try {
+            return HEX.formatHex(MessageDigest.getInstance("MD5").digest(bytes));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private Mono<JsonNode> getJson(CallerContext ctx, String suffix) {
         requireAuth(ctx);
         String url = apiUrl(ctx.serverBaseUrl(), suffix);
         Map<String, List<String>> headers = Map.of(
             "Accept", List.of("application/json"),
-            "Cookie", List.of("music-token=" + ctx.credentials().getOrDefault("musicToken", "")));
+            "Cookie", List.of("music-token=" + ctx.credentials().getOrDefault("musicToken", "")),
+            "authx", List.of(buildAuthxHeader(url, null)));
         return http.execute(SafeHttpClient.Request.get(url, headers, ctx.serverId()))
             .map(FnMusicProvider::parseEnvelope);
     }
@@ -416,11 +654,13 @@ public class FnMusicProvider implements
     private Mono<JsonNode> postJson(CallerContext ctx, String suffix, Map<String, Object> body) {
         requireAuth(ctx);
         String url = apiUrl(ctx.serverBaseUrl(), suffix);
+        byte[] payload = toJsonBytes(body);
         Map<String, List<String>> headers = Map.of(
             "Content-Type", List.of("application/json"),
             "Accept", List.of("application/json"),
-            "Cookie", List.of("music-token=" + ctx.credentials().getOrDefault("musicToken", "")));
-        return http.execute(SafeHttpClient.Request.post(url, headers, toJsonBytes(body), ctx.serverId()))
+            "Cookie", List.of("music-token=" + ctx.credentials().getOrDefault("musicToken", "")),
+            "authx", List.of(buildAuthxHeader(url, payload)));
+        return http.execute(SafeHttpClient.Request.post(url, headers, payload, ctx.serverId()))
             .map(FnMusicProvider::parseEnvelope);
     }
 
@@ -442,7 +682,9 @@ public class FnMusicProvider implements
             if (root.has("code") && root.get("code").isInt()) {
                 int code = root.get("code").asInt();
                 if (code != 0 && code != 200) {
-                    if (code == 401) throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "fnOS auth required");
+                    if (code == 401 || code == 120001) {
+                        throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "fnOS auth required (" + code + ")");
+                    }
                     String msg = firstText(root, "msg", "message");
                     throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, msg != null ? msg : "fnOS error " + code);
                 }
@@ -465,60 +707,263 @@ public class FnMusicProvider implements
         return firstText(data, "userToken", "token", "musicToken", "accessToken");
     }
 
+    private static PlaylistDetail buildVirtualPlaylistDetail(
+        CallerContext ctx, String virtualId, String title, String description, JsonNode d, int safeOffset
+    ) {
+        List<Track> tracks = mapTracks(ctx, extractListNode(d));
+        int total = d.path("total").asInt(tracks.size());
+        ResourceRef cover = tracks.isEmpty() ? null : tracks.get(0).coverProxyRef();
+        PlaylistSummary summary = new PlaylistSummary(
+            new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, virtualId),
+            title,
+            description,
+            null,
+            cover,
+            "飞牛音乐",
+            "",
+            total,
+            false,
+            true,
+            "");
+        boolean hasMore = !tracks.isEmpty() && safeOffset + tracks.size() < total;
+        return new PlaylistDetail(summary, tracks, hasMore, total);
+    }
+
+    private static void appendSuggestGroup(
+        CallerContext ctx, List<SuggestItem> items, JsonNode arr, SearchScope scope, ResourceKind kind
+    ) {
+        if (arr == null || !arr.isArray()) return;
+        for (JsonNode n : arr) {
+            String text = n.isTextual() ? n.asText() : firstText(n, "title", "name", "keyword");
+            if (text == null || text.isBlank()) continue;
+            String id = n.isObject() ? firstText(n, "guid", "id") : null;
+            ResourceRef ref = (id != null && !id.isBlank())
+                ? new ResourceRef(ID, ctx.serverId(), kind, id)
+                : null;
+            items.add(new SuggestItem(text, scope, ref));
+        }
+    }
+
+    private static void collectLikedIds(JsonNode arr, Set<String> ids) {
+        if (arr == null || !arr.isArray()) return;
+        for (JsonNode item : arr) {
+            String id = null;
+            if (item.isTextual()) {
+                id = item.asText();
+            } else if (item.isObject()) {
+                JsonNode trackNode = unwrapTrackNode(item);
+                id = firstText(trackNode, "guid", "trackGUID", "trackGuid", "id");
+                if (id == null) {
+                    id = firstText(item, "guid", "trackGUID", "trackGuid", "id");
+                }
+            }
+            if (id != null && !id.isBlank()) {
+                ids.add(id);
+            }
+        }
+    }
+
+    private static JsonNode pickPreferredLyric(JsonNode listNode, JsonNode pref) {
+        if (pref != null && !pref.isMissingNode() && !pref.isNull()) {
+            if (pref.isInt()) {
+                int idx = pref.asInt();
+                if (idx >= 0 && idx < listNode.size()) {
+                    return listNode.get(idx);
+                }
+            } else if (pref.isTextual() && !pref.asText().isBlank()) {
+                String wanted = pref.asText();
+                for (JsonNode item : listNode) {
+                    if (wanted.equals(firstText(item, "guid", "id", "lyricGuid", "name"))) {
+                        return item;
+                    }
+                }
+            }
+        }
+        return listNode.get(0);
+    }
+
+    private static List<ArtistSummary> mapArtists(CallerContext ctx, JsonNode artistsNode) {
+        List<ArtistSummary> out = new ArrayList<>();
+        if (artistsNode == null || !artistsNode.isArray()) return out;
+        for (JsonNode a : artistsNode) {
+            if (a.isTextual()) {
+                String name = a.asText("").trim();
+                if (!name.isEmpty()) {
+                    out.add(new ArtistSummary(
+                        new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, "unknown"),
+                        name, null, null));
+                }
+                continue;
+            }
+            if (!a.isObject()) continue;
+            String name = firstTextOr(a, "", "name", "title");
+            String guid = firstTextOr(a, "unknown", "guid", "id");
+            if (!name.isEmpty() || !"unknown".equals(guid)) {
+                out.add(new ArtistSummary(
+                    new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, guid),
+                    name,
+                    null,
+                    coverRef(ctx, firstText(a, "coverId", "coverID", "cover"))));
+            }
+        }
+        return out;
+    }
+
     private static List<Track> mapTracks(CallerContext ctx, JsonNode arr) {
         List<Track> out = new ArrayList<>();
         if (arr != null && arr.isArray()) {
-            for (JsonNode n : arr) out.add(mapTrack(ctx, n));
+            for (JsonNode n : arr) {
+                JsonNode trackNode = unwrapTrackNode(n);
+                out.add(mapTrack(ctx, trackNode, n));
+            }
         }
         return out;
     }
 
     private static Track mapTrack(CallerContext ctx, JsonNode n) {
+        return mapTrack(ctx, n, n);
+    }
+
+    private static Track mapTrack(CallerContext ctx, JsonNode n, JsonNode wrapper) {
         String id = firstText(n, "guid", "id");
-        ResourceRef cover = coverRef(ctx, firstText(n, "coverId", "cover", "albumCover"));
-        String artistName = firstText(n, "artist", "artistName");
-        List<ArtistSummary> artists = artistName != null
-            ? List.of(new ArtistSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST,
-                n.path("artistGuid").asText("unknown")), artistName, null, null))
-            : List.of();
-        long dur = n.path("duration").asLong(0L);
-        long durMs = dur > 10_000L ? dur : dur * 1000L;
+        List<ArtistSummary> artists = mapArtists(ctx, n.path("artists"));
+        if (artists.isEmpty()) {
+            String artistName = firstText(n, "artist", "artistName");
+            if (artistName != null) {
+                artists = List.of(new ArtistSummary(
+                    new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, firstTextOr(n, "unknown", "artistGuid")),
+                    artistName, null, null));
+            }
+        }
+
+        ResourceRef directCover = coverRef(ctx, firstText(n, "coverId", "coverID", "cover", "albumCover"));
+        AlbumSummary album = null;
+        if (n.path("album").isObject()) {
+            JsonNode al = n.path("album");
+            String alId = firstTextOr(al, "unknown", "guid", "id");
+            String alName = firstTextOr(al, "", "name", "title");
+            ResourceRef alCover = coverRef(ctx, firstText(al, "coverId", "coverID", "cover"));
+            album = new AlbumSummary(
+                new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, alId),
+                alName,
+                null,
+                alCover != null ? alCover : directCover,
+                null);
+        } else if (n.has("albumGuid") || firstText(n, "album", "albumName") != null) {
+            String alId = firstTextOr(n, "unknown", "albumGuid");
+            String alName = firstTextOr(n, "", "album", "albumName");
+            album = new AlbumSummary(
+                new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, alId),
+                alName,
+                null,
+                directCover,
+                null);
+        }
+
+        ResourceRef cover = directCover != null ? directCover : (album != null ? album.coverProxyRef() : null);
+        long durMs = Math.max(0L, n.path("duration").asLong(0L));
+        int accessStatus = n.has("accessStatus")
+            ? n.path("accessStatus").asInt(0)
+            : (wrapper != null && wrapper.has("accessStatus") ? wrapper.path("accessStatus").asInt(0) : 0);
+        AvailabilityHint availability = accessStatus != 0 ? AvailabilityHint.UNAVAILABLE : AvailabilityHint.FREE_FULL;
+
         return new Track(
             new ResourceRef(ID, ctx.serverId(), ResourceKind.TRACK, id == null ? "unknown" : id),
-            n.path("title").asText(n.path("name").asText("")),
+            firstTextOr(n, "", "title", "name"),
             artists,
-            n.has("albumGuid") ? new AlbumSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, n.path("albumGuid").asText()),
-                n.path("album").asText(""), null, cover, null) : null,
+            album,
             durMs,
             null,
             cover,
             false,
-            AvailabilityHint.FREE_FULL,
+            availability,
             Map.of());
     }
 
     private static AlbumSummary mapAlbum(CallerContext ctx, JsonNode a) {
         return new AlbumSummary(
-            new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, a.path("guid").asText(a.path("id").asText("unknown"))),
-            a.path("title").asText(a.path("name").asText("")),
+            new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, firstTextOr(a, "unknown", "guid", "id")),
+            firstTextOr(a, "", "title", "name"),
             null,
-            coverRef(ctx, firstText(a, "coverId", "cover")),
+            coverRef(ctx, firstText(a, "coverId", "coverID", "cover")),
             null);
     }
 
     private static PlaylistSummary mapPlaylist(CallerContext ctx, JsonNode p) {
         return new PlaylistSummary(
-            new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, p.path("guid").asText(p.path("id").asText("unknown"))),
-            p.path("title").asText(p.path("name").asText("")),
+            new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, firstTextOr(p, "unknown", "guid", "id")),
+            firstTextOr(p, "", "title", "name"),
             p.path("description").asText(""),
             null,
-            coverRef(ctx, firstText(p, "coverId", "cover")),
+            coverRef(ctx, firstText(p, "coverId", "coverID", "cover")),
             "",
             "",
             p.path("trackCount").asInt(p.path("count").asInt(0)),
             true,
             true,
             p.path("updatedAt").asText(""));
+    }
+
+    private static List<ArtistSummary> collectUniqueTrackArtists(List<Track> tracks) {
+        Map<String, ArtistSummary> seen = new LinkedHashMap<>();
+        for (Track track : tracks) {
+            for (ArtistSummary artist : track.artists()) {
+                String id = artist.ref() != null ? artist.ref().itemId() : null;
+                String key = (id != null && !id.isBlank() && !"unknown".equals(id))
+                    ? id
+                    : (artist.name() == null ? "" : artist.name());
+                if (!key.isEmpty()) {
+                    seen.putIfAbsent(key, artist);
+                }
+            }
+        }
+        return List.copyOf(seen.values());
+    }
+
+    private static ResourceRef firstTrackCover(CallerContext ctx, JsonNode listNode) {
+        if (listNode == null || !listNode.isArray() || listNode.isEmpty()) return null;
+        JsonNode first = listNode.get(0);
+        Track t = mapTrack(ctx, unwrapTrackNode(first), first);
+        return t.coverProxyRef();
+    }
+
+    private static JsonNode unwrapTrackNode(JsonNode n) {
+        return (n != null && n.isObject() && n.path("track").isObject()) ? n.path("track") : n;
+    }
+
+    private static JsonNode extractListNode(JsonNode d) {
+        if (d == null || d.isNull() || d.isMissingNode()) return MAPPER.createArrayNode();
+        if (d.isArray()) return d;
+        if (d.path("list").isArray()) return d.path("list");
+        if (d.path("items").isArray()) return d.path("items");
+        if (d.path("tracks").isArray()) return d.path("tracks");
+        return MAPPER.createArrayNode();
+    }
+
+    private static String inferAudioMime(String fmt) {
+        return switch (fmt) {
+            case "flac" -> "audio/flac";
+            case "mp3", "mpeg" -> "audio/mpeg";
+            case "m4a", "aac", "alac", "mp4" -> "audio/mp4";
+            case "ogg", "vorbis", "opus" -> "audio/ogg";
+            case "wav" -> "audio/wav";
+            case "dsf", "dff" -> "audio/x-dsf";
+            case "ape" -> "audio/x-ape";
+            case "wma" -> "audio/x-ms-wma";
+            default -> "audio/mpeg";
+        };
+    }
+
+    private static boolean isVirtualPlaylistId(String playlistId) {
+        return VIRTUAL_ALL_TRACKS_ID.equals(playlistId) || VIRTUAL_FAVORITES_ID.equals(playlistId);
+    }
+
+    private static boolean isAuthFailure(Throwable t) {
+        if (t instanceof MusicException me) {
+            return me.errorCode() == MusicErrorCode.REBIND_REQUIRED
+                || me.errorCode() == MusicErrorCode.AUTH_REQUIRED;
+        }
+        return false;
     }
 
     private static ResourceRef coverRef(CallerContext ctx, String coverId) {
@@ -550,6 +995,11 @@ public class FnMusicProvider implements
             if (v.isTextual() && !v.asText().isBlank()) return v.asText();
         }
         return null;
+    }
+
+    private static String firstTextOr(JsonNode node, String fallback, String... keys) {
+        String found = firstText(node, keys);
+        return found != null ? found : fallback;
     }
 
     private static byte[] toJsonBytes(Object o) {
