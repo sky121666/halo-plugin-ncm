@@ -415,9 +415,60 @@ index 63b31a8..352e569 100644
  
  // src/components/modal/settings/pages/HelpPage.tsx
  // The 帮助 page, reached from the foot of the side list: two entry cards (the release notes, the
-@@ -152,31 +154,35 @@ const HelpPage: React.FC<HelpPageProps> = ({ onOpenReleaseNotes, onOpenAiHelp, o
-                 </Row>
-             </Group>
+@@ -100,22 +102,25 @@ const HelpPage: React.FC<HelpPageProps> = ({ onOpenReleaseNotes, onOpenAiHelp, o
+ const HelpPage: React.FC<HelpPageProps> = ({ onOpenReleaseNotes, onOpenAiHelp, onProjectLabelClick }) => {
+     const { t } = useTranslation();
++    const haloMode = hasHaloRuntimeConfig();
+ 
+     return (
+         <>
+             <div className={`${COLUMNS_CLASS} mt-5 gap-y-3`}>
+-                <Tile
+-                    testId="help-release-notes"
+-                    icon={Sparkles}
+-                    title={t('help.releaseNotes')}
+-                    line={t('help.releaseNotesDescription')}
+-                    onClick={onOpenReleaseNotes}
+-                />
++                {!haloMode && (
++                    <Tile
++                        testId="help-release-notes"
++                        icon={Sparkles}
++                        title={t('help.releaseNotes')}
++                        line={t('help.releaseNotesDescription')}
++                        onClick={onOpenReleaseNotes}
++                    />
++                )}
+                 <Tile
+                     testId="help-page-ponder"
+                     icon={Lightbulb}
+                     title={t('help.ponder')}
+-                    line={t('help.ponderDescription')}
++                    line={haloMode ? '了解播放页快捷操作与交互逻辑' : t('help.ponderDescription')}
+                     onClick={openPonderNavigation}
+                 />
+             </div>
+ 
+@@ -145,38 +150,44 @@ const HelpPage: React.FC<HelpPageProps> = ({ onOpenReleaseNotes, onOpenAiHelp, o
+ 
+-            <Group def={SUPPORT} bare>
+-                <Row label={iconLabel(CircleHelp, t('aiHelp.openButton'))} onClick={onOpenAiHelp} />
+-                <Row label={iconLabel(MessageCircle, t('help.joinDiscord'))} onClick={openDiscordInvite} />
+-                {/* A QQ group has no link that opens it: the row gives its number to copy. */}
+-                <Row label={iconLabel(Users, t('help.communityQq'))}>
+-                    <CopyValue value={QQ_COMMUNITY_GROUP_NUMBER} />
+-                </Row>
+-            </Group>
++            {!haloMode && (
++                <Group def={SUPPORT} bare>
++                    <Row label={iconLabel(CircleHelp, t('aiHelp.openButton'))} onClick={onOpenAiHelp} />
++                    <Row label={iconLabel(MessageCircle, t('help.joinDiscord'))} onClick={openDiscordInvite} />
++                    {/* A QQ group has no link that opens it: the row gives its number to copy. */}
++                    <Row label={iconLabel(Users, t('help.communityQq'))}>
++                        <CopyValue value={QQ_COMMUNITY_GROUP_NUMBER} />
++                    </Row>
++                </Group>
++            )}
  
 -            <Group def={ABOUT} bare>
 -                <Row label={t('help.version')}>
@@ -436,7 +487,7 @@ index 63b31a8..352e569 100644
 -                    label={(
 -                        // The settings window counts the clicks and shows the cat at the seventh.
 -                        <button type="button" onClick={onProjectLabelClick} className="cursor-default">{t('help.madeBy')}</button>
-+            {hasHaloRuntimeConfig() ? (
++            {haloMode ? (
 +                <HaloHelpAbout />
 +            ) : (
 +                <Group def={ABOUT} bare>
@@ -559,6 +610,27 @@ index 842d935..11f8701 100644
 +    customDatabaseForTest = next !== null;
      database = next;
  };
+diff --git a/src/hooks/useStartupExperienceGate.ts b/src/hooks/useStartupExperienceGate.ts
+index 0d42000..b67f000 100644
+--- a/src/hooks/useStartupExperienceGate.ts
++++ b/src/hooks/useStartupExperienceGate.ts
+@@ -7,6 +7,7 @@
+ import { useSettingsModalStore } from '../stores/useSettingsModalStore';
+ import { loadLocalFolderAccessCheck, openLocalFolderAccessPrompt, useLocalFolderAccessStore } from '../components/local-folder-access/localFolderAccessCheck';
+ import { loadQishuiRetiredNotice, openQishuiRetiredPrompt, useQishuiRetiredStore } from '../components/qishui-retired/qishuiRetiredNotice';
++import { hasHaloRuntimeConfig } from '../halo/haloApi';
+ 
+ // src/hooks/useStartupExperienceGate.ts
+ 
+@@ -126,7 +127,7 @@ export const useStartupExperienceGate = () => {
+ 
+     // Dev shortcut (devLaunchFlags.ts): nothing opens and nothing is marked seen, so turning it off brings the sequence back.
+     const nextStep = skipsStartupExperience ? null : resolveStartupExperienceStep({
+-        isCurrentRelease: Boolean(appVersion && USER_GUIDE_AUTO_OPEN_VERSION === appVersion),
++        isCurrentRelease: Boolean(!hasHaloRuntimeConfig() && appVersion && USER_GUIDE_AUTO_OPEN_VERSION === appVersion),
+         hasSeenPonder: lastSeenPonderVersion !== null,
+         hasFinishedThisRelease: Boolean(appVersion && lastSeenPonderVersion === appVersion),
+         hasSeenReleaseNotes: Boolean(appVersion && lastSeenReleaseNotesVersion === appVersion),
 diff --git a/src/library/suites/grid/home/DesktopGrid3DSurface.tsx b/src/library/suites/grid/home/DesktopGrid3DSurface.tsx
 index 65da176..fa0c276 100644
 --- a/src/library/suites/grid/home/DesktopGrid3DSurface.tsx
