@@ -1,14 +1,14 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.0-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.1-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
 
 > **后端优先 · 能力自描述 · 零断音跨页续播** — 单 JAR 一体交付独立音乐页 `/music`、多源精选歌单、文章音乐卡片与主题悬浮播放器。
 
-[应用市场](https://www.halo.run/store/apps/app-lsaaxitg) · [正式版下载](https://github.com/sky121666/halo-plugin-ncm/releases) · [问题反馈](https://github.com/sky121666/halo-plugin-ncm/issues) · [开发与接口文档](docs/开发与接口.md)
+[Halo 官方应用市场](https://www.halo.run/store/apps/app-lsaaxitg) · [正式版下载](https://github.com/sky121666/halo-plugin-ncm/releases) · [GitHub Issues](https://github.com/sky121666/halo-plugin-ncm/issues) · [开发与接口文档](docs/开发与接口.md)
 
 ---
 

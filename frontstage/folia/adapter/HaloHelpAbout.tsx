@@ -72,6 +72,11 @@ export const HaloHelpAbout: React.FC = () => {
                         GitHub Issues <ExternalLink size={12} aria-hidden="true" className="inline-block" />
                     </Link>
                 </Row>
+                <Row label="安装与更新">
+                    <Link href="https://www.halo.run/store/apps/app-lsaaxitg">
+                        Halo 应用市场 <ExternalLink size={12} aria-hidden="true" className="inline-block" />
+                    </Link>
+                </Row>
             </Group>
 
             <Group def={OSS_GROUP} bare>
