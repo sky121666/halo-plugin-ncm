@@ -536,12 +536,19 @@ class SelfReviewRegressionTest {
         java.util.concurrent.atomic.AtomicReference<String> qqTitle = new java.util.concurrent.atomic.AtomicReference<>("我喜欢");
         java.util.concurrent.atomic.AtomicInteger qqTotal = new java.util.concurrent.atomic.AtomicInteger(38);
         SafeHttpClient stubHttp = req -> {
+            assertThat(req.headers()).doesNotContainKey("Cookie");
+            if ("GET".equals(req.method())) {
+                assertThat(req.url()).startsWith("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?")
+                    .endsWith("&disstid=2719032046");
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":0,\"subcode\":4000}".getBytes(StandardCharsets.UTF_8)));
+            }
             String body = new String(req.body(), StandardCharsets.UTF_8);
             if (body.contains("uniform_get_Dissinfo")) {
                 String json = """
                     {"req":{"code":0,"data":{
                       "dirinfo":{
-                        "title":"%s","desc":"QQ 收藏","songnum":%d,
+                        "id":2719032046,"dir_show":1,"title":"%s","desc":"QQ 收藏","songnum":%d,
                         "picurl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg",
                         "creator":{"nick":"Sky","uin":"100"}
                       },

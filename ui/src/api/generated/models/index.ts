@@ -87,6 +87,7 @@ export * from './music-uc-unbind-request';
 export * from './music-uc-unbind-response';
 export * from './music-user-config-update-request';
 export * from './music-user-config-view';
+export * from './page-result';
 export * from './remove-operation';
 export * from './replace-operation';
 export * from './test-operation';

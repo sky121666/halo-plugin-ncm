@@ -3,8 +3,12 @@ package cn.sky.music.provider.qq;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import cn.sky.music.app.MusicAccessService;
+import cn.sky.music.core.pool.ProviderAccountPool;
+import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
+import cn.sky.music.spi.MusicProvider.MusicClock;
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
@@ -13,9 +17,15 @@ import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
 import cn.sky.music.spi.model.MusicModels.SearchScope;
 import cn.sky.music.spi.model.MediaModels.DirectHttpsUrl;
+import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import cn.sky.music.spi.model.MediaModels.PlayStatus;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -33,6 +43,98 @@ import reactor.core.publisher.Mono;
 
 /** 覆盖 MQTT 5.0 帧编解码、0x9C 同域重定向、QoS1 PUBACK、断连/重复/过期/关闭释放，以及 QQ 试听 null 起点与 opaqueIds。 */
 class QqMqttAndChannelTest {
+
+    private static String musicuPayload(SafeHttpClient.Request request) {
+        if ("GET".equals(request.method())) {
+            for (String field : URI.create(request.url()).getRawQuery().split("&")) {
+                if (field.startsWith("data=")) {
+                    return URLDecoder.decode(field.substring("data=".length()), StandardCharsets.UTF_8);
+                }
+            }
+            throw new AssertionError("Missing musicu data parameter");
+        }
+        return new String(request.body(), StandardCharsets.UTF_8);
+    }
+
+    private static Mono<SafeHttpClient.Response> musicuReply(String json) {
+        return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static Mono<SafeHttpClient.Response> playbackTrackDetail(String songMid, String mediaMid) {
+        return musicuReply("""
+            {"req":{"code":0,"data":{"track_info":{"mid":"%s","file":{"media_mid":"%s"}}}}}
+            """.formatted(songMid, mediaMid));
+    }
+
+    private static Mono<SafeHttpClient.Response> vkeyReply(String songMid, int result, String purl) {
+        return musicuReply("""
+            {"req_0":{"code":0,"data":{"sip":["http://ws.stream.qqmusic.qq.com/"],
+              "midurlinfo":[{"songmid":"%s","result":%d,"purl":"%s"}]}}}
+            """.formatted(songMid, result, purl));
+    }
+
+    @Test
+    void guestPlaybackUsesThePublicWebRouteAndTheTracksMediaMid() {
+        SafeHttpClient upstream = req -> {
+            String payload = musicuPayload(req);
+            assertThat(req.headers()).doesNotContainKey("Cookie");
+            if (payload.contains("get_song_detail_yqq")) {
+                return playbackTrackDetail("001TESTTRACK01", "003TESTMEDIA01");
+            }
+            assertThat(req.method()).isEqualTo("GET");
+            assertThat(payload).contains("\"module\":\"vkey.GetVkeyServer\"", "\"method\":\"CgiGetVkey\"",
+                "\"uin\":\"0\"", "\"ct\":24", "\"cv\":0", "\"loginflag\":1", "\"guid\":\"1429839143\"");
+            assertThat(payload).contains("M500001TESTTRACK01003TESTMEDIA01.mp3");
+            return vkeyReply("001TESTTRACK01", 0, "M500001TESTTRACK01.mp3?vkey=test");
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()), "001TESTTRACK01", "standard").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(play.identityKind()).isEqualTo(IdentityKind.GUEST);
+        assertThat(play.actualQuality()).isEqualTo("standard");
+    }
+
+    @Test
+    void signedInPlaybackUsesTheSameBindingForWebFallbackAfterVkeyRefusal() {
+        List<String> playRequests = new ArrayList<>();
+        String musicKey = "fixture-key";
+        SafeHttpClient upstream = req -> {
+            String payload = musicuPayload(req);
+            assertThat(req.headers().get("Cookie").getFirst()).contains("uin=100", "qm_keyst=" + musicKey);
+            if (payload.contains("get_song_detail_yqq")) {
+                return playbackTrackDetail("001TESTTRACK01", "003TESTMEDIA01");
+            }
+            playRequests.add(payload);
+            assertThat(payload).contains("M500001TESTTRACK01003TESTMEDIA01.mp3", "\"uin\":\"100\"");
+            if (payload.contains("\"ct\":11")) {
+                assertThat(payload).contains("\"authst\":\"" + musicKey + "\"", "\"ctx\":0",
+                    "\"QIMEI36\":\"test-device\"", "\"tmeLoginType\":2");
+                return vkeyReply("001TESTTRACK01", 104003, "");
+            }
+            int gtk = QqProvider.hash33(musicKey, 5381);
+            assertThat(payload).contains("\"cv\":4747474", "\"g_tk\":" + gtk,
+                "\"g_tk_new_20200303\":" + gtk, "\"loginflag\":1", "\"platform\":\"20\"")
+                .doesNotContain("\"authst\":", "\"QIMEI36\":");
+            return musicuReply("""
+                {"req_0":{"code":0,"data":{"sip":["http://ws.stream.qqmusic.qq.com/","http://sjy6.stream.qqmusic.qq.com/"],
+                  "midurlinfo":[{"songmid":"unrelated","result":0,"purl":"M500unrelated.mp3"},
+                    {"songmid":"001TESTTRACK01","result":0,"purl":"M500001TESTTRACK01.mp3?vkey=test"}]}}}
+                """);
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+        var bound = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("uin", "100", "musickey", musicKey, "loginType", "2"), Map.of("qimei", "test-device"));
+
+        var play = provider.resolvePlay(bound, "001TESTTRACK01", "standard").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(play.identityKind()).isEqualTo(IdentityKind.USER);
+        assertThat(((DirectHttpsUrl) play.delivery()).url())
+            .isEqualTo("https://sjy6.stream.qqmusic.qq.com/M500001TESTTRACK01.mp3?vkey=test");
+        assertThat(playRequests).hasSize(2);
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 127, 128, 255, 256, 16383, 16384, 65535, 2097151})
@@ -250,21 +352,22 @@ class QqMqttAndChannelTest {
 
     @Test
     void resolvePlayKeepsUnknownTrialOriginStartNullAndUpgradesHttpAndPreservesOpaqueIds() {
+        List<String> playRequests = new ArrayList<>();
         SafeHttpClient stubHttp = req -> {
-            String body = new String(req.body(), StandardCharsets.UTF_8);
+            String body = musicuPayload(req);
             if (body.contains("UrlGetVkey")) {
-                String json = """
-                    {"req":{"code":0,"data":{
-                      "sip":["http://ws.stream.qqmusic.qq.com/"],
-                      "midurlinfo":[{"purl":"RS02003abc.mp3?vkey=123","try_duration":45}]
-                    }}}""";
-                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+                playRequests.add(body);
+                assertThat(req.headers().get("Cookie").getFirst()).contains("uin=100");
+                if (!body.contains("RS02003TESTMEDIA01.mp3")) {
+                    return vkeyReply("001JD2", 104001, "");
+                }
+                return vkeyReply("001JD2", 0, "RS02003TESTMEDIA01.mp3?vkey=123");
             }
             if (body.contains("get_song_detail_yqq")) {
                 String json = """
                     {"req":{"code":0,"data":{"track_info":{
                       "id":97773,"mid":"001JD2","name":"晴天","interval":269,
-                      "file":{"media_mid":"001MEDIA"},
+                      "file":{"media_mid":"003TESTMEDIA01","size_try":960887,"b_30s":10000,"e_30s":55000},
                       "album":{"mid":"000MkM","name":"叶惠美"},
                       "singer":[{"mid":"0025NhlN","name":"周杰伦"}],
                       "pay":{"pay_play":1}
@@ -275,22 +378,29 @@ class QqMqttAndChannelTest {
         };
 
         QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"), null);
-        var play = provider.resolvePlay(CallerContext.guest(Map.of()), "001JD2", "standard").block();
+        var bound = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("uin", "100", "musickey", "test-binding-key", "loginType", "2"), Map.of());
+        var play = provider.resolvePlay(bound, "001JD2", "standard").block();
         assertThat(play).isNotNull();
         assertThat(play.status()).isEqualTo(PlayStatus.TRIAL);
+        assertThat(play.actualQuality()).isEqualTo("standard");
         assertThat(play.delivery()).isInstanceOf(DirectHttpsUrl.class);
         assertThat(((DirectHttpsUrl) play.delivery()).url()).startsWith("https://ws.stream.qqmusic.qq.com/");
         assertThat(play.trial()).isNotNull();
         assertThat(play.trial().originStartMs()).isNull();
         assertThat(play.trial().originEndMs()).isNull();
         assertThat(play.trial().durationMs()).isEqualTo(45_000L);
+        assertThat(playRequests).satisfiesExactly(
+            body -> assertThat(body).contains("M500001JD2003TESTMEDIA01.mp3"),
+            body -> assertThat(body).contains("C400001JD2003TESTMEDIA01.m4a"),
+            body -> assertThat(body).contains("RS02003TESTMEDIA01.mp3", "\"ct\":11"));
 
         var tracks = provider.getTracks(CallerContext.guest(Map.of()), List.of("001JD2")).block();
         assertThat(tracks).hasSize(1);
         assertThat(tracks.get(0).opaqueIds())
             .containsEntry("songmid", "001JD2")
             .containsEntry("songid", "97773")
-            .containsEntry("mediaMid", "001MEDIA");
+            .containsEntry("mediaMid", "003TESTMEDIA01");
 
         // 缺失本地 MQTT 会话时绝不静默切换通道
         var missing = provider.pollAuth("qqmusic", null, null, Map.of("qrKey", "gone"), Map.of()).block();
@@ -325,6 +435,10 @@ class QqMqttAndChannelTest {
             }
             if (req.url().equals("https://u.y.qq.com/cgi-bin/musicu.fcg")) {
                 String body = new String(req.body(), StandardCharsets.UTF_8);
+                if (body.contains("GetLoginUserInfo")) {
+                    assertThat(body).contains("\"qq\":\"888001\"", "\"tmeLoginType\":1");
+                    return musicuReply("{\"req\":{\"code\":0,\"data\":{\"info\":{\"nick\":\"WxUser\"}}}}");
+                }
                 assertThat(body).contains("music.login.LoginServer", "\"Login\"", "WX_AUTH_CODE_99", "\"tmeLoginType\":1");
                 String resp = "{\"req\":{\"code\":0,\"data\":{\"str_musicid\":\"888001\",\"musickey\":\"wx-mk-1\",\"refresh_key\":\"wx-rk-1\",\"nick\":\"WxUser\"}}}";
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), resp.getBytes(StandardCharsets.UTF_8)));
@@ -425,18 +539,136 @@ class QqMqttAndChannelTest {
     }
 
     @Test
-    void anonymousSearchUsesLiteAnonymousCommHeaders() {
+    void guestTrackSearchUsesFoliaLiteAndKeepsTheUpstreamPageCursor() throws Exception {
+        List<SafeHttpClient.Request> requests = new ArrayList<>();
+        SafeHttpClient upstream = req -> {
+            requests.add(req);
+            if (musicuPayload(req).contains("DoSearchForQQMusicDesktop")) {
+                return musicuReply("""
+                    {"code":0,"req":{"code":2001}}
+                    """);
+            }
+            if (requests.size() == 2) {
+                return musicuReply("""
+                    {"code":0,"request":{"code":0,"data":{"code":0,
+                      "meta":{"curpage":2,"nextpage":-1,"perpage":20,"sum":978},
+                      "body":{"item_song":[
+                        {"mid":"invalid","songmid":"0007xwA70TsIR9","id":489896471,
+                         "name":"晴天","title":"晴天 (伴奏)"}
+                      ]}}}}
+                    """);
+            }
+            // 晴天的实测 Lite 响应节选，插入两条无可用曲目 MID 的行。
+            return musicuReply("""
+                {"code":0,"request":{"code":0,"data":{"code":0,
+                  "meta":{"curpage":1,"nextpage":2,"perpage":20,"sum":978},
+                  "body":{"item_song":[
+                    {"mid":"0039MnYb0qxYhV","id":97773,"name":"晴天","title":"晴天","interval":269,
+                     "singer":[{"mid":"0025NhlN2yWrP4","id":4558,"name":"周杰伦"}],
+                     "album":{"mid":"000MkMni19ClKG","name":"叶惠美"},
+                     "file":{"media_mid":"003Qui1q2u1Zho"},"pay":{"pay_play":1}},
+                    null,
+                    {"mid":"","id":123,"file":{"media_mid":"003TESTMEDIA01"}},
+                    {"mid":"001zRq273320wD","id":752630668,"name":"晴天","title":"晴天","interval":201,
+                     "singer":[{"mid":"","id":0,"name":"傅镜霏"}],
+                     "album":{"mid":"002x7hP62dNfOi","name":"晴天"},
+                     "file":{"media_mid":"001zRq273320wD"},"pay":{"pay_play":0}}
+                  ]}}}}
+                """);
+        };
+        MusicClock clock = Instant::now;
+        var provider = new QqProvider(upstream, clock, null);
+        var guest = CallerContext.guest(Map.of());
+        var mapper = new ObjectMapper();
+
+        var result = provider.search(guest, " 晴天 ", SearchScope.TRACK, 0, 30).block();
+        var page = result.tracks();
+        assertThat(page.items()).hasSize(2);
+        var original = page.items().getFirst();
+        assertThat(original.ref().itemId()).isEqualTo("0039MnYb0qxYhV");
+        assertThat(original.opaqueIds()).containsEntry("songid", "97773").containsEntry("mediaMid", "003Qui1q2u1Zho");
+        assertThat(original.durationMs()).isEqualTo(269_000);
+        assertThat(original.artists().getFirst().ref().itemId()).isEqualTo("0025NhlN2yWrP4");
+        var coverVersion = page.items().getLast();
+        assertThat(coverVersion.artists()).singleElement().satisfies(artist -> {
+            assertThat(artist.name()).isEqualTo("傅镜霏");
+            assertThat(artist.ref()).isNull();
+        });
+
+        var access = new MusicAccessService(null, null, null, null, new MediaTicketService(new byte[32], clock), clock);
+        var auth = new MusicAccessService.AuthorizedContext(provider, new ProviderAccountPool.Spec(), guest, 0, 0, false);
+        JsonNode webPage = mapper.valueToTree(access.withCoverUrls(auth, result).tracks());
+        assertThat(webPage.path("total").intValue()).isEqualTo(978);
+        assertThat(webPage.path("hasMore").booleanValue()).isTrue();
+        int nextOffset = webPage.path("nextOffset").asInt(-1);
+        assertThat(nextOffset).isEqualTo(20);
+        assertThat(webPage.path("items").path(0).path("coverUrl").asText())
+            .startsWith("https://y.gtimg.cn/").contains("#halo-cover-read=").doesNotContain("?ticket=");
+
+        var lastPage = provider.search(guest, "晴天", SearchScope.TRACK, nextOffset, 30).block().tracks();
+        assertThat(lastPage.items()).singleElement().satisfies(track -> {
+            assertThat(track.ref().itemId()).isEqualTo("0007xwA70TsIR9");
+            assertThat(track.opaqueIds()).containsEntry("songmid", "0007xwA70TsIR9");
+            assertThat(track.title()).isEqualTo("晴天 (伴奏)");
+        });
+        assertThat(lastPage.hasMore()).isFalse();
+        assertThat(mapper.<JsonNode>valueToTree(lastPage).has("nextOffset")).isFalse();
+
+        assertThat(requests).hasSize(2);
+        var firstRequest = requests.getFirst();
+        assertThat(firstRequest.method()).isEqualTo("POST");
+        assertThat(firstRequest.headers()).doesNotContainKey("Cookie");
+        var payload = mapper.readTree(musicuPayload(firstRequest));
+        assertThat(payload.path("comm").path("tmeAppID").asText()).isEqualTo("qqmusiclight");
+        var rpc = payload.path("request");
+        assertThat(rpc.path("method").asText()).isEqualTo("DoSearchForQQMusicLite");
+        assertThat(rpc.path("module").asText()).isEqualTo("music.search.SearchCgiService");
+        var param = rpc.path("param");
+        assertThat(param.path("search_id").asText()).matches("[0-9]+");
+        assertThat(param.path("query").asText()).isEqualTo("晴天");
+        assertThat(param.path("remoteplace").asText()).isEqualTo("search.android.keyboard");
+        assertThat(param.path("page_num").intValue()).isEqualTo(1);
+        assertThat(param.path("num_per_page").intValue()).isEqualTo(20);
+        assertThat(param.path("search_type").intValue()).isEqualTo(7);
+        assertThat(mapper.readTree(musicuPayload(requests.getLast())).at("/request/param/page_num").intValue()).isEqualTo(2);
+    }
+
+    @Test
+    void boundTrackSearchUsesTheFoliaLiteRpcAndTheCallersBinding() {
+        SafeHttpClient upstream = req -> {
+            assertThat(req.headers().get("Cookie").getFirst()).contains("uin=100", "qm_keyst=bound-search-test");
+            assertThat(musicuPayload(req)).contains("\"method\":\"DoSearchForQQMusicLite\"", "\"search_type\":0", "\"qq\":\"100\"");
+            return musicuReply("""
+                {"code":0,"req_0":{"code":0,"data":{"meta":{"sum":1},"body":{"item_song":[
+                  {"mid":"0039MnYb0qxYhV","name":"晴天"}
+                ]}}}}
+                """);
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+        var bound = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("uin", "100", "musickey", "bound-search-test"), Map.of());
+
+        var page = provider.search(bound, "晴天", SearchScope.TRACK, 0, 30).block().tracks();
+
+        assertThat(page.limit()).isEqualTo(20);
+        assertThat(page.items()).singleElement().satisfies(track ->
+            assertThat(track.ref().itemId()).isEqualTo("0039MnYb0qxYhV"));
+    }
+
+    @Test
+    void guestAlbumSearchUsesTheFoliaLiteAlbumRpcAndAnonymousHeaders() {
         AtomicReference<SafeHttpClient.Request> captured = new AtomicReference<>();
         SafeHttpClient stubHttp = req -> {
             captured.set(req);
-            String json = "{\"req\":{\"code\":0,\"data\":{\"meta\":{\"sum\":0},\"body\":{\"song\":{\"list\":[]}}}}}";
+            String json = "{\"request\":{\"code\":0,\"data\":{\"meta\":{\"sum\":0},\"body\":{\"item_album\":[]}}}}";
             return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
         };
         QqProvider provider = new QqProvider(stubHttp, () -> Instant.parse("2026-12-08T00:00:00Z"), null);
-        provider.search(CallerContext.guest(Map.of()), "晴天", SearchScope.TRACK, 0, 10).block();
+        provider.search(CallerContext.guest(Map.of()), "晴天", SearchScope.ALBUM, 0, 10).block();
         assertThat(captured.get()).isNotNull();
         String body = new String(captured.get().body(), StandardCharsets.UTF_8);
-        assertThat(body).contains("\"tmeAppID\":\"qqmusiclight\"", "\"ct\":11");
+        assertThat(body).contains("\"tmeAppID\":\"qqmusiclight\"", "\"ct\":11",
+            "\"method\":\"DoSearchForQQMusicLite\"", "\"search_type\":2");
         assertThat(captured.get().headers()).containsEntry("Cookie", List.of("tmeLoginType=-1"));
         assertThat(captured.get().headers()).containsEntry("User-Agent", List.of("okhttp/3.14.9"));
     }
@@ -462,25 +694,25 @@ class QqMqttAndChannelTest {
     void resolvePlayFallsBackThroughQualityLadderWhenHighQualityPurlEmpty() {
         List<String> filenames = new ArrayList<>();
         SafeHttpClient stubHttp = req -> {
-            String body = new String(req.body(), StandardCharsets.UTF_8);
+            String body = musicuPayload(req);
+            if (body.contains("get_song_detail_yqq")) {
+                String mid = body.contains("001TEST") ? "001TEST" : "002C400";
+                return playbackTrackDetail(mid, "");
+            }
             filenames.add(body);
             // F000 和 M800 返回空 purl；M500 返回可播直链（验证 hires 一路降级且不中断）
-            if (body.contains("F000001TEST") || body.contains("M800001TEST")) {
-                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
-                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[],\"midurlinfo\":[{\"purl\":\"\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+            if (body.contains("F000001TEST001TEST.flac") || body.contains("M800001TEST001TEST.mp3")) {
+                return vkeyReply("001TEST", 104003, "");
             }
-            if (body.contains("M500001TEST")) {
-                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
-                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[\"http://ws.stream.qqmusic.qq.com/\"],\"midurlinfo\":[{\"purl\":\"M500001TEST.mp3?vkey=ok\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+            if (body.contains("M500001TEST001TEST.mp3")) {
+                return vkeyReply("001TEST", 0, "M500001TEST.mp3?vkey=ok");
             }
             // standard 场景仅 M500 空，验证 C400 m4a 兜底
             if (body.contains("M500002C400")) {
-                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
-                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[],\"midurlinfo\":[{\"purl\":\"\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+                return vkeyReply("002C400", 104003, "");
             }
             if (body.contains("C400002C400")) {
-                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
-                    "{\"req\":{\"code\":0,\"data\":{\"sip\":[\"https://ws.stream.qqmusic.qq.com/\"],\"midurlinfo\":[{\"purl\":\"C400002C400.m4a?vkey=ok\"}]}}}".getBytes(StandardCharsets.UTF_8)));
+                return vkeyReply("002C400", 0, "C400002C400.m4a?vkey=ok");
             }
             return Mono.error(new AssertionError("Unexpected request: " + body));
         };
@@ -492,7 +724,10 @@ class QqMqttAndChannelTest {
         assertThat(res.actualQuality()).isEqualTo("standard");
         assertThat(res.codec()).isEqualTo("mp3");
         assertThat(((DirectHttpsUrl) res.delivery()).url()).startsWith("https://ws.stream.qqmusic.qq.com/M500001TEST.mp3");
-        assertThat(filenames).hasSize(3);
+        assertThat(filenames).satisfiesExactly(
+            body -> assertThat(body).contains("F000001TEST001TEST.flac"),
+            body -> assertThat(body).contains("M800001TEST001TEST.mp3"),
+            body -> assertThat(body).contains("M500001TEST001TEST.mp3"));
 
         var c400 = provider.resolvePlay(CallerContext.guest(Map.of()), "002C400", "standard").block();
         assertThat(c400).isNotNull();
@@ -502,14 +737,150 @@ class QqMqttAndChannelTest {
     }
 
     @Test
+    void guestWithAnAdvertisedPreviewGetsAnUnavailableResultWithoutUsingABinding() {
+        SafeHttpClient upstream = req -> {
+            String payload = musicuPayload(req);
+            assertThat(req.headers()).doesNotContainKey("Cookie");
+            if (payload.contains("get_song_detail_yqq")) {
+                return musicuReply("""
+                    {"req":{"code":0,"data":{"track_info":{"mid":"001TESTTRACK01",
+                      "file":{"media_mid":"003TESTMEDIA01","size_try":960887,"e_30s":60000}}}}}
+                    """);
+            }
+            assertThat(payload).contains("CgiGetVkey", "\"uin\":\"0\"").doesNotContain("RS02", "authst");
+            return vkeyReply("001TESTTRACK01", 104003, "");
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()), "001TESTTRACK01", "standard").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.UNAVAILABLE);
+        assertThat(play.identityKind()).isEqualTo(IdentityKind.GUEST);
+        assertThat(play.delivery()).isNull();
+        assertThat(play.message()).contains("绑定 QQ 音乐后可重试");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"media_mid\":\"003TESTMEDIA01\",\"size_try\":0}",
+        "{\"media_mid\":\"invalid-mid\",\"size_try\":960887}",
+        "{\"media_mid\":\"003TESTMEDIA01\",\"size_try\":0.5}"
+    })
+    void boundPlaybackOnlyRequestsPreviewForAnExistingFile(String file) {
+        SafeHttpClient upstream = req -> {
+            String payload = musicuPayload(req);
+            if (payload.contains("get_song_detail_yqq")) {
+                return musicuReply("""
+                    {"req":{"code":0,"data":{"track_info":{"mid":"001TESTTRACK01","file":%s}}}}
+                    """.formatted(file));
+            }
+            assertThat(payload).contains("UrlGetVkey").doesNotContain("RS02");
+            return vkeyReply("001TESTTRACK01", 104001, "");
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+        var bound = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("uin", "100", "musickey", "test"), Map.of());
+
+        var play = provider.resolvePlay(bound, "001TESTTRACK01", "standard").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.UNAVAILABLE);
+        assertThat(play.delivery()).isNull();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = MusicErrorCode.class,
+        names = {"RATE_LIMITED", "REBIND_REQUIRED", "FORBIDDEN", "UPSTREAM_UNAVAILABLE", "TIMEOUT", "PROTOCOL_ERROR"})
+    void unresolvedFullPlaybackErrorsNeverTriggerPreview(MusicErrorCode error) {
+        SafeHttpClient upstream = req -> {
+            String payload = musicuPayload(req);
+            if (payload.contains("get_song_detail_yqq")) {
+                return musicuReply("""
+                    {"req":{"code":0,"data":{"track_info":{"mid":"001TESTTRACK01",
+                      "file":{"media_mid":"003TESTMEDIA01","size_try":960887,"e_30s":60000}}}}}
+                    """);
+            }
+            assertThat(payload).doesNotContain("RS02");
+            if (payload.contains("M500")) {
+                return vkeyReply("001TESTTRACK01", 104001, "");
+            }
+            return switch (error) {
+                case RATE_LIMITED -> Mono.just(new SafeHttpClient.Response(429, Map.of("Retry-After", List.of("7")), new byte[0]));
+                case FORBIDDEN -> Mono.just(new SafeHttpClient.Response(403, Map.of(), new byte[0]));
+                case UPSTREAM_UNAVAILABLE -> Mono.just(new SafeHttpClient.Response(503, Map.of(), new byte[0]));
+                case REBIND_REQUIRED -> musicuReply("{\"code\":200501,\"req_0\":{\"code\":0}}");
+                case TIMEOUT -> Mono.error(new MusicException(error, "Test upstream timeout"));
+                case PROTOCOL_ERROR -> vkeyReply("unrelated", 0, "C400unrelated.m4a?vkey=test");
+                default -> throw new AssertionError(error);
+            };
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+        var bound = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("uin", "100", "musickey", "test"), Map.of());
+
+        assertThatThrownBy(() -> provider.resolvePlay(bound, "001TESTTRACK01", "standard").block())
+            .isInstanceOfSatisfying(MusicException.class, failure -> {
+                assertThat(failure.errorCode()).isEqualTo(error);
+                if (error == MusicErrorCode.RATE_LIMITED) assertThat(failure.retryAfter()).isEqualTo(Duration.ofSeconds(7));
+            });
+    }
+
+    @Test
+    void opensRankedCollectionsAnonymouslyWithTheirPeriodAndRawPageOffset() {
+        SafeHttpClient upstream = req -> {
+            assertThat(req.headers()).doesNotContainKey("Cookie");
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            if (body.contains("\"method\":\"GetAll\"")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), """
+                    {"code":0,"req":{"code":0,"data":{"group":[{"toplist":[
+                      {"topId":62,"title":"飙升榜","totalNum":100,"period":"2026-12-10"}
+                    ]}]}}}
+                    """.getBytes(StandardCharsets.UTF_8)));
+            }
+            assertThat(body).contains("\"module\":\"musicToplist.ToplistInfoServer\"", "\"method\":\"GetDetail\"",
+                "\"topid\":62", "\"period\":\"2026-12-10\"", "\"offset\":5", "\"num\":2");
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(), """
+                {"code":0,"req":{"code":0,"data":{
+                  "data":{"topId":62,"title":"飙升榜","totalNum":100,"period":"2026-12-10",
+                          "intro":"榜单介绍<br>每日更新<BR />共 100 首",
+                          "frontPicUrl":"http://y.gtimg.cn/music/photo_new/T003R300x300M000TEST.jpg"},
+                  "songInfoList":[{"id":101,"mid":"003TESTRANK","title":"特写镜头","interval":226,
+                                   "singer":[{"mid":"001ART","name":"歌手"}]},
+                                  {"id":102,"name":"缺少公开曲目标识"}]
+                }}}
+                """.getBytes(StandardCharsets.UTF_8)));
+        };
+        var provider = new QqProvider(upstream, Instant::now, null);
+        var caller = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("uin", "100", "musickey", "test"), Map.of());
+
+        var chart = provider.charts(caller).block().getFirst();
+        assertThat(chart.ref().itemId()).isEqualTo("toplist-62-2026-12-10");
+        var page = provider.getPlaylist(caller, chart.ref().itemId(), 5, 2).block();
+        assertThat(page.summary().title()).isEqualTo("飙升榜");
+        assertThat(page.summary().description()).isEqualTo("榜单介绍\n每日更新\n共 100 首");
+        assertThat(page.summary().coverUrl()).startsWith("https://y.gtimg.cn/");
+        assertThat(page.tracks()).singleElement().satisfies(track ->
+            assertThat(track.ref().itemId()).isEqualTo("003TESTRANK"));
+        assertThat(page.total()).isEqualTo(100);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.nextOffset()).isEqualTo(7);
+    }
+
+    @Test
     void buildsCoverMediaProxyRequestsOnlyForAllowedCdnHostsAndPopulatesCoverProxyRef() {
         SafeHttpClient stubHttp = req -> {
+            if (req.method().equals("GET")) {
+                assertThat(req.url()).startsWith("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?")
+                    .endsWith("&disstid=2719032046");
+                assertThat(req.headers()).doesNotContainKey("Cookie");
+                return musicuReply("{\"code\":0,\"subcode\":4000}");
+            }
             String body = new String(req.body(), StandardCharsets.UTF_8);
             if (body.contains("uniform_get_Dissinfo")) {
                 String json = """
                     {"req":{"code":0,"data":{
                       "dirinfo":{
-                        "title":"我喜欢","desc":"test","songnum":1,
+                        "id":2719032046,"dir_show":1,"title":"我喜欢","desc":"test","songnum":1,
                         "picurl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg",
                         "creator":{"nick":"Tester","uin":"100"}
                       },
@@ -564,6 +935,10 @@ class QqMqttAndChannelTest {
             assertThat(String.join("; ", req.headers().getOrDefault("Cookie", List.of())))
                 .contains("qm_keyst=mk-1", "qqmusic_key=mk-1", "uin=121303867", "qqmusic_uin=121303867");
             String body = new String(req.body(), StandardCharsets.UTF_8);
+            if (body.contains("SRFVipQuery_V2")) {
+                assertThat(body).contains("\"uin_list\":[\"121303867\"]");
+                return musicuReply("{\"req_0\":{\"code\":0,\"data\":{\"infoMap\":{\"121303867\":{\"HugeVip\":1,\"iVipFlag\":1}}}}}");
+            }
             assertThat(body).contains("\"music.UserInfo.userInfoServer\"", "\"GetLoginUserInfo\"");
             String json = "{\"req\":{\"code\":0,\"data\":{\"info\":{\"nick\":\"真实昵称\",\"logo\":\"http://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140\",\"vip\":1}}}}";
             return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
@@ -576,13 +951,17 @@ class QqMqttAndChannelTest {
         assertThat(prof.nickname()).isEqualTo("真实昵称");
         assertThat(prof.avatarUrl()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
         assertThat(prof.vip()).isTrue();
-        assertThat(urls).hasSize(1);
+        assertThat(prof.extras()).containsEntry("vipType", "2");
+        assertThat(urls).hasSize(2);
 
         // Fallback to c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg when GetLoginUserInfo lacks nick/logo
         SafeHttpClient stubFallback = req -> {
             if (req.url().contains("musicu.fcg")) {
+                if (musicuPayload(req).contains("SRFVipQuery_V2")) {
+                    return Mono.just(new SafeHttpClient.Response(503, Map.of(), new byte[0]));
+                }
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(),
-                    "{\"req\":{\"code\":0,\"data\":{}}}".getBytes(StandardCharsets.UTF_8)));
+                    "{\"req\":{\"code\":0,\"data\":{\"info\":{}}}}".getBytes(StandardCharsets.UTF_8)));
             }
             if (req.url().startsWith("https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")) {
                 String json = "{\"code\":0,\"data\":{\"creator\":{\"nick\":\"主页昵称\",\"headpic\":\"http://y.gtimg.cn/avatar/121.jpg\"}}}";

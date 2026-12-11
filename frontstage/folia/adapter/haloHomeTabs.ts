@@ -1,9 +1,12 @@
-// AGPL-3.0 · Builds top-level Grid3D home tabs promoting signed-in online providers to direct switch pills
+// AGPL-3.0 · Builds Halo's top-level home tabs for public Explore feeds and bound providers
 
+import type { LibraryAccountController } from '../library/core/account/account.contract';
 import type { LibraryHomeGroupKey, LibraryHomeGroupView } from '../library/core/home/homeModel.contract';
 import type { LibraryHomeExtraTab } from '../library/core/suite/suite.contract';
 import type { ProviderAccountSummary } from '../types/onlineMusic';
-import { HALO_FEATURED_TAB_ID } from './haloFeaturedStore';
+import { getHaloProviderDescriptor } from './haloAuthFlows';
+import { canHaloProviderPublicExplore, HALO_FEATURED_TAB_ID } from './haloFeaturedStore';
+import { getHaloSourcePolicy } from './haloSourcePolicy';
 
 export interface HaloTopHomeTab {
     id: string;
@@ -16,14 +19,6 @@ export interface HaloTopHomeTab {
     select: () => void;
 }
 
-const DEFAULT_BADGE_COLORS: Record<string, string> = {
-    netease: '#E11D48',
-    qq: '#16A34A',
-    kugou: '#0284C7',
-    fnmusic: '#0EA5E9',
-    subsonic: '#2563EB',
-};
-
 const providerBadgeColors = new Map<string, string>();
 
 export function registerHaloProviderBadgeColor(providerId: string, color?: string | null): void {
@@ -35,7 +30,7 @@ export function registerHaloProviderBadgeColor(providerId: string, color?: strin
 }
 
 export function getHaloProviderBadgeColor(providerId: string): string {
-    return providerBadgeColors.get(providerId) ?? DEFAULT_BADGE_COLORS[providerId] ?? '#2563EB';
+    return providerBadgeColors.get(providerId) ?? getHaloSourcePolicy(providerId)?.badgeColor ?? '#2563EB';
 }
 
 export interface BuildHaloTopHomeTabsInput {
@@ -50,10 +45,12 @@ export interface BuildHaloTopHomeTabsInput {
     showMyPlaylistsTab?: boolean;
     showLocalTab?: boolean;
     onSelectGroup: (group: LibraryHomeGroupView) => void;
-    onSelectProvider: (providerId: string) => void;
+    onSelectProvider: (providerId: string, target?: 'explore') => void;
 }
 
 function isProviderSignedIn(provider: ProviderAccountSummary): boolean {
+    const effective = getHaloProviderDescriptor(provider.providerId)?.effective;
+    if (effective && (!effective.canBind || !effective.bound)) return false;
     return provider.status === 'authenticated' || Boolean(provider.user);
 }
 
@@ -61,11 +58,20 @@ function providerTabLabel(provider: ProviderAccountSummary): string {
     return provider.shortName || provider.displayName || provider.providerId;
 }
 
-/**
- * Top bar order:
- * `精选` -> `我的歌单` -> logged-in online providers (dot + brand color) -> active unlogged fallback (if browsing) -> `本地` -> `Navidrome` -> mod tabs.
- * When zero online providers are signed in, falls back cleanly to the single `online` group tab.
- */
+/** Use the account controller's switch operation for the public entry, keeping the login window available for binding. */
+export async function selectHaloHomeProvider(
+    account: Pick<LibraryAccountController, 'requestSwitch' | 'getSnapshot'>,
+    providerId: string,
+    target: 'explore' | undefined,
+    onSelected: () => void,
+): Promise<void> {
+    if (target === 'explore' && !canHaloProviderPublicExplore(providerId)) return;
+    const result = await account.requestSwitch(providerId);
+    if (result.status !== 'switched' || account.getSnapshot().activeProviderId !== providerId) return;
+    if (target === 'explore' && !canHaloProviderPublicExplore(providerId)) return;
+    onSelected();
+}
+
 export function buildHaloTopHomeTabs(input: BuildHaloTopHomeTabsInput): HaloTopHomeTab[] {
     const {
         featuredTab,
@@ -107,22 +113,27 @@ export function buildHaloTopHomeTabs(input: BuildHaloTopHomeTabsInput): HaloTopH
 
     const onlineGroup = groups.find(g => g.key === 'online');
     if (onlineGroup) {
-        const loggedIn = !noOnlineSources ? providers.filter(isProviderSignedIn) : [];
-        if (loggedIn.length > 0) {
-            for (const p of loggedIn) {
-                const pid = p.providerId;
+        const available = noOnlineSources ? [] : providers.filter(p => p.availability.configured);
+        const visibleProviders = available.flatMap(provider => {
+            const signedIn = isProviderSignedIn(provider);
+            return signedIn || canHaloProviderPublicExplore(provider.providerId) ? [{ provider, signedIn }] : [];
+        });
+        if (visibleProviders.length > 0) {
+            for (const { provider, signedIn } of visibleProviders) {
+                const pid = provider.providerId;
                 result.push({
                     id: `halo-provider:${pid}`,
-                    label: providerTabLabel(p),
+                    label: providerTabLabel(provider),
                     active: !isFeaturedActive && isOnlineTab && activeProviderId === pid,
-                    dotColor: getHaloProviderBadgeColor(pid),
+                    dotColor: signedIn ? getHaloProviderBadgeColor(pid) : undefined,
                     groupKey: 'online',
                     providerId: pid,
-                    select: () => onSelectProvider(pid),
+                    select: signedIn ? () => onSelectProvider(pid) : () => onSelectProvider(pid, 'explore'),
                 });
             }
-            if (!loggedIn.some(p => p.providerId === activeProviderId)) {
-                const activeSummary = providers.find(p => p.providerId === activeProviderId);
+            if (isOnlineTab && visibleProviders.some(p => p.signedIn)
+                && !visibleProviders.some(({ provider }) => provider.providerId === activeProviderId)) {
+                const activeSummary = available.find(p => p.providerId === activeProviderId);
                 if (activeSummary) {
                     result.push({
                         id: `halo-provider:${activeSummary.providerId}`,

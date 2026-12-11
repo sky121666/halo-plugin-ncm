@@ -5,6 +5,7 @@ import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.ResourceRefCodec;
 import cn.sky.music.spi.model.AuthModels.AuthConfirmResult;
 import cn.sky.music.spi.model.AuthModels.AuthStartResult;
 import cn.sky.music.spi.model.CallerContext;
@@ -18,6 +19,8 @@ import cn.sky.music.spi.model.MusicModels.AlbumSummary;
 import cn.sky.music.spi.model.MusicModels.ArtistDetail;
 import cn.sky.music.spi.model.MusicModels.ArtistSummary;
 import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
+import cn.sky.music.spi.model.MusicModels.BoundServerProfile;
+import cn.sky.music.spi.model.MusicModels.CollectionMetadata;
 import cn.sky.music.spi.model.MusicModels.LyricDocument;
 import cn.sky.music.spi.model.MusicModels.LyricTrack;
 import cn.sky.music.spi.model.MusicModels.PageResult;
@@ -25,13 +28,16 @@ import cn.sky.music.spi.model.MusicModels.PlaylistDetail;
 import cn.sky.music.spi.model.MusicModels.PlaylistSummary;
 import cn.sky.music.spi.model.MusicModels.SearchResult;
 import cn.sky.music.spi.model.MusicModels.SearchScope;
+import cn.sky.music.spi.model.MusicModels.ServerExtension;
 import cn.sky.music.spi.model.MusicModels.Track;
 import cn.sky.music.spi.model.MusicModels.UserProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -40,8 +46,14 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -74,6 +86,9 @@ public class SubsonicProvider implements
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final HexFormat HEX = HexFormat.of();
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Pattern SERVER_LABEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.+\\-]{0,79}");
+    private static final Pattern SERVER_VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.+() \\-]{0,79}");
+    private static final Pattern LRC_TIMESTAMP = Pattern.compile("(?m)^\\h*\\[\\d{1,4}:\\d{2}(?:[.:]\\d{1,3})?]");
 
     private static final ProviderDescriptor DESCRIPTOR = new ProviderDescriptor(
         ID,
@@ -102,6 +117,16 @@ public class SubsonicProvider implements
         List.of()
     );
 
+    private static final Set<Operation> OPERATIONS = Set.of(
+        Operation.ALBUM_TRACKS, Operation.ARTIST_TRACKS, Operation.ARTIST_ALBUMS,
+        Operation.SEARCH_ALBUMS, Operation.SEARCH_ARTISTS, Operation.SAVED_ALBUMS,
+        Operation.ALBUM_SUBSCRIPTION_STATUS, Operation.ALBUM_SUBSCRIBE,
+        Operation.BOUND_SERVER_PROFILE, Operation.BOUND_ALBUMS, Operation.BOUND_ARTISTS, Operation.BOUND_RANDOM_TRACKS,
+        Operation.PLAYLIST_RENAME,
+        Operation.USER_PLAYLIST_PAGE, Operation.LIKED_TRACK_IDS, Operation.LIKED_TRACK_COUNT, Operation.TRACK_LIKE_STATUS,
+        Operation.PLAYLIST_CREATE, Operation.PLAYLIST_DELETE, Operation.PLAYLIST_ADD_TRACKS, Operation.PLAYLIST_REMOVE_TRACKS
+    );
+
     private final SafeHttpClient http;
     private final MusicClock clock;
 
@@ -115,6 +140,16 @@ public class SubsonicProvider implements
         return DESCRIPTOR;
     }
 
+    @Override
+    public Set<Operation> operations() {
+        return OPERATIONS;
+    }
+
+    @Override
+    public List<String> audioQualityLevels() {
+        return List.of("standard");
+    }
+
     /** 有序可重复键值对，绝不使用单值 Map 吞掉同名参数。 */
     public record Param(String key, String value) {
     }
@@ -122,59 +157,94 @@ public class SubsonicProvider implements
     @Override
     public Mono<List<Track>> getTracks(CallerContext ctx, List<String> trackIds) {
         if (trackIds == null || trackIds.isEmpty()) return Mono.just(List.of());
-        return reactor.core.publisher.Flux.fromIterable(trackIds)
-            .concatMap(id -> callGet(ctx, "getSong", List.of(new Param("id", id)))
-                .map(r -> mapTrack(ctx, r.path("song"))))
+        return Flux.fromIterable(trackIds)
+            .concatMap(id -> readItem(ctx, "getSong", "song", id).map(song -> mapTrack(ctx, song)))
             .collectList();
     }
 
     @Override
     public Mono<AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
-        return callGet(ctx, "getAlbum", List.of(new Param("id", albumId)))
-            .map(r -> {
-                JsonNode al = r.path("album");
+        return readItem(ctx, "getAlbum", "album", albumId)
+            .map(al -> {
                 AlbumSummary summary = mapAlbum(ctx, al);
-                List<ArtistSummary> artists = al.has("artistId")
-                    ? List.of(new ArtistSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, al.path("artistId").asText()),
+                String artistId = al.path("artistId").asText("");
+                List<ArtistSummary> artists = !artistId.isBlank()
+                    ? List.of(new ArtistSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, artistId),
                         al.path("artist").asText(""), null, null))
                     : List.of();
                 List<Track> songs = new ArrayList<>();
-                for (JsonNode s : al.path("song")) songs.add(mapTrack(ctx, s));
+                for (JsonNode s : rows(al, "song")) songs.add(mapTrack(ctx, s));
                 return new AlbumDetail(summary, artists, "", songs);
             });
     }
 
     @Override
     public Mono<ArtistDetail> getArtist(CallerContext ctx, String artistId) {
-        return callGet(ctx, "getArtist", List.of(new Param("id", artistId)))
-            .map(r -> {
-                JsonNode ar = r.path("artist");
-                ResourceRef cover = ar.has("coverArt") ? coverRef(ctx, ar.path("coverArt").asText()) : null;
-                ArtistSummary summary = new ArtistSummary(
-                    new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, ar.path("id").asText(artistId)),
-                    ar.path("name").asText(""), null, cover);
+        return readItem(ctx, "getArtist", "artist", artistId)
+            .map(ar -> {
                 List<AlbumSummary> albums = new ArrayList<>();
-                for (JsonNode al : ar.path("album")) albums.add(mapAlbum(ctx, al));
-                return new ArtistDetail(summary, "", List.of(), albums);
+                for (JsonNode al : rows(ar, "album")) albums.add(mapAlbum(ctx, al));
+                return new ArtistDetail(mapArtist(ctx, ar), "", List.of(), albums);
             });
     }
 
     @Override
-    public Mono<PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+    public Mono<PageResult<Track>> getAlbumTracks(CallerContext ctx, String albumId, int offset, int limit) {
+        return readItem(ctx, "getAlbum", "album", albumId)
+            .map(album -> slice(rows(album, "song"), offset, Math.clamp(limit, 1, 200), s -> mapTrack(ctx, s)));
+    }
+
+    @Override
+    public Mono<PageResult<AlbumSummary>> getArtistAlbums(CallerContext ctx, String artistId, int offset, int limit) {
+        return readItem(ctx, "getArtist", "artist", artistId)
+            .map(artist -> slice(rows(artist, "album"), offset, Math.clamp(limit, 1, 200), a -> mapAlbum(ctx, a)));
+    }
+
+    @Override
+    public Mono<PageResult<Track>> getArtistTracks(CallerContext ctx, String artistId, int offset, int limit) {
         int safeOffset = Math.max(0, offset);
-        int safeLimit = Math.max(1, Math.min(limit, 500));
-        return callGet(ctx, "getPlaylist", List.of(new Param("id", playlistId)))
-            .map(r -> {
-                JsonNode pl = r.path("playlist");
-                PlaylistSummary summary = mapPlaylist(ctx, pl);
-                JsonNode entries = pl.path("entry");
-                int total = entries.size();
-                List<Track> page = new ArrayList<>();
-                for (int i = safeOffset; i < Math.min(total, safeOffset + safeLimit); i++) {
-                    page.add(mapTrack(ctx, entries.get(i)));
-                }
-                return new PlaylistDetail(summary, page, safeOffset + page.size() < total, total);
-            });
+        int safeLimit = Math.clamp(limit, 1, 200);
+        // getArtist returns album IDs. getTopSongs without an ID uses an artist's name and Last.fm.
+        return readItem(ctx, "getArtist", "artist", artistId)
+            .flatMapMany(artist -> Flux.fromIterable(rows(artist, "album")))
+            .map(SubsonicProvider::itemId)
+            .distinct()
+            .concatMap(id -> readItem(ctx, "getAlbum", "album", id).flatMapIterable(album -> rows(album, "song")))
+            .filter(song -> hasArtist(song, artistId))
+            .distinct(SubsonicProvider::itemId)
+            .skip(safeOffset)
+            .take(safeLimit + 1L)
+            .map(song -> mapTrack(ctx, song))
+            .collectList()
+            .map(items -> withLookahead(items, safeOffset, safeLimit));
+    }
+
+    private static boolean hasArtist(JsonNode song, String artistId) {
+        String primary = song.path("artistId").asText("");
+        if (artistId.equals(primary)) return true;
+        JsonNode artists = rows(song, "artists");
+        for (JsonNode artist : artists) {
+            if (artistId.equals(artist.path("id").asText())) return true;
+        }
+        // Base servers can omit the performer ID. The album is already linked to this artist by ID.
+        return primary.isEmpty() && artists.isEmpty();
+    }
+
+    @Override
+    public Mono<PlaylistDetail> getPlaylist(CallerContext ctx, String playlistId, int offset, int limit) {
+        return readItem(ctx, "getPlaylist", "playlist", playlistId)
+            .flatMap(playlist -> playlistIdentity(ctx, !playlist.path("owner").asText("").isBlank())
+                .map(username -> {
+                    JsonNode entries = rows(playlist, "entry");
+                    PlaylistSummary summary = mapPlaylist(ctx, playlist, username);
+                    boolean editable = summary.ownedByCaller() && hasCompletePlaylistEntries(playlist, entries);
+                    String playlistRef = editable ? ResourceRefCodec.encode(summary.ref()) : null;
+                    String revision = editable ? playlistRowRevision(playlist, entries) : null;
+                    var page = sliceAtIndex(entries, offset, Math.clamp(limit, 1, 500), (song, index) ->
+                        mapTrack(ctx, song, editable ? Map.of("playlistRowRef", playlistRef,
+                            "playlistRowIndex", String.valueOf(index), "playlistRowRevision", revision) : Map.of()));
+                    return new PlaylistDetail(summary, page.items(), page.hasMore(), page.total(), page.nextOffset());
+                }));
     }
 
     @Override
@@ -184,43 +254,32 @@ public class SubsonicProvider implements
 
     @Override
     public Mono<SearchResult> search(CallerContext ctx, String query, SearchScope scope, int offset, int limit) {
+        if (scope == SearchScope.PLAYLIST) {
+            return Mono.error(Operation.SEARCH_PLAYLISTS.unsupported());
+        }
+        requirePersonal(ctx);
         int safeOffset = Math.max(0, offset);
-        int safeLimit = Math.max(1, Math.min(limit, 100));
+        int safeLimit = Math.clamp(limit, 1, 100);
+        String fetchSize = String.valueOf(safeLimit + 1);
         List<Param> params = new ArrayList<>();
         params.add(new Param("query", query));
-        params.add(new Param("songCount", scope == SearchScope.TRACK ? String.valueOf(safeLimit) : "0"));
+        params.add(new Param("songCount", scope == SearchScope.TRACK ? fetchSize : "0"));
         params.add(new Param("songOffset", String.valueOf(safeOffset)));
-        params.add(new Param("albumCount", scope == SearchScope.ALBUM ? String.valueOf(safeLimit) : "0"));
+        params.add(new Param("albumCount", scope == SearchScope.ALBUM ? fetchSize : "0"));
         params.add(new Param("albumOffset", String.valueOf(safeOffset)));
-        params.add(new Param("artistCount", scope == SearchScope.ARTIST ? String.valueOf(safeLimit) : "0"));
+        params.add(new Param("artistCount", scope == SearchScope.ARTIST ? fetchSize : "0"));
         params.add(new Param("artistOffset", String.valueOf(safeOffset)));
-        if (ctx.musicFolderId() != null && !ctx.musicFolderId().isBlank()) {
-            params.add(new Param("musicFolderId", ctx.musicFolderId()));
-        }
+        addMusicFolder(ctx, params);
         return callGet(ctx, "search3", params).map(r -> {
-            JsonNode sr = r.path("searchResult3");
+            JsonNode sr = requiredObject(r, "searchResult3");
             return switch (scope) {
-                case TRACK -> {
-                    List<Track> items = new ArrayList<>();
-                    for (JsonNode s : sr.path("song")) items.add(mapTrack(ctx, s));
-                    yield new SearchResult(scope, new PageResult<>(items, safeOffset, safeLimit, safeOffset + items.size(), items.size() == safeLimit), null, null, null);
-                }
-                case ALBUM -> {
-                    List<AlbumSummary> items = new ArrayList<>();
-                    for (JsonNode a : sr.path("album")) items.add(mapAlbum(ctx, a));
-                    yield new SearchResult(scope, null, new PageResult<>(items, safeOffset, safeLimit, safeOffset + items.size(), items.size() == safeLimit), null, null);
-                }
-                case ARTIST -> {
-                    List<ArtistSummary> items = new ArrayList<>();
-                    for (JsonNode ar : sr.path("artist")) {
-                        items.add(new ArtistSummary(
-                            new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, ar.path("id").asText()),
-                            ar.path("name").asText(""), null,
-                            ar.has("coverArt") ? coverRef(ctx, ar.path("coverArt").asText()) : null));
-                    }
-                    yield new SearchResult(scope, null, null, new PageResult<>(items, safeOffset, safeLimit, safeOffset + items.size(), items.size() == safeLimit), null);
-                }
-                case PLAYLIST -> new SearchResult(scope, null, null, null, new PageResult<>(List.of(), safeOffset, safeLimit, 0, false));
+                case TRACK -> new SearchResult(scope,
+                    withLookahead(rows(sr, "song"), safeOffset, safeLimit, s -> mapTrack(ctx, s)), null, null, null);
+                case ALBUM -> new SearchResult(scope, null,
+                    withLookahead(rows(sr, "album"), safeOffset, safeLimit, a -> mapAlbum(ctx, a)), null, null);
+                case ARTIST -> new SearchResult(scope, null, null,
+                    withLookahead(rows(sr, "artist"), safeOffset, safeLimit, a -> mapArtist(ctx, a)), null);
+                case PLAYLIST -> throw Operation.SEARCH_PLAYLISTS.unsupported();
             };
         });
     }
@@ -230,9 +289,8 @@ public class SubsonicProvider implements
         requireServerAndAuth(ctx);
         ResourceRef mediaRef = new ResourceRef(ID, ctx.serverId(), ResourceKind.MEDIA, trackId);
         // 所有含凭据/可撤权 Subsonic 媒体强制走同源 Halo 受控代理（绝不泄漏 token/apiKey 给浏览器）
-        return callGet(ctx, "getSong", List.of(new Param("id", trackId)))
-            .map(r -> {
-                JsonNode song = r.path("song");
+        return readItem(ctx, "getSong", "song", trackId)
+            .map(song -> {
                 String suffix = song.path("suffix").asText("mp3");
                 String contentType = song.path("contentType").asText("audio/mpeg");
                 long br = song.path("bitRate").asLong(0L) * 1000L;
@@ -254,7 +312,8 @@ public class SubsonicProvider implements
 
     @Override
     public Mono<LyricDocument> getLyrics(CallerContext ctx, String trackId) {
-        return callGet(ctx, "getLyricsBySongId", List.of(new Param("id", trackId)))
+        ResourceRef ref = new ResourceRef(ID, ctx.serverId(), ResourceKind.TRACK, trackId);
+        return callGet(ctx, "getLyricsBySongId", List.of(new Param("id", trackId), new Param("enhanced", "true")))
             .map(r -> {
                 List<LyricTrack> tracks = new ArrayList<>();
                 for (JsonNode sl : r.path("lyricsList").path("structuredLyrics")) {
@@ -271,22 +330,51 @@ public class SubsonicProvider implements
                         }
                         plain.append(val).append('\n');
                     }
-                    tracks.add(new LyricTrack(lang, "main", synced ? "lrc" : "plain", "1",
-                        synced ? "ms" : "line", content.toString(), plain.toString().trim()));
+                    if (!plain.toString().isBlank()) {
+                        tracks.add(new LyricTrack(lang, "main", synced ? "lrc" : "plain", "1",
+                            synced ? "ms" : "line", content.toString(), plain.toString().trim()));
+                    }
                 }
-                return new LyricDocument(new ResourceRef(ID, ctx.serverId(), ResourceKind.TRACK, trackId), false, false, tracks);
+                return tracks;
             })
-            .onErrorResume(MusicException.class, e -> e.errorCode() == MusicErrorCode.GONE || e.errorCode() == MusicErrorCode.NOT_FOUND
-                ? Mono.just(new LyricDocument(new ResourceRef(ID, ctx.serverId(), ResourceKind.TRACK, trackId), false, false, List.of()))
-                : Mono.error(e));
+            .onErrorResume(SubsonicProvider::endpointOrItemMissing, e -> Mono.just(List.of()))
+            .filter(tracks -> !tracks.isEmpty())
+            .switchIfEmpty(Mono.defer(() -> getLegacyLyrics(ctx, trackId)))
+            .map(tracks -> new LyricDocument(ref, false, false, tracks));
+    }
+
+    private Mono<List<LyricTrack>> getLegacyLyrics(CallerContext ctx, String trackId) {
+        return readItem(ctx, "getSong", "song", trackId).flatMap(song -> {
+            String artist = song.path("artist").asText("");
+            if (artist.isBlank()) artist = song.path("artists").path(0).path("name").asText("");
+            String title = song.path("title").asText("");
+            if (artist.isBlank() || title.isBlank()) return Mono.just(List.<LyricTrack>of());
+            return callGet(ctx, "getLyrics", List.of(new Param("artist", artist), new Param("title", title)))
+                .map(r -> {
+                    String text = r.path("lyrics").path("value").asText("");
+                    if (text.isBlank()) return List.<LyricTrack>of();
+                    boolean timed = LRC_TIMESTAMP.matcher(text).find();
+                    String plain = timed ? LRC_TIMESTAMP.matcher(text).replaceAll("").trim() : text.trim();
+                    return List.of(new LyricTrack("und", "main", timed ? "lrc" : "plain", "1",
+                        timed ? "ms" : "line", text, plain));
+                });
+        }).onErrorResume(SubsonicProvider::endpointOrItemMissing, e -> Mono.just(List.of()));
+    }
+
+    private static boolean endpointOrItemMissing(Throwable error) {
+        return error instanceof MusicException ex
+            && (ex.errorCode() == MusicErrorCode.GONE || ex.errorCode() == MusicErrorCode.NOT_FOUND);
     }
 
     @Override
     public Mono<AuthStartResult> startAuth(
         String flowId, String serverId, String serverBaseUrl, Map<String, String> input, Map<String, String> deviceFields
     ) {
-        if (serverId == null || serverBaseUrl == null || serverBaseUrl.isBlank()) {
+        if (isBlank(serverId) || isBlank(serverBaseUrl)) {
             return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "serverId and serverBaseUrl are required"));
+        }
+        if (!"password".equals(flowId) && !"apikey".equals(flowId)) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
         }
         return Mono.just(new AuthStartResult(flowId, null, null, null, false, true,
             clock.now().plus(Duration.ofMinutes(5)), Map.of("serverId", serverId), "请填写 OpenSubsonic 凭据"));
@@ -297,14 +385,17 @@ public class SubsonicProvider implements
         String flowId, String serverId, String serverBaseUrl,
         Map<String, String> input, Map<String, String> sessionState, Map<String, String> deviceFields
     ) {
+        if (isBlank(serverId) || isBlank(serverBaseUrl)) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "serverId and serverBaseUrl are required"));
+        }
         Map<String, String> creds = new LinkedHashMap<>();
         if ("apikey".equals(flowId)) {
-            String apiKey = require(input, "apiKey");
+            String apiKey = require(input, "apiKey").trim();
             creds.put("authType", "apiKey");
             creds.put("apiKey", apiKey);
         } else if ("password".equals(flowId)) {
             creds.put("authType", "password");
-            creds.put("username", require(input, "username"));
+            creds.put("username", require(input, "username").trim());
             creds.put("password", require(input, "password"));
         } else {
             return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
@@ -312,82 +403,396 @@ public class SubsonicProvider implements
         CallerContext temp = CallerContext.user("pending", "pending", serverId, serverBaseUrl, null, creds, Map.of());
         return callGet(temp, "ping", List.of())
             .then(Mono.defer(() -> getProfile(temp)))
-            .map(profile -> new AuthConfirmResult(profile.accountId(), profile, creds, Map.of(), false, false, null));
+            .map(profile -> {
+                Map<String, String> confirmedCreds = new LinkedHashMap<>(creds);
+                confirmedCreds.putIfAbsent("username", profile.accountId());
+                confirmedCreds.put("accountUsername", profile.accountId());
+                return new AuthConfirmResult(profile.accountId(), profile, confirmedCreds, Map.of(), false, false, null);
+            })
+            .onErrorMap(MusicException.class, e -> e.errorCode() == MusicErrorCode.REBIND_REQUIRED
+                ? new MusicException(MusicErrorCode.AUTH_REQUIRED, e.getMessage(), e) : e);
     }
 
     @Override
     public Mono<UserProfile> getProfile(CallerContext ctx) {
-        String userHint = ctx.credentials().get("username");
-        List<Param> params = userHint != null && !userHint.isBlank() ? List.of(new Param("username", userHint)) : List.of();
-        return callGet(ctx, "getUser", params)
-            .map(r -> {
-                JsonNode u = r.path("user");
-                String username = u.path("username").asText(userHint != null ? userHint : "apiKey-user");
-                return new UserProfile(username, username, null, false,
-                    Map.of("adminRole", String.valueOf(u.path("adminRole").asBoolean(false))));
-            });
+        requirePersonal(ctx);
+        return accountUsername(ctx).flatMap(username ->
+            callGet(ctx, "getUser", List.of(new Param("username", username)))
+                .map(r -> {
+                    JsonNode user = requiredObject(r, "user");
+                    String actual = requiredText(user, "username");
+                    if ("apiKey".equals(ctx.credentials().get("authType")) && !username.equals(actual)) {
+                        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic returned a different API key owner");
+                    }
+                    return new UserProfile(actual, actual, null, false,
+                        Map.of("adminRole", String.valueOf(user.path("adminRole").asBoolean(false))));
+                }));
+    }
+
+    private Mono<String> accountUsername(CallerContext ctx) {
+        String username = ctx.credentials().getOrDefault("accountUsername", ctx.credentials().get("username"));
+        if (!isBlank(username)) return Mono.just(username);
+        return callGet(ctx, "tokenInfo", List.of())
+            .map(r -> requiredText(requiredObject(r, "tokenInfo"), "username"));
+    }
+
+    @Override
+    public Mono<BoundServerProfile> getBoundServerProfile(CallerContext ctx) {
+        requirePersonal(ctx);
+        return callGet(ctx, "ping", List.of()).flatMap(ping -> Mono.zip(
+            getProfile(ctx), readOpenSubsonicExtensions(ctx).map(SubsonicProvider::serverExtensions)
+                .onErrorResume(SubsonicProvider::endpointOrItemMissing, e -> Mono.just(List.of())),
+            readMusicFolderCount(ctx)
+        ).map(data -> new BoundServerProfile(serverLabel(ping, "version"), serverLabel(ping, "type"),
+            serverVersion(ping), ping.path("openSubsonic").asBoolean(false) || !data.getT2().isEmpty(),
+            data.getT2(), data.getT3().orElse(null), data.getT1().accountId())));
+    }
+
+    private Mono<Optional<Integer>> readMusicFolderCount(CallerContext ctx) {
+        return callGet(ctx, "getMusicFolders", List.of()).map(r -> {
+            JsonNode folders = rows(requiredObject(r, "musicFolders"), "musicFolder");
+            int count = 0;
+            for (JsonNode folder : folders) {
+                if (isBlank(ctx.musicFolderId()) || ctx.musicFolderId().equals(folder.path("id").asText())) count++;
+            }
+            return Optional.of(count);
+        }).onErrorResume(SubsonicProvider::endpointOrItemMissing, e -> Mono.just(Optional.empty()));
+    }
+
+    private static List<ServerExtension> serverExtensions(JsonNode envelope) {
+        List<ServerExtension> extensions = new ArrayList<>();
+        for (JsonNode extension : rows(envelope, "openSubsonicExtensions")) {
+            String name = serverLabel(extension, "name");
+            if (name == null) continue;
+            List<Integer> versions = new ArrayList<>();
+            for (JsonNode version : rows(extension, "versions")) {
+                if (version.isIntegralNumber() && version.canConvertToInt() && version.intValue() > 0) {
+                    versions.add(version.intValue());
+                }
+            }
+            extensions.add(new ServerExtension(name, versions));
+        }
+        return extensions;
+    }
+
+    private static String serverLabel(JsonNode node, String field) {
+        String text = node.path(field).asText("");
+        return SERVER_LABEL.matcher(text).matches() ? text : null;
+    }
+
+    private static String serverVersion(JsonNode ping) {
+        String version = ping.path("serverVersion").asText("");
+        return SERVER_VERSION.matcher(version).matches() ? version : null;
+    }
+
+    @Override
+    public Mono<PageResult<AlbumSummary>> getBoundAlbums(CallerContext ctx, int offset, int limit) {
+        return readAlbumPage(ctx, "alphabeticalByName", offset, limit);
+    }
+
+    @Override
+    public Mono<PageResult<ArtistSummary>> getBoundArtists(CallerContext ctx, int offset, int limit) {
+        requirePersonal(ctx);
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.clamp(limit, 1, 200);
+        List<Param> params = new ArrayList<>();
+        addMusicFolder(ctx, params);
+        return callGet(ctx, "getArtists", params).flatMapMany(r -> Flux.fromIterable(rows(requiredObject(r, "artists"), "index")))
+            .concatMapIterable(index -> rows(index, "artist"))
+            .skip(safeOffset).take(safeLimit + 1L)
+            .map(artist -> mapArtist(ctx, artist)).collectList()
+            .map(items -> withLookahead(items, safeOffset, safeLimit));
+    }
+
+    @Override
+    public Mono<List<Track>> getBoundRandomTracks(CallerContext ctx, int limit) {
+        requirePersonal(ctx);
+        int size = Math.clamp(limit, 1, 200);
+        List<Param> params = new ArrayList<>(List.of(new Param("size", String.valueOf(size))));
+        addMusicFolder(ctx, params);
+        return callGet(ctx, "getRandomSongs", params)
+            .map(r -> slice(rows(requiredObject(r, "randomSongs"), "song"), 0, size, song -> mapTrack(ctx, song)).items());
+    }
+
+    private Mono<String> playlistIdentity(CallerContext ctx, boolean hasKnownOwner) {
+        return ctx.identityKind() == IdentityKind.USER && hasKnownOwner ? accountUsername(ctx) : Mono.just("");
     }
 
     @Override
     public Mono<List<PlaylistSummary>> getUserPlaylists(CallerContext ctx) {
-        // 上游规范 getplaylists.md:18：发送 username 参数（即使等于本人）均要求 adminRole，故查询本人必须省略！
-        return callGet(ctx, "getPlaylists", List.of())
-            .map(r -> {
-                List<PlaylistSummary> out = new ArrayList<>();
-                for (JsonNode p : r.path("playlists").path("playlist")) out.add(mapPlaylist(ctx, p));
-                return out;
-            });
+        return readPlaylists(ctx).flatMap(playlists -> playlistIdentity(ctx, hasPlaylistOwner(playlists))
+            .map(username -> {
+                List<PlaylistSummary> items = new ArrayList<>();
+                for (JsonNode playlist : playlists) items.add(mapPlaylist(ctx, playlist, username));
+                return items;
+            }));
+    }
+
+    @Override
+    public Mono<PageResult<PlaylistSummary>> getUserPlaylistPage(CallerContext ctx, int offset, int limit) {
+        return readPlaylists(ctx).flatMap(playlists -> playlistIdentity(ctx, hasPlaylistOwner(playlists))
+            .map(username -> slice(playlists, offset, Math.clamp(limit, 1, 200), p -> mapPlaylist(ctx, p, username))));
+    }
+
+    private Mono<JsonNode> readPlaylists(CallerContext ctx) {
+        requirePersonal(ctx);
+        // The extra username parameter selects another account and requires adminRole.
+        return callGet(ctx, "getPlaylists", List.of()).map(r -> rows(requiredObject(r, "playlists"), "playlist"));
+    }
+
+    private static boolean hasPlaylistOwner(JsonNode playlists) {
+        for (JsonNode playlist : playlists) {
+            if (!playlist.path("owner").asText("").isBlank()) return true;
+        }
+        return false;
     }
 
     @Override
     public Mono<Set<String>> getLikedTrackIds(CallerContext ctx) {
-        List<Param> params = ctx.musicFolderId() != null && !ctx.musicFolderId().isBlank()
-            ? List.of(new Param("musicFolderId", ctx.musicFolderId())) : List.of();
+        requirePersonal(ctx);
+        List<Param> params = new ArrayList<>();
+        addMusicFolder(ctx, params);
         return callGet(ctx, "getStarred2", params)
             .map(r -> {
                 Set<String> ids = new LinkedHashSet<>();
-                for (JsonNode s : r.path("starred2").path("song")) ids.add(s.path("id").asText());
+                for (JsonNode song : rows(requiredObject(r, "starred2"), "song")) ids.add(itemId(song));
                 return Set.copyOf(ids);
             });
     }
 
     @Override
+    public Mono<Long> getLikedTrackCount(CallerContext ctx) {
+        return getLikedTrackIds(ctx).map(ids -> (long) ids.size());
+    }
+
+    @Override
+    public Mono<Map<String, Boolean>> areTracksLiked(CallerContext ctx, List<String> trackIds) {
+        return getLikedTrackIds(ctx).map(liked -> {
+            Map<String, Boolean> states = new LinkedHashMap<>();
+            for (String id : trackIds) states.put(requiredId(id), liked.contains(id));
+            return states;
+        });
+    }
+
+    @Override
+    public Mono<List<AlbumSummary>> getSavedAlbums(CallerContext ctx, int offset, int limit) {
+        return getSavedAlbumPage(ctx, offset, limit).map(PageResult::items);
+    }
+
+    @Override
+    public Mono<PageResult<AlbumSummary>> getSavedAlbumPage(CallerContext ctx, int offset, int limit) {
+        return readAlbumPage(ctx, "starred", offset, limit);
+    }
+
+    private Mono<PageResult<AlbumSummary>> readAlbumPage(CallerContext ctx, String type, int offset, int limit) {
+        requirePersonal(ctx);
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.clamp(limit, 1, 200);
+        List<Param> params = new ArrayList<>(List.of(
+            new Param("type", type),
+            new Param("size", String.valueOf(safeLimit + 1)),
+            new Param("offset", String.valueOf(safeOffset))));
+        addMusicFolder(ctx, params);
+        return callGet(ctx, "getAlbumList2", params)
+            .map(r -> withLookahead(rows(requiredObject(r, "albumList2"), "album"),
+                safeOffset, safeLimit, a -> mapAlbum(ctx, a)));
+    }
+
+    @Override
+    public Mono<Boolean> getSubscriptionStatus(CallerContext ctx, ResourceKind kind, String itemId) {
+        if (kind != ResourceKind.ALBUM) {
+            return Mono.error(Operation.PLAYLIST_SUBSCRIPTION_STATUS.unsupported());
+        }
+        requirePersonal(ctx);
+        return readItem(ctx, "getAlbum", "album", itemId)
+            .map(album -> {
+                JsonNode starred = album.path("starred");
+                if (starred.isMissingNode() || starred.isNull()) return false;
+                if (!starred.isTextual()) {
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid OpenSubsonic album bookmark");
+                }
+                return !starred.asText().isBlank();
+            });
+    }
+
+    @Override
     public Mono<Void> setTrackLiked(CallerContext ctx, String trackId, boolean liked) {
-        return callGet(ctx, liked ? "star" : "unstar", List.of(new Param("id", trackId))).then();
+        requirePersonal(ctx);
+        return callGet(ctx, liked ? "star" : "unstar", List.of(new Param("id", requiredId(trackId)))).then();
+    }
+
+    @Override
+    public Mono<Void> setAlbumSubscribed(CallerContext ctx, String albumId, boolean subscribed) {
+        requirePersonal(ctx);
+        return callGet(ctx, subscribed ? "star" : "unstar", List.of(new Param("albumId", requiredId(albumId)))).then();
     }
 
     @Override
     public Mono<PlaylistSummary> createPlaylist(CallerContext ctx, String title, boolean isPrivate) {
-        return callPostForm(ctx, "createPlaylist", List.of(new Param("name", title)))
-            .map(r -> mapPlaylist(ctx, r.path("playlist")));
+        requirePersonal(ctx);
+        if (isBlank(title)) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Playlist title is required"));
+        }
+        return accountUsername(ctx).flatMap(username -> callPlaylistWrite(ctx, "createPlaylist", List.of(new Param("name", title.trim())))
+            .map(r -> mapPlaylist(ctx, requiredObject(r, "playlist"), username)));
+    }
+
+    @Override
+    public Mono<PlaylistSummary> renamePlaylist(CallerContext ctx, String playlistId, String title) {
+        requirePersonal(ctx);
+        if (isBlank(title)) return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Playlist title is required"));
+        String id = requiredId(playlistId);
+        String wanted = title.trim();
+        return accountUsername(ctx).flatMap(username -> readItem(ctx, "getPlaylist", "playlist", id)
+            .map(playlist -> mapPlaylist(ctx, playlist, username)).flatMap(playlist -> {
+                if (!playlist.ownedByCaller()) {
+                    return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Only your writable playlists can be renamed"));
+                }
+                if (wanted.equals(playlist.title())) return Mono.just(playlist);
+                return callPlaylistWrite(ctx, "updatePlaylist", List.of(new Param("playlistId", id), new Param("name", wanted)))
+                    .then(Mono.defer(() -> readItem(ctx, "getPlaylist", "playlist", id)))
+                    .map(updated -> {
+                        PlaylistSummary confirmed = mapPlaylist(ctx, updated, username);
+                        if (!confirmed.ownedByCaller() || !wanted.equals(confirmed.title())) {
+                            throw new MusicException(MusicErrorCode.CONFLICT, "Could not confirm the new playlist name from the NAS. Refresh the playlist.");
+                        }
+                        return confirmed;
+                    });
+            }));
     }
 
     @Override
     public Mono<Void> deletePlaylist(CallerContext ctx, String playlistId) {
-        return callGet(ctx, "deletePlaylist", List.of(new Param("id", playlistId))).then();
+        return readWritablePlaylist(ctx, playlistId)
+            .flatMap(playlist -> callGet(ctx, "deletePlaylist", List.of(new Param("id", playlistId))))
+            .then();
     }
 
     @Override
     public Mono<Void> addTracksToPlaylist(CallerContext ctx, String playlistId, List<String> trackIds) {
-        List<Param> params = new ArrayList<>();
-        params.add(new Param("playlistId", playlistId));
-        for (String id : trackIds) {
-            params.add(new Param("songIdToAdd", id));
+        requirePersonal(ctx);
+        if (trackIds == null || trackIds.isEmpty()) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Playlist track IDs are required"));
         }
-        return callPostForm(ctx, "updatePlaylist", params).then();
+        List<Param> params = new ArrayList<>();
+        params.add(new Param("playlistId", requiredId(playlistId)));
+        for (String id : trackIds) {
+            params.add(new Param("songIdToAdd", requiredId(id)));
+        }
+        return readWritablePlaylist(ctx, playlistId)
+            .flatMap(playlist -> callPlaylistWrite(ctx, "updatePlaylist", params))
+            .then();
     }
 
     @Override
     public Mono<Void> removeTracksFromPlaylist(CallerContext ctx, String playlistId, List<String> trackIds, List<Integer> indices) {
-        if (indices == null || indices.isEmpty()) {
-            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Subsonic updatePlaylist requires songIndexToRemove"));
+        return removeTracksFromPlaylist(ctx, playlistId, trackIds, indices, null);
+    }
+
+    @Override
+    public Mono<Void> removeTracksFromPlaylist(
+        CallerContext ctx, String playlistId, List<String> trackIds, List<Integer> indices, String expectedPlaylistRevision
+    ) {
+        requirePersonal(ctx);
+        String id = requiredId(playlistId);
+        List<String> selectedIds = trackIds == null ? List.of() : trackIds.stream().map(SubsonicProvider::requiredId).toList();
+        List<Integer> selectedPositions = indices == null ? List.of() : new ArrayList<>(indices);
+        if (selectedIds.isEmpty() && selectedPositions.isEmpty()) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Playlist track IDs or indices are required"));
         }
-        List<Param> params = new ArrayList<>();
-        params.add(new Param("playlistId", playlistId));
-        for (Integer idx : indices) {
-            params.add(new Param("songIndexToRemove", String.valueOf(idx)));
+        // Discover the transport before the positional read to keep the read/write window as short as possible.
+        return supportsFormPost(ctx).flatMap(formPost -> readWritablePlaylist(ctx, id).flatMap(playlist -> {
+            JsonNode entries = rows(playlist, "entry");
+            if (!hasCompletePlaylistEntries(playlist, entries)) {
+                throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic returned incomplete playlist entries");
+            }
+            if (expectedPlaylistRevision != null && !expectedPlaylistRevision.equals(playlistRowRevision(playlist, entries))) {
+                throw new MusicException(MusicErrorCode.CONFLICT, "OpenSubsonic playlist revision changed. Refresh the playlist.");
+            }
+            List<Param> params = new ArrayList<>();
+            params.add(new Param("playlistId", id));
+            for (int index : removalIndices(entries, selectedIds, selectedPositions)) {
+                params.add(new Param("songIndexToRemove", String.valueOf(index)));
+            }
+            return (formPost ? callPostForm(ctx, "updatePlaylist", params) : callGet(ctx, "updatePlaylist", params)).then();
+        }));
+    }
+
+    private Mono<JsonNode> readWritablePlaylist(CallerContext ctx, String playlistId) {
+        requirePersonal(ctx);
+        return readItem(ctx, "getPlaylist", "playlist", playlistId).flatMap(playlist -> {
+            if (playlist.path("readonly").asBoolean(false)) {
+                return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "OpenSubsonic playlist is read-only"));
+            }
+            String owner = playlist.path("owner").asText("");
+            return playlistIdentity(ctx, !owner.isBlank()).flatMap(username -> {
+                if (!owner.isBlank() && !owner.equals(username)) {
+                    return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "OpenSubsonic playlist belongs to another account"));
+                }
+                return Mono.just(playlist);
+            });
+        });
+    }
+
+    private static List<Integer> removalIndices(JsonNode entries, List<String> trackIds, List<Integer> indices) {
+        if (!indices.isEmpty()) {
+            if (!trackIds.isEmpty() && trackIds.size() != indices.size()) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Playlist track IDs and indices must have the same number of rows");
+            }
+            Set<Integer> distinct = new LinkedHashSet<>();
+            for (int i = 0; i < indices.size(); i++) {
+                Integer index = indices.get(i);
+                if (index == null || index < 0 || !distinct.add(index)) {
+                    throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid playlist track index");
+                }
+                if (index >= entries.size()) {
+                    throw new MusicException(MusicErrorCode.CONFLICT, "OpenSubsonic playlist positions changed");
+                }
+                if (!trackIds.isEmpty() && !trackIds.get(i).equals(itemId(entries.get(index)))) {
+                    throw new MusicException(MusicErrorCode.CONFLICT, "OpenSubsonic playlist entries changed");
+                }
+            }
+            return indices;
         }
-        return callPostForm(ctx, "updatePlaylist", params).then();
+        Set<String> wanted = new LinkedHashSet<>(trackIds);
+        if (wanted.size() != trackIds.size()) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Duplicate playlist track IDs require distinct indices");
+        }
+        Map<String, Integer> matched = new LinkedHashMap<>();
+        for (int i = 0; i < entries.size(); i++) {
+            String trackId = itemId(entries.get(i));
+            if (wanted.contains(trackId) && matched.putIfAbsent(trackId, i) != null) {
+                throw new MusicException(MusicErrorCode.CONFLICT, "OpenSubsonic playlist contains multiple copies of a requested track; specify an index");
+            }
+        }
+        if (matched.size() != wanted.size()) {
+            throw new MusicException(MusicErrorCode.NOT_FOUND, "OpenSubsonic playlist is missing a requested track");
+        }
+        return List.copyOf(matched.values());
+    }
+
+    private static boolean hasCompletePlaylistEntries(JsonNode playlist, JsonNode entries) {
+        int songCount = playlist.path("songCount").asInt(-1);
+        return songCount < 0 || songCount == entries.size();
+    }
+
+    private static String playlistRowRevision(JsonNode playlist, JsonNode entries) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            ByteBuffer length = ByteBuffer.allocate(Integer.BYTES);
+            addRevisionValue(digest, length, playlist.path("changed").asText(""));
+            for (JsonNode entry : entries) addRevisionValue(digest, length, itemId(entry));
+            return HEX.formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static void addRevisionValue(MessageDigest digest, ByteBuffer length, String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        length.putInt(0, bytes.length);
+        digest.update(length.array());
+        digest.update(bytes);
     }
 
     @Override
@@ -395,6 +800,10 @@ public class SubsonicProvider implements
         CallerContext ctx, ResourceRef ref, String rangeHeader, String ifRangeHeader, String sizeVariant
     ) {
         requireServerAndAuth(ctx);
+        if (!ID.equals(ref.provider()) || !Objects.equals(ctx.serverId(), ref.serverId())
+            || (ref.kind() != ResourceKind.COVER && ref.kind() != ResourceKind.MEDIA)) {
+            throw new MusicException(MusicErrorCode.INVALID_REF, "OpenSubsonic media ref must match the bound server");
+        }
         boolean isCover = ref.kind() == ResourceKind.COVER;
         String endpoint = isCover ? "getCoverArt" : "stream";
         List<Param> params = new ArrayList<>();
@@ -428,17 +837,58 @@ public class SubsonicProvider implements
     private Mono<JsonNode> callGet(CallerContext ctx, String endpoint, List<Param> extra) {
         requireServerAndAuth(ctx);
         String url = buildRestUrl(ctx, endpoint, buildAuthParams(ctx, extra));
-        return http.execute(SafeHttpClient.Request.get(url, Map.of("Accept", List.of("application/json")), ctx.serverId()))
-            .map(SubsonicProvider::parseSubsonicJson);
+        return executeJson(SafeHttpClient.Request.get(url, Map.of("Accept", List.of("application/json")), ctx.serverId()));
+    }
+
+    private Mono<JsonNode> readItem(CallerContext ctx, String endpoint, String field, String id) {
+        return callGet(ctx, endpoint, List.of(new Param("id", requiredId(id))))
+            .map(r -> {
+                JsonNode item = requiredObject(r, field);
+                if (!id.equals(itemId(item))) {
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic returned a different " + field);
+                }
+                return item;
+            });
+    }
+
+    private Mono<JsonNode> callPlaylistWrite(CallerContext ctx, String endpoint, List<Param> params) {
+        return supportsFormPost(ctx)
+            .flatMap(formPost -> formPost ? callPostForm(ctx, endpoint, params) : callGet(ctx, endpoint, params));
+    }
+
+    private Mono<Boolean> supportsFormPost(CallerContext ctx) {
+        return readOpenSubsonicExtensions(ctx)
+            .map(SubsonicProvider::hasFormPost)
+            .onErrorReturn(MusicException.class, false);
+    }
+
+    private Mono<JsonNode> readOpenSubsonicExtensions(CallerContext ctx) {
+        String url = buildRestUrl(ctx, "getOpenSubsonicExtensions", clientParams());
+        return executeJson(SafeHttpClient.Request.get(url, Map.of("Accept", List.of("application/json")), ctx.serverId()));
+    }
+
+    private static boolean hasFormPost(JsonNode envelope) {
+        for (JsonNode extension : envelope.path("openSubsonicExtensions")) {
+            if (!"formPost".equals(extension.path("name").asText())) continue;
+            for (JsonNode version : extension.path("versions")) {
+                if (version.asInt() == 1) return true;
+            }
+        }
+        return false;
     }
 
     private Mono<JsonNode> callPostForm(CallerContext ctx, String endpoint, List<Param> extra) {
         requireServerAndAuth(ctx);
         String base = trimTrailingSlash(ctx.serverBaseUrl()) + "/rest/" + endpoint + ".view";
         byte[] body = encodeOrderedParams(buildAuthParams(ctx, extra)).getBytes(StandardCharsets.UTF_8);
-        return http.execute(SafeHttpClient.Request.post(base,
+        return executeJson(SafeHttpClient.Request.post(base,
             Map.of("Content-Type", List.of("application/x-www-form-urlencoded"), "Accept", List.of("application/json")),
-            body, ctx.serverId()))
+            body, ctx.serverId()));
+    }
+
+    private Mono<JsonNode> executeJson(SafeHttpClient.Request request) {
+        return http.execute(request)
+            .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic HTTP response is missing")))
             .map(SubsonicProvider::parseSubsonicJson);
     }
 
@@ -446,19 +896,25 @@ public class SubsonicProvider implements
         List<Param> all = new ArrayList<>();
         String authType = ctx.credentials().getOrDefault("authType", "password");
         if ("apiKey".equals(authType)) {
-            all.add(new Param("apiKey", ctx.credentials().getOrDefault("apiKey", "")));
+            all.add(new Param("apiKey", ctx.credentials().get("apiKey")));
         } else {
             String salt = randomSalt();
-            String token = md5Hex(ctx.credentials().getOrDefault("password", "") + salt);
-            all.add(new Param("u", ctx.credentials().getOrDefault("username", "")));
+            String token = md5Hex(ctx.credentials().get("password") + salt);
+            all.add(new Param("u", ctx.credentials().get("username")));
             all.add(new Param("t", token));
             all.add(new Param("s", salt));
         }
-        all.add(new Param("v", API_VERSION));
-        all.add(new Param("c", CLIENT_NAME));
-        all.add(new Param("f", "json"));
+        all.addAll(clientParams());
         all.addAll(extra);
         return all;
+    }
+
+    private static List<Param> clientParams() {
+        return List.of(new Param("v", API_VERSION), new Param("c", CLIENT_NAME), new Param("f", "json"));
+    }
+
+    private static void addMusicFolder(CallerContext ctx, List<Param> params) {
+        if (!isBlank(ctx.musicFolderId())) params.add(new Param("musicFolderId", ctx.musicFolderId()));
     }
 
     private static String buildRestUrl(CallerContext ctx, String endpoint, List<Param> params) {
@@ -466,6 +922,15 @@ public class SubsonicProvider implements
     }
 
     private static JsonNode parseSubsonicJson(SafeHttpClient.Response resp) {
+        if (resp.status() == 401) {
+            throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "OpenSubsonic authentication required (401)");
+        }
+        if (resp.status() == 403) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "OpenSubsonic operation forbidden (403)");
+        }
+        if (resp.status() == 404) {
+            throw new MusicException(MusicErrorCode.NOT_FOUND, "OpenSubsonic resource not found (404)");
+        }
         if (resp.status() == 410) {
             throw new MusicException(MusicErrorCode.GONE, "OpenSubsonic endpoint unsupported (410 Gone)");
         }
@@ -475,37 +940,52 @@ public class SubsonicProvider implements
         if (resp.status() >= 500) {
             throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Subsonic server HTTP " + resp.status());
         }
+        if (resp.status() < 200 || resp.status() >= 300) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Unexpected OpenSubsonic HTTP " + resp.status());
+        }
         final JsonNode envelope;
         try {
             envelope = MAPPER.readTree(resp.bodyUtf8()).path("subsonic-response");
         } catch (Exception e) {
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid Subsonic JSON response", e);
         }
-        if ("failed".equalsIgnoreCase(envelope.path("status").asText())) {
+        String status = envelope.path("status").asText();
+        if ("failed".equals(status)) {
             int code = envelope.path("error").path("code").asInt(0);
-            String msg = envelope.path("error").path("message").asText("Subsonic error");
-            if (code == 40 || code == 41 || code == 42 || code == 43 || code == 44) {
-                throw new MusicException(MusicErrorCode.REBIND_REQUIRED, msg);
-            }
-            if (code == 50) throw new MusicException(MusicErrorCode.FORBIDDEN, msg);
-            if (code == 70) throw new MusicException(MusicErrorCode.NOT_FOUND, msg);
-            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, msg + " (code=" + code + ")");
+            MusicErrorCode error = switch (code) {
+                case 40, 44 -> MusicErrorCode.REBIND_REQUIRED;
+                case 41, 42, 50, 60 -> MusicErrorCode.FORBIDDEN;
+                case 70 -> MusicErrorCode.NOT_FOUND;
+                default -> MusicErrorCode.PROTOCOL_ERROR;
+            };
+            throw new MusicException(error, "OpenSubsonic request failed (code=" + code + ")");
+        }
+        if (!"ok".equals(status)) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic response missing a valid status");
         }
         return envelope;
     }
 
     private static Track mapTrack(CallerContext ctx, JsonNode s) {
-        String id = s.path("id").asText();
+        return mapTrack(ctx, s, Map.of());
+    }
+
+    private static Track mapTrack(CallerContext ctx, JsonNode s, Map<String, String> opaqueIds) {
+        String id = itemId(s);
         ResourceRef cover = s.has("coverArt") ? coverRef(ctx, s.path("coverArt").asText()) : null;
-        AlbumSummary album = s.has("albumId")
-            ? new AlbumSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, s.path("albumId").asText()),
+        String albumId = s.path("albumId").asText("");
+        AlbumSummary album = !albumId.isBlank()
+            ? new AlbumSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, albumId),
                 s.path("album").asText(""), null, cover, null)
             : null;
-        List<ArtistSummary> artists = s.has("artist")
-            ? List.of(new ArtistSummary(
-                new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, s.path("artistId").asText("unknown")),
-                s.path("artist").asText(""), null, null))
-            : List.of();
+        List<ArtistSummary> artists = new ArrayList<>();
+        for (JsonNode artist : rows(s, "artists")) artists.add(mapArtist(ctx, artist));
+        if (artists.isEmpty() && s.hasNonNull("artist")) {
+            String artistId = s.path("artistId").asText("");
+            artists.add(new ArtistSummary(artistId.isBlank() ? null
+                : new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, artistId),
+                s.path("artist").asText(""), null, null));
+        }
         return new Track(
             new ResourceRef(ID, ctx.serverId(), ResourceKind.TRACK, id),
             s.path("title").asText(""),
@@ -516,29 +996,44 @@ public class SubsonicProvider implements
             cover,
             false,
             AvailabilityHint.FREE_FULL,
-            Map.of());
+            opaqueIds);
     }
 
     private static AlbumSummary mapAlbum(CallerContext ctx, JsonNode al) {
         return new AlbumSummary(
-            new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, al.path("id").asText()),
+            new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, itemId(al)),
             al.path("name").asText(al.path("title").asText("")),
             null,
             al.has("coverArt") ? coverRef(ctx, al.path("coverArt").asText()) : null,
-            null);
+            null,
+            collectionCounts(al.path("songCount").asInt(-1), -1));
     }
 
-    private static PlaylistSummary mapPlaylist(CallerContext ctx, JsonNode pl) {
+    private static ArtistSummary mapArtist(CallerContext ctx, JsonNode ar) {
+        return new ArtistSummary(
+            new ResourceRef(ID, ctx.serverId(), ResourceKind.ARTIST, itemId(ar)),
+            ar.path("name").asText(""), null, coverRef(ctx, ar.path("coverArt").asText("")),
+            collectionCounts(-1, ar.path("albumCount").asInt(-1)));
+    }
+
+    private static CollectionMetadata collectionCounts(int tracks, int albums) {
+        if (tracks < 0 && albums < 0) return null;
+        return new CollectionMetadata(tracks < 0 ? null : tracks, albums < 0 ? null : albums,
+            List.of(), null, null, null, null, null, null);
+    }
+
+    private static PlaylistSummary mapPlaylist(CallerContext ctx, JsonNode pl, String username) {
+        String owner = pl.path("owner").asText("");
         return new PlaylistSummary(
-            new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, pl.path("id").asText()),
+            new ResourceRef(ID, ctx.serverId(), ResourceKind.PLAYLIST, itemId(pl)),
             pl.path("name").asText(""),
             pl.path("comment").asText(""),
             null,
             pl.has("coverArt") ? coverRef(ctx, pl.path("coverArt").asText()) : null,
-            pl.path("owner").asText(""),
-            pl.path("owner").asText(""),
+            owner,
+            owner,
             pl.path("songCount").asInt(0),
-            ctx.credentials().getOrDefault("username", "").equals(pl.path("owner").asText()),
+            !owner.isBlank() && username.equals(owner) && !pl.path("readonly").asBoolean(false),
             !pl.path("public").asBoolean(false),
             pl.path("changed").asText(""));
     }
@@ -549,9 +1044,85 @@ public class SubsonicProvider implements
     }
 
     private static void requireServerAndAuth(CallerContext ctx) {
-        if (ctx.identityKind() == IdentityKind.GUEST || ctx.serverId() == null || ctx.serverBaseUrl() == null) {
+        if (ctx.identityKind() == IdentityKind.GUEST || isBlank(ctx.serverId()) || isBlank(ctx.serverBaseUrl())) {
             throw new MusicException(MusicErrorCode.AUTH_REQUIRED, "OpenSubsonic requires server binding or Showcase account");
         }
+        var creds = ctx.credentials();
+        boolean valid = "apiKey".equals(creds.get("authType"))
+            ? !isBlank(creds.get("apiKey"))
+            : !isBlank(creds.get("username")) && !isBlank(creds.get("password"));
+        if (!valid) {
+            throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "OpenSubsonic binding is missing credentials");
+        }
+    }
+
+    private static void requirePersonal(CallerContext ctx) {
+        if (ctx.identityKind() == IdentityKind.SHOWCASE) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "OpenSubsonic Showcase is read-only and has no personal library");
+        }
+        requireServerAndAuth(ctx);
+    }
+
+    private static JsonNode requiredObject(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        if (!value.isObject()) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic response missing " + field);
+        }
+        return value;
+    }
+
+    private static JsonNode rows(JsonNode node, String field) {
+        JsonNode value = node.path(field);
+        if (value.isMissingNode() || value.isNull()) return MAPPER.createArrayNode();
+        if (!value.isArray()) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid OpenSubsonic list " + field);
+        }
+        return value;
+    }
+
+    private static <T> PageResult<T> slice(JsonNode rows, int offset, int limit, Function<JsonNode, T> mapper) {
+        return sliceAtIndex(rows, offset, limit, (row, index) -> mapper.apply(row));
+    }
+
+    private static <T> PageResult<T> sliceAtIndex(JsonNode rows, int offset, int limit, BiFunction<JsonNode, Integer, T> mapper) {
+        int safeOffset = Math.max(0, offset);
+        int start = Math.min(safeOffset, rows.size());
+        int end = start + Math.min(limit, rows.size() - start);
+        List<T> items = new ArrayList<>();
+        for (int i = start; i < end; i++) items.add(mapper.apply(rows.get(i), i));
+        return new PageResult<>(items, safeOffset, limit, rows.size(), end < rows.size(), safeOffset + items.size());
+    }
+
+    private static <T> PageResult<T> withLookahead(JsonNode rows, int offset, int limit, Function<JsonNode, T> mapper) {
+        List<T> items = new ArrayList<>();
+        for (int i = 0; i < Math.min(rows.size(), limit); i++) items.add(mapper.apply(rows.get(i)));
+        return new PageResult<>(items, offset, limit, -1, rows.size() > limit, offset + items.size());
+    }
+
+    private static <T> PageResult<T> withLookahead(List<T> rows, int offset, int limit) {
+        List<T> items = rows.subList(0, Math.min(rows.size(), limit));
+        return new PageResult<>(items, offset, limit, -1, rows.size() > limit, offset + items.size());
+    }
+
+    private static String itemId(JsonNode node) {
+        return requiredText(node, "id");
+    }
+
+    private static String requiredText(JsonNode node, String field) {
+        String value = node.path(field).asText("");
+        if (value.isBlank()) {
+            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "OpenSubsonic response missing " + field);
+        }
+        return value;
+    }
+
+    private static String requiredId(String id) {
+        if (isBlank(id)) throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Resource ID is required");
+        return id;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private static String randomSalt() {
@@ -585,6 +1156,6 @@ public class SubsonicProvider implements
         if (v == null || v.isBlank()) {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Missing field: " + key);
         }
-        return v.trim();
+        return v;
     }
 }

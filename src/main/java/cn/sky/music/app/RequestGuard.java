@@ -87,15 +87,19 @@ public class RequestGuard {
                     "Missing required header " + WRITE_HEADER + ": 1");
             }
         }
+        assertSameOrigin(req, "write");
+    }
+
+    void assertSameOrigin(ServerRequest req, String operation) {
         String fetchSite = req.headers().firstHeader("Sec-Fetch-Site");
         if (fetchSite != null && !fetchSite.isBlank()
             && !fetchSite.equalsIgnoreCase("same-origin")
             && !fetchSite.equalsIgnoreCase("none")) {
-            throw new MusicException(MusicErrorCode.FORBIDDEN, "Cross-site write blocked (" + fetchSite + ")");
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Cross-site " + operation + " blocked (" + fetchSite + ")");
         }
         String origin = req.headers().firstHeader(HttpHeaders.ORIGIN);
         if (origin != null && !origin.isBlank() && !isSameOrigin(req, origin)) {
-            throw new MusicException(MusicErrorCode.FORBIDDEN, "Cross-origin write blocked");
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Cross-origin " + operation + " blocked");
         }
     }
 

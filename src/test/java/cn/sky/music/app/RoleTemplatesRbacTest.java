@@ -124,6 +124,31 @@ class RoleTemplatesRbacTest {
         assertThat(haloRuleAllows(authRules, "console.api.music.5ee.net", "create", "featured-playlists/f1/refresh-metadata")).isFalse();
     }
 
+    @Test
+    void personalProviderRoutesHaveExactAuthenticatedRoleVerbs() throws Exception {
+        List<Map<String, Object>> auth = loadRoleRules("plugin-music-v1-role-authenticated");
+        List<Map<String, Object>> guest = loadRoleRules("plugin-music-v1-role-public");
+        String group = "uc.api.music.5ee.net";
+        for (String view : List.of("liked-count", "like-status", "subscription-status", "cloud", "cloud-tracks",
+            "listening-ranks", "listening-rank-tracks", "recommended-collections", "history-entries",
+            "history-tracks", "personal-fm", "personal-fm-catalog", "daily-style-groups", "daily-style-tracks",
+            "recommendation-preferences", "bound-server", "bound-albums", "bound-artists", "bound-random-tracks")) {
+            String path = "providers/some-source/me/" + view;
+            assertThat(haloRuleAllows(auth, group, "get", path)).as(path).isTrue();
+            assertThat(haloRuleAllows(guest, group, "get", path)).as(path).isFalse();
+        }
+        for (String action : List.of("subscribe-album", "dislike-daily-track", "daily-style",
+            "recommendation-preferences", "playback-report", "playlist-rename")) {
+            String path = "providers/some-source/me/" + action;
+            assertThat(haloRuleAllows(auth, group, "create", path)).as(path).isTrue();
+            assertThat(haloRuleAllows(auth, group, "update", path)).as(path).isFalse();
+            assertThat(haloRuleAllows(guest, group, "create", path)).as(path).isFalse();
+        }
+        assertThat(haloRuleAllows(auth, group, "delete", "providers/some-source/me/subscribe-album")).isTrue();
+        assertThat(haloRuleAllows(auth, group, "delete", "providers/some-source/me/playback-report")).isFalse();
+        assertThat(haloRuleAllows(auth, group, "get", "providers/some-source/me/unknown")).isFalse();
+    }
+
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> loadRoleRules(String roleName) throws Exception {
         Yaml yaml = new Yaml();

@@ -47,7 +47,12 @@ import {
     purgeOwnerEphemeralIndexedDbCache,
     purgeProviderIndexedDbCache,
 } from '../../../src/halo/haloAuthRevocation';
-import { createHaloOnlineProvider, parseHaloBackendLyrics } from '../../../src/halo/haloSourceAdapter';
+import { createHaloOnlineProvider, parseHaloBackendLyrics, registerHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
+import { omni } from '../../../src/services/onlineMusic/omni';
+import { getOnlineMusicProvider, registerOnlineMusicProvider } from '../../../src/services/onlineMusic/providerRegistry';
+import { declareSource, getSourceDeclaration } from '../../../src/services/onlineMusic/sourceDeclarations';
+import { getSourceStates, setSourceStates } from '../../../src/services/onlineMusic/sourceStates';
+import { resolveSearchSource, useSearchNavigationStore } from '../../../src/stores/useSearchNavigationStore';
 import {
     buildHaloTopHomeTabs,
     countHaloTopHomeTabs,
@@ -77,6 +82,7 @@ import {
     inspectGuestStash,
 } from '../../../src/halo/HaloGuestImportPrompt';
 import { appDatabase } from '../../../src/services/appDatabase';
+import { syncRemainingCollectionPages } from '../../../src/library/core/collection/resource/onlineCollectionSync.service';
 import {
     clearBrowserCacheByCategory,
     getBrowserCacheUsageByCategory,
@@ -112,7 +118,8 @@ import {
     getFlowConfirmFields,
     getFlowStartFields,
     normalizeHaloAuthFieldValue,
-    startHaloBindingWithRetry,
+    setHaloProviderDescriptors,
+    startHaloBinding,
 } from '../../../src/halo/haloAuthFlows';
 import {
     fetchHaloProvidersWithOwner,
@@ -161,6 +168,38 @@ class MemoryStorage implements StorageLike {
     getItem(k: string) { return this.map.get(k) ?? null; }
     setItem(k: string, v: string) { this.map.set(k, v); }
     removeItem(k: string) { this.map.delete(k); }
+}
+
+function publicSourceDescriptor(id: string): HaloProviderDescriptorDto {
+    return {
+        id,
+        displayName: id,
+        badge: { glyph: id[0]!, color: '#16A34A' },
+        order: 10,
+        enabled: true,
+        playbackSurface: 'audio',
+        accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
+        serverModel: 'FIXED_UPSTREAM',
+        capabilities: ['SEARCH', 'EXPLORE', 'CATALOG', 'AUTH', 'LIBRARY_READ', 'LIBRARY_WRITE'],
+        authFlows: [],
+        lyricFormats: [],
+        supportsGuestPreflight: true,
+        effective: { ownerKey: 'guest', canPublicRead: true, canBind: false, bound: false, canWrite: false },
+    };
+}
+
+function registerTestHaloSources(descriptors: readonly HaloProviderDescriptorDto[]): () => void {
+    const cleanup = descriptors.map(desc => {
+        const previousProvider = getOnlineMusicProvider(desc.id);
+        const previousDeclaration = getSourceDeclaration(desc.id);
+        const unregister = registerHaloOnlineProvider(desc);
+        return () => {
+            unregister();
+            if (previousDeclaration) declareSource(desc.id, previousDeclaration);
+            if (previousProvider) registerOnlineMusicProvider(previousProvider);
+        };
+    });
+    return () => cleanup.forEach(unregister => unregister());
 }
 
 describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, dynamic providers)', () => {
@@ -633,7 +672,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(subFlows.map(f => formatCompactFlowLabel(f, subFlows))).toEqual(['密码', 'API Key']);
     });
 
-    it('supports submitLoginForm handoff, 409 stale reservation retry, and NAS risk-ack flow', async () => {
+    it('supports submitLoginForm handoff and returns NAS conflicts without canceling a different round', async () => {
         const seen: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
         let startCalls = 0;
 
@@ -686,13 +725,17 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             onBindingChanged: (action, pid) => { events.push(`${action}:${pid}`); },
         });
 
+        await expect(startHaloBinding('subsonic', { flowId: 'apikey', serverId: 'srv-1' }))
+            .rejects.toMatchObject({ status: 409 });
+        expect(seen).toHaveLength(1);
+
         await provider.auth!.submitLoginForm!({
             flowId: 'apikey',
             serverId: 'srv-1',
             apiKey: 'secret-key',
         });
 
-        expect(seen.some(s => s.url.endsWith('/binding/cancel') && s.body?.opId === 'op-stale-1')).toBe(true);
+        expect(seen.some(s => /\/binding\/(status|cancel)$/.test(s.url))).toBe(false);
         const confirmCall = seen.find(s => s.url.endsWith('/binding/confirm'));
         expect(confirmCall?.body).toEqual({
             opId: 'op-nas-2',
@@ -704,9 +747,6 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         // Fast-path completion handoff after in-page SMS / QR / PASSWORD confirm
         await provider.auth!.submitLoginForm!({ __haloConfirmedBindingId: 'bind-sms-9' });
         expect(events).toEqual(['bound:subsonic', 'bound:subsonic']);
-        // Direct startHaloBindingWithRetry check
-        const retried = await startHaloBindingWithRetry('subsonic', { flowId: 'apikey', serverId: 'srv-1' });
-        expect(retried.opId).toBe('op-nas-2');
     });
 
     it('partitions DB names & localStorage keys by owner and keeps logged-in user ownerKey when 0 providers are enabled', () => {
@@ -1151,7 +1191,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(miniTag).toBe(tagWithAll);
     });
 
-    it('preserves per-track providerId in getPlaylistTracks and maps playback HaloApiError (401/410) to OnlineProviderError', async () => {
+    it('preserves per-track providerId and distinguishes denied Web reads from a binding that needs renewal', async () => {
         const desc: HaloProviderDescriptorDto = {
             id: 'netease',
             displayName: 'NetEase',
@@ -1161,7 +1201,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             playbackSurface: 'audio',
             accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
             serverModel: 'FIXED_UPSTREAM',
-            capabilities: ['CATALOG', 'PLAYBACK'],
+            capabilities: ['CATALOG', 'PLAYBACK', 'EXPLORE'],
             authFlows: [],
             lyricFormats: ['lrc'],
             supportsGuestPreflight: true,
@@ -1173,8 +1213,9 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             const url = String(input);
             if (url.includes('/catalog/')) {
                 return new Response(JSON.stringify({
-                    total: 2,
-                    hasMore: false,
+                    total: 6,
+                    hasMore: true,
+                    nextOffset: 3,
                     tracks: [
                         { ref: { provider: 'subsonic', serverId: 'srv-1', kind: 'TRACK', itemId: 'nas-9' }, title: 'Cross Track' },
                         { ref: { provider: 'netease', serverId: null, kind: 'TRACK', itemId: 'ncm-1' }, title: 'Native Track' },
@@ -1190,6 +1231,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const page = await provider.catalog!.getPlaylistTracks!('pl-1', 50, 0);
         expect(page.items[0]?.sourceRef).toMatchObject({ kind: 'online', providerId: 'subsonic', mediaId: 'nas-9' });
         expect(page.items[1]?.sourceRef).toMatchObject({ kind: 'online', providerId: 'netease', mediaId: 'ncm-1' });
+        expect(page.nextOffset).toBe(3);
 
         const testTrack: SongResult = {
             id: 'auth-song',
@@ -1211,8 +1253,193 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ message: 'Gone' }), { status: 410 })));
         await expect(provider.playback!.getAudioSource(testTrack, 'high')).rejects.toMatchObject({
             name: 'OnlineProviderError',
-            code: 'not-playable',
+            code: 'unavailable',
+            httpStatus: 410,
         });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            error: 'forbidden', message: 'Public read denied by provider policy',
+        }), { status: 403 })));
+        await expect(provider.playback!.getAudioSource(testTrack, 'high')).rejects.toMatchObject({ code: 'unavailable', httpStatus: 403 });
+        await expect(provider.catalog!.getPlaylistDetail!('pl-1')).rejects.toMatchObject({ code: 'unavailable', httpStatus: 403 });
+        await expect(provider.catalog!.getPlaylistTracks!('pl-1', 50, 0)).rejects.toMatchObject({ code: 'unavailable', httpStatus: 403 });
+        await expect(provider.explore!.getFeed()).rejects.toMatchObject({ code: 'unavailable', httpStatus: 403 });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            error: 'rebind_required', message: 'Account requires rebind',
+        }), { status: 403 })));
+        await expect(provider.playback!.getAudioSource(testTrack, 'high')).rejects.toMatchObject({ code: 'auth-required' });
+
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            status: 'TRIAL', url: 'https://fsandroid.kugou.com/preview.mp3', actualQuality: 'standard',
+            trial: { originStartMs: 12000, originEndMs: 72000, durationMs: 60000 },
+        }), { status: 200 })));
+        await expect(provider.playback!.getAudioSource(testTrack, 'standard')).resolves.toMatchObject({
+            preview: true, clipStartMs: 12000, clipDurationMs: 60000,
+        });
+    });
+
+    it('keeps search result permissions and reports upstream search errors', async () => {
+        const provider = createHaloOnlineProvider({
+            id: 'netease',
+            displayName: 'NetEase',
+            badge: { glyph: 'N', color: '#E60026' },
+            order: 10,
+            enabled: true,
+            playbackSurface: 'audio',
+            accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
+            serverModel: 'FIXED_UPSTREAM',
+            capabilities: ['SEARCH'],
+            authFlows: [],
+            lyricFormats: [],
+            supportsGuestPreflight: true,
+            effective: { canPublicRead: true, canBind: false, bound: false, canWrite: false },
+        });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            tracks: { total: 1, items: [{
+                ref: { provider: 'netease', kind: 'TRACK', itemId: '186016' },
+                title: '晴天',
+                availabilityHint: 'VIP_OR_PAID',
+            }] },
+        }), { status: 200 })));
+        const result = await provider.search!.searchSongs('晴天', 5, 0);
+        expect(result.items[0]).toMatchObject({ name: '晴天', fee: 1 });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            error: 'protocol_error', message: '网易云搜索返回异常 (50000005)',
+        }), { status: 502 })));
+        await expect(provider.search!.searchSongs('晴天', 5, 0)).rejects.toMatchObject({
+            name: 'OnlineProviderError', code: 'network', message: '网易云搜索返回异常 (50000005)',
+        });
+    });
+
+    it('uses the server search cursor for each search kind and falls back on older responses', async () => {
+        const provider = createHaloOnlineProvider(publicSourceDescriptor('qq'));
+        const fetchSearch = vi.fn(async (input: RequestInfo | URL) => {
+            const params = new URL(String(input), 'https://halo.test').searchParams;
+            const kind = params.get('scope')!;
+            const fields: Record<string, string> = { TRACK: 'tracks', ALBUM: 'albums', PLAYLIST: 'playlists' };
+            const field = fields[kind]!;
+            const offset = Number(params.get('offset'));
+            return new Response(JSON.stringify({ [field]: {
+                items: [{ ref: { provider: 'qq', kind, itemId: String(offset) }, title: '晴天' }],
+                offset, limit: 20, total: 45, hasMore: true,
+                ...(offset === 0 ? { nextOffset: 20 } : {}),
+            } }));
+        });
+        vi.stubGlobal('fetch', fetchSearch);
+
+        for (const search of [provider.search!.searchSongs, provider.search!.searchAlbums!, provider.search!.searchPlaylists!]) {
+            const first = await search('晴天', 20, 0);
+            expect(first).toMatchObject({ total: 45, hasMore: true, nextOffset: 20 });
+            expect(await search('晴天', 20, first.nextOffset)).toMatchObject({ nextOffset: 21 });
+        }
+        expect(fetchSearch.mock.calls.map(([url]) => new URL(String(url), 'https://halo.test').searchParams.get('offset')))
+            .toEqual(['0', '20', '0', '20', '0', '20']);
+    });
+
+    it('keeps in-flight QQ pagination when recording the active search in history', async () => {
+        vi.stubGlobal('document', { getElementById: (id: string) => id === 'halo-music-config' ? { textContent: '{}' } : null });
+        const unregister = registerTestHaloSources([publicSourceDescriptor('qq')]);
+        const originalSearch = useSearchNavigationStore.getState();
+        const fetchSearch = vi.fn(async (input: RequestInfo | URL) => {
+            const offset = Number(new URL(String(input), 'https://halo.test').searchParams.get('offset'));
+            const items = offset === 20 ? [] : [{ ref: { provider: 'qq', kind: 'TRACK', itemId: String(offset) }, title: '晴天' }];
+            return new Response(JSON.stringify({ tracks: { items, total: 45, hasMore: offset < 40, nextOffset: offset + 20 } }));
+        });
+        vi.stubGlobal('fetch', fetchSearch);
+        try {
+            const deps = { localSongs: [], t: (key: string) => key };
+            await expect(originalSearch.submitSearch({ query: '晴天', sourceTab: 'qq', kind: 'song', deps })).resolves.toBe(true);
+            const pending = originalSearch.loadMoreSearchResults({ deps });
+            originalSearch.restoreSearch({ query: '晴天', sourceTab: 'qq', kind: 'song' }, true);
+            await pending;
+            expect(useSearchNavigationStore.getState()).toMatchObject({ offset: 40, hasMore: true });
+            await originalSearch.loadMoreSearchResults({ deps });
+            const result = useSearchNavigationStore.getState();
+            expect(result.searchResults?.map(track => track.id)).toEqual(['0', '40']);
+            expect(result.hasMore).toBe(false);
+            expect(fetchSearch.mock.calls.map(([url]) => new URL(String(url), 'https://halo.test').searchParams.get('offset')))
+                .toEqual(['0', '20', '40']);
+        } finally {
+            useSearchNavigationStore.setState(originalSearch, true);
+            unregister();
+        }
+    });
+
+    it('lists every effective public search source while respecting disabled, denied and private sources', async () => {
+        vi.stubGlobal('localStorage', new MemoryStorage());
+        vi.stubGlobal('document', { getElementById: (id: string) => id === 'halo-music-config' ? { textContent: '{}' } : null });
+        const { resolveSearchSources } = await import('../../../src/components/app/search/searchSources');
+        const netease = publicSourceDescriptor('netease');
+        const qq = publicSourceDescriptor('qq');
+        const kugou = publicSourceDescriptor('kugou');
+        const descriptors = [netease, qq, kugou,
+            { ...publicSourceDescriptor('private'), accessModel: 'ACCOUNT_ONLY' },
+            { ...publicSourceDescriptor('subsonic'), accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE' },
+            { ...publicSourceDescriptor('disabled'), enabled: false },
+            { ...publicSourceDescriptor('blocked'), effective: { ...qq.effective, canPublicRead: false } },
+        ];
+        const unregister = registerTestHaloSources(descriptors);
+        const previousStates = getSourceStates();
+        const sources = (activeProviderId: string) => resolveSearchSources({
+            providers: omni.getProviderSummaries().filter(provider => descriptors.some(desc => desc.id === provider.providerId)),
+            activeProviderId,
+            hasLocalSongs: false,
+            navidromeReady: false,
+            canSearch: id => omni.getProviderSearchKinds(id).length > 0,
+        });
+        try {
+            expect(new Set(sources('netease'))).toEqual(new Set(['netease', 'qq', 'kugou']));
+            expect(sources('qq')[0]).toBe('qq');
+            expect(sources('subsonic')).not.toContain('subsonic');
+            expect(resolveSearchSource('explore', 'subsonic')).toBe('netease');
+            setSourceStates({ ...previousStates, qq: 'disabled', kugou: 'matching' });
+            expect(sources('qq')).toEqual(['netease']);
+            expect(resolveSearchSource('qq', 'qq')).toBe('netease');
+        } finally {
+            setSourceStates(previousStates);
+            unregister();
+        }
+    });
+
+    it('does not open guest search outside the site audience or offer arbitrary Showcase reads', () => {
+        const qq = publicSourceDescriptor('qq');
+        vi.stubGlobal('document', { getElementById: (id: string) => id === 'halo-music-config' ? {
+            textContent: JSON.stringify({ publicSearchAudience: 'AUTHENTICATED', authenticated: true }),
+        } : null });
+
+        const guest = createHaloOnlineProvider(qq);
+        expect(guest.search).toBeUndefined();
+        expect(guest.explore?.getFeed).toBeTypeOf('function');
+        expect(guest.auth).toBeDefined();
+        expect(guest.mutations).toBeUndefined();
+
+        const showcase = createHaloOnlineProvider({ ...qq, id: 'subsonic', accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE' });
+        expect(showcase.search).toBeUndefined();
+        expect(showcase.explore).toBeUndefined();
+
+        const personal = createHaloOnlineProvider({ ...qq, id: 'fnmusic', accessModel: 'ACCOUNT_ONLY', effective: {
+            ownerKey: 'alice', canPublicRead: false, canBind: true, bound: true, canWrite: true, serverId: 'nas-1',
+        } });
+        expect(personal.search?.searchSongs).toBeTypeOf('function');
+        expect(personal.library?.getUserPlaylists).toBeTypeOf('function');
+        expect(personal.mutations?.likeSong).toBeTypeOf('function');
+        expect(personal.explore).toBeUndefined();
+    });
+
+    it('advances past a page whose upstream rows are all hidden', async () => {
+        const fetchPage = vi.fn(async (offset: number) => offset === 2
+            ? { items: [], hasMore: true, nextOffset: 4 }
+            : { items: ['last'], hasMore: false, nextOffset: 5 });
+        await expect(syncRemainingCollectionPages({
+            initialItems: ['first'],
+            startOffset: 2,
+            upstreamTotal: 5,
+            fetchPage,
+            getKey: item => item,
+            isCancelled: () => false,
+            onPage: () => {},
+            wait: async () => {},
+        })).resolves.toMatchObject({ items: ['first', 'last'], offset: 5, whole: true });
+        expect(fetchPage.mock.calls).toEqual([[2], [4]]);
     });
 
     it('resolves smart first-visit homepage landing without blocking on login wall or overriding manual choices', () => {
@@ -1779,6 +2006,18 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
                     ],
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }
+            if (url.includes('offset=10&limit=2')) {
+                return new Response(JSON.stringify({ items: [], hasMore: true, nextOffset: 12 }), {
+                    status: 200, headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            if (url.includes('offset=12&limit=2')) {
+                return new Response(JSON.stringify({
+                    items: [{ ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-3' }, title: 'A3' }],
+                    hasMore: true,
+                    nextOffset: 11,
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
             return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         }));
 
@@ -1791,6 +2030,15 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(page2.items).toHaveLength(1);
         expect(page2.hasMore).toBe(false);
         expect(page2.total).toBe(3);
+
+        const filteredPage = await provider.library!.getUserAlbums!('alice', 2, 10);
+        expect(filteredPage.items).toEqual([]);
+        expect(filteredPage.hasMore).toBe(true);
+        expect(filteredPage.nextOffset).toBe(12);
+        expect(filteredPage.total).toBeUndefined();
+        const stalePage = await provider.library!.getUserAlbums!('alice', 2, 12);
+        expect(stalePage.hasMore).toBe(false);
+        expect(stalePage.nextOffset).toBe(12);
 
         await provider.library!.getUserAlbums!('alice', 500, 0);
         expect(requestedUrls).toContain('/apis/uc.api.music.5ee.net/v1alpha1/providers/fnmusic/me/albums?offset=0&limit=200');
@@ -1957,6 +2205,41 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
 
     it('whenHaloFrontstageReady resolves false immediately when #halo-music-config is absent', async () => {
         await expect(whenHaloFrontstageReady()).resolves.toBe(false);
+    });
+
+    it('routes public unbound provider tabs to Explore without treating them as signed in', () => {
+        const netease = publicSourceDescriptor('netease');
+        const qq = publicSourceDescriptor('qq');
+        const kugou = publicSourceDescriptor('kugou');
+        const blocked = { ...publicSourceDescriptor('blocked'), effective: { ...qq.effective, canPublicRead: false } };
+        const disabled = { ...publicSourceDescriptor('disabled'), enabled: false };
+        const showcase = { ...publicSourceDescriptor('subsonic'), accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE' };
+        const descriptors = [netease, qq, kugou, blocked, disabled, showcase];
+        setHaloProviderDescriptors(descriptors);
+        try {
+            const selectProvider = vi.fn();
+            const tabs = buildHaloTopHomeTabs({
+                featuredTab: null,
+                isFeaturedActive: false,
+                groups: [{ key: 'online', label: 'netease', active: true, tabs: [], target: 'playlist' }],
+                providers: descriptors.map(desc => ({
+                    providerId: desc.id, displayName: desc.displayName, shortName: desc.displayName,
+                    availability: { configured: desc.enabled }, status: 'anonymous', requiresAccount: true,
+                    user: null, collections: [],
+                })),
+                activeProviderId: 'netease',
+                isOnlineTab: true,
+                noOnlineSources: false,
+                onSelectGroup: () => undefined,
+                onSelectProvider: selectProvider,
+            });
+            expect(tabs.map(tab => tab.providerId)).toEqual(['netease', 'qq', 'kugou']);
+            tabs.find(tab => tab.providerId === 'qq')!.select();
+            tabs.find(tab => tab.providerId === 'kugou')!.select();
+            expect(selectProvider.mock.calls).toEqual([['qq', 'explore'], ['kugou', 'explore']]);
+        } finally {
+            setHaloProviderDescriptors([]);
+        }
     });
 
     it('sharedTrackToSongResult maps explicit fields, decodes ResourceRef-only tracks, and rejects invalid refs', () => {

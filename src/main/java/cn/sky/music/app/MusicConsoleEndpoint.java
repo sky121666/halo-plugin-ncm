@@ -187,7 +187,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     "deny", false, "是否同时拉黑（1/true）"), "reason", false, "拉黑原因"),
                 MusicApiDtos.RevokeBindingResponse.class))
             .POST("/providers/{p}/accounts/cancel-reservation", this::cancelReservation, b -> okJson(
-                jsonBody(writeHeader(pathParam(b.operationId("CancelConsoleReservation").tag(TAG).description("管理员取消进行中绑号占位"), "p", "音源 ID")),
+                jsonBody(writeHeader(pathParam(b.operationId("CancelConsoleReservation").tag(TAG).description("管理员取消指定绑号占位与本地扫码会话"), "p", "音源 ID")),
                     MusicApiDtos.AdminCancelReservationRequest.class, true),
                 MusicApiDtos.CancelResultResponse.class))
             .GET("/providers/{p}/denylist/list", this::listDenylist, b -> okJson(
@@ -623,12 +623,15 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     bindings.add(m);
                 });
                 List<Map<String, Object>> reservations = new ArrayList<>();
-                spec.getReservations().forEach((ownerKey, r) -> reservations.add(Map.of(
-                    "ownerKey", ownerKey,
-                    "opId", r.getOpId(),
-                    "kind", r.getKind().name(),
-                    "flowId", r.getFlowId(),
-                    "slotDeadline", r.getSlotDeadline())));
+                Instant now = clock.now();
+                spec.getReservations().forEach((ownerKey, r) -> {
+                    if (r.activeAt(now)) reservations.add(Map.of(
+                        "ownerKey", ownerKey,
+                        "opId", r.getOpId(),
+                        "kind", r.getKind().name(),
+                        "flowId", r.getFlowId(),
+                        "slotDeadline", r.expiresAt()));
+                });
                 return HttpSupport.okJson(Map.of(
                     "provider", p,
                     "poolVersion", pool.getMetadata().getVersion(),
@@ -659,18 +662,19 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         return Mono.defer(() -> {
             guard.assertSameOriginWrite(req);
             String p = req.pathVariable("p");
-            registry.require(p);
+            var auth = registry.require(p).capability(MusicProvider.AuthCapability.class).orElse(null);
             return guard.requireAuthenticated(req)
                 .zipWith(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
                 .flatMap(t -> {
-                    String ownerKey = String.valueOf(t.getT2().getOrDefault("ownerKey", "")).trim();
-                    String opId = String.valueOf(t.getT2().getOrDefault("opId", "")).trim();
-                    if (ownerKey.isEmpty() || opId.isEmpty()) {
+                    var admin = t.getT1();
+                    guard.assertExpectedOwner(req, admin);
+                    if (!(t.getT2().get("ownerKey") instanceof String ownerKey) || ownerKey.isBlank()
+                        || !(t.getT2().get("opId") instanceof String opId) || opId.isBlank()) {
                         return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "ownerKey and opId required"));
                     }
                     boolean deny = Boolean.TRUE.equals(t.getT2().get("deny"));
                     String reason = t.getT2().get("reason") == null ? null : String.valueOf(t.getT2().get("reason"));
-                    return poolService.adminCancelReservation(p, ownerKey, opId, deny, t.getT1().username(), reason);
+                    return poolService.adminCancelReservation(p, ownerKey, opId, deny, admin.username(), reason, auth);
                 })
                 .flatMap(ok -> HttpSupport.okJson(Map.of("canceled", ok), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);

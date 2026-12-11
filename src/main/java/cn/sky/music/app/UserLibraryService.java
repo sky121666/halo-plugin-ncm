@@ -10,12 +10,17 @@ import cn.sky.music.core.model.UserLibraryPlaylist;
 import cn.sky.music.core.model.UserLibraryScratchpad;
 import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.SafeNetworkGuard;
+import cn.sky.music.spi.CoverMediaVariants;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.MusicProvider.CatalogCapability;
+import cn.sky.music.spi.MusicProvider.Operation;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
+import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import cn.sky.music.spi.model.MusicModels.Track;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
@@ -1348,15 +1353,7 @@ public class UserLibraryService {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid track serverId format");
         }
 
-        final ResourceRef canonicalRef;
-        final String canonicalEncoded;
-        try {
-            canonicalRef = new ResourceRef(provider, serverId, ResourceKind.TRACK, mediaId);
-            canonicalEncoded = ResourceRefCodec.encode(canonicalRef);
-        } catch (MusicException e) {
-            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid track ResourceRef: " + e.getMessage(), e);
-        }
-
+        ResourceKind kind = ResourceKind.TRACK;
         if (node.has("encodedRef") && !node.get("encodedRef").isNull()) {
             String supplied = node.get("encodedRef").asText("").trim();
             if (!supplied.isEmpty()) {
@@ -1366,14 +1363,23 @@ public class UserLibraryService {
                 } catch (MusicException e) {
                     throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid track encodedRef", e);
                 }
-                if (decoded.kind() != ResourceKind.TRACK
+                boolean cloud = decoded.kind() == ResourceKind.CLOUD_TRACK;
+                if (decoded.kind() != ResourceKind.TRACK && !cloud
                     || !provider.equals(decoded.provider())
                     || !mediaId.equals(decoded.itemId())
-                    || (!forcedNullServer && !Objects.equals(serverId, decoded.serverId()))) {
+                    || ((!forcedNullServer || cloud) && !Objects.equals(serverId, decoded.serverId()))) {
                     throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
                         "track.encodedRef does not match provider/serverId/mediaId");
                 }
+                kind = decoded.kind();
             }
+        }
+
+        final String canonicalEncoded;
+        try {
+            canonicalEncoded = ResourceRefCodec.encode(new ResourceRef(provider, serverId, kind, mediaId));
+        } catch (MusicException e) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid track ResourceRef: " + e.getMessage(), e);
         }
 
         String rawKey = node.has("key") && !node.get("key").isNull() ? node.get("key").asText("") : "";
@@ -1457,6 +1463,9 @@ public class UserLibraryService {
                 }
                 opaqueIds.put(ok, ov);
             }
+        }
+        if (kind == ResourceKind.CLOUD_TRACK) {
+            requireSafeKey(opaqueIds.get("haloBindingId"), MAX_OPAQUE_VAL_LEN, "track.opaqueIds.haloBindingId");
         }
 
         UserLibraryData.TrackItem out = new UserLibraryData.TrackItem();
@@ -1820,7 +1829,7 @@ public class UserLibraryService {
                 item.getMediaId(), item.getTitle() == null ? "" : item.getTitle(),
                 artists, album, item.getDurationMs(), storedCoverUrl, coverRef, opaqueIds));
         }
-        return hydrator.mintCoverUrl(item.getProvider(), item.getServerId(), coverRef)
+        return hydrator.mintCoverUrl(item)
             .map(opt -> new MusicApiDtos.LibraryTrackItem(
                 item.getKey(), item.getEncodedRef(), item.getProvider(), item.getServerId(),
                 item.getMediaId(), item.getTitle() == null ? "" : item.getTitle(),
@@ -1836,25 +1845,28 @@ public class UserLibraryService {
             o.getCollectionType() == null ? "playlist" : o.getCollectionType());
     }
 
-    /** 单次 GET 请求内的轻量鉴权缓存：个人绑定与公开游客上下文按 (provider, serverId) 复用；Showcase 逐项复核白名单。 */
+    /** 单次 GET 内复用个人或游客身份和旧封面回读结果，Showcase 逐项复核白名单。 */
     private final class CoverHydrator {
         private final RequestGuard.ResolvedCaller caller;
         private final Map<String, Mono<Optional<MusicAccessService.AuthorizedContext>>> authCache =
             new ConcurrentHashMap<>();
+        private final Map<ResourceRef, Mono<Optional<String>>> currentCoverCache = new ConcurrentHashMap<>();
 
         private CoverHydrator(RequestGuard.ResolvedCaller caller) {
             this.caller = caller;
         }
 
-        Mono<Optional<String>> mintCoverUrl(String providerId, String serverId, String encodedCoverRef) {
+        Mono<Optional<String>> mintCoverUrl(UserLibraryData.TrackItem item) {
+            String providerId = item.getProvider();
+            String serverId = item.getServerId();
             final ResourceRef ref;
             try {
-                ref = ResourceRefCodec.decode(encodedCoverRef);
+                ref = ResourceRefCodec.decode(item.getCoverRef());
             } catch (RuntimeException e) {
                 return Mono.just(Optional.empty());
             }
             if (ref.kind() != ResourceKind.COVER
-                || !providerId.equals(ref.provider())
+                || !ref.provider().equals(providerId)
                 || !Objects.equals(serverId, ref.serverId())) {
                 return Mono.just(Optional.empty());
             }
@@ -1863,10 +1875,11 @@ public class UserLibraryService {
                 return Mono.just(Optional.empty());
             }
             MusicProvider provider = providerOpt.get();
-            String cacheKey = providerId + "#" + (serverId == null ? "" : serverId);
-            Mono<Optional<MusicAccessService.AuthorizedContext>> cached = authCache.computeIfAbsent(cacheKey, k ->
-                resolveReusableContext(provider, providerId, serverId).cache());
-            return cached.<Optional<String>>flatMap(opt -> {
+            if (provider.descriptor().serverModel() == MusicProvider.ServerModel.FIXED_UPSTREAM
+                && CoverMediaVariants.supports(providerId) && ref.itemId().startsWith("u:")) {
+                return refreshLegacyCover(provider, item, ref);
+            }
+            return reusableContext(provider, ref).<Optional<String>>flatMap(opt -> {
                 if (opt.isPresent()) {
                     try {
                         return Mono.just(Optional.ofNullable(access.resolveCoverUrl(opt.get(), null, ref)));
@@ -1882,6 +1895,71 @@ public class UserLibraryService {
                 }
                 return Mono.just(Optional.empty());
             }).onErrorReturn(Optional.empty());
+        }
+
+        private Mono<Optional<String>> refreshLegacyCover(
+            MusicProvider provider, UserLibraryData.TrackItem item, ResourceRef storedCover
+        ) {
+            final ResourceRef trackRef;
+            try {
+                // 旧 URL 型引用只用于识别待回读的封面，签发素材取自当前曲目元数据。
+                CoverMediaVariants.read(storedCover.provider(), storedCover);
+                trackRef = ResourceRefCodec.decode(item.getEncodedRef());
+            } catch (MusicException e) {
+                return Mono.just(Optional.empty());
+            }
+            boolean cloud = trackRef.kind() == ResourceKind.CLOUD_TRACK;
+            if ((!cloud && trackRef.kind() != ResourceKind.TRACK)
+                || !storedCover.provider().equals(trackRef.provider())
+                || !Objects.equals(storedCover.serverId(), trackRef.serverId())
+                || !trackRef.itemId().equals(item.getMediaId())) {
+                return Mono.just(Optional.empty());
+            }
+            var opaqueIds = item.getOpaqueIds();
+            String expectedBinding = opaqueIds == null ? null : opaqueIds.get("haloBindingId");
+            return reusableContext(provider, storedCover)
+                .flatMap(Mono::justOrEmpty)
+                .filter(auth -> {
+                    var ctx = auth.callerContext();
+                    return Objects.equals(trackRef.serverId(), ctx.serverId())
+                        && (!cloud || (ctx.identityKind() == IdentityKind.USER
+                            && (expectedBinding == null || expectedBinding.equals(ctx.bindingId()))));
+                })
+                .flatMap(auth -> currentCoverCache.computeIfAbsent(trackRef, ref -> readCurrentCover(auth, ref).cache()))
+                .defaultIfEmpty(Optional.empty())
+                .onErrorReturn(Optional.empty());
+        }
+
+        private Mono<Optional<String>> readCurrentCover(MusicAccessService.AuthorizedContext auth, ResourceRef ref) {
+            return Mono.defer(() -> {
+                var ctx = auth.callerContext();
+                if (ref.kind() == ResourceKind.CLOUD_TRACK) {
+                    return auth.operation(Operation.CLOUD_TRACK_DETAIL, CatalogCapability.class)
+                        .getCloudTrack(ctx, ref.itemId());
+                }
+                return auth.operation(Operation.TRACK_DETAIL, CatalogCapability.class)
+                    .getTracks(ctx, List.of(ref.itemId()))
+                    .flatMap(tracks -> tracks.size() == 1 ? Mono.justOrEmpty(tracks.getFirst()) : Mono.empty());
+            })
+                .filter(track -> ref.equals(track.ref()))
+                .map(track -> Optional.ofNullable(resolveCurrentCover(auth, track)))
+                .defaultIfEmpty(Optional.empty())
+                .onErrorReturn(Optional.empty());
+        }
+
+        private String resolveCurrentCover(MusicAccessService.AuthorizedContext auth, Track track) {
+            String cover = access.resolveCoverUrl(auth, track.coverUrl(), track.coverProxyRef());
+            var album = track.album();
+            return cover == null && album != null
+                ? access.resolveCoverUrl(auth, album.coverUrl(), album.coverProxyRef()) : cover;
+        }
+
+        private Mono<Optional<MusicAccessService.AuthorizedContext>> reusableContext(
+            MusicProvider provider, ResourceRef ref
+        ) {
+            String cacheKey = ref.provider() + "#" + Objects.toString(ref.serverId(), "");
+            return authCache.computeIfAbsent(cacheKey, k ->
+                resolveReusableContext(provider, ref.provider(), ref.serverId()).cache());
         }
 
         private Mono<Optional<MusicAccessService.AuthorizedContext>> resolveReusableContext(

@@ -7,11 +7,13 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
+import java.security.interfaces.XECPrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
@@ -28,7 +30,7 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * 网易云音乐协议加密工具（MIT，WEAPI / EAPI / LinuxAPI + X25519/HKDF-SHA256 确定性测试向量支持）。
+ * 网易云音乐协议加密工具（MIT，WEAPI / EAPI / XEAPI / LinuxAPI）。
  */
 public final class NeteaseCrypto {
 
@@ -36,6 +38,9 @@ public final class NeteaseCrypto {
     private static final String PRESET_KEY = "0CoJUm6Qyw8W8jud";
     private static final String LINUXAPI_KEY = "rFgB&h#%2?^eDg:Q";
     private static final String EAPI_KEY = "e82ckenh8dichen8";
+    private static final byte[] XEAPI_STATIC_KEY = HexFormat.of()
+        .parseHex("ab1d5a430f6bb04a3f01e81ddd72bd916d5ce591248ac128714806d7f8fb1b84");
+    private static final byte[] XEAPI_SIGN_KEY = "mUHCwVNWJbunMqAHf5MImuirT6plvs6VSFW62MGHstFQxhBGdEoIhLItH3djc4+FB/OKty3+lL2rGeoFBpVe5g==".getBytes(UTF_8);
     private static final String BASE62 =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final String RSA_PUBLIC_KEY =
@@ -129,7 +134,7 @@ public final class NeteaseCrypto {
 
     public static String eapiResDecrypt(byte[] cipherBytes, boolean gzip) {
         byte[] plain = aesEcb(Cipher.DECRYPT_MODE, cipherBytes, EAPI_KEY);
-        if (gzip) {
+        if (gzip || plain.length > 1 && (plain[0] & 0xff) == 0x1f && (plain[1] & 0xff) == 0x8b) {
             plain = gunzip(plain);
         }
         return new String(plain, UTF_8);
@@ -137,6 +142,62 @@ public final class NeteaseCrypto {
 
     public static String eapiReqDecrypt(String hexParams) {
         return new String(aesEcb(Cipher.DECRYPT_MODE, HEX.parseHex(hexParams.toLowerCase()), EAPI_KEY), UTF_8);
+    }
+
+    static String xeapiKeySignature(String timestamp, String nonce) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(XEAPI_SIGN_KEY, "HmacSHA256"));
+            return Base64.getEncoder().encodeToString(mac.doFinal((timestamp + nonce).getBytes(UTF_8)));
+        } catch (GeneralSecurityException error) {
+            throw new IllegalStateException("XEAPI public key signature failed", error);
+        }
+    }
+
+    static String xeapiPublicKeyDecrypt(String encryptedData) {
+        return new String(aesEcb(Cipher.DECRYPT_MODE, Base64.getDecoder().decode(encryptedData), XEAPI_STATIC_KEY), UTF_8);
+    }
+
+    static Map<String, String> xeapi(String plaintext, String publicKey, String version, String sk) {
+        try {
+            byte[] server = Base64.getDecoder().decode(publicKey);
+            if (server.length != 32) {
+                throw new IllegalArgumentException("Invalid XEAPI public key size");
+            }
+            byte[] dynamicKey = randomBytes(16);
+            byte[] message = aesEcb(Cipher.ENCRYPT_MODE, plaintext.getBytes(UTF_8), XEAPI_STATIC_KEY);
+            byte[] cipher = aesEcb(Cipher.ENCRYPT_MODE, xeapiPayload(message), dynamicKey);
+            var ephemeral = KeyPairGenerator.getInstance("X25519").generateKeyPair();
+            byte[] encodedPub = ephemeral.getPublic().getEncoded();
+            byte[] publicRaw = Arrays.copyOfRange(encodedPub, encodedPub.length - 32, encodedPub.length);
+            byte[] privateRaw = ((XECPrivateKey) ephemeral.getPrivate()).getScalar().orElseThrow();
+            byte[] envelope = (Base64.getEncoder().encodeToString(dynamicKey) + "|android|" + sk).getBytes(UTF_8);
+            byte[] sealed = sealX25519Envelope(privateRaw, publicRaw, server, randomBytes(12), publicRaw, envelope);
+            byte[] revision = aesEcb(Cipher.ENCRYPT_MODE, (version + "|").getBytes(UTF_8), XEAPI_STATIC_KEY);
+            return Map.of(
+                "C", Base64.getUrlEncoder().withoutPadding().encodeToString(cipher),
+                "S", Base64.getEncoder().encodeToString(sealed),
+                "R", Base64.getEncoder().encodeToString(revision));
+        } catch (GeneralSecurityException error) {
+            throw new IllegalStateException("XEAPI payload encryption failed", error);
+        }
+    }
+
+    private static byte[] xeapiPayload(byte[] ciphertext) {
+        byte[] mask = randomBytes(16);
+        int shift = (mask[0] & 0x0f) % ciphertext.length;
+        byte[] payload = Arrays.copyOf(mask, mask.length + ciphertext.length);
+        for (int i = 0; i < ciphertext.length; i++) {
+            int position = (i + shift) % ciphertext.length;
+            payload[mask.length + i] = (byte) (ciphertext[position] ^ mask[position % mask.length]);
+        }
+        return payload;
+    }
+
+    private static byte[] randomBytes(int count) {
+        byte[] bytes = new byte[count];
+        RANDOM.nextBytes(bytes);
+        return bytes;
     }
 
     /**
@@ -224,9 +285,13 @@ public final class NeteaseCrypto {
     }
 
     private static byte[] aesEcb(int mode, byte[] input, String key) {
+        return aesEcb(mode, input, key.getBytes(UTF_8));
+    }
+
+    private static byte[] aesEcb(int mode, byte[] input, byte[] key) {
         try {
             Cipher c = Cipher.getInstance("AES/ECB/PKCS5Padding");
-            c.init(mode, new SecretKeySpec(key.getBytes(UTF_8), "AES"));
+            c.init(mode, new SecretKeySpec(key, "AES"));
             return c.doFinal(input);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException(e);
@@ -242,7 +307,12 @@ public final class NeteaseCrypto {
 
     private static byte[] gunzip(byte[] data) {
         try (var in = new GZIPInputStream(new ByteArrayInputStream(data))) {
-            return in.readAllBytes();
+            int limit = 8 * 1024 * 1024;
+            byte[] uncompressed = in.readNBytes(limit + 1);
+            if (uncompressed.length > limit) {
+                throw new IOException("NetEase response exceeds the decompression limit");
+            }
+            return uncompressed;
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

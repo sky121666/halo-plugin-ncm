@@ -248,6 +248,7 @@ try {
         const buildEnv = {
             ...cleanEnv,
             FOLIA_BASE_PATH: basePath,
+            VITE_LIBRARY_INITIAL_SUITE: 'grid',
             FOLIA_DISABLE_PWA: manifest.build.disablePwa ? '1' : '0',
             VERCEL_GIT_COMMIT_SHA: revision,
             VERCEL_GIT_COMMIT_REF: 'main',

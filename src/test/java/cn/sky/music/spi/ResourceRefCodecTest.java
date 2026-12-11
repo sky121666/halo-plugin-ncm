@@ -26,6 +26,16 @@ class ResourceRefCodecTest {
     }
 
     @Test
+    void cloudTrackUsesItsOwnResourceKindCode() {
+        ResourceRef cloud = new ResourceRef("test-source", null, ResourceKind.CLOUD_TRACK, "same-id");
+        ResourceRef catalog = new ResourceRef(cloud.provider(), cloud.serverId(), ResourceKind.TRACK, cloud.itemId());
+        String encoded = ResourceRefCodec.encode(cloud);
+        assertThat(encoded).isNotEqualTo(ResourceRefCodec.encode(catalog));
+        assertThat(Base64.getUrlDecoder().decode(encoded)[1]).isEqualTo((byte) 8);
+        assertThat(ResourceRefCodec.decode(encoded)).isEqualTo(cloud);
+    }
+
+    @Test
     void roundTripsNasServerIdAndDistinguishesKinds() {
         String serverId = UUID.randomUUID().toString();
         ResourceRef track = new ResourceRef("subsonic", serverId, ResourceKind.TRACK, "same-id/42");

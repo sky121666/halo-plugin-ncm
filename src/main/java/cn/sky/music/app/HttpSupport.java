@@ -3,6 +3,7 @@ package cn.sky.music.app;
 import cn.sky.music.core.cache.HierarchicalCache;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.web.server.ServerWebInputException;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Mono;
@@ -44,6 +46,40 @@ public final class HttpSupport {
         }
     }
 
+    public static boolean booleanQueryParam(ServerRequest req, String name) {
+        String value = singleQueryParam(req, name);
+        if (value == null || "false".equals(value)) return false;
+        if ("true".equals(value)) return true;
+        throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid boolean parameter: " + name);
+    }
+
+    public static String textQueryParam(ServerRequest req, String name, int maxBytes, boolean required) {
+        String value = singleQueryParam(req, name);
+        return value == null && !required ? null : requireText(value, name, maxBytes);
+    }
+
+    public static List<String> idQueryParams(ServerRequest req, String name, int limit) {
+        List<String> values = req.queryParams().get(name);
+        if (values == null || values.isEmpty() || values.size() > limit) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                name + " requires between 1 and " + limit + " values");
+        }
+        return values.stream().map(value -> requireText(value, name, 400)).toList();
+    }
+
+    public static String requireText(String value, String name, int maxBytes) {
+        if (value == null || value.isBlank() || value.getBytes(StandardCharsets.UTF_8).length > maxBytes
+            || value.codePoints().anyMatch(Character::isISOControl)) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid or missing value: " + name);
+        }
+        return value;
+    }
+
+    public static <T> Mono<T> requireResponse(Mono<T> result) {
+        return result.switchIfEmpty(Mono.error(
+            new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Provider returned no result")));
+    }
+
     public static Mono<ServerResponse> okJson(Object body, String cacheControl) {
         return okJsonWithScope(body, cacheControl, null);
     }
@@ -59,14 +95,20 @@ public final class HttpSupport {
     }
 
     public static Mono<ServerResponse> errorResponse(MusicException ex) {
+        return errorResponse(ex, HierarchicalCache.CACHE_CONTROL_NO_STORE);
+    }
+
+    private static Mono<ServerResponse> errorResponse(MusicException ex, String cacheControl) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", ex.errorCode().code());
         body.put("message", ex.getMessage() == null ? ex.errorCode().code() : ex.getMessage());
+        if (ex.upstreamCode() != null) body.put("upstreamCode", ex.upstreamCode());
         var builder = ServerResponse.status(ex.errorCode().httpStatus())
             .contentType(MediaType.APPLICATION_JSON)
-            .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_NO_STORE);
-        if (ex.retryAfter() != null && ex.retryAfter().toSeconds() > 0) {
+            .header(HttpHeaders.CACHE_CONTROL, cacheControl);
+        if (ex.retryAfter() != null && ex.retryAfter().isPositive()) {
             long sec = ex.retryAfter().toSeconds();
+            if (ex.retryAfter().getNano() > 0 && sec < Long.MAX_VALUE) sec++;
             builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(sec));
             body.put("retryAfterSeconds", sec);
         }
@@ -74,11 +116,18 @@ public final class HttpSupport {
     }
 
     public static Mono<ServerResponse> handleError(Throwable err) {
+        return handleError(err, HierarchicalCache.CACHE_CONTROL_NO_STORE);
+    }
+
+    static Mono<ServerResponse> handleError(Throwable err, String cacheControl) {
         if (err instanceof MusicException me) {
-            return errorResponse(me);
+            return errorResponse(me, cacheControl);
+        }
+        if (err instanceof ServerWebInputException) {
+            return errorResponse(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid request body"), cacheControl);
         }
         String errType = err == null ? "null" : err.getClass().getSimpleName();
         LOG.warn("[music-v1] Unhandled request error ({})", errType);
-        return errorResponse(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Internal server error"));
+        return errorResponse(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Internal server error"), cacheControl);
     }
 }

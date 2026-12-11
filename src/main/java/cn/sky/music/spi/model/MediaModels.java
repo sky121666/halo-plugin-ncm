@@ -4,6 +4,7 @@ import cn.sky.music.spi.ResourceRef;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 播放解析与受控媒体代理模型。
@@ -45,6 +46,47 @@ public final class MediaModels {
     public record TrialWindow(Long originStartMs, Long originEndMs, Long durationMs) {
     }
 
+    /** 仅在上游语义明确时使用具体拒播原因。 */
+    public enum PlayFailureReason {
+        UNKNOWN,
+        NO_AUDIO,
+        AUTH_REQUIRED,
+        AUTH_EXPIRED,
+        REBIND_REQUIRED,
+        FORBIDDEN,
+        ENTITLEMENT_REQUIRED,
+        SUBSCRIPTION_REQUIRED,
+        PURCHASE_REQUIRED,
+        REGION_RESTRICTED,
+        TAKEN_DOWN,
+        RATE_LIMITED,
+        UPSTREAM_ERROR
+    }
+
+    public enum LikelyCause {
+        SIGN_IN,
+        SUBSCRIPTION,
+        REGION,
+        PURCHASE
+    }
+
+    public record PlayFailure(PlayFailureReason reason, LikelyCause likelyCause, Long retryAfterSeconds, Integer upstreamCode) {
+        public PlayFailure {
+            Objects.requireNonNull(reason, "Playback failure reason is required");
+            if (retryAfterSeconds != null && retryAfterSeconds <= 0) {
+                retryAfterSeconds = null;
+            }
+        }
+
+        public PlayFailure(PlayFailureReason reason, LikelyCause likelyCause, Long retryAfterSeconds) {
+            this(reason, likelyCause, retryAfterSeconds, null);
+        }
+
+        public PlayFailure(PlayFailureReason reason) {
+            this(reason, null, null);
+        }
+    }
+
     public record PlayResolution(
         PlayStatus status,
         Delivery delivery,
@@ -57,11 +99,41 @@ public final class MediaModels {
         Double replayGainDb,
         Instant expiresAt,
         IdentityKind identityKind,
-        String message
+        String message,
+        PlayFailure failure
     ) {
+        public PlayResolution {
+            if (failure == null) {
+                failure = switch (status) {
+                    case FULL, TRIAL -> null;
+                    case UNAVAILABLE -> new PlayFailure(PlayFailureReason.NO_AUDIO);
+                    case REBIND_REQUIRED -> new PlayFailure(PlayFailureReason.REBIND_REQUIRED);
+                    case RATE_LIMITED -> new PlayFailure(PlayFailureReason.RATE_LIMITED);
+                    case UPSTREAM_ERROR -> new PlayFailure(PlayFailureReason.UPSTREAM_ERROR);
+                };
+            }
+        }
+
+        public PlayResolution(
+            PlayStatus status, Delivery delivery, TrialWindow trial, String requestedQuality, String actualQuality,
+            String codec, String container, long bitrate, Double replayGainDb, Instant expiresAt, IdentityKind identityKind,
+            String message
+        ) {
+            this(status, delivery, trial, requestedQuality, actualQuality, codec, container, bitrate, replayGainDb,
+                expiresAt, identityKind, message, null);
+        }
+
         public static PlayResolution unavailable(String requestedQuality, IdentityKind idKind, String message) {
+            return unavailable(requestedQuality, idKind, message, PlayFailureReason.NO_AUDIO);
+        }
+
+        public static PlayResolution unavailable(String requestedQuality, IdentityKind idKind, String message, PlayFailureReason reason) {
+            return unavailable(requestedQuality, idKind, message, new PlayFailure(reason));
+        }
+
+        public static PlayResolution unavailable(String requestedQuality, IdentityKind idKind, String message, PlayFailure failure) {
             return new PlayResolution(PlayStatus.UNAVAILABLE, null, null,
-                requestedQuality, null, null, null, 0L, null, null, idKind, message);
+                requestedQuality, null, null, null, 0L, null, null, idKind, message, failure);
         }
 
         public static PlayResolution rebindRequired(String requestedQuality, String message) {

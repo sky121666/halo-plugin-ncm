@@ -1,10 +1,20 @@
 // AGPL-3.0 · Cross-tab immediate audio/cache revocation on logout, unbind, or account switch (#11)
 
+import {
+    dropPlaysInFlight,
+    dropPlaysOfProvider,
+    keepSongsOfProvidersStanding,
+    makeSongCurrent,
+    providerDropsSoFar,
+    replaceShownSong,
+} from '../components/app/playback/currentSong';
 import { appDatabase } from '../services/appDatabase';
 import { removeCoverAsset } from '../services/binaryAssetStore';
+import { currentTime } from '../stores/motionSignals';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 import { PlayerState } from '../types';
+import { getOnlineProviderIdForSong } from '../utils/appPlaybackGuards';
 import {
     buildProviderPurgePrefix,
     buildScopeTag,
@@ -178,55 +188,43 @@ export function clearRevokedPlaybackState(options: {
 }): void {
     const { revokedProviders, fullReset, prevScope, notice } = options;
 
+    const dropMark = providerDropsSoFar();
+    if (fullReset) {
+        dropPlaysInFlight();
+    } else {
+        revokedProviders?.forEach(dropPlaysOfProvider);
+    }
     abortAllScopedRequests();
 
     const pb = usePlaybackStore.getState();
-    const curProvider = pb.currentSong?.sourceRef?.kind === 'online'
-        ? String(pb.currentSong.sourceRef.providerId)
-        : null;
+    const shown = pb.currentSong;
+    const curProvider = getOnlineProviderIdForSong(shown);
     const currentAffected = fullReset
-        || (curProvider !== null && (revokedProviders?.has(curProvider) ?? false));
+        || (curProvider !== null && revokedProviders?.has(curProvider) === true);
+    const remaining = fullReset ? [] : keepSongsOfProvidersStanding(pb.playQueue, dropMark);
 
-    if (currentAffected || fullReset) {
+    if (currentAffected) {
         stopAndStripAllAudioElements();
         if (pb.audioSrc?.startsWith('blob:')) {
             try { URL.revokeObjectURL(pb.audioSrc); } catch { /* ignore */ }
         }
         revokeAllTrackedBlobs();
         try { window.__HALO_MUSIC_AUDIO_LOCK__?.release(); } catch { /* ignore */ }
-    }
 
-    if (fullReset) {
-        usePlaybackStore.setState({
-            currentSong: null,
-            audioSrc: null,
-            lyrics: null,
-            cachedCoverUrl: null,
-            duration: 0,
-            playerState: PlayerState.IDLE,
-            isLoadingToPlay: false,
-            playQueue: [],
-            isFmMode: false,
-        });
-    } else if (revokedProviders && revokedProviders.size > 0) {
-        const filteredQueue = pb.playQueue.filter(song => (
-            song.sourceRef?.kind !== 'online' || !revokedProviders.has(String(song.sourceRef.providerId))
-        ));
-        if (currentAffected) {
-            usePlaybackStore.setState({
-                currentSong: null,
-                audioSrc: null,
-                lyrics: null,
-                cachedCoverUrl: null,
-                duration: 0,
-                playerState: PlayerState.IDLE,
-                isLoadingToPlay: false,
-                playQueue: filteredQueue,
-                isFmMode: false,
-            });
-        } else if (filteredQueue.length !== pb.playQueue.length) {
-            usePlaybackStore.setState({ playQueue: filteredQueue });
+        if (fullReset) {
+            makeSongCurrent(null);
+        } else if (shown) {
+            replaceShownSong(shown, null);
         }
+        pb.setAudioSrc(null);
+        pb.setLyricsState(null);
+        pb.setCachedCoverUrl(null);
+        pb.setDuration(0);
+        pb.setPlayerState(PlayerState.IDLE);
+        pb.replacePlayQueue(remaining, false);
+        currentTime.set(0);
+    } else if (remaining.length !== pb.playQueue.length) {
+        pb.setPlayQueue(remaining);
     }
 
     // Clear shared same-tab session resume snapshot so revoked private URLs/tracks never reload
@@ -249,7 +247,7 @@ export function clearRevokedPlaybackState(options: {
         }
     }
 
-    if (notice && (currentAffected || fullReset)) {
+    if (notice && currentAffected) {
         try {
             setStatusMessage({ type: 'info', text: notice });
         } catch {
@@ -282,17 +280,33 @@ export function installHaloCrossTabAuthWatch(onRemoteChange: (ev: AuthChangeEven
     if (broadcastInstalled || typeof window === 'undefined') return;
     broadcastInstalled = true;
 
+    // One change is announced down both channels (BroadcastChannel and the storage event), so the
+    // same announcement arrives twice a moment apart. The sender's own `at` names it: the second
+    // copy is dropped here rather than acted on twice.
+    const recentRemoteEvents = new Map<string, number>();
+    const REMOTE_EVENT_DEDUPE_MS = 60_000;
+    const seenRecently = (key: string, now: number): boolean => {
+        for (const [seenKey, seenAt] of recentRemoteEvents) {
+            if (now - seenAt > REMOTE_EVENT_DEDUPE_MS) recentRemoteEvents.delete(seenKey);
+        }
+        return recentRemoteEvents.has(key);
+    };
+
     const handleRaw = (raw: unknown) => {
         if (!raw || typeof raw !== 'object') return;
         const ev = raw as Partial<AuthChangeEvent> & { ts?: number };
         if (ev.kind !== 'auth-change' || !ev.action) return;
         if (ev.tabId && ev.tabId === localTabId) return;
+        const at = typeof ev.at === 'number' ? ev.at : (typeof ev.ts === 'number' ? ev.ts : Date.now());
+        const eventKey = `${ev.tabId ?? ''}|${at}|${ev.action}|${ev.providerId ?? ''}`;
+        if (seenRecently(eventKey, Date.now())) return;
+        recentRemoteEvents.set(eventKey, Date.now());
         onRemoteChange({
             kind: 'auth-change',
             providerId: typeof ev.providerId === 'string' ? ev.providerId : undefined,
             action: ev.action,
             tabId: typeof ev.tabId === 'string' ? ev.tabId : 'external',
-            at: typeof ev.at === 'number' ? ev.at : (typeof ev.ts === 'number' ? ev.ts : Date.now()),
+            at,
         });
     };
 

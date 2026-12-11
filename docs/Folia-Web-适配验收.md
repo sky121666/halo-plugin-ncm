@@ -1,0 +1,181 @@
+# Folia Web 适配计划与验收矩阵
+
+**基线**　`v1.0.2` 基于固定 Folia Major `4bae38ec993a0164f44c5515312d8d9444e73cac`，用 Halo 插件 `v1.0.1`（`4a86524`）作升级对照。三个内置音源合计 182 条有 Web 运行路径的方法声明和回调，网易云 62 条、QQ 70 条、酷狗 50 条。其中包含登录界面的文案、封面尺寸选择等浏览器逻辑。按下表的用户操作验收，每项注明由 Java、浏览器或两端共同完成。 [Halo 锁定清单](../frontstage/build-manifest.json) · [Folia 固定提交][commit]
+
+**修复前的本地对照**　游客在 `8090` 查询陈奕迅。网易云歌手详情返回 50 首热门歌曲和 0 张专辑。QQ 从歌曲上的歌手引用进入，详情返回 HTTP 200，歌曲和专辑均为空。酷狗能搜索到歌手，打开详情返回 HTTP 503。A08 复验同一歌手的详情，并分别翻到歌曲和专辑的第二页。
+
+## 本地 Web 实测
+
+2026-12-11 在 Halo 开发实例 `localhost:8090` 复验。公开目录使用修复前的同一组资源，账号功能使用原有本人绑定。下表记录已观察到的行为。
+
+| 场景 | 观察结果 |
+| --- | --- |
+| 三源公开目录 | 修复前失败的 20 项均已通过，包括 QQ 专辑与歌单搜索、酷狗歌手与普通歌单第二页，以及三源的歌手曲目、歌手专辑、专辑曲目分页。 |
+| 网易云、酷狗游客播放 | 每源各一首整曲和一首试听均返回音频字节，Chrome 解码后播放时钟推进。两首试听分别为 30 秒和 60 秒。 |
+| QQ 游客与普通账号 | 《义勇军进行曲（合唱）》在游客和普通绑定账号下均返回 `FULL`，浏览器解码并推进了这份 50.628 秒音频的进度。《祝你生日快乐（经典儿歌）》和《富士山下》在游客身份均未获得播放地址，普通绑定账号在 Folia 播放器分别试听约 30 秒、60 秒。 |
+| 酷狗本人曲库与日推 | 同一绑定的空云盘返回 200、零条且无续页。推荐历史返回 5 个日期，首个日期有 30 首。每日推荐从 `502 / 200103` 恢复为 200、30 首。 |
+| 网易云本人歌单与云盘 | 4 个歌单按每页 2 条读取，三次返回 `2 / 2 / 0`，顺序与整页一致。云盘样本可读详情，返回 `FULL`，同源代理返回 `206` 和 1024 字节。该样本的歌词文档为空。 |
+| 飞牛本人直链与取流 | 原来报 502 的曲目恢复 `FULL`，音频首段和中段均为 206。通过 `/music/r/{ref}` 打开另一首 122.436 秒的曲目，页面识别到正确曲名，跳到第 7 秒后继续播放。 |
+| 手机搜索翻页 | 在 390 × 844 的 Chromium 视口打开酷狗搜索，底部播放器可见。点击「加载更多」中心，30 行增至 60 行，可以滚到第 60 行。 |
+| OpenSubsonic / Navidrome | 独立的 Halo 2.27.3 连接真实 Navidrome 0.65.0，用合成 MP3 验证浏览、建单、改名、重复曲按行删除和播放。首段和中段均为 206，浏览器拖动进度条成功。 |
+| 旧队列恢复与云盘焦点 | 用浏览器保存的旧票据恢复两首曲目时，向音源批量读取一次元数据，浏览器加载新封面。歌词视图打开集合时底层让出焦点，关闭后回到原滚动容器。维护者使用原账号在开发实例复测通过。 |
+
+真实上游账号的收藏、改名、删歌和扫码确认按协议夹具验收。网易云听歌记录回传需要另行取得开放平台应用授权，当前页面会显示接入状态。
+
+## 五个音源与实际运行路径
+
+| 音源 | Folia 固定版 | Halo `/music` 的接入与验收边界 |
+| --- | --- | --- |
+| 网易云音乐 `netease` | **Web 内置**。`VITE_NETEASE_API_BASE` 提供 HTTP API，Cookie 会话存页面。未配 API 时请求报配置错误。桌面服务可 `subscribe / getStatus / restart`，诊断可含主进程记录。 [注册][n-web] · [传输][n-http] · [服务诊断][n-local] | Halo 同源 Java，支持站点公开访客和本人绑定。原版二维码之外，Halo 还声明短信和手机密码。单独复验已有网易云旧卡片、歌词与数值直链。 |
+| QQ 音乐 `qq` | **Web 内置**。普通业务走 `VITE_QQ_API_BASE`，公开 `musicu` 歌曲详情、歌词及匿名单曲搜索有浏览器发起的中继分支。搜索方法可匿名读单曲，联搜的 `access: 'account'` 要求账号。扫码能力随后端声明，QQ 音乐 App 通道在相应部署需配置中继。 [注册][q-web] · [搜索][q-search] · [中继传输][q-http] · [通道声明][q-login] · [Cloudflare][q-worker] | Halo 按实例公告扫码通道。微信和 `ptlogin` 走 HTTP，具备 MQTT 时另提供手机 QQ 和 QQ 音乐 App。页面采用公告首选项，并按本轮二维码有效期停止轮询。 |
+| 酷狗 `kugou` | **Web 内置**。主要业务走 `VITE_KUGOU_API_BASE`，匿名单曲搜索和旧播放地址走 Web 中继。联搜受 `access: 'account'` 门控。VIP 分支依赖服务返回的凭据。曲库电台有推荐卡片。 [注册][k-web] · [搜索及能力][k-songs] · [Web 传输][k-http] · [推荐][k-recs] | Halo 同源 Java，声明扫码与短信。公开榜单及推荐卡是当前 Halo 接入能力，和上游私人电台分开验。 |
+| 飞牛音乐 `fnmusic` | **内置桌面源**。FN Connect 或局域网 NAS，表单选址和鉴权经 Electron main RPC。封面、音频走 `folia-mod://`，主进程带身份和 Range。 [注册][f-client] · [桌面桥][f-main] · [协议][f-proto] | Halo 的 Web 扩展，管理员预配 NAS、用户自行绑定账号。仅本人可用，含同源媒体票据。预配 URL、设备、签名和认证与桌面原版分别验收。 |
+| OpenSubsonic / Navidrome `subsonic` | **有独立的浏览器直连集成**。`navidromeService.ts` 有预设／手填、测试连接、曲库、媒体等入口。`subsonic` 未注册为 Folia Web 在线 provider。要求浏览器能直达服务器，HTTPS/CORS 适配。 [启动][boot] · [直连与参数][nav-http] · [直连功能][nav-api] | Halo 的 `subsonic` provider 扩展。管理员预配服务器，本人走密码或 API Key，公开只读 Showcase 有单独账号和资源范围。仅走 Halo 的授权和媒体代理。 [Halo 直连守卫](../frontstage/folia/adapter/haloNavidromeBridge.ts) |
+
+Folia 从 `bootstrap.tsx` 调 `registerWebSources`。构建按 `FOLIA_BUNDLED_SOURCES` 选择同时有 `sources/<id>/core` 和 `web/<id>.ts` 的源，默认结果为 **网易云、QQ、酷狗**。`env.call` 在 Web 直接拒绝 main RPC。宿主把 `FoliumSourceDef` 适配为 `OnlineMusicProvider`，页面经 `omni` 消费。Halo 检出 `halo-music-config` 后，由 `registerHaloOnlineProvider` 装载服务端描述符，并关闭原版注册和 Navidrome 直连。启用既定的浏览器直连源时，由访客浏览器连官方服务。验收时检查浏览器请求及 Halo Finder、卡片、预检、任务和代理的零出站。[Web 构建入口][web-build] · [Web 环境][web-env] · [宿主注册桥][registry] · [宿主接口][contract] · [Halo 补丁](../frontstage/folia/upstream.patch) · [Halo 注册](../frontstage/folia/adapter/entry.ts#L417)
+
+## Folia Web 方法矩阵
+
+**N** 网易云音乐　**Q** QQ 音乐　**K** 酷狗音乐。标成“声明”的方法能在能力定义与适配器中找到。须按对应入口、账号和部署条件确认实际结果。用例号对应下节，飞牛和 OpenSubsonic 的单独基线见后两段。[方法契约][contract] · [能力生成][parts] · [运行时桥][adapter] · [调用门控][cross]
+
+| 用例 / 单元 | 原版页面与方法 | 源、触发条件与可观察结果 |
+| --- | --- | --- |
+| A01 · 基础 / 注册 | 设置音源、首页、切源、启动恢复。provider `getAvailability`、`describeFailure` 与宿主 `watch`、`normalizeSong`。 | Q/K 从传输读配置，N 在请求时区分未配。`enabled`、`matching`、`disabled` 状态决定展示、播放和匿名匹配。Folia Web 注册表来自构建，Halo 来自有效描述符。 [注册][web-reg] · [适配][adapter] · [可用性][readiness] · [K 入口][k-songs] · [Q 入口][q-songs] |
+| A02 · 基础 / 搜索 | 搜索、其他音源、命令面板。`searchSongs / searchAlbums / searchPlaylists`。 | N/Q/K 有单曲、专辑、歌单。Q/K 匿名单曲备用路径与联搜账号条件各验一次。集合搜索、零结果、服务失败、换词和分页各有独立结果。 [N][n-songs] · [Q][q-search] · [K][k-songs] · [搜索状态][search-page] · [联搜][cross] |
+| A03 · 基础 / 曲目与元数据 | 搜索候选、曲目直链、恢复队列、笔记导入及本地元数据补全。`songs.getSong → getSongDetail`、`getSongs → getSongDetails`、`songsPerRequest`、`metadataMatch`、`getPageUrl → getSongPageUrl`。 | N/Q/K 单曲详情。N/Q 原生批查及每批限制，K 由宿主逐首补位。批查保留输入次序、重复与空位，拒绝响应保留错误。N/Q 原站页链接，QQ 用有效 mid；K 无声明。ID 兼容和同名歌曲匹配需跑真实样本。 [N][n-songs] · [Q][q-songs] · [K][k-songs] · [批量桥][omni-batch] · [导入入口][metadata-page] |
+| A03、A08 · 高级 / 目录引用 | 播放器点击歌手／专辑，`canResolveSongCatalogRefs / resolveSongCatalogRefs`。 | Q/K 可用歌曲 ID 补回目录引用，N 搜索／详情 DTO 自带结构。须保留 provider、NAS 的 serverId、可导航 ID、别名、封面、歌手和专辑信息。 [Q][q-catalog] · [K][k-catalog] · [N 归一化][n-map] · [导航桥][refs] |
+| A04 · 基础与高级 / 播放 | 播放器及队列，`getAudioSource`、N/Q `getAvailability / getReplacement`，及 provider `describeFailure`。 | N/Q/K 返回 URL、实际音质及可用的时效／增益数据。N 识别上游试听元数据，Q 完整音质阶梯明确未给链接且会话有效时请求试听，K 先尝试完整播放再用合法片段。下架、区域／订阅限制、瞬断、空 URL、会话过期可区分。K 保留 hash、专辑及播放上下文。 [N][n-play] · [Q][q-play] · [Q 试听][q-preview] · [K][k-play] · [预览契约][preview] · [预览提示][preview-page] |
+| A05 · 基础与高级 / 歌词、图片 | 播放器、歌词匹配、时轴、封面与背景。`getLyrics / getChorusRanges / getSearchAlias / getAlternateArtistName / songIdOf`；封面回调 `sized / identity / original / requestedSize`。 | N 支持 YRC、译音轨、云盘歌词、副歌、替代艺人名和歌词 ID。Q 支持 QRC、译音轨和别名。K 支持 KRC、别名及副歌。基础 LRC／纯音乐与逐字歌词同时检查。N/Q/K 都声明跨源歌词与图片尺寸、身份规则，Q/K 图片跨域可经中继。K 的 `original` 固定返回空。 [N][n-lyrics] · [Q][q-lyrics] · [K][k-lyrics] · [共享中继][relay] · [N 封面][n-cover] · [Q 封面][q-cover] · [K 封面][k-cover] |
+| A06 · 基础与高级 / 认证 | 登录窗、账号资料、退出。`getLoginTexts / getLoginStatus / startLogin / createQr / checkLogin / logout / signInRanOut / describeLoginFailure`。QQ 再有 `getLoginMethods / resolveLoginMethods / getLoginTtlMs / cancelLogin`。N/Q 有 `getLoginDiagnostics / canRunLoginSelfCheck / runLoginSelfCheck`。N/Q/K 声明 `showsKeptAccountAtStart`。 | N/Q/K 扫码：准备、待扫、已扫、确认、过期／拒绝。QR 确认后重新读实名测试账号的可公开资料字段。QQ 按 `/login/channels`／会话模式显示可用通道，UI 单通道直出码；Web 可自检，桌面主进程记录和额外诊断仅随桌面 bridge。未配、降级、限流、关闭和第二次发起都验。 [N][n-auth] · [Q][q-auth] · [K][k-auth] · [账号状态机][account-page] · [表单入口][login-page] |
+| A07 · 基础 / 私人曲库 | 音源首页歌单、喜欢、收藏专辑。`getUserPlaylists / getLikedSongIds / getLikedSongCount / getUserAlbums`；另有 Q `areSongsLiked`。 | N/Q/K 本人 API。喜欢按源 ID、完整性和回读更新，QQ 做多首状态检查。歌单的自建／收藏／喜欢属性、权限、曲目数和专辑续页分别比对。 [N][n-library] · [Q][q-library] · [K][k-library] · [账号读与分页][account-read] |
+| A08 · 基础与高级 / 目录 | 歌单、专辑、歌手页面。`getPlaylistTracks / getAlbumTracks / getArtistSongs / getArtistAlbums`、`getPlaylistDetail / getAlbumDetail / getArtistDetail`、`getSubscriptionStatus`。 | N/Q/K 有歌单曲目、专辑资料与曲目、歌手资料／歌曲／专辑、歌单及专辑收藏状态。上游明确 `getPlaylistDetail` 的是 Q/K，N 支持已知歌单的曲目。QQ 私有、喜欢和公开歌单路由不同。专辑与歌手分类型保持页码和总数。 [N][n-catalog] · [Q][q-catalog] · [K][k-catalog] · [合集资源][collection-page] · [歌手资源][artist-page] |
+| A09 · 高级 / 探索与公开榜单 | 探索的刷新、继续滚动、栏内更多，`getFeed / getSectionItems`，含首页续游标、栏游标及重新读首屏。 | N/Q 有 `explore@1`；榜单、推荐栏、曲／单／专辑卡按实际内容打开。K 原版推荐走电台及虚拟歌单。Halo 公开拓展另验。页自身的最近播放从 Folia 本地历史来。 [N][n-explore] · [Q][q-explore] · [K][k-recs] · [探索状态][explore-page] · [探索契约][explore-contract] |
+| A10 · 高级 / 云盘与听歌排行 | 个人曲库的云盘和听歌排行，`getCloudCollection / getCloudTracks / getListeningRankCollections / getListeningRankTracks`。 | N/Q/K 本人有数据才验内容。N/Q 根据账号答复建云盘卡片；K 云盘卡片可先显示再读。有与公开曲同名的云盘曲，确认曲源、私有播放、歌词与分页。分别核对上游统计周期、原排序及播放次数。QQ 的 `week` 为周榜，`all` 为年榜，页面标题和说明须保留“年榜”。 [N][n-private] · [Q 云盘][q-cloud] · [Q 排行][q-rank] · [K][k-private] · [账户入口][account-read] |
+| A11 · 高级 / 每日推荐、历史和 FM | 电台、每日推荐、历史日期、下一批以及不喜欢。`getDailySongs / getHistoryDates / getHistorySongs / getPersonalFm / getRecommendedCollections / dislikeSong`。 | N/Q/K 有日推、历史日期／曲目、私人 FM、推荐卡片及日推反馈。N/K 另声明 `getHistoryEntries`，原版日期选择器调用 `getRecommendationHistoryDates → getHistoryDates`。Q 的猜你喜欢是独立入口，K 的推荐内容以电台卡片进入。核历史日期与标识，拒绝响应保留原因，账号写入可从上游回读。 [N][n-recs] · [Q][q-recs] · [K][k-recs] · [主页调用][radio-home] · [历史调用][history-page] |
+| A11 · 高级 / 风格和推荐偏好 | 每日推荐样式、FM 模式／场景、探索／FM／日推偏好。`getPersonalFmCatalog / getDailyStyleGroups / getDailyStyleSongs / setDailyStyle / getRecommendationPreferences / saveRecommendationPreferences`。 | N 有 FM 模式／场景和日推风格分组、选中值及刷新。Q 有 FM 目录、`preferenceEntries` 入口以及偏好读、改、回读，猜你喜欢有单独队列。K 有基础 FM，模式和偏好按实际声明提供。用户提交后才写入源账号。 [N][n-recs] · [N FM 目录][n-fm] · [Q][q-recs] · [Q 偏好][q-prefs] · [FM UI][fm-page] · [偏好 UI][pref-page] |
+| A12 · 基础与高级 / 修改曲库 | 爱心、添加到歌单、集合编辑、加入曲库。`likeSong / updatePlaylistTracks / createPlaylist / subscribePlaylist / subscribeAlbum / canAddToPlaylist / canEditPlaylistTracks / canSubscribe`。 | N/Q/K 皆有点／取消喜欢、添加／移除曲目、收藏／取消歌单与专辑。Q 有建歌单及普通自建目录可写判定，K 有可加入判断。拥有者、同源、真实确认和列表回读必须一致。订阅契约的对象为歌单与专辑。歌手收藏／关注需独立产品入口与来源证据。 [N][n-writes] · [Q][q-writes] · [K][k-writes] · [写入入口][mut-page] |
+| A15 · 受限 / 听歌上报与模组 API | 设置 → 集成、真实播放结束。N `canReport / report → reportPlayback`。模组原始请求的能力含 `describeEndpoint / checkParams / request`。 | 网易云上报 Web 代码可达，账号登录后须开启开关，纯拖进度和云盘曲需排除。Halo 起点为 `playbackReports: false`，开启须保留明确同意并单独验收。能力 `raw@1` 随定义注册，调用面为桌面实验模组。 [N][n-play] · [上报门控][report-gate] · [用户开关][report-ui] · [接口声明][n-raw] · [模组调用][raw-entry] |
+
+**飞牛桌面参照（A02–A08、A12、A14）**　单曲搜索 `searchSongs`；`getSong / getAudioSource / getLyrics`，标准音质，歌词取 preferred 的有效文本；`getLoginForm / submitLoginForm / getLoginStatus / logout / getLoginTexts / describeLoginFailure`，表单是用户入口，`startLogin / checkLogin` 分别引导填表和报告状态。`getUserPlaylists / getUserAlbums / getLikedSongIds`；歌单和专辑的详情／歌曲分页，歌手资料／歌曲分页。`likeSong / createPlaylist / updatePlaylistTracks / canAddToPlaylist / canSubscribe`，歌单收藏门控恒否。Halo 加验 `suggest`、专辑／歌单搜索、账号 NAS 选项、全部歌曲与最近播放。 [桌面定义][f-def] · [曲库和修改][f-library] · [歌词][f-lyrics] · [Halo Java](../src/main/java/cn/sky/music/provider/fnmusic/FnMusicProvider.java)
+
+**Navidrome 直连参照（A02–A08、A12、A14、A15）**　Folia 有 `ping / getOpenSubsonicExtensions / getUser / getMusicFolders / getLicense / getServerProfile`；`search`，专辑和单曲走 `search3`，歌单读列表后在页面筛选。`getAlbumList2 / getAlbum / getArtists / getArtist / getSong / getPlaylists / getPlaylist / getRandomSongs / getStarred2`；`getStreamUrl / getCoverArtUrl / toNavidromeSong / getLyricsBySongId / getLyrics`，结构歌词优先、无数据时按歌手／曲名回退；`star / unstar / createPlaylist / updatePlaylist / deletePlaylist`；`scrobble` 另测。Halo 以 `subsonic` 验可见行为。原版直连的服务器资料、专辑库浏览、随机曲、改名、歌词回退分别检查接线，密码与 API Key 走 Halo UC。 [服务设置][nav-api] · [曲库与写入][nav-library] · [媒体、歌词与搜索][nav-media] · [首页][nav-home] · [收藏与歌单写入][nav-write] · [Halo Java](../src/main/java/cn/sky/music/provider/subsonic/SubsonicProvider.java)
+
+## Halo 实施与现场验收
+
+**基础 P0**　在开发实例使用测试数据。准备游客、未绑登录用户、账号 A/B、只读用户／禁止用户，以及不同 NAS 库中同 ID 的样本。配置适用的站点受众和代理票据。交付现场记录用脱敏 ID、来源、部署条件和返回状态描述，扫描二维码、短信或提交真实变更用本人自愿账号。
+
+**高级 P1/P2**　公开与私人能力分别记录。私人样本需有云盘、收藏、至少两页的数据、可按平台 App 回查的历史／排行。播放覆盖普通完整曲、账号有权完整曲、上游明确提供试听的曲、下架或地区受限曲。NAS 现场记录 fnOS / Navidrome 版本、TLS / FN Connect 配置、服务端实际支持的扩展和媒体头。无该样本时保留“待验”及所缺条件。
+
+| 阶段 / 用例 | 正常入口的验收条件 | 基线状态与实施落点 |
+| --- | --- | --- |
+| 0 · P0 · A01、A13 | `/music` 和设置显示当前授权的五源状态。开关、切源、刷新和直链不串库，保留原版定义的匿名匹配场景。A→B、A→游客、A 换绑时，另一标签终止旧轮询、播放及写入，已打开的私有路径立刻失效。拒绝绕过受众、禁用名单、写权限、同源头、授权风险确认和配额。 | Halo 描述符、`ResourceRef`、`X-Music-Access-Scope` 已有。固定同一浏览器两账号、同源多标签、绑定撤销与过期票据用例。按访问模型解析权限后才选身份、读缓存和发请求。公开／私有响应头分别确认。 [权限服务](../src/main/java/cn/sky/music/app/MusicAccessService.java) · [前端隔离](../frontstage/folia/adapter/haloPrivacyScope.ts) · [会话撤销](../frontstage/folia/adapter/haloAuthRevocation.ts) |
+| 1 · P0 · A02、A03、A08 | `/music/search` 依次搜索曲／专辑／歌单，打开普通、他人公开、自建、私有歌单及歌手页。翻过至少两页，合法空页结束，过滤页仍按上游游标推进，防止停滞／重复。重试中途 429/5xx、切关键词／切源、恢复长队列。未知 ID 正确终止；同 ID 跨源或跨 NAS 保持引用。 | 起点已有同源三类搜索、歌单／专辑目录和单曲取详情。Java 的歌手详情及多 ID 取曲须核接线。工作树新增目录引用映射，仍需证实歌手歌曲／专辑分页和批量还原在页面生效。Halo 搜索联想按来源功能验入口。 [公开路由](../src/main/java/cn/sky/music/app/MusicFrontstageRouter.java) · [适配](../frontstage/folia/adapter/haloSourceAdapter.ts) · [引用映射](../frontstage/folia/adapter/haloProviderResources.ts) |
+| 1 · P0 · A04、A05 | 从结果／分享／歌单按正常播放链启动、暂停、拖动、切音质，确认实际音质及续播。试听标明片段、校准歌词起点，在已知区间末端停止，并检查媒体缓存。区间未知时验证上游提供的有限片段。YRC/QRC/KRC 核词时钟、翻译与罗马音对应，LRC／纯音乐有明确结果。5xx／429 按实际退避重试。 | 工作树有 `TRIAL`、试听区间、QRC/KRC 解码及 `?view=timed`。独立验副歌、匹配别名、替代艺人名及可用性、替代曲的适用方法。播放错误区分源拒播与需重绑。小播放器、内嵌 iframe、独立页共用授权。 [试听 UI](../frontstage/folia/adapter/haloTrialPlayback.ts) · [歌词适配](../frontstage/folia/adapter/haloSourceAdapter.ts) · [时轴路由](../src/main/java/cn/sky/music/app/MusicFrontstageRouter.java#L355) |
+| 2 · P0 · A06 | `/uc/music`／前台登录窗逐个启用通道验。二维码从开始到资料回读，另外验等待、取消、过期、错扫、拒绝及恢复。短信发送／验证码、密码错、表单及账号退出／换绑、设备重置。QQ MQTT 需同节点收尾及过期清理，HTTP 通道另验。NAS 先选预置服务，密码／API Key 成功与失败分别记录。 | `binding/start / poll / confirm / cancel / unbind`、风险确认、绑定状态、设备重置与 UI 已有。成功需确认个人曲库/资料可读，换绑失败时复核旧号状态，确认成功后撤回旧身份。原版 Web 自检和安全脱敏诊断的 Halo 等价入口需补证或接入。 [登录 UI](../frontstage/folia/adapter/HaloProviderLogin.tsx) · [个人路由](../src/main/java/cn/sky/music/app/MusicUcEndpoint.java#L140) · [服务端通道说明](开发与接口.md#3-内置多音源能力矩阵) |
+| 2 · P0 · A07、A14 | 从音源曲库读本人资料、喜欢、歌单、专辑，翻到第二页。喜欢列表中途请求失败时保留已有快照。切号、刷新、空库可区分。N 与飞牛测上游最近播放。飞牛再测封面鉴权和全部歌曲。Subsonic 测本人及公开 Showcase、两库同 ID、实际拖动 `206` 及过期／越权票据拒绝。若测试服务器有转码，另记录音频类型与拖动行为。 | 资料、歌单、喜欢、收藏专辑沿 `/me/{view}`。账号歌单、过滤页与空库核实际续页。网易云和飞牛的上游最近播放由本人 API 提供。Folia Web 的「最近播放」读取浏览器本地历史。Subsonic 的收藏专辑和专辑库分别验证。 [曲库桥](../frontstage/folia/adapter/haloSourceAdapter.ts) · [个人路由](../src/main/java/cn/sky/music/app/MusicUcEndpoint.java) · [媒体代理](../src/main/java/cn/sky/music/app/MediaProxyHandler.java) |
+| 3 · P1 · A09 | `/music/explore` 能打开来源正确的公开榜单／推荐卡片，完整显示歌单／专辑／曲目。酷狗分别打开普通歌单、榜单和推荐卡，捕获正确目录分支、标题和页码。刷新、尾页、栏内更多、旧游标失效、局部失败后仍能打开其余栏。 | N/Q/K 有公开块或榜单的 Java 实现。起点 `getFeed` 只取首批。验收时分别记录 feed 游标、栏游标与 Java 内容来源。K 问题复验先用游客普通歌单和榜单，再使用授权账号测完整曲、试听与恢复。 [探索路由](../src/main/java/cn/sky/music/app/MusicFrontstageRouter.java#L218) · [探索适配](../frontstage/folia/adapter/haloSourceAdapter.ts) · [酷狗 Java](../src/main/java/cn/sky/music/provider/kugou/KugouProvider.java) |
+| 3 · P1 · A10、A11 | A/B 分别用 N/Q/K 登录打开云盘、各源听歌排行、每日推荐及过去日期。云盘私有曲可按授权播放和读词。FM 滚动取下批，N 切模式／场景和日推风格，Q 试猜你喜欢及推荐偏好。取消不产生写入，经个人同意提交后只变更该账户并回读。 | 起点关闭推荐，`/me/recommendations` 可落到 SPI 空默认。工作树有 N 的日推 Java 覆盖、个人曲库和推荐客户端接缝。N/Q/K 逐项核有效操作声明、真实 Java 覆盖、本人路由、页面消费。云盘和排行虚拟卡、上游最近播放、站点精选使用各自数据源。 [SPI](../src/main/java/cn/sky/music/spi/MusicProvider.java) · [个人适配](../frontstage/folia/adapter/haloProviderLibrary.ts) |
+| 3 · P1 · A12 | 用可写本人账户在临时歌单操作，建、加／删曲、喜欢／取消、订阅／取消并在上游 App 与 Web 回读，随后恢复测试数据。自建、喜欢、订阅和 NAS 索引移除的判定分别验。检查重复加删、部分成功、重试、并发及无权用户。 | 起点为粗粒度写门控。工作树增加了 Java 的 Q 专辑订阅、Q/K 歌单订阅与个人适配方法。检查 `subscribeAlbum` 和 `getSubscriptionStatus` 的逐源启用、UC 路由与回读。Subsonic 删除曲目依赖曲目索引，校验普通／重复曲目和越界。公开精选／Showcase 只读。 [写操作路由](../src/main/java/cn/sky/music/app/MusicUcEndpoint.java) · [个人写桥](../frontstage/folia/adapter/haloProviderLibrary.ts) |
+| 4 · P0/P2 · A13、A14、A15 | 桌面／手机浏览器跑整链。游客资料留本浏览器，允许后导入本人的歌单与笔记，另设备回读，并验证退出后别人的标签／缓存读不到。本地文件夹歌曲入列和播放，音频不进同步。小播放器 ↔ 独立页续播位置、队列及唯一播放所有权。旧网易云卡片、歌词、直链重定向，来源浏览器直连零 Halo 出站。听歌上报在同意和功能开关存在前保持零请求。 | 复用现有同源配置／资料库同步、媒体所有权和直链逻辑。版号、构建提交及证据分离。逐项记录用户权限、现场样本与实际负向结果。需要上报时另用可关闭、限速、按真实进度的等价路径验证。 [资料库同步](../frontstage/folia/adapter/haloLibrarySync.ts) · [共享播放](../frontstage/folia/adapter/haloDirectAndSession.ts) · [对外契约](开发与接口.md) |
+
+## 复核与交付口径
+
+- **源码**　原版可复核顺序为启动／`FOLIA_BUNDLED_SOURCES` → 平台 `createSource` → 能力适配 → `omni` 与页面。Halo 可复核顺序为路由／账号权限 → Java 覆盖方法 → DTO → 适配器／页面。Java 默认空列表、拒绝默认方法和未接入的方法保留“待接／待验”。`hasMore / nextOffset / total` 用上游计数或续游标核对实际翻页。 [固定注册][boot] · [对齐分页][aligned] · [当前 SPI](../src/main/java/cn/sky/music/spi/MusicProvider.java)
+- **Fixture**　隔离样本覆盖拒绝、坏数据、空数组、短页、过滤后空页、过期、并发、跨账号、曲源 ID 与试听边界。现有用例可索引播放器、歌词、QQ/酷狗曲库、NAS 登录、媒体代理与账号隔离。记录 `./gradlew check` 及 `node frontstage/folia/build.mjs --check` 的实际输出和退出状态。测试替身验证协议与映射，真实环境还需下条证据。 [原版 Web 注册测试][web-test] · [Halo Folia 测试](../frontstage/folia/tests/haloAdapter.test.ts) · [Java 用例目录](../src/test/java/cn/sky/music) · [构建说明](构建与发布.md)
+- **现场**　按用例、音源、入口和账号类型记录运行环境与结果。登录记录状态变化和资料回读。播放记录实际音质、试听边界、歌词轴和 Range。写操作记录结果、回读与恢复。浏览器内回调按页面行为验收，涉及上游业务的操作另列协议测试与真实请求结果。现场缺样本或缺授权的格保留“待验”，并注明所缺条件。
+
+[commit]: https://github.com/chthollyphile/folia-major/commit/4bae38ec993a0164f44c5515312d8d9444e73cac
+[web-reg]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/web/index.ts#L15-L35
+[boot]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/bootstrap.tsx#L103-L137
+[web-build]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/dev/sources/webSourcePlugin.mjs#L56-L85
+[web-env]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/web/foliumWebSource.ts#L101-L125
+[registry]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/mods/folium/registries/sources.ts#L93-L135
+[contract]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/types/onlineMusic.ts#L378-L1252
+[parts]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/mods/folium/registries/sourceAdapter/parts.ts#L143-L185
+[adapter]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/mods/folium/registries/sourceAdapter/provider.ts#L55-L130
+[cross]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/crossSource.ts#L83-L157
+[readiness]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/sourceReadiness.ts#L49-L61
+[n-web]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/web/netease.ts#L11-L19
+[q-web]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/web/qq.ts#L13-L23
+[k-web]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/web/kugou.ts#L14-L24
+[n-http]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/netease.ts#L217-L305
+[n-local]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseLocalService.ts#L63-L87
+[q-http]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqTransport.ts#L569-L648
+[q-worker]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/worker/qq.ts#L100-L116
+[q-login]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqProvider.ts#L534-L648
+[k-http]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouTransport.ts#L485-L550
+[relay]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/lyricProxy.ts#L3-L36
+[f-client]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/fnmusic/client/index.ts#L10-L16
+[f-main]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/fnmusic/main/index.ts#L12-L58
+[f-proto]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/fnmusic/PROTOCOL.md#L7-L46
+[f-def]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/fnmusic/client/fnmusicProvider.ts#L273-L349
+[f-library]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/fnmusic/client/fnmusicProvider.ts#L174-L242
+[f-lyrics]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/fnmusic/client/fnmusicProvider.ts#L245-L269
+[nav-http]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/navidromeService.ts#L122-L215
+[nav-api]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/navidromeService.ts#L249-L337
+[nav-library]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/navidromeService.ts#L339-L561
+[nav-media]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/navidromeService.ts#L565-L701
+[nav-home]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/home/navidrome/navidromeHomeLibraryDeps.service.ts#L9-L16
+[nav-write]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/app/createLibraryMutationPort.ts#L112-L169
+[n-songs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L491-L558
+[n-map]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L215-L242
+[q-search]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqSearch.ts#L75-L185
+[q-songs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqProvider.ts#L1063-L1104
+[k-songs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1257-L1315
+[n-play]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L543-L619
+[q-play]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqProvider.ts#L402-L498
+[k-play]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1314-L1565
+[n-lyrics]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L393-L450
+[q-lyrics]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqLyricProvider.ts
+[k-lyrics]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1567-L1572
+[n-cover]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseCovers.ts#L20-L30
+[q-cover]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqCovers.ts#L69-L95
+[k-cover]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouCovers.ts#L37-L43
+[n-auth]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L621-L718
+[q-auth]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqProvider.ts#L1112-L1182
+[k-auth]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1574-L1637
+[n-library]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L720-L762
+[q-library]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqProvider.ts#L1184-L1192
+[k-library]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1639-L1696
+[n-catalog]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L765-L858
+[q-catalog]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqProvider.ts#L1193-L1207
+[k-catalog]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1697-L1829
+[n-private]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L740-L786
+[q-cloud]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqLists.ts#L122-L157
+[q-rank]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqListeningRank.ts
+[k-private]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1681-L1720
+[n-explore]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseExplore.ts#L499-L578
+[q-explore]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqExplore.ts#L456-L499
+[n-recs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L860-L927
+[q-recs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqRecommendations.ts#L24-L196
+[k-recs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1830-L1888
+[n-fm]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseFmCatalog.ts
+[q-prefs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqPreferences.ts#L90-L150
+[n-writes]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseProvider.ts#L929-L950
+[q-writes]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqMutations.ts#L29-L170
+[k-writes]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/kugou/core/kugouProvider.ts#L1889-L2039
+[search-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/stores/useSearchNavigationStore.ts
+[metadata-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/components/song-notes/songNotesFileIo.ts#L160-L183
+[omni-batch]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/omni.ts#L1233-L1287
+[refs]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/catalogRefs.ts#L93-L174
+[preview]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/types/onlineMusic.ts#L130-L148
+[preview-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/components/app/playback/source/previewNotice.ts#L28-L56
+[account-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/account/providerAccountController.service.ts#L385-L432
+[login-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/components/login/window/FormLogin.tsx
+[account-read]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/account/accountRead.ts#L328-L405
+[collection-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/collection/resource/onlineCollectionResource.service.ts
+[artist-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/artist/artistResource.service.ts#L108-L157
+[explore-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/stores/useExploreFeedStore.ts#L94-L198
+[explore-contract]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/types/onlineMusic.ts#L1069-L1134
+[radio-home]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/home/online/onlineHomeFeeds.service.ts#L138-L157
+[history-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/collection/mutations/collectionMutations.service.ts#L319-L339
+[fm-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/hooks/usePersonalFmModeController.ts#L116-L148
+[pref-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/components/recommendationPreferences/useRecommendationPreferencesStore.ts#L66-L124
+[mut-page]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/library/core/collection/mutations/collectionMutations.service.ts#L286-L432
+[report-gate]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/playbackReportGate.ts#L46-L112
+[report-ui]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/components/modal/settings/pages/IntegrationPage.tsx#L35-L73
+[raw-entry]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/mods/folium/platformRaw.ts#L94-L198
+[aligned]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/src/services/onlineMusic/alignedPages.ts#L20-L55
+[web-test]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/test/unit/onlineMusic/webSources.test.ts
+[q-preview]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/qq/core/qqPreview.ts
+[n-raw]: https://github.com/chthollyphile/folia-major/blob/4bae38ec993a0164f44c5515312d8d9444e73cac/sources/netease/core/neteaseRaw.ts#L195-L204

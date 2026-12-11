@@ -1,6 +1,6 @@
 // AGPL-3.0 · Canonical binary unpadded Base64URL ResourceRef codec (mirrors cn.sky.music.spi.ResourceRefCodec)
 
-export type ResourceKindName = 'TRACK' | 'ALBUM' | 'ARTIST' | 'PLAYLIST' | 'COVER' | 'LYRIC' | 'MEDIA';
+export type ResourceKindName = 'TRACK' | 'ALBUM' | 'ARTIST' | 'PLAYLIST' | 'COVER' | 'LYRIC' | 'MEDIA' | 'CLOUD_TRACK';
 
 export interface HaloResourceRef {
     provider: string;
@@ -21,6 +21,7 @@ const KIND_TO_CODE: Record<ResourceKindName, number> = {
     COVER: 5,
     LYRIC: 6,
     MEDIA: 7,
+    CLOUD_TRACK: 8,
 };
 
 const CODE_TO_KIND: Record<number, ResourceKindName> = {
@@ -31,6 +32,7 @@ const CODE_TO_KIND: Record<number, ResourceKindName> = {
     5: 'COVER',
     6: 'LYRIC',
     7: 'MEDIA',
+    8: 'CLOUD_TRACK',
 };
 
 const encoder = new TextEncoder();

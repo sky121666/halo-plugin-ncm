@@ -271,7 +271,9 @@ public class PreflightJobService {
         AvailabilityHint hint = track.availabilityHint();
         if (hint == AvailabilityHint.FREE_FULL) return Mono.just(Bucket.FULL);
         if (hint == AvailabilityHint.TRIAL_ONLY || hint == AvailabilityHint.VIP_OR_PAID) return Mono.just(Bucket.TRIAL);
-        if (hint == AvailabilityHint.UNAVAILABLE) return Mono.just(Bucket.UNAVAILABLE);
+        if (hint == AvailabilityHint.UNAVAILABLE || hint == AvailabilityHint.TAKEN_DOWN) {
+            return Mono.just(Bucket.UNAVAILABLE);
+        }
         if (guestProbe == null) return Mono.just(Bucket.PENDING);
         return guestProbe.apply(track.ref().itemId())
             .map(s -> switch (s) {

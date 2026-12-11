@@ -49,6 +49,22 @@ class MediaProxyValidatorTest {
         byte[] jpg = new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0};
         assertThat(MediaProxyValidator.verifyRasterImage("image/jpeg", jpg)).isEqualTo("image/jpeg");
 
+        // 网易云 CDN 等旧代理上游把 JPEG 标成非标准的 image/jpg：按别名放行，回答仍是标准 MIME。
+        assertThat(MediaProxyValidator.verifyRasterImage("image/jpg", jpg)).isEqualTo("image/jpeg");
+        assertThat(MediaProxyValidator.verifyRasterImage("IMAGE/JPG; charset=binary", jpg)).isEqualTo("image/jpeg");
+        // 别名只放行 JPEG 字节：伪装成 image/jpg 的 PNG / HTML / SVG 仍拒绝。
+        assertThatThrownBy(() -> MediaProxyValidator.verifyRasterImage("image/jpg", png))
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode())
+            .isEqualTo(MusicErrorCode.UNSUPPORTED_FORMAT);
+        byte[] html = "<html><script>alert(1)</script></html>".getBytes(StandardCharsets.UTF_8);
+        for (byte[] spoof : new byte[][] {html, svg}) {
+            assertThatThrownBy(() -> MediaProxyValidator.verifyRasterImage("image/jpg", spoof))
+                .isInstanceOf(MusicException.class)
+                .extracting(e -> ((MusicException) e).errorCode())
+                .isEqualTo(MusicErrorCode.UNSUPPORTED_FORMAT);
+        }
+
         // 拒绝伪装音频的 text/html
         assertThatThrownBy(() -> MediaProxyValidator.validateAudioContentType("text/html"))
             .isInstanceOf(MusicException.class);

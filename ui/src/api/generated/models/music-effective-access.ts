@@ -55,6 +55,12 @@ export interface MusicEffectiveAccess {
      * @type {boolean}
      * @memberof MusicEffectiveAccess
      */
+    'canReadLibrary': boolean;
+    /**
+     * 
+     * @type {boolean}
+     * @memberof MusicEffectiveAccess
+     */
     'canWrite': boolean;
     /**
      * 

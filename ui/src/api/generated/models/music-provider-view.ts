@@ -37,6 +37,12 @@ export interface MusicProviderView {
     'accessModel': MusicProviderViewAccessModelEnum;
     /**
      * 
+     * @type {Array<string>}
+     * @memberof MusicProviderView
+     */
+    'audioQualityLevels'?: Array<string>;
+    /**
+     * 
      * @type {Array<MusicAuthFlowView>}
      * @memberof MusicProviderView
      */
@@ -85,6 +91,12 @@ export interface MusicProviderView {
     'lyricFormats': Array<string>;
     /**
      * 
+     * @type {Array<string>}
+     * @memberof MusicProviderView
+     */
+    'operations': Array<string>;
+    /**
+     * 
      * @type {number}
      * @memberof MusicProviderView
      */
@@ -95,6 +107,12 @@ export interface MusicProviderView {
      * @memberof MusicProviderView
      */
     'playbackSurface': string;
+    /**
+     * 
+     * @type {Array<string>}
+     * @memberof MusicProviderView
+     */
+    'recommendationPreferenceEntries'?: Array<string>;
     /**
      * 
      * @type {string}
@@ -119,6 +137,12 @@ export interface MusicProviderView {
      * @memberof MusicProviderView
      */
     'supportsRelayDiscovery': boolean;
+    /**
+     * 
+     * @type {number}
+     * @memberof MusicProviderView
+     */
+    'trackDetailsPerRequest'?: number;
 }
 
 export const MusicProviderViewAccessModelEnum = {

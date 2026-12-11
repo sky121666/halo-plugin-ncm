@@ -74,14 +74,15 @@ import type { MusicUcUnbindResponse } from '../models';
 export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
         /**
-         * 取消当前绑号占位
+         * 取消本人指定轮次的绑定占位与本地扫码会话
          * @param {string} p 音源 ID
          * @param {MusicUcBindingCancelRequest} musicUcBindingCancelRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        cancelUcBinding: async (p: string, musicUcBindingCancelRequest: MusicUcBindingCancelRequest, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        cancelUcBinding: async (p: string, musicUcBindingCancelRequest: MusicUcBindingCancelRequest, xMusicRequest?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('cancelUcBinding', 'p', p)
             // verify required parameter 'musicUcBindingCancelRequest' is not null or undefined
@@ -111,6 +112,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
 
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
 
     
             localVarHeaderParameter['Content-Type'] = 'application/json';
@@ -130,10 +135,11 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
          * @param {string} p 音源 ID
          * @param {MusicUcBindingConfirmRequest} musicUcBindingConfirmRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        confirmUcBinding: async (p: string, musicUcBindingConfirmRequest: MusicUcBindingConfirmRequest, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        confirmUcBinding: async (p: string, musicUcBindingConfirmRequest: MusicUcBindingConfirmRequest, xMusicRequest?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('confirmUcBinding', 'p', p)
             // verify required parameter 'musicUcBindingConfirmRequest' is not null or undefined
@@ -163,6 +169,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
 
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
 
     
             localVarHeaderParameter['Content-Type'] = 'application/json';
@@ -182,11 +192,14 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
          * @param {string} p 音源 ID
          * @param {string} action 写操作名
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
-         * @param {string} [body] 
+         * @param {string} [serverId] NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
+         * @param {string} [expectedBindingId] 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {object} [body] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        createUcLibraryMutation: async (p: string, action: string, xMusicRequest?: string, body?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        createUcLibraryMutation: async (p: string, action: string, xMusicRequest?: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, body?: object, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('createUcLibraryMutation', 'p', p)
             // verify required parameter 'action' is not null or undefined
@@ -213,8 +226,20 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -278,11 +303,14 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
          * @param {string} p 音源 ID
          * @param {string} action 写操作名
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
-         * @param {string} [body] 
+         * @param {string} [serverId] NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
+         * @param {string} [expectedBindingId] 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {object} [body] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryMutation: async (p: string, action: string, xMusicRequest?: string, body?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteUcLibraryMutation: async (p: string, action: string, xMusicRequest?: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, body?: object, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('deleteUcLibraryMutation', 'p', p)
             // verify required parameter 'action' is not null or undefined
@@ -309,8 +337,20 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -698,13 +738,25 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
         /**
          * 读取个人曲库视图
          * @param {string} p 音源 ID
-         * @param {string} view profile|playlists|likes|albums|recent|recommendations
-         * @param {number} [offset] 分页偏移
-         * @param {number} [limit] 分页大小
+         * @param {string} view 个人曲库、收藏、云盘、排行、推荐、FM 或推荐偏好视图
+         * @param {number} [offset] 分页偏移，playlists 指定 offset 或 limit 时返回分页结果
+         * @param {number} [limit] 分页大小，默认 50，上限 200
+         * @param {string} [serverId] NAS 服务器 UUID，bound-* 视图必填
+         * @param {string} [expectedBindingId] 当前绑定 ID，bound-* 视图必填
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {Array<string>} [id] 曲目 ID，可重复传入 id。like-status 必填
+         * @param {string} [kind] album|playlist，subscription-status 必填
+         * @param {string} [itemId] 专辑或歌单 ID，subscription-status 必填
+         * @param {string} [range] week|all，listening-rank-tracks 必填
+         * @param {string} [entryId] 条目 ID，history-tracks 必填
+         * @param {boolean} [refresh] 刷新 recommendations 的每日推荐
+         * @param {string} [mode] personal-fm 模式
+         * @param {string} [submode] personal-fm 子模式
+         * @param {string} [station] personal-fm 或 personal-fm-catalog 电台
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getUcLibraryView: async (p: string, view: string, offset?: number, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getUcLibraryView: async (p: string, view: string, offset?: number, limit?: number, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, id?: Array<string>, kind?: string, itemId?: string, range?: string, entryId?: string, refresh?: boolean, mode?: string, submode?: string, station?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('getUcLibraryView', 'p', p)
             // verify required parameter 'view' is not null or undefined
@@ -737,6 +789,54 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
 
             if (limit !== undefined) {
                 localVarQueryParameter['limit'] = limit;
+            }
+
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (id) {
+                localVarQueryParameter['id'] = id;
+            }
+
+            if (kind !== undefined) {
+                localVarQueryParameter['kind'] = kind;
+            }
+
+            if (itemId !== undefined) {
+                localVarQueryParameter['itemId'] = itemId;
+            }
+
+            if (range !== undefined) {
+                localVarQueryParameter['range'] = range;
+            }
+
+            if (entryId !== undefined) {
+                localVarQueryParameter['entryId'] = entryId;
+            }
+
+            if (refresh !== undefined) {
+                localVarQueryParameter['refresh'] = refresh;
+            }
+
+            if (mode !== undefined) {
+                localVarQueryParameter['mode'] = mode;
+            }
+
+            if (submode !== undefined) {
+                localVarQueryParameter['submode'] = submode;
+            }
+
+            if (station !== undefined) {
+                localVarQueryParameter['station'] = station;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -841,10 +941,11 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
          * 只读轮询扫码状态
          * @param {string} p 音源 ID
          * @param {string} opId 绑号操作 ID
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        pollUcBinding: async (p: string, opId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        pollUcBinding: async (p: string, opId: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('pollUcBinding', 'p', p)
             // verify required parameter 'opId' is not null or undefined
@@ -872,6 +973,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
 
             if (opId !== undefined) {
                 localVarQueryParameter['opId'] = opId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -1136,10 +1241,11 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
          * @param {string} p 音源 ID
          * @param {MusicUcBindingStartRequest} musicUcBindingStartRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        startUcBinding: async (p: string, musicUcBindingStartRequest: MusicUcBindingStartRequest, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        startUcBinding: async (p: string, musicUcBindingStartRequest: MusicUcBindingStartRequest, xMusicRequest?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('startUcBinding', 'p', p)
             // verify required parameter 'musicUcBindingStartRequest' is not null or undefined
@@ -1167,6 +1273,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
 
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -1236,15 +1346,18 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             };
         },
         /**
-         * 个人曲库写操作（PUT）
+         * 个人曲库兼容写操作（PUT）：仅支持 like、playlist、playlist-tracks、subscribe
          * @param {string} p 音源 ID
          * @param {string} action 写操作名
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
-         * @param {string} [body] 
+         * @param {string} [serverId] NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
+         * @param {string} [expectedBindingId] 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {object} [body] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        updateUcLibraryMutation: async (p: string, action: string, xMusicRequest?: string, body?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        updateUcLibraryMutation: async (p: string, action: string, xMusicRequest?: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, body?: object, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('updateUcLibraryMutation', 'p', p)
             // verify required parameter 'action' is not null or undefined
@@ -1271,8 +1384,20 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -1300,15 +1425,16 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
     const localVarAxiosParamCreator = UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator(configuration)
     return {
         /**
-         * 取消当前绑号占位
+         * 取消本人指定轮次的绑定占位与本地扫码会话
          * @param {string} p 音源 ID
          * @param {MusicUcBindingCancelRequest} musicUcBindingCancelRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async cancelUcBinding(p: string, musicUcBindingCancelRequest: MusicUcBindingCancelRequest, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicCancelResultResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.cancelUcBinding(p, musicUcBindingCancelRequest, xMusicRequest, options);
+        async cancelUcBinding(p: string, musicUcBindingCancelRequest: MusicUcBindingCancelRequest, xMusicRequest?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicCancelResultResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.cancelUcBinding(p, musicUcBindingCancelRequest, xMusicRequest, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.cancelUcBinding']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1318,11 +1444,12 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
          * @param {string} p 音源 ID
          * @param {MusicUcBindingConfirmRequest} musicUcBindingConfirmRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async confirmUcBinding(p: string, musicUcBindingConfirmRequest: MusicUcBindingConfirmRequest, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingConfirmView>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.confirmUcBinding(p, musicUcBindingConfirmRequest, xMusicRequest, options);
+        async confirmUcBinding(p: string, musicUcBindingConfirmRequest: MusicUcBindingConfirmRequest, xMusicRequest?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingConfirmView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.confirmUcBinding(p, musicUcBindingConfirmRequest, xMusicRequest, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.confirmUcBinding']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1332,12 +1459,15 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
          * @param {string} p 音源 ID
          * @param {string} action 写操作名
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
-         * @param {string} [body] 
+         * @param {string} [serverId] NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
+         * @param {string} [expectedBindingId] 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {object} [body] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async createUcLibraryMutation(p: string, action: string, xMusicRequest?: string, body?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.createUcLibraryMutation(p, action, xMusicRequest, body, options);
+        async createUcLibraryMutation(p: string, action: string, xMusicRequest?: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, body?: object, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.createUcLibraryMutation(p, action, xMusicRequest, serverId, expectedBindingId, xMusicExpectedOwner, body, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.createUcLibraryMutation']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1359,12 +1489,15 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
          * @param {string} p 音源 ID
          * @param {string} action 写操作名
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
-         * @param {string} [body] 
+         * @param {string} [serverId] NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
+         * @param {string} [expectedBindingId] 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {object} [body] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteUcLibraryMutation(p: string, action: string, xMusicRequest?: string, body?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryMutation(p, action, xMusicRequest, body, options);
+        async deleteUcLibraryMutation(p: string, action: string, xMusicRequest?: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, body?: object, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryMutation(p, action, xMusicRequest, serverId, expectedBindingId, xMusicExpectedOwner, body, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.deleteUcLibraryMutation']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1479,14 +1612,26 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
         /**
          * 读取个人曲库视图
          * @param {string} p 音源 ID
-         * @param {string} view profile|playlists|likes|albums|recent|recommendations
-         * @param {number} [offset] 分页偏移
-         * @param {number} [limit] 分页大小
+         * @param {string} view 个人曲库、收藏、云盘、排行、推荐、FM 或推荐偏好视图
+         * @param {number} [offset] 分页偏移，playlists 指定 offset 或 limit 时返回分页结果
+         * @param {number} [limit] 分页大小，默认 50，上限 200
+         * @param {string} [serverId] NAS 服务器 UUID，bound-* 视图必填
+         * @param {string} [expectedBindingId] 当前绑定 ID，bound-* 视图必填
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {Array<string>} [id] 曲目 ID，可重复传入 id。like-status 必填
+         * @param {string} [kind] album|playlist，subscription-status 必填
+         * @param {string} [itemId] 专辑或歌单 ID，subscription-status 必填
+         * @param {string} [range] week|all，listening-rank-tracks 必填
+         * @param {string} [entryId] 条目 ID，history-tracks 必填
+         * @param {boolean} [refresh] 刷新 recommendations 的每日推荐
+         * @param {string} [mode] personal-fm 模式
+         * @param {string} [submode] personal-fm 子模式
+         * @param {string} [station] personal-fm 或 personal-fm-catalog 电台
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getUcLibraryView(p: string, view: string, offset?: number, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getUcLibraryView(p, view, offset, limit, options);
+        async getUcLibraryView(p: string, view: string, offset?: number, limit?: number, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, id?: Array<string>, kind?: string, itemId?: string, range?: string, entryId?: string, refresh?: boolean, mode?: string, submode?: string, station?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getUcLibraryView(p, view, offset, limit, serverId, expectedBindingId, xMusicExpectedOwner, id, kind, itemId, range, entryId, refresh, mode, submode, station, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.getUcLibraryView']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1520,11 +1665,12 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
          * 只读轮询扫码状态
          * @param {string} p 音源 ID
          * @param {string} opId 绑号操作 ID
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async pollUcBinding(p: string, opId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingPollView>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.pollUcBinding(p, opId, options);
+        async pollUcBinding(p: string, opId: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingPollView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.pollUcBinding(p, opId, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.pollUcBinding']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1601,11 +1747,12 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
          * @param {string} p 音源 ID
          * @param {MusicUcBindingStartRequest} musicUcBindingStartRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async startUcBinding(p: string, musicUcBindingStartRequest: MusicUcBindingStartRequest, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingStartView>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.startUcBinding(p, musicUcBindingStartRequest, xMusicRequest, options);
+        async startUcBinding(p: string, musicUcBindingStartRequest: MusicUcBindingStartRequest, xMusicRequest?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingStartView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.startUcBinding(p, musicUcBindingStartRequest, xMusicRequest, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.startUcBinding']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1625,16 +1772,19 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 个人曲库写操作（PUT）
+         * 个人曲库兼容写操作（PUT）：仅支持 like、playlist、playlist-tracks、subscribe
          * @param {string} p 音源 ID
          * @param {string} action 写操作名
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
-         * @param {string} [body] 
+         * @param {string} [serverId] NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
+         * @param {string} [expectedBindingId] 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {object} [body] 
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async updateUcLibraryMutation(p: string, action: string, xMusicRequest?: string, body?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.updateUcLibraryMutation(p, action, xMusicRequest, body, options);
+        async updateUcLibraryMutation(p: string, action: string, xMusicRequest?: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, body?: object, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.updateUcLibraryMutation(p, action, xMusicRequest, serverId, expectedBindingId, xMusicExpectedOwner, body, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.updateUcLibraryMutation']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1650,13 +1800,13 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
     const localVarFp = UcApiMusic5eeNetV1alpha1MusicUcApiFp(configuration)
     return {
         /**
-         * 取消当前绑号占位
+         * 取消本人指定轮次的绑定占位与本地扫码会话
          * @param {UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBindingRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         cancelUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicCancelResultResponse> {
-            return localVarFp.cancelUcBinding(requestParameters.p, requestParameters.musicUcBindingCancelRequest, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.cancelUcBinding(requestParameters.p, requestParameters.musicUcBindingCancelRequest, requestParameters.xMusicRequest, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 确认并原子提交账号绑定
@@ -1665,7 +1815,7 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @throws {RequiredError}
          */
         confirmUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiConfirmUcBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicUcBindingConfirmView> {
-            return localVarFp.confirmUcBinding(requestParameters.p, requestParameters.musicUcBindingConfirmRequest, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.confirmUcBinding(requestParameters.p, requestParameters.musicUcBindingConfirmRequest, requestParameters.xMusicRequest, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 个人曲库写操作（POST）
@@ -1673,8 +1823,8 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        createUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutationRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.createUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(axios, basePath));
+        createUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutationRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.createUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.body, options).then((request) => request(axios, basePath));
         },
         /**
          * 自助清空当前用户的全部云端资料库分片（即使权限被撤回仍允许）
@@ -1691,8 +1841,8 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutationRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.deleteUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(axios, basePath));
+        deleteUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutationRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.deleteUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.body, options).then((request) => request(axios, basePath));
         },
         /**
          * 删除歌曲笔记分片（即使权限被撤回仍允许）
@@ -1778,8 +1928,8 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getUcLibraryView(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryViewRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.getUcLibraryView(requestParameters.p, requestParameters.view, requestParameters.offset, requestParameters.limit, options).then((request) => request(axios, basePath));
+        getUcLibraryView(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryViewRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.getUcLibraryView(requestParameters.p, requestParameters.view, requestParameters.offset, requestParameters.limit, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.id, requestParameters.kind, requestParameters.itemId, requestParameters.range, requestParameters.entryId, requestParameters.refresh, requestParameters.mode, requestParameters.submode, requestParameters.station, options).then((request) => request(axios, basePath));
         },
         /**
          * 签发一次性 HMAC 外站托管风控确认令牌
@@ -1806,7 +1956,7 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @throws {RequiredError}
          */
         pollUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiPollUcBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicUcBindingPollView> {
-            return localVarFp.pollUcBinding(requestParameters.p, requestParameters.opId, options).then((request) => request(axios, basePath));
+            return localVarFp.pollUcBinding(requestParameters.p, requestParameters.opId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 保存个人资料库总清单（乐观锁 CAS）
@@ -1860,7 +2010,7 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @throws {RequiredError}
          */
         startUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiStartUcBindingRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicUcBindingStartView> {
-            return localVarFp.startUcBinding(requestParameters.p, requestParameters.musicUcBindingStartRequest, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.startUcBinding(requestParameters.p, requestParameters.musicUcBindingStartRequest, requestParameters.xMusicRequest, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 解绑本人账号并销毁加密凭据
@@ -1872,13 +2022,13 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
             return localVarFp.unbindUcAccount(requestParameters.p, requestParameters.musicUcUnbindRequest, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * 个人曲库写操作（PUT）
+         * 个人曲库兼容写操作（PUT）：仅支持 like、playlist、playlist-tracks、subscribe
          * @param {UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        updateUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.updateUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(axios, basePath));
+        updateUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.updateUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.body, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -1909,6 +2059,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBindingRequest {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBinding
      */
     readonly xMusicRequest?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBinding
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -1937,6 +2094,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiConfirmUcBindingRequest {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiConfirmUcBinding
      */
     readonly xMusicRequest?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiConfirmUcBinding
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -1967,11 +2131,32 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutationReques
     readonly xMusicRequest?: string
 
     /**
-     * 
+     * NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutation
      */
-    readonly body?: string
+    readonly serverId?: string
+
+    /**
+     * 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutation
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutation
+     */
+    readonly xMusicExpectedOwner?: string
+
+    /**
+     * 
+     * @type {object}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutation
+     */
+    readonly body?: object
 }
 
 /**
@@ -2016,11 +2201,32 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutationReques
     readonly xMusicRequest?: string
 
     /**
-     * 
+     * NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutation
      */
-    readonly body?: string
+    readonly serverId?: string
+
+    /**
+     * 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutation
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutation
+     */
+    readonly xMusicExpectedOwner?: string
+
+    /**
+     * 
+     * @type {object}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutation
+     */
+    readonly body?: object
 }
 
 /**
@@ -2135,25 +2341,109 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryViewRequest {
     readonly p: string
 
     /**
-     * profile|playlists|likes|albums|recent|recommendations
+     * 个人曲库、收藏、云盘、排行、推荐、FM 或推荐偏好视图
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
      */
     readonly view: string
 
     /**
-     * 分页偏移
+     * 分页偏移，playlists 指定 offset 或 limit 时返回分页结果
      * @type {number}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
      */
     readonly offset?: number
 
     /**
-     * 分页大小
+     * 分页大小，默认 50，上限 200
      * @type {number}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
      */
     readonly limit?: number
+
+    /**
+     * NAS 服务器 UUID，bound-* 视图必填
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly serverId?: string
+
+    /**
+     * 当前绑定 ID，bound-* 视图必填
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly xMusicExpectedOwner?: string
+
+    /**
+     * 曲目 ID，可重复传入 id。like-status 必填
+     * @type {Array<string>}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly id?: Array<string>
+
+    /**
+     * album|playlist，subscription-status 必填
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly kind?: string
+
+    /**
+     * 专辑或歌单 ID，subscription-status 必填
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly itemId?: string
+
+    /**
+     * week|all，listening-rank-tracks 必填
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly range?: string
+
+    /**
+     * 条目 ID，history-tracks 必填
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly entryId?: string
+
+    /**
+     * 刷新 recommendations 的每日推荐
+     * @type {boolean}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly refresh?: boolean
+
+    /**
+     * personal-fm 模式
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly mode?: string
+
+    /**
+     * personal-fm 子模式
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly submode?: string
+
+    /**
+     * personal-fm 或 personal-fm-catalog 电台
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryView
+     */
+    readonly station?: string
 }
 
 /**
@@ -2210,6 +2500,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiPollUcBindingRequest {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiPollUcBinding
      */
     readonly opId: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiPollUcBinding
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -2357,6 +2654,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiStartUcBindingRequest {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiStartUcBinding
      */
     readonly xMusicRequest?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiStartUcBinding
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -2415,11 +2719,32 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationReques
     readonly xMusicRequest?: string
 
     /**
-     * 
+     * NAS 服务器 UUID；playlist-rename 与 NAS 音源按位置删歌（请求体含 indices）必填，其余动作可省略；按实际动作在请求入口一次校验
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutation
      */
-    readonly body?: string
+    readonly serverId?: string
+
+    /**
+     * 当前绑定 ID；playlist-rename、NAS 音源按位置删歌、以及带 expectedPlaylistRowIds 的按条目 ID 删歌必填；省略按公开读取，传入值与真实绑定不符返回 401 auth_expired
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutation
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutation
+     */
+    readonly xMusicExpectedOwner?: string
+
+    /**
+     * 
+     * @type {object}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutation
+     */
+    readonly body?: object
 }
 
 /**
@@ -2430,14 +2755,14 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationReques
  */
 export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
     /**
-     * 取消当前绑号占位
+     * 取消本人指定轮次的绑定占位与本地扫码会话
      * @param {UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBindingRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public cancelUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiCancelUcBindingRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).cancelUcBinding(requestParameters.p, requestParameters.musicUcBindingCancelRequest, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).cancelUcBinding(requestParameters.p, requestParameters.musicUcBindingCancelRequest, requestParameters.xMusicRequest, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2448,7 +2773,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public confirmUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiConfirmUcBindingRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).confirmUcBinding(requestParameters.p, requestParameters.musicUcBindingConfirmRequest, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).confirmUcBinding(requestParameters.p, requestParameters.musicUcBindingConfirmRequest, requestParameters.xMusicRequest, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2459,7 +2784,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public createUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutationRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).createUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).createUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2481,7 +2806,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public deleteUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryMutationRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2588,7 +2913,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public getUcLibraryView(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiGetUcLibraryViewRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).getUcLibraryView(requestParameters.p, requestParameters.view, requestParameters.offset, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).getUcLibraryView(requestParameters.p, requestParameters.view, requestParameters.offset, requestParameters.limit, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.id, requestParameters.kind, requestParameters.itemId, requestParameters.range, requestParameters.entryId, requestParameters.refresh, requestParameters.mode, requestParameters.submode, requestParameters.station, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2621,7 +2946,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public pollUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiPollUcBindingRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).pollUcBinding(requestParameters.p, requestParameters.opId, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).pollUcBinding(requestParameters.p, requestParameters.opId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2687,7 +3012,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public startUcBinding(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiStartUcBindingRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).startUcBinding(requestParameters.p, requestParameters.musicUcBindingStartRequest, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).startUcBinding(requestParameters.p, requestParameters.musicUcBindingStartRequest, requestParameters.xMusicRequest, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2702,14 +3027,14 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
     }
 
     /**
-     * 个人曲库写操作（PUT）
+     * 个人曲库兼容写操作（PUT）：仅支持 like、playlist、playlist-tracks、subscribe
      * @param {UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public updateUcLibraryMutation(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiUpdateUcLibraryMutationRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).updateUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).updateUcLibraryMutation(requestParameters.p, requestParameters.action, requestParameters.xMusicRequest, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.body, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

@@ -25,6 +25,8 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 import type { MusicFeaturedPlaylistListResponse } from '../models';
 // @ts-ignore
 import type { MusicProviderListResponse } from '../models';
+// @ts-ignore
+import type { PageResult } from '../models';
 /**
  * MusicV1FrontstageApi - axios parameter creator
  * @export
@@ -77,10 +79,12 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
          * @param {string} ref Base64URL ResourceRef
          * @param {number} [offset] 分页偏移
          * @param {number} [limit] 分页大小
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        frontstageCatalog: async (ref: string, offset?: number, limit?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        frontstageCatalog: async (ref: string, offset?: number, limit?: number, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'ref' is not null or undefined
             assertParamExists('frontstageCatalog', 'ref', ref)
             const localVarPath = `/music/v1/catalog/{ref}`
@@ -110,6 +114,79 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
 
             if (limit !== undefined) {
                 localVarQueryParameter['limit'] = limit;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 专辑或歌手目录分页
+         * @param {string} ref Base64URL ResourceRef
+         * @param {string} view tracks（专辑或歌手）|albums（仅歌手）
+         * @param {number} [offset] 分页偏移，默认 0
+         * @param {number} [limit] 分页大小，默认 100，上限 200
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageCatalogPage: async (ref: string, view: string, offset?: number, limit?: number, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'ref' is not null or undefined
+            assertParamExists('frontstageCatalogPage', 'ref', ref)
+            // verify required parameter 'view' is not null or undefined
+            assertParamExists('frontstageCatalogPage', 'view', view)
+            const localVarPath = `/music/v1/catalog/{ref}/{view}`
+                .replace(`{${"ref"}}`, encodeURIComponent(String(ref)))
+                .replace(`{${"view"}}`, encodeURIComponent(String(view)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (offset !== undefined) {
+                localVarQueryParameter['offset'] = offset;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -156,6 +233,152 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
 
             if (limit !== undefined) {
                 localVarQueryParameter['limit'] = limit;
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 音源探索分页与榜单；feed 与 section 的会话层按音源声明的 EXPLORE_FEED / EXPLORE_SECTION_ITEMS 操作准入，未声明对应操作的音源返回 404 unsupported_operation
+         * @param {string} provider 音源 ID
+         * @param {string} view feed|section|charts|category-playlists
+         * @param {string} [cursor] 探索分页游标，section 必填，feed 后续页使用
+         * @param {string} [category] 分类标识，category-playlists 必填
+         * @param {number} [offset] 分类歌单分页偏移
+         * @param {number} [limit] 分类歌单分页大小
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {string} [xMusicExploreSession] Web 探索轮次标识，使用种子或继续该轮次时必填
+         * @param {string} [xMusicExploreSeeds] 逗号分隔的 Base64URL ResourceRef，仅接受于 feed 首次请求
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageExploreView: async (provider: string, view: string, cursor?: string, category?: string, offset?: number, limit?: number, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, xMusicExploreSession?: string, xMusicExploreSeeds?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'provider' is not null or undefined
+            assertParamExists('frontstageExploreView', 'provider', provider)
+            // verify required parameter 'view' is not null or undefined
+            assertParamExists('frontstageExploreView', 'view', view)
+            const localVarPath = `/music/v1/explore/{provider}/{view}`
+                .replace(`{${"provider"}}`, encodeURIComponent(String(provider)))
+                .replace(`{${"view"}}`, encodeURIComponent(String(view)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (cursor !== undefined) {
+                localVarQueryParameter['cursor'] = cursor;
+            }
+
+            if (category !== undefined) {
+                localVarQueryParameter['category'] = category;
+            }
+
+            if (offset !== undefined) {
+                localVarQueryParameter['offset'] = offset;
+            }
+
+            if (limit !== undefined) {
+                localVarQueryParameter['limit'] = limit;
+            }
+
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
+            if (xMusicExploreSession != null) {
+                localVarHeaderParameter['X-Music-Explore-Session'] = String(xMusicExploreSession);
+            }
+
+            if (xMusicExploreSeeds != null) {
+                localVarHeaderParameter['X-Music-Explore-Seeds'] = String(xMusicExploreSeeds);
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 音源热门搜索词；需音源声明 SEARCH_HOT_KEYWORDS，当前无音源声明，固定返回 404 unsupported_operation（保留兼容路由）
+         * @param {string} provider 音源 ID
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageHotKeywords: async (provider: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'provider' is not null or undefined
+            assertParamExists('frontstageHotKeywords', 'provider', provider)
+            const localVarPath = `/music/v1/hot-keywords/{provider}`
+                .replace(`{${"provider"}}`, encodeURIComponent(String(provider)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -246,10 +469,13 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
         /**
          * 获取多轨道歌词
          * @param {string} ref Base64URL ResourceRef
+         * @param {string} [view] timed 返回逐行时间轴
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        frontstageLyrics: async (ref: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        frontstageLyrics: async (ref: string, view?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'ref' is not null or undefined
             assertParamExists('frontstageLyrics', 'ref', ref)
             const localVarPath = `/music/v1/lyrics/{ref}`
@@ -272,6 +498,18 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (view !== undefined) {
+                localVarQueryParameter['view'] = view;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
 
 
     
@@ -341,10 +579,12 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
          * 解析曲目播放地址或代理票据
          * @param {string} ref Base64URL ResourceRef
          * @param {string} [quality] 音质标识
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        frontstageResolvePlay: async (ref: string, quality?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        frontstageResolvePlay: async (ref: string, quality?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'ref' is not null or undefined
             assertParamExists('frontstageResolvePlay', 'ref', ref)
             const localVarPath = `/music/v1/play/{ref}`
@@ -372,6 +612,14 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
                 localVarQueryParameter['quality'] = quality;
             }
 
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
 
     
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -390,11 +638,13 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
          * @param {string} [scope] TRACK|ALBUM|ARTIST|PLAYLIST
          * @param {number} [offset] 分页偏移
          * @param {number} [limit] 分页大小
-         * @param {string} [serverId] NAS 服务器 UUID
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        frontstageSearch: async (provider: string, q: string, scope?: string, offset?: number, limit?: number, serverId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        frontstageSearch: async (provider: string, q: string, scope?: string, offset?: number, limit?: number, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'provider' is not null or undefined
             assertParamExists('frontstageSearch', 'provider', provider)
             // verify required parameter 'q' is not null or undefined
@@ -440,6 +690,14 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
                 localVarQueryParameter['serverId'] = serverId;
             }
 
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
 
     
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -452,13 +710,16 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
             };
         },
         /**
-         * 搜索联想建议
+         * 搜索联想建议；音源未声明 SEARCH_SUGGEST 时返回 404 unsupported_operation（保留兼容路由）
          * @param {string} provider 音源 ID
          * @param {string} q 关键词
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        frontstageSuggest: async (provider: string, q: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        frontstageSuggest: async (provider: string, q: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'provider' is not null or undefined
             assertParamExists('frontstageSuggest', 'provider', provider)
             // verify required parameter 'q' is not null or undefined
@@ -486,6 +747,136 @@ export const MusicV1FrontstageApiAxiosParamCreator = function (configuration?: C
 
             if (q !== undefined) {
                 localVarQueryParameter['q'] = q;
+            }
+
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 按输入次序批量读取曲目
+         * @param {string} provider 音源 ID
+         * @param {Array<string>} id 曲目 ID，可重复传入 id。音源实际批量上限见 trackDetailsPerRequest
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageTrackDetails: async (provider: string, id: Array<string>, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'provider' is not null or undefined
+            assertParamExists('frontstageTrackDetails', 'provider', provider)
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('frontstageTrackDetails', 'id', id)
+            const localVarPath = `/music/v1/tracks/{provider}`
+                .replace(`{${"provider"}}`, encodeURIComponent(String(provider)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (id) {
+                localVarQueryParameter['id'] = id;
+            }
+
+            if (serverId !== undefined) {
+                localVarQueryParameter['serverId'] = serverId;
+            }
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
+
+
+    
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 曲目与歌词增强信息
+         * @param {string} ref Base64URL TRACK ResourceRef
+         * @param {string} view replacement|catalog-refs|lyric-alias|chorus|alternate-artist
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageTrackEnrichment: async (ref: string, view: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'ref' is not null or undefined
+            assertParamExists('frontstageTrackEnrichment', 'ref', ref)
+            // verify required parameter 'view' is not null or undefined
+            assertParamExists('frontstageTrackEnrichment', 'view', view)
+            const localVarPath = `/music/v1/tracks/{ref}/{view}`
+                .replace(`{${"ref"}}`, encodeURIComponent(String(ref)))
+                .replace(`{${"view"}}`, encodeURIComponent(String(view)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (expectedBindingId !== undefined) {
+                localVarQueryParameter['expectedBindingId'] = expectedBindingId;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
             }
 
 
@@ -526,13 +917,32 @@ export const MusicV1FrontstageApiFp = function(configuration?: Configuration) {
          * @param {string} ref Base64URL ResourceRef
          * @param {number} [offset] 分页偏移
          * @param {number} [limit] 分页大小
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async frontstageCatalog(ref: string, offset?: number, limit?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageCatalog(ref, offset, limit, options);
+        async frontstageCatalog(ref: string, offset?: number, limit?: number, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageCatalog(ref, offset, limit, expectedBindingId, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageCatalog']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 专辑或歌手目录分页
+         * @param {string} ref Base64URL ResourceRef
+         * @param {string} view tracks（专辑或歌手）|albums（仅歌手）
+         * @param {number} [offset] 分页偏移，默认 0
+         * @param {number} [limit] 分页大小，默认 100，上限 200
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async frontstageCatalogPage(ref: string, view: string, offset?: number, limit?: number, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PageResult>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageCatalogPage(ref, view, offset, limit, expectedBindingId, xMusicExpectedOwner, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageCatalogPage']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -546,6 +956,43 @@ export const MusicV1FrontstageApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageExplore(provider, limit, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageExplore']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 音源探索分页与榜单；feed 与 section 的会话层按音源声明的 EXPLORE_FEED / EXPLORE_SECTION_ITEMS 操作准入，未声明对应操作的音源返回 404 unsupported_operation
+         * @param {string} provider 音源 ID
+         * @param {string} view feed|section|charts|category-playlists
+         * @param {string} [cursor] 探索分页游标，section 必填，feed 后续页使用
+         * @param {string} [category] 分类标识，category-playlists 必填
+         * @param {number} [offset] 分类歌单分页偏移
+         * @param {number} [limit] 分类歌单分页大小
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {string} [xMusicExploreSession] Web 探索轮次标识，使用种子或继续该轮次时必填
+         * @param {string} [xMusicExploreSeeds] 逗号分隔的 Base64URL ResourceRef，仅接受于 feed 首次请求
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async frontstageExploreView(provider: string, view: string, cursor?: string, category?: string, offset?: number, limit?: number, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, xMusicExploreSession?: string, xMusicExploreSeeds?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageExploreView(provider, view, cursor, category, offset, limit, serverId, expectedBindingId, xMusicExpectedOwner, xMusicExploreSession, xMusicExploreSeeds, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageExploreView']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 音源热门搜索词；需音源声明 SEARCH_HOT_KEYWORDS，当前无音源声明，固定返回 404 unsupported_operation（保留兼容路由）
+         * @param {string} provider 音源 ID
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async frontstageHotKeywords(provider: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageHotKeywords(provider, serverId, expectedBindingId, xMusicExpectedOwner, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageHotKeywords']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -573,11 +1020,14 @@ export const MusicV1FrontstageApiFp = function(configuration?: Configuration) {
         /**
          * 获取多轨道歌词
          * @param {string} ref Base64URL ResourceRef
+         * @param {string} [view] timed 返回逐行时间轴
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async frontstageLyrics(ref: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageLyrics(ref, options);
+        async frontstageLyrics(ref: string, view?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageLyrics(ref, view, expectedBindingId, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageLyrics']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -600,11 +1050,13 @@ export const MusicV1FrontstageApiFp = function(configuration?: Configuration) {
          * 解析曲目播放地址或代理票据
          * @param {string} ref Base64URL ResourceRef
          * @param {string} [quality] 音质标识
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async frontstageResolvePlay(ref: string, quality?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageResolvePlay(ref, quality, options);
+        async frontstageResolvePlay(ref: string, quality?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageResolvePlay(ref, quality, expectedBindingId, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageResolvePlay']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -616,27 +1068,63 @@ export const MusicV1FrontstageApiFp = function(configuration?: Configuration) {
          * @param {string} [scope] TRACK|ALBUM|ARTIST|PLAYLIST
          * @param {number} [offset] 分页偏移
          * @param {number} [limit] 分页大小
-         * @param {string} [serverId] NAS 服务器 UUID
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async frontstageSearch(provider: string, q: string, scope?: string, offset?: number, limit?: number, serverId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageSearch(provider, q, scope, offset, limit, serverId, options);
+        async frontstageSearch(provider: string, q: string, scope?: string, offset?: number, limit?: number, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageSearch(provider, q, scope, offset, limit, serverId, expectedBindingId, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageSearch']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 搜索联想建议
+         * 搜索联想建议；音源未声明 SEARCH_SUGGEST 时返回 404 unsupported_operation（保留兼容路由）
          * @param {string} provider 音源 ID
          * @param {string} q 关键词
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async frontstageSuggest(provider: string, q: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageSuggest(provider, q, options);
+        async frontstageSuggest(provider: string, q: string, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<string>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageSuggest(provider, q, serverId, expectedBindingId, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageSuggest']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 按输入次序批量读取曲目
+         * @param {string} provider 音源 ID
+         * @param {Array<string>} id 曲目 ID，可重复传入 id。音源实际批量上限见 trackDetailsPerRequest
+         * @param {string} [serverId] NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async frontstageTrackDetails(provider: string, id: Array<string>, serverId?: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageTrackDetails(provider, id, serverId, expectedBindingId, xMusicExpectedOwner, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageTrackDetails']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * 曲目与歌词增强信息
+         * @param {string} ref Base64URL TRACK ResourceRef
+         * @param {string} view replacement|catalog-refs|lyric-alias|chorus|alternate-artist
+         * @param {string} [expectedBindingId] 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async frontstageTrackEnrichment(ref: string, view: string, expectedBindingId?: string, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<object>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.frontstageTrackEnrichment(ref, view, expectedBindingId, xMusicExpectedOwner, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MusicV1FrontstageApi.frontstageTrackEnrichment']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
     }
@@ -665,7 +1153,16 @@ export const MusicV1FrontstageApiFactory = function (configuration?: Configurati
          * @throws {RequiredError}
          */
         frontstageCatalog(requestParameters: MusicV1FrontstageApiFrontstageCatalogRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.frontstageCatalog(requestParameters.ref, requestParameters.offset, requestParameters.limit, options).then((request) => request(axios, basePath));
+            return localVarFp.frontstageCatalog(requestParameters.ref, requestParameters.offset, requestParameters.limit, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 专辑或歌手目录分页
+         * @param {MusicV1FrontstageApiFrontstageCatalogPageRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageCatalogPage(requestParameters: MusicV1FrontstageApiFrontstageCatalogPageRequest, options?: RawAxiosRequestConfig): AxiosPromise<PageResult> {
+            return localVarFp.frontstageCatalogPage(requestParameters.ref, requestParameters.view, requestParameters.offset, requestParameters.limit, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 音源发现页推荐区块
@@ -675,6 +1172,24 @@ export const MusicV1FrontstageApiFactory = function (configuration?: Configurati
          */
         frontstageExplore(requestParameters: MusicV1FrontstageApiFrontstageExploreRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
             return localVarFp.frontstageExplore(requestParameters.provider, requestParameters.limit, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 音源探索分页与榜单；feed 与 section 的会话层按音源声明的 EXPLORE_FEED / EXPLORE_SECTION_ITEMS 操作准入，未声明对应操作的音源返回 404 unsupported_operation
+         * @param {MusicV1FrontstageApiFrontstageExploreViewRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageExploreView(requestParameters: MusicV1FrontstageApiFrontstageExploreViewRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.frontstageExploreView(requestParameters.provider, requestParameters.view, requestParameters.cursor, requestParameters.category, requestParameters.offset, requestParameters.limit, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.xMusicExploreSession, requestParameters.xMusicExploreSeeds, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 音源热门搜索词；需音源声明 SEARCH_HOT_KEYWORDS，当前无音源声明，固定返回 404 unsupported_operation（保留兼容路由）
+         * @param {MusicV1FrontstageApiFrontstageHotKeywordsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageHotKeywords(requestParameters: MusicV1FrontstageApiFrontstageHotKeywordsRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.frontstageHotKeywords(requestParameters.provider, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 列出已发布精选歌单
@@ -699,7 +1214,7 @@ export const MusicV1FrontstageApiFactory = function (configuration?: Configurati
          * @throws {RequiredError}
          */
         frontstageLyrics(requestParameters: MusicV1FrontstageApiFrontstageLyricsRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.frontstageLyrics(requestParameters.ref, options).then((request) => request(axios, basePath));
+            return localVarFp.frontstageLyrics(requestParameters.ref, requestParameters.view, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 受控同源媒体代理（Range 音频/栅格封面）
@@ -717,7 +1232,7 @@ export const MusicV1FrontstageApiFactory = function (configuration?: Configurati
          * @throws {RequiredError}
          */
         frontstageResolvePlay(requestParameters: MusicV1FrontstageApiFrontstageResolvePlayRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.frontstageResolvePlay(requestParameters.ref, requestParameters.quality, options).then((request) => request(axios, basePath));
+            return localVarFp.frontstageResolvePlay(requestParameters.ref, requestParameters.quality, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 音源搜索
@@ -726,16 +1241,34 @@ export const MusicV1FrontstageApiFactory = function (configuration?: Configurati
          * @throws {RequiredError}
          */
         frontstageSearch(requestParameters: MusicV1FrontstageApiFrontstageSearchRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.frontstageSearch(requestParameters.provider, requestParameters.q, requestParameters.scope, requestParameters.offset, requestParameters.limit, requestParameters.serverId, options).then((request) => request(axios, basePath));
+            return localVarFp.frontstageSearch(requestParameters.provider, requestParameters.q, requestParameters.scope, requestParameters.offset, requestParameters.limit, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
-         * 搜索联想建议
+         * 搜索联想建议；音源未声明 SEARCH_SUGGEST 时返回 404 unsupported_operation（保留兼容路由）
          * @param {MusicV1FrontstageApiFrontstageSuggestRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         frontstageSuggest(requestParameters: MusicV1FrontstageApiFrontstageSuggestRequest, options?: RawAxiosRequestConfig): AxiosPromise<string> {
-            return localVarFp.frontstageSuggest(requestParameters.provider, requestParameters.q, options).then((request) => request(axios, basePath));
+            return localVarFp.frontstageSuggest(requestParameters.provider, requestParameters.q, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 按输入次序批量读取曲目
+         * @param {MusicV1FrontstageApiFrontstageTrackDetailsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageTrackDetails(requestParameters: MusicV1FrontstageApiFrontstageTrackDetailsRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.frontstageTrackDetails(requestParameters.provider, requestParameters.id, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 曲目与歌词增强信息
+         * @param {MusicV1FrontstageApiFrontstageTrackEnrichmentRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        frontstageTrackEnrichment(requestParameters: MusicV1FrontstageApiFrontstageTrackEnrichmentRequest, options?: RawAxiosRequestConfig): AxiosPromise<object> {
+            return localVarFp.frontstageTrackEnrichment(requestParameters.ref, requestParameters.view, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
     };
 };
@@ -780,6 +1313,69 @@ export interface MusicV1FrontstageApiFrontstageCatalogRequest {
      * @memberof MusicV1FrontstageApiFrontstageCatalog
      */
     readonly limit?: number
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageCatalog
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageCatalog
+     */
+    readonly xMusicExpectedOwner?: string
+}
+
+/**
+ * Request parameters for frontstageCatalogPage operation in MusicV1FrontstageApi.
+ * @export
+ * @interface MusicV1FrontstageApiFrontstageCatalogPageRequest
+ */
+export interface MusicV1FrontstageApiFrontstageCatalogPageRequest {
+    /**
+     * Base64URL ResourceRef
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageCatalogPage
+     */
+    readonly ref: string
+
+    /**
+     * tracks（专辑或歌手）|albums（仅歌手）
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageCatalogPage
+     */
+    readonly view: string
+
+    /**
+     * 分页偏移，默认 0
+     * @type {number}
+     * @memberof MusicV1FrontstageApiFrontstageCatalogPage
+     */
+    readonly offset?: number
+
+    /**
+     * 分页大小，默认 100，上限 200
+     * @type {number}
+     * @memberof MusicV1FrontstageApiFrontstageCatalogPage
+     */
+    readonly limit?: number
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageCatalogPage
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageCatalogPage
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -804,6 +1400,125 @@ export interface MusicV1FrontstageApiFrontstageExploreRequest {
 }
 
 /**
+ * Request parameters for frontstageExploreView operation in MusicV1FrontstageApi.
+ * @export
+ * @interface MusicV1FrontstageApiFrontstageExploreViewRequest
+ */
+export interface MusicV1FrontstageApiFrontstageExploreViewRequest {
+    /**
+     * 音源 ID
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly provider: string
+
+    /**
+     * feed|section|charts|category-playlists
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly view: string
+
+    /**
+     * 探索分页游标，section 必填，feed 后续页使用
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly cursor?: string
+
+    /**
+     * 分类标识，category-playlists 必填
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly category?: string
+
+    /**
+     * 分类歌单分页偏移
+     * @type {number}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly offset?: number
+
+    /**
+     * 分类歌单分页大小
+     * @type {number}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly limit?: number
+
+    /**
+     * NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly serverId?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly xMusicExpectedOwner?: string
+
+    /**
+     * Web 探索轮次标识，使用种子或继续该轮次时必填
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly xMusicExploreSession?: string
+
+    /**
+     * 逗号分隔的 Base64URL ResourceRef，仅接受于 feed 首次请求
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageExploreView
+     */
+    readonly xMusicExploreSeeds?: string
+}
+
+/**
+ * Request parameters for frontstageHotKeywords operation in MusicV1FrontstageApi.
+ * @export
+ * @interface MusicV1FrontstageApiFrontstageHotKeywordsRequest
+ */
+export interface MusicV1FrontstageApiFrontstageHotKeywordsRequest {
+    /**
+     * 音源 ID
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageHotKeywords
+     */
+    readonly provider: string
+
+    /**
+     * NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageHotKeywords
+     */
+    readonly serverId?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageHotKeywords
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageHotKeywords
+     */
+    readonly xMusicExpectedOwner?: string
+}
+
+/**
  * Request parameters for frontstageLyrics operation in MusicV1FrontstageApi.
  * @export
  * @interface MusicV1FrontstageApiFrontstageLyricsRequest
@@ -815,6 +1530,27 @@ export interface MusicV1FrontstageApiFrontstageLyricsRequest {
      * @memberof MusicV1FrontstageApiFrontstageLyrics
      */
     readonly ref: string
+
+    /**
+     * timed 返回逐行时间轴
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageLyrics
+     */
+    readonly view?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageLyrics
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageLyrics
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -864,6 +1600,20 @@ export interface MusicV1FrontstageApiFrontstageResolvePlayRequest {
      * @memberof MusicV1FrontstageApiFrontstageResolvePlay
      */
     readonly quality?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageResolvePlay
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageResolvePlay
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -908,11 +1658,25 @@ export interface MusicV1FrontstageApiFrontstageSearchRequest {
     readonly limit?: number
 
     /**
-     * NAS 服务器 UUID
+     * NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
      * @type {string}
      * @memberof MusicV1FrontstageApiFrontstageSearch
      */
     readonly serverId?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageSearch
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageSearch
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -934,6 +1698,104 @@ export interface MusicV1FrontstageApiFrontstageSuggestRequest {
      * @memberof MusicV1FrontstageApiFrontstageSuggest
      */
     readonly q: string
+
+    /**
+     * NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageSuggest
+     */
+    readonly serverId?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageSuggest
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageSuggest
+     */
+    readonly xMusicExpectedOwner?: string
+}
+
+/**
+ * Request parameters for frontstageTrackDetails operation in MusicV1FrontstageApi.
+ * @export
+ * @interface MusicV1FrontstageApiFrontstageTrackDetailsRequest
+ */
+export interface MusicV1FrontstageApiFrontstageTrackDetailsRequest {
+    /**
+     * 音源 ID
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackDetails
+     */
+    readonly provider: string
+
+    /**
+     * 曲目 ID，可重复传入 id。音源实际批量上限见 trackDetailsPerRequest
+     * @type {Array<string>}
+     * @memberof MusicV1FrontstageApiFrontstageTrackDetails
+     */
+    readonly id: Array<string>
+
+    /**
+     * NAS 服务器 UUID；NAS 音源读取绑定资源时必填，固定上游音源可省略
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackDetails
+     */
+    readonly serverId?: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackDetails
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackDetails
+     */
+    readonly xMusicExpectedOwner?: string
+}
+
+/**
+ * Request parameters for frontstageTrackEnrichment operation in MusicV1FrontstageApi.
+ * @export
+ * @interface MusicV1FrontstageApiFrontstageTrackEnrichmentRequest
+ */
+export interface MusicV1FrontstageApiFrontstageTrackEnrichmentRequest {
+    /**
+     * Base64URL TRACK ResourceRef
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackEnrichment
+     */
+    readonly ref: string
+
+    /**
+     * replacement|catalog-refs|lyric-alias|chorus|alternate-artist
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackEnrichment
+     */
+    readonly view: string
+
+    /**
+     * 显式个人绑定 ID，与当前会话的真实绑定比对。QQ 纯数字 tid 省略本参数时读公开目录，私密数字歌单需指定绑定。QQ 的 liked 引用表示当前会话的本人喜欢目录
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackEnrichment
+     */
+    readonly expectedBindingId?: string
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof MusicV1FrontstageApiFrontstageTrackEnrichment
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -962,7 +1824,18 @@ export class MusicV1FrontstageApi extends BaseAPI {
      * @memberof MusicV1FrontstageApi
      */
     public frontstageCatalog(requestParameters: MusicV1FrontstageApiFrontstageCatalogRequest, options?: RawAxiosRequestConfig) {
-        return MusicV1FrontstageApiFp(this.configuration).frontstageCatalog(requestParameters.ref, requestParameters.offset, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
+        return MusicV1FrontstageApiFp(this.configuration).frontstageCatalog(requestParameters.ref, requestParameters.offset, requestParameters.limit, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 专辑或歌手目录分页
+     * @param {MusicV1FrontstageApiFrontstageCatalogPageRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof MusicV1FrontstageApi
+     */
+    public frontstageCatalogPage(requestParameters: MusicV1FrontstageApiFrontstageCatalogPageRequest, options?: RawAxiosRequestConfig) {
+        return MusicV1FrontstageApiFp(this.configuration).frontstageCatalogPage(requestParameters.ref, requestParameters.view, requestParameters.offset, requestParameters.limit, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -974,6 +1847,28 @@ export class MusicV1FrontstageApi extends BaseAPI {
      */
     public frontstageExplore(requestParameters: MusicV1FrontstageApiFrontstageExploreRequest, options?: RawAxiosRequestConfig) {
         return MusicV1FrontstageApiFp(this.configuration).frontstageExplore(requestParameters.provider, requestParameters.limit, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 音源探索分页与榜单；feed 与 section 的会话层按音源声明的 EXPLORE_FEED / EXPLORE_SECTION_ITEMS 操作准入，未声明对应操作的音源返回 404 unsupported_operation
+     * @param {MusicV1FrontstageApiFrontstageExploreViewRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof MusicV1FrontstageApi
+     */
+    public frontstageExploreView(requestParameters: MusicV1FrontstageApiFrontstageExploreViewRequest, options?: RawAxiosRequestConfig) {
+        return MusicV1FrontstageApiFp(this.configuration).frontstageExploreView(requestParameters.provider, requestParameters.view, requestParameters.cursor, requestParameters.category, requestParameters.offset, requestParameters.limit, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, requestParameters.xMusicExploreSession, requestParameters.xMusicExploreSeeds, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 音源热门搜索词；需音源声明 SEARCH_HOT_KEYWORDS，当前无音源声明，固定返回 404 unsupported_operation（保留兼容路由）
+     * @param {MusicV1FrontstageApiFrontstageHotKeywordsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof MusicV1FrontstageApi
+     */
+    public frontstageHotKeywords(requestParameters: MusicV1FrontstageApiFrontstageHotKeywordsRequest, options?: RawAxiosRequestConfig) {
+        return MusicV1FrontstageApiFp(this.configuration).frontstageHotKeywords(requestParameters.provider, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1004,7 +1899,7 @@ export class MusicV1FrontstageApi extends BaseAPI {
      * @memberof MusicV1FrontstageApi
      */
     public frontstageLyrics(requestParameters: MusicV1FrontstageApiFrontstageLyricsRequest, options?: RawAxiosRequestConfig) {
-        return MusicV1FrontstageApiFp(this.configuration).frontstageLyrics(requestParameters.ref, options).then((request) => request(this.axios, this.basePath));
+        return MusicV1FrontstageApiFp(this.configuration).frontstageLyrics(requestParameters.ref, requestParameters.view, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1026,7 +1921,7 @@ export class MusicV1FrontstageApi extends BaseAPI {
      * @memberof MusicV1FrontstageApi
      */
     public frontstageResolvePlay(requestParameters: MusicV1FrontstageApiFrontstageResolvePlayRequest, options?: RawAxiosRequestConfig) {
-        return MusicV1FrontstageApiFp(this.configuration).frontstageResolvePlay(requestParameters.ref, requestParameters.quality, options).then((request) => request(this.axios, this.basePath));
+        return MusicV1FrontstageApiFp(this.configuration).frontstageResolvePlay(requestParameters.ref, requestParameters.quality, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1037,18 +1932,40 @@ export class MusicV1FrontstageApi extends BaseAPI {
      * @memberof MusicV1FrontstageApi
      */
     public frontstageSearch(requestParameters: MusicV1FrontstageApiFrontstageSearchRequest, options?: RawAxiosRequestConfig) {
-        return MusicV1FrontstageApiFp(this.configuration).frontstageSearch(requestParameters.provider, requestParameters.q, requestParameters.scope, requestParameters.offset, requestParameters.limit, requestParameters.serverId, options).then((request) => request(this.axios, this.basePath));
+        return MusicV1FrontstageApiFp(this.configuration).frontstageSearch(requestParameters.provider, requestParameters.q, requestParameters.scope, requestParameters.offset, requestParameters.limit, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
-     * 搜索联想建议
+     * 搜索联想建议；音源未声明 SEARCH_SUGGEST 时返回 404 unsupported_operation（保留兼容路由）
      * @param {MusicV1FrontstageApiFrontstageSuggestRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof MusicV1FrontstageApi
      */
     public frontstageSuggest(requestParameters: MusicV1FrontstageApiFrontstageSuggestRequest, options?: RawAxiosRequestConfig) {
-        return MusicV1FrontstageApiFp(this.configuration).frontstageSuggest(requestParameters.provider, requestParameters.q, options).then((request) => request(this.axios, this.basePath));
+        return MusicV1FrontstageApiFp(this.configuration).frontstageSuggest(requestParameters.provider, requestParameters.q, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 按输入次序批量读取曲目
+     * @param {MusicV1FrontstageApiFrontstageTrackDetailsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof MusicV1FrontstageApi
+     */
+    public frontstageTrackDetails(requestParameters: MusicV1FrontstageApiFrontstageTrackDetailsRequest, options?: RawAxiosRequestConfig) {
+        return MusicV1FrontstageApiFp(this.configuration).frontstageTrackDetails(requestParameters.provider, requestParameters.id, requestParameters.serverId, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 曲目与歌词增强信息
+     * @param {MusicV1FrontstageApiFrontstageTrackEnrichmentRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof MusicV1FrontstageApi
+     */
+    public frontstageTrackEnrichment(requestParameters: MusicV1FrontstageApiFrontstageTrackEnrichmentRequest, options?: RawAxiosRequestConfig) {
+        return MusicV1FrontstageApiFp(this.configuration).frontstageTrackEnrichment(requestParameters.ref, requestParameters.view, requestParameters.expectedBindingId, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 }
 

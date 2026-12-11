@@ -19,10 +19,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class QqMqttSessionManager implements Closeable {
 
     private final MusicClock clock;
-    private final Map<String, LiveSession> sessions = new ConcurrentHashMap<>();
+    private final Map<SessionKey, LiveSession> sessions = new ConcurrentHashMap<>();
+
+    private record SessionKey(String reservationId, String qrKey) {
+    }
 
     public static final class LiveSession {
-        private final String sessionKey;
+        private final SessionKey sessionKey;
         private final String flowId;
         private final Instant deadline;
         private final Runnable onClose;
@@ -30,7 +33,7 @@ public class QqMqttSessionManager implements Closeable {
         private volatile AuthPollResult latest;
         private volatile boolean terminal;
 
-        LiveSession(String sessionKey, String flowId, Instant deadline, Runnable onClose) {
+        private LiveSession(SessionKey sessionKey, String flowId, Instant deadline, Runnable onClose) {
             this.sessionKey = sessionKey;
             this.flowId = flowId;
             this.deadline = deadline;
@@ -53,7 +56,7 @@ public class QqMqttSessionManager implements Closeable {
 
         /** 幂等接收事件：已进入终态（CONFIRMED / EXPIRED / REJECTED）后忽略重复或乱序回调。 */
         public synchronized boolean accept(AuthPollResult next) {
-            if (terminal) {
+            if (terminal || closed.get()) {
                 return false;
             }
             this.latest = next;
@@ -68,7 +71,7 @@ public class QqMqttSessionManager implements Closeable {
 
         /** 处理底层 WebSocket 意外断连：若尚未进入终态，标记 {@code CHANNEL_UNAVAILABLE} 并建议显式重选通道。 */
         public synchronized void onDisconnect(String reason) {
-            if (terminal) {
+            if (terminal || closed.get()) {
                 closeInternal();
                 return;
             }
@@ -95,7 +98,7 @@ public class QqMqttSessionManager implements Closeable {
             return latest;
         }
 
-        void closeInternal() {
+        synchronized void closeInternal() {
             if (closed.compareAndSet(false, true) && onClose != null) {
                 try {
                     onClose.run();
@@ -111,8 +114,13 @@ public class QqMqttSessionManager implements Closeable {
     }
 
     public LiveSession register(String sessionKey, String flowId, Instant deadline, Runnable onClose) {
-        LiveSession session = new LiveSession(sessionKey, flowId, deadline, onClose);
-        LiveSession prev = sessions.put(sessionKey, session);
+        return register(null, sessionKey, flowId, deadline, onClose);
+    }
+
+    LiveSession register(String reservationId, String qrKey, String flowId, Instant deadline, Runnable onClose) {
+        var key = new SessionKey(reservationId, qrKey);
+        LiveSession session = new LiveSession(key, flowId, deadline, onClose);
+        LiveSession prev = sessions.put(key, session);
         if (prev != null) {
             prev.closeInternal();
         }
@@ -120,13 +128,23 @@ public class QqMqttSessionManager implements Closeable {
     }
 
     public Optional<LiveSession> find(String sessionKey) {
-        return Optional.ofNullable(sessions.get(sessionKey));
+        return find(null, sessionKey);
+    }
+
+    Optional<LiveSession> find(String reservationId, String qrKey) {
+        return Optional.ofNullable(sessions.get(new SessionKey(reservationId, qrKey)));
     }
 
     public void closeSession(String sessionKey) {
-        LiveSession s = sessions.remove(sessionKey);
+        LiveSession s = sessions.remove(new SessionKey(null, sessionKey));
         if (s != null) {
             s.closeInternal();
+        }
+    }
+
+    void closeSession(LiveSession session) {
+        if (sessions.remove(session.sessionKey, session)) {
+            session.closeInternal();
         }
     }
 
@@ -151,8 +169,8 @@ public class QqMqttSessionManager implements Closeable {
     }
 
     public void closeAll() {
-        for (String key : sessions.keySet()) {
-            closeSession(key);
+        for (LiveSession session : sessions.values()) {
+            closeSession(session);
         }
     }
 

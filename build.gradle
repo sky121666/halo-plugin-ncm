@@ -104,7 +104,15 @@ if (!skipFolia) {
     }
     tasks.named('processResources') {
         dependsOn buildFolia
-        from(foliaResources)
+        from(foliaResources) { include 'folia/**' }
+    }
+    def processFoliaAssets = tasks.register('processFoliaAssets', Sync) {
+        dependsOn tasks.named('processResources')
+        from foliaResources.map { it.dir('static/folia') }
+        into layout.buildDirectory.dir('resources/main/static/folia')
+    }
+    tasks.named('classes') {
+        dependsOn processFoliaAssets
     }
 }
 

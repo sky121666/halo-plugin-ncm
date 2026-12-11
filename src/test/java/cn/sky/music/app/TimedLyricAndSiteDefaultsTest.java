@@ -13,6 +13,8 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TimedLyricAndSiteDefaultsTest {
 
@@ -40,6 +42,21 @@ class TimedLyricAndSiteDefaultsTest {
         assertThat(lines.get(0)).containsEntry("t", 1200L).containsEntry("text", "Repeated line");
         assertThat(lines.get(1)).containsEntry("t", 5125L).containsEntry("text", "Second line");
         assertThat(lines.get(2)).containsEntry("t", 12500L).containsEntry("text", "Repeated line");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"qrc", "krc"})
+    void retainsWordTimedFormatsAndProvidesLineTimesWithoutLrc(String format) {
+        String lyric = "qrc".equals(format)
+            ? "<LyricInfo LyricContent=\"[1000,1200]木(1000,600)兰(1600,600)\"/>"
+            : "[1000,1200]<0,600,0>木<600,600,0>兰";
+        var doc = new LyricDocument(new ResourceRef("qq", null, ResourceKind.TRACK, "12345"), false, false,
+            List.of(new LyricTrack("orig", "main", format, "1", "ms", lyric, "木兰")));
+
+        Map<String, Object> payload = MusicFrontstageRouter.toTimedLyricPayload(doc);
+
+        assertThat(payload.get("formats")).isEqualTo(Map.of(format, lyric));
+        assertThat(payload.get("lines")).isEqualTo(List.of(Map.of("t", 1000L, "text", "木兰")));
     }
 
     @Test

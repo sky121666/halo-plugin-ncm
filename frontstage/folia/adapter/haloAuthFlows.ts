@@ -1,6 +1,5 @@
 // AGPL-3.0 · Data-driven multi-method auth flow helpers & descriptor registry for Halo /music frontstage
-// Zero hardcoded providerId branching: every flow (QR / SMS / PASSWORD / SERVER_FORM) is driven solely by
-// backend `ProviderDescriptor.authFlows`, `serverModel`, and `effective.canBind`.
+// QR, SMS, password and server forms use the deployment's provider descriptors.
 
 import {
     getHaloRuntimeConfig,
@@ -8,6 +7,7 @@ import {
     haloFetchJson,
     type HaloProviderDescriptorDto,
 } from './haloApi';
+import { getActivePrivacyScope } from './haloPrivacyScope';
 
 export type HaloAuthFlowDto = HaloProviderDescriptorDto['authFlows'][number];
 
@@ -34,11 +34,14 @@ export interface HaloBindingPollDto {
     opId: string;
     flowId?: string;
     state: string;
+    upstreamCode?: string | number | null;
+    upstreamErrorKey?: string | null;
     message?: string | null;
     failureHint?: string | null;
     nickname?: string | null;
     avatarUrl?: string | null;
     switchChannelSuggested?: boolean;
+    sharedReplicaRead?: boolean;
     slotDeadline?: string;
 }
 
@@ -46,14 +49,6 @@ export interface HaloBindingConfirmDto {
     bindingId?: string;
     accountId?: string;
     serverId?: string | null;
-}
-
-interface HaloBindingStatusDto {
-    activeReservation?: {
-        opId?: string;
-        flowId?: string;
-        slotDeadline?: string;
-    } | null;
 }
 
 interface HaloRiskAckDto {
@@ -65,6 +60,9 @@ interface HaloRiskAckDto {
 
 const descriptorMap = new Map<string, HaloProviderDescriptorDto>();
 let descriptorVersion = 0;
+// The listener scope this map was synchronized for: an owner switch replaces the whole map, so a
+// list remembered under a previous owner is never read as that owner's providers.
+let descriptorOwnerKey: string | null = null;
 const descriptorListeners = new Set<() => void>();
 
 export function setHaloProviderDescriptors(descriptors: readonly HaloProviderDescriptorDto[]): void {
@@ -72,12 +70,23 @@ export function setHaloProviderDescriptors(descriptors: readonly HaloProviderDes
     for (const desc of descriptors) {
         descriptorMap.set(desc.id, desc);
     }
+    descriptorOwnerKey = getActivePrivacyScope().ownerKey;
     descriptorVersion += 1;
     descriptorListeners.forEach(listener => listener());
 }
 
 export function getHaloProviderDescriptor(providerId: string): HaloProviderDescriptorDto | null {
     return descriptorMap.get(providerId) ?? null;
+}
+
+/**
+ * The descriptors of the last synchronized read — the boot list, or the last refresh/owner change.
+ * Empty once the listening owner has changed, so a caller falls back to asking for the new owner's
+ * list instead of opening a playlist bound to the previous one.
+ */
+export function getHaloProviderDescriptors(): HaloProviderDescriptorDto[] {
+    if (descriptorOwnerKey !== null && descriptorOwnerKey !== getActivePrivacyScope().ownerKey) return [];
+    return Array.from(descriptorMap.values());
 }
 
 export function getHaloProviderDescriptorVersion(): number {
@@ -89,6 +98,19 @@ export function subscribeHaloProviderDescriptors(listener: () => void): () => vo
     return () => {
         descriptorListeners.delete(listener);
     };
+}
+
+export function haloLoginProvidersEndpoint(apiBase: string): string | null {
+    if (typeof window === 'undefined' || !apiBase.trim()) return null;
+    try {
+        const url = new URL(apiBase, window.location.href);
+        if (url.origin !== window.location.origin || !/^https?:$/.test(url.protocol)
+            || url.username || url.password || url.search || url.hash) return null;
+        url.pathname = `${url.pathname.replace(/\/+$/, '')}/providers`;
+        return url.href;
+    } catch {
+        return null;
+    }
 }
 
 // ---- Field & label classification (zero providerId hardcoding) ----
@@ -263,58 +285,53 @@ export async function issueHaloRiskAck(providerId: string): Promise<string> {
     return data.riskToken;
 }
 
-export async function cancelHaloBinding(providerId: string, opId: string): Promise<void> {
+const bindingOwnerHeaders = (ownerKey?: string): HeadersInit | undefined => (
+    ownerKey && ownerKey !== 'guest' ? { 'X-Music-Expected-Owner': ownerKey } : undefined
+);
+
+export function haloQrDeadline(value?: string, limit = Date.now() + 300_000): number {
+    const announced = value ? Date.parse(value) : NaN;
+    return Number.isFinite(announced) ? Math.min(announced, limit) : limit;
+}
+
+export async function cancelHaloBinding(providerId: string, opId: string, ownerKey?: string): Promise<void> {
     if (!opId) return;
     await haloFetchJson(`${ucProviderBase(providerId)}/binding/cancel`, {
-        method: 'POST',
+        method: 'POST', headers: bindingOwnerHeaders(ownerKey),
         body: JSON.stringify({ opId }),
     }).catch(() => undefined);
 }
 
-export async function startHaloBindingWithRetry(
+export async function startHaloBinding(
     providerId: string,
     params: { flowId: string; serverId?: string; input?: Record<string, string> },
+    ownerKey?: string,
 ): Promise<HaloBindingStartDto> {
     const payload = JSON.stringify({
         flowId: params.flowId,
         ...(params.serverId ? { serverId: params.serverId } : {}),
         input: params.input && Object.keys(params.input).length > 0 ? params.input : {},
     });
-    const send = () => haloFetchJson<HaloBindingStartDto>(`${ucProviderBase(providerId)}/binding/start`, {
-        method: 'POST',
+    return await haloFetchJson<HaloBindingStartDto>(`${ucProviderBase(providerId)}/binding/start`, {
+        method: 'POST', headers: bindingOwnerHeaders(ownerKey),
         body: payload,
     });
-    try {
-        return await send();
-    } catch (err) {
-        if (err instanceof HaloApiError && err.status === 409) {
-            const st = await haloFetchJson<HaloBindingStatusDto>(
-                `${ucProviderBase(providerId)}/binding/status`,
-                { cache: 'no-store' },
-            );
-            const staleOpId = st.activeReservation?.opId;
-            if (staleOpId) {
-                await cancelHaloBinding(providerId, staleOpId);
-                return await send();
-            }
-        }
-        throw err;
-    }
 }
 
-export async function pollHaloBinding(providerId: string, opId: string): Promise<HaloBindingPollDto> {
+export async function pollHaloBinding(providerId: string, opId: string, ownerKey?: string, signal?: AbortSignal): Promise<HaloBindingPollDto> {
     return await haloFetchJson<HaloBindingPollDto>(
         `${ucProviderBase(providerId)}/binding/poll?opId=${encodeURIComponent(opId)}`,
-        { cache: 'no-store' },
+        { cache: 'no-store', headers: bindingOwnerHeaders(ownerKey), signal },
     );
 }
 
 export async function confirmHaloBinding(
     providerId: string,
     params: { opId: string; riskToken?: string; input?: Record<string, string> },
+    ownerKey?: string,
 ): Promise<HaloBindingConfirmDto> {
     return await haloFetchJson<HaloBindingConfirmDto>(`${ucProviderBase(providerId)}/binding/confirm`, {
-        method: 'POST',
+        method: 'POST', headers: bindingOwnerHeaders(ownerKey),
         body: JSON.stringify({
             opId: params.opId,
             ...(params.riskToken ? { riskToken: params.riskToken } : {}),

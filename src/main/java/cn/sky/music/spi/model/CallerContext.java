@@ -1,5 +1,9 @@
 package cn.sky.music.spi.model;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Map;
 
 /**
@@ -47,5 +51,40 @@ public record CallerContext(
 
     public boolean isAuthenticatedUpstream() {
         return identityKind != MediaModels.IdentityKind.GUEST;
+    }
+
+    /** Cache partition for upstream results. Include both credential sets without retaining their values in keys. */
+    public String upstreamFingerprint() {
+        var value = new StringBuilder(256);
+        appendPart(value, identityKind.name());
+        appendPart(value, ownerKey);
+        appendPart(value, bindingId);
+        appendPart(value, serverId);
+        appendPart(value, serverBaseUrl);
+        appendPart(value, musicFolderId);
+        appendMap(value, credentials);
+        appendMap(value, deviceCredentials);
+        try {
+            return HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(value.toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 unavailable", error);
+        }
+    }
+
+    private static void appendMap(StringBuilder target, Map<String, String> values) {
+        target.append(values.size()).append(':');
+        values.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            appendPart(target, entry.getKey());
+            appendPart(target, entry.getValue());
+        });
+    }
+
+    private static void appendPart(StringBuilder target, String value) {
+        if (value == null) {
+            target.append("-:");
+        } else {
+            target.append(value.length()).append(':').append(value);
+        }
     }
 }

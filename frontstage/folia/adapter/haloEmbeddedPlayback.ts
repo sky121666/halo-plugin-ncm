@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import type React from 'react';
+import { dropPlaysInFlight, makeSongCurrent, playsDroppedSoFar, providerPlaysDroppedSoFar } from '../components/app/playback/currentSong';
 import type { OnlineGridViewCollectionDescriptor } from '../library/core/collection/collection.contract';
 import { omni } from '../services/onlineMusic/omni';
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
@@ -22,6 +23,7 @@ import { whenHaloFrontstageReady } from './entry';
 import { getHaloRuntimeConfig, haloFetchJson } from './haloApi';
 import {
     handleHaloDirectRoute,
+    invalidateHaloEntryPlaylist,
     mapRawCatalogTracks,
     owningFoliaFrame,
     playHaloEntryPlaylist,
@@ -88,7 +90,7 @@ interface FoliaPlayback {
     playTrack(ref: string, meta?: Partial<Omit<SharedMiniTrack, 'ref'>>): Promise<void>;
     playQueue(items: SharedMiniTrack[], startIndex?: number): Promise<void>;
     playPlaylist(playlistRef: string, startIndex?: number): Promise<void>;
-    playEntryPlaylist(fromEntry?: boolean): Promise<void | 'binding-required' | 'empty'>;
+    playEntryPlaylist(fromEntry?: boolean, signal?: AbortSignal): Promise<void | 'binding-required' | 'empty'>;
     restoreSharedSession(autoplay: boolean): Promise<boolean>;
     openLyrics(): void;
     navigateToRoute(pathname: string): void;
@@ -209,6 +211,13 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
         if (!frame) return;
 
         let disposed = false;
+        // A selection may be invalidated while it waits for boot or a catalog response.
+        const watchPlaybackCancellation = (providerId?: string) => {
+            const drops = playsDroppedSoFar();
+            const providerDrops = providerPlaysDroppedSoFar(providerId);
+            return () => disposed || playsDroppedSoFar() !== drops
+                || providerPlaysDroppedSoFar(providerId) !== providerDrops;
+        };
         const listeners = new Set<() => void>();
         const changed = () => {
             for (const fn of Array.from(listeners)) {
@@ -450,6 +459,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 actionsRef.current.togglePlay();
             },
             pause: () => {
+                if (!disposed) invalidateHaloEntryPlaylist();
                 actionsRef.current.pausePlayback();
             },
             step: (direction: -1 | 1) => {
@@ -462,26 +472,33 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 }
             },
             clear: () => {
-                actionsRef.current.pausePlayback();
-                const audioEl = actionsRef.current.audioRef.current;
+                if (disposed) return;
+                invalidateHaloEntryPlaylist();
+                dropPlaysInFlight();
+                const actions = actionsRef.current;
+                actions.pausePlayback();
+                actions.pendingResumeTimeRef.current = null;
+                const audioEl = actions.audioRef.current;
                 if (audioEl) {
                     audioEl.pause();
                     audioEl.removeAttribute('src');
                     try { audioEl.load(); } catch { /* ignore */ }
                 }
-                usePlaybackStore.setState({
-                    currentSong: null,
-                    playQueue: [],
-                    audioSrc: null,
-                    playerState: PlayerState.IDLE,
-                    duration: 0,
-                });
+                const playback = usePlaybackStore.getState();
+                makeSongCurrent(null);
+                playback.setPlayQueue([]);
+                playback.setAudioSrc(null);
+                playback.setPlayerState(PlayerState.IDLE);
+                playback.setDuration(0);
                 currentTime.set(0);
                 setStatusMessage(null);
             },
             playTrack: async (ref, meta) => {
-                await whenHaloFrontstageReady();
                 if (disposed) return;
+                const isCancelled = watchPlaybackCancellation();
+                invalidateHaloEntryPlaylist();
+                await whenHaloFrontstageReady();
+                if (isCancelled()) return;
                 const song = sharedTrackToSongResult({
                     ref,
                     provider: meta?.provider,
@@ -498,8 +515,11 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 await actionsRef.current.playSong(song, [song], false, { shouldNavigateToPlayer: false });
             },
             playQueue: async (items, startIndex = 0) => {
-                await whenHaloFrontstageReady();
                 if (disposed || !Array.isArray(items) || items.length === 0) return;
+                const isCancelled = watchPlaybackCancellation();
+                invalidateHaloEntryPlaylist();
+                await whenHaloFrontstageReady();
+                if (isCancelled()) return;
                 const songs = items
                     .map(sharedTrackToSongResult)
                     .filter((s): s is SongResult => s !== null);
@@ -508,54 +528,63 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 await actionsRef.current.playSong(songs[idx], songs, false, { shouldNavigateToPlayer: false });
             },
             playPlaylist: async (playlistRef, startIndex = 0) => {
+                if (disposed) return;
+                let providerId: string | undefined;
+                try { providerId = decodeResourceRef(playlistRef).provider; } catch { /* catalog handles invalid refs */ }
+                const isCancelled = watchPlaybackCancellation(providerId);
+                invalidateHaloEntryPlaylist();
                 await whenHaloFrontstageReady();
-                if (disposed) return;
+                if (isCancelled()) return;
                 const cfg = getHaloRuntimeConfig();
-                const page = await haloFetchJson<CatalogPlaylistResp>(
-                    `${cfg.apiBase}/catalog/${encodeURIComponent(playlistRef)}?offset=0&limit=100`,
-                );
-                if (disposed) return;
+                let page: CatalogPlaylistResp;
+                try {
+                    page = await haloFetchJson<CatalogPlaylistResp>(
+                        `${cfg.apiBase}/catalog/${encodeURIComponent(playlistRef)}?offset=0&limit=100`,
+                    );
+                } catch (error) {
+                    if (isCancelled()) return;
+                    throw error;
+                }
+                if (isCancelled()) return;
                 const songs = mapRawCatalogTracks(page.tracks ?? [], page.summary?.coverUrl);
                 if (songs.length === 0) throw new Error('歌单为空');
-                let isPersonal = false;
-                try {
-                    const parsed = decodeResourceRef(playlistRef);
-                    const prov = getOnlineMusicProvider(parsed.provider);
-                    isPersonal = Boolean(prov?.capabilities?.userLibrary);
-                } catch { /* ignore */ }
+                const isPersonal = Boolean(providerId && getOnlineMusicProvider(providerId)?.capabilities?.userLibrary);
                 rememberHaloPlayedPlaylist(playlistRef, isPersonal);
                 const idx = Math.max(0, Math.min(songs.length - 1, startIndex));
                 await actionsRef.current.playSong(songs[idx], songs, false, { shouldNavigateToPlayer: false });
             },
-            playEntryPlaylist: async (fromEntry = true) => {
-                await whenHaloFrontstageReady();
-                if (disposed) return;
-                const autoplay = fromEntry === true;
-                const result = await playHaloEntryPlaylist(actionsRef.current, {
-                    autoplay,
+            playEntryPlaylist: (fromEntry = true, signal) => {
+                const isCancelled = () => disposed || signal?.aborted === true;
+                return playHaloEntryPlaylist({
+                    playSong: async (...args) => {
+                        await actionsRef.current.playSong(...args);
+                        if (!isCancelled()) checkBlockedNotice();
+                    },
+                }, {
+                    autoplay: fromEntry === true,
                     shouldNavigateToPlayer: false,
-                    isCancelled: () => disposed,
+                    isCancelled,
                 });
-                if (autoplay) checkBlockedNotice();
-                return result;
             },
             restoreSharedSession: async (autoplay: boolean) => {
+                const isCancelled = watchPlaybackCancellation();
                 await whenHaloFrontstageReady();
-                if (disposed) return false;
+                if (isCancelled()) return false;
                 const restored = await restoreHaloSharedPlaybackSession(actionsRef.current, autoplay, {
                     shouldNavigateToPlayer: false,
-                    isCancelled: () => disposed,
+                    isCancelled,
                 });
-                if (autoplay && restored) checkBlockedNotice();
+                if (autoplay && restored && !isCancelled()) checkBlockedNotice();
                 return restored;
             },
             openLyrics: () => {
                 if (!usePlaybackStore.getState().currentSong) {
+                    const isCancelled = watchPlaybackCancellation();
                     void whenHaloFrontstageReady().then(() => {
-                        if (!disposed && !usePlaybackStore.getState().currentSong) {
+                        if (!isCancelled() && !usePlaybackStore.getState().currentSong) {
                             return restoreHaloSharedPlaybackSession(actionsRef.current, false, {
                                 shouldNavigateToPlayer: true,
-                                isCancelled: () => disposed,
+                                isCancelled,
                             });
                         }
                         return false;
@@ -564,9 +593,10 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 actionsRef.current.navigateToPlaybackView();
             },
             navigateToRoute: (pathname: string) => {
+                const isCancelled = watchPlaybackCancellation();
                 void whenHaloFrontstageReady().then(() => {
-                    if (!disposed) {
-                        void handleHaloDirectRoute(pathname, actionsRef.current, () => disposed);
+                    if (!isCancelled()) {
+                        void handleHaloDirectRoute(pathname, actionsRef.current, isCancelled);
                     }
                 });
             },

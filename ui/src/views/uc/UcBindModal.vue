@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { submitForm } from '@formkit/core'
 import { Toast, VButton, VEmpty, VLoading, VModal, VSpace } from '@halo-dev/components'
+import { isAxiosError } from 'axios'
 import QRCode from 'qrcode'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
@@ -37,6 +38,9 @@ const qrDataUrl = ref('')
 const pollState = ref<MusicUcBindingPollView | null>(null)
 const busy = ref(false)
 let pollTimer: number | null = null
+let qrExpiryTimer: number | null = null
+let pollController: AbortController | null = null
+let sessionVersion = 0
 
 const isManaged = computed(() => props.provider?.serverModel === 'ADMIN_MANAGED_SERVER')
 const currentFlow = computed<MusicAuthFlowView | null>(() => {
@@ -54,6 +58,7 @@ const serverOptions = computed(() =>
 )
 
 const isQr = computed(() => currentFlow.value?.kind === 'QR')
+const qrEnded = computed(() => ['EXPIRED', 'REJECTED', 'CHANNEL_UNAVAILABLE'].includes(pollState.value?.state ?? ''))
 const isSms = computed(() => currentFlow.value?.kind === 'SMS')
 const needsServer = computed(
   () => isManaged.value || Boolean(currentFlow.value?.requiresUpstreamServer),
@@ -78,6 +83,12 @@ function stopPolling() {
     window.clearInterval(pollTimer)
     pollTimer = null
   }
+  if (qrExpiryTimer !== null) {
+    window.clearTimeout(qrExpiryTimer)
+    qrExpiryTimer = null
+  }
+  pollController?.abort()
+  pollController = null
 }
 
 function clearSensitiveInputs() {
@@ -93,6 +104,7 @@ function clearCredentialInputsOnly() {
 }
 
 function resetSession() {
+  sessionVersion++
   stopPolling()
   activeStart.value = null
   qrDataUrl.value = ''
@@ -124,27 +136,33 @@ async function loadServers(pid: string) {
 }
 
 async function renderQr(start: MusicUcBindingStartView) {
-  if (start.qrImageDataUrl) {
-    qrDataUrl.value = start.qrImageDataUrl
-    return
-  }
+  if (start.qrImageDataUrl) return start.qrImageDataUrl
   if (start.qrUrl) {
     try {
-      qrDataUrl.value = await QRCode.toDataURL(start.qrUrl, {
+      return await QRCode.toDataURL(start.qrUrl, {
         width: 220,
         margin: 1,
         errorCorrectionLevel: 'M',
       })
     } catch {
-      qrDataUrl.value = ''
+      return ''
     }
   }
+  return ''
+}
+
+async function cancelBindingOp(pid: string, opId: string) {
+  await musicUcApi.cancelUcBinding({
+    ...MUSIC_WRITE_HEADER,
+    p: pid,
+    musicUcBindingCancelRequest: { opId },
+  }).catch(() => undefined)
 }
 
 async function startBinding() {
   const p = props.provider
   const flow = currentFlow.value
-  if (!p || !flow) return
+  if (!p || !flow || busy.value) return
   if (needsServer.value && !serverId.value.trim()) {
     Toast.error('请选择服务器')
     return
@@ -164,8 +182,10 @@ async function startBinding() {
     input[f] = v
   }
   busy.value = true
+  const startedOn = sessionVersion
   try {
     const ackRes = await musicUcApi.issueUcRiskAck({ ...MUSIC_WRITE_HEADER, p: p.id })
+    if (startedOn !== sessionVersion) return
     riskToken.value = ackRes.data.riskToken
 
     const { data } = await musicUcApi.startUcBinding({
@@ -177,6 +197,10 @@ async function startBinding() {
         input: Object.keys(input).length > 0 ? input : undefined,
       },
     })
+    if (startedOn !== sessionVersion) {
+      void cancelBindingOp(p.id, data.opId)
+      return
+    }
     activeStart.value = data
     pollState.value = null
 
@@ -184,13 +208,15 @@ async function startBinding() {
       await confirmBinding()
       return
     }
-    if (isQr.value) {
-      await renderQr(data)
-      startQrPolling(p.id, data.opId)
+    if (flow.kind === 'QR') {
+      startQrPolling(p.id, data)
+      const image = await renderQr(data)
+      if (activeStart.value?.opId === data.opId && !qrEnded.value) qrDataUrl.value = image
       return
     }
     if (data.smsSent) Toast.success('验证码已发送')
   } catch (e) {
+    if (startedOn !== sessionVersion) return
     riskToken.value = ''
     clearCredentialInputsOnly()
     Toast.error(formatApiError(e, '发起失败'))
@@ -199,24 +225,57 @@ async function startBinding() {
   }
 }
 
-function startQrPolling(pid: string, opId: string) {
+function startQrPolling(pid: string, start: MusicUcBindingStartView) {
   stopPolling()
+  const { opId } = start
+  const controller = new AbortController()
+  pollController = controller
+  const current = () => !controller.signal.aborted && activeStart.value?.opId === opId
+  let deadline = Date.now() + 300_000
+  let polling = false
+  const end = () => {
+    stopPolling()
+    qrDataUrl.value = ''
+    void cancelBindingOp(pid, opId)
+  }
+  const expire = () => {
+    if (!current()) return
+    pollState.value = { opId, state: 'EXPIRED' }
+    end()
+  }
+  const armExpiry = (slotDeadline?: string) => {
+    const announced = slotDeadline ? Date.parse(slotDeadline) : NaN
+    if (Number.isFinite(announced)) deadline = Math.min(deadline, announced)
+    if (qrExpiryTimer !== null) window.clearTimeout(qrExpiryTimer)
+    if (Date.now() >= deadline) expire()
+    else qrExpiryTimer = window.setTimeout(expire, deadline - Date.now())
+  }
+  armExpiry(start.slotDeadline)
+  if (!current()) return
   pollTimer = window.setInterval(async () => {
+    if (!current()) return
+    if (Date.now() >= deadline) {
+      expire()
+      return
+    }
+    if (polling) return
+    polling = true
     try {
-      const { data } = await musicUcApi.pollUcBinding({ p: pid, opId })
+      const { data } = await musicUcApi.pollUcBinding({ p: pid, opId }, { signal: controller.signal })
+      if (!current()) return
+      armExpiry(data.slotDeadline)
+      if (!current()) return
       pollState.value = data
       if (data.state === 'CONFIRMED') {
         stopPolling()
         await confirmBinding()
-      } else if (
-        data.state === 'EXPIRED' ||
-        data.state === 'REJECTED' ||
-        data.state === 'CHANNEL_UNAVAILABLE'
-      ) {
-        stopPolling()
+      } else if (qrEnded.value) {
+        end()
       }
-    } catch {
-      // retry next tick
+    } catch (error) {
+      if (current() && isAxiosError(error) && error.response?.status === 410) expire()
+    } finally {
+      polling = false
     }
   }, 1800)
 }
@@ -269,17 +328,7 @@ async function cancelAndClose() {
   const pid = props.provider?.id
   const opId = activeStart.value?.opId
   resetSession()
-  if (pid && opId) {
-    try {
-      await musicUcApi.cancelUcBinding({
-        ...MUSIC_WRITE_HEADER,
-        p: pid,
-        musicUcBindingCancelRequest: { opId },
-      })
-    } catch {
-      // ignore
-    }
-  }
+  if (pid && opId) await cancelBindingOp(pid, opId)
   emit('close')
 }
 
@@ -295,7 +344,12 @@ watch(
 )
 
 watch(selectedFlowId, resetSession)
-onBeforeUnmount(resetSession)
+onBeforeUnmount(() => {
+  const pid = props.provider?.id
+  const opId = isQr.value ? activeStart.value?.opId : undefined
+  resetSession()
+  if (pid && opId) void cancelBindingOp(pid, opId)
+})
 </script>
 
 <template>
@@ -318,7 +372,7 @@ onBeforeUnmount(resetSession)
           <div v-if="qrDataUrl" class="wb-qr-frame">
             <img :src="qrDataUrl" alt="登录二维码" />
           </div>
-          <VLoading v-else />
+          <VLoading v-else-if="!qrEnded" />
           <strong style="font-size: 0.9375rem">{{ formatPollState(pollState?.state) }}</strong>
           <span v-if="pollState?.nickname" class="wb-muted">{{ pollState.nickname }}</span>
           <span v-if="pollState?.failureHint || pollState?.message" class="wb-soft">
@@ -399,12 +453,7 @@ onBeforeUnmount(resetSession)
       <VSpace>
         <template v-if="activeStart">
           <VButton
-            v-if="
-              isQr &&
-              (pollState?.state === 'EXPIRED' ||
-                pollState?.state === 'REJECTED' ||
-                pollState?.state === 'CHANNEL_UNAVAILABLE')
-            "
+            v-if="isQr && qrEnded"
             size="sm"
             type="secondary"
             :loading="busy"

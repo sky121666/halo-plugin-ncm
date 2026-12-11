@@ -3,7 +3,9 @@ package cn.sky.music.core;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.MusicProvider.Operation;
 import cn.sky.music.spi.ResourceRef;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -59,5 +61,13 @@ public class ProviderRegistry {
 
     public Collection<MusicProvider.ProviderDescriptor> descriptors() {
         return ordered.stream().map(MusicProvider::descriptor).toList();
+    }
+
+    public List<String> operations(MusicProvider provider) {
+        return Arrays.stream(Operation.values())
+            .filter(operation -> operation.supportedBy(provider))
+            .map(Operation::name)
+            .sorted()
+            .toList();
     }
 }

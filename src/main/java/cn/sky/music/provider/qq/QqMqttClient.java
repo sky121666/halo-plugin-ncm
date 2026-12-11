@@ -1,5 +1,6 @@
 package cn.sky.music.provider.qq;
 
+import cn.sky.music.spi.MusicProvider.MusicClock;
 import cn.sky.music.spi.model.AuthModels.AuthPollResult;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -21,7 +22,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -66,9 +69,11 @@ public final class QqMqttClient {
 
     private final MqttTransport transport;
     private final ScheduledExecutorService scheduler;
+    private final MusicClock clock;
 
-    public QqMqttClient(MqttTransport transport) {
+    public QqMqttClient(MqttTransport transport, MusicClock clock) {
         this.transport = transport;
+        this.clock = clock;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "music-qq-mqtt");
             t.setDaemon(true);
@@ -133,7 +138,9 @@ public final class QqMqttClient {
                                 // ignore best-effort disconnect frame
                             }
                             try {
-                                ws.sendClose(WebSocket.NORMAL_CLOSURE, "done");
+                                ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").whenComplete((sent, error) -> {
+                                    if (error != null) ws.abort();
+                                });
                             } catch (RuntimeException ignored) {
                                 ws.abort();
                             }
@@ -166,10 +173,11 @@ public final class QqMqttClient {
         String qrcodeId,
         String clientId,
         QqMqttSessionManager.LiveSession session,
-        Instant deadline
+        Instant deadline,
+        Consumer<Runnable> pendingCancellation
     ) {
         CompletableFuture<Runnable> ready = new CompletableFuture<>();
-        Thread worker = Thread.ofVirtual().name("qq-mqtt-" + qrcodeId).start(() -> {
+        Thread worker = Thread.ofVirtual().name("qq-mqtt-login").unstarted(() -> {
             MqttSocket activeSocket = null;
             ScheduledFuture<?> pingFuture = null;
             AtomicBoolean stopped = new AtomicBoolean(false);
@@ -177,7 +185,7 @@ public final class QqMqttClient {
                 stopped.set(true);
             };
             try {
-                Connected conn = connectWithRedirects(qrcodeId, clientId);
+                Connected conn = connectWithRedirects(qrcodeId, clientId, session);
                 activeSocket = conn.socket();
                 final MqttSocket sock = activeSocket;
                 stopper = () -> {
@@ -206,7 +214,7 @@ public final class QqMqttClient {
                 ready.complete(stopper);
 
                 while (!stopped.get() && !session.isClosed()) {
-                    long remainMs = Duration.between(Instant.now(), deadline).toMillis();
+                    long remainMs = Duration.between(clock.now(), deadline).toMillis();
                     if (remainMs <= 0) {
                         session.accept(new AuthPollResult(PollState.EXPIRED, "timeout", "qr_expired",
                             "二维码已过期，请重新发起", "QR session expired", null, null, false, Map.of(), Map.of()));
@@ -244,6 +252,12 @@ public final class QqMqttClient {
                 }
             }
         });
+        pendingCancellation.accept(worker::interrupt);
+        if (session.isClosed()) {
+            ready.completeExceptionally(new IllegalStateException("MQTT session closed"));
+            return ready;
+        }
+        worker.start();
         return ready.whenComplete((r, err) -> {
             if (err != null) {
                 worker.interrupt();
@@ -255,33 +269,40 @@ public final class QqMqttClient {
         scheduler.shutdownNow();
     }
 
-    private Connected connectWithRedirects(String qrcodeId, String clientId) throws Exception {
+    private Connected connectWithRedirects(String qrcodeId, String clientId, QqMqttSessionManager.LiveSession session) throws Exception {
         String path = QqMqttCodec.MQTT_INITIAL_PATH;
         for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
+            if (session.isClosed()) throw new IllegalStateException("MQTT session closed");
             PacketBufferQueue pq = new PacketBufferQueue();
             String url = "wss://" + QqMqttCodec.MQTT_HOST + path;
-            MqttSocket socket = transport.connect(url, QqMqttCodec.MQTT_SUBPROTOCOL, pq)
-                .get(HANDSHAKE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            socket.send(QqMqttCodec.buildConnectPacket(clientId, qrcodeId));
-            PacketItem item = pq.queue().poll(HANDSHAKE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            if (item == null) {
-                socket.close();
-                throw new IllegalStateException("MQTT CONNACK timeout");
+            var opening = transport.connect(url, QqMqttCodec.MQTT_SUBPROTOCOL, pq);
+            MqttSocket socket;
+            try {
+                socket = opening.get(HANDSHAKE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException | TimeoutException error) {
+                opening.thenAccept(MqttSocket::close);
+                throw error;
             }
-            if (item.error() != null) {
-                socket.close();
-                throw new IllegalStateException("MQTT CONNACK failed: " + item.error());
+            boolean accepted = false;
+            try {
+                if (session.isClosed()) throw new IllegalStateException("MQTT session closed");
+                socket.send(QqMqttCodec.buildConnectPacket(clientId, qrcodeId));
+                PacketItem item = pq.queue().poll(HANDSHAKE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (item == null) throw new IllegalStateException("MQTT CONNACK timeout");
+                if (item.error() != null) throw new IllegalStateException("MQTT CONNACK failed: " + item.error());
+                var ack = QqMqttCodec.parseConnAck(item.packet());
+                if (ack.reasonCode() == 0x00) {
+                    accepted = true;
+                    return new Connected(socket, pq.queue());
+                }
+                String ref = ack.properties().serverReference();
+                if ((ack.reasonCode() != 0x9C && ack.reasonCode() != 0x9D) || ref == null || redirect == MAX_REDIRECTS) {
+                    throw new IllegalStateException("MQTT CONNACK rejected: 0x" + Integer.toHexString(ack.reasonCode()));
+                }
+                path = redirectPath(path, ref);
+            } finally {
+                if (!accepted) socket.close();
             }
-            var ack = QqMqttCodec.parseConnAck(item.packet());
-            if (ack.reasonCode() == 0x00) {
-                return new Connected(socket, pq.queue());
-            }
-            socket.close();
-            String ref = ack.properties().serverReference();
-            if ((ack.reasonCode() != 0x9C && ack.reasonCode() != 0x9D) || ref == null || redirect == MAX_REDIRECTS) {
-                throw new IllegalStateException("MQTT CONNACK rejected: 0x" + Integer.toHexString(ack.reasonCode()));
-            }
-            path = redirectPath(path, ref);
         }
         throw new IllegalStateException("MQTT redirect limit exceeded");
     }

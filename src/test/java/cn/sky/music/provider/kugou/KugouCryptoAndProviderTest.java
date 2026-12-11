@@ -10,7 +10,14 @@ import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels.DirectHttpsUrl;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import cn.sky.music.spi.model.MediaModels.PlayStatus;
+import cn.sky.music.spi.model.MediaModels.TrialWindow;
+import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
+import cn.sky.music.spi.model.MusicModels.PlaylistKind;
+import cn.sky.music.spi.model.MusicModels.SearchScope;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -19,6 +26,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
 
 /**
@@ -26,6 +35,270 @@ import reactor.core.publisher.Mono;
  * 及每用户独立 {@code dfid/mid}、大小写敏感 {@code opaqueIds}、独立歌词域名回归测试。
  */
 class KugouCryptoAndProviderTest {
+
+    @Test
+    void guestPlaybackUsesTheSameDeviceInTheRequestAndKeyAndPreservesTheTrialWindow() {
+        String hash = "104fb66391359f3e485ba1252aa2de98";
+        List<SafeHttpClient.Request> requests = new ArrayList<>();
+        var provider = new KugouProvider(req -> {
+            requests.add(req);
+            return response("""
+                {"status":1,"url":["https://fsandroid.kugou.com/preview.mp3"],"timeLength":60,
+                 "fileSize":960575,"bitRate":128000,"extName":"mp3","priv_status":0,
+                 "hash_offset":{"clip_hash":"clip","start_ms":12000,"end_ms":72000}}
+                """);
+        }, Instant::now);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()), hash, "standard").block();
+
+        var request = requests.getFirst();
+        var query = URI.create(request.url()).getQuery();
+        var deviceId = request.headers().get("mid").getFirst();
+        assertThat(deviceId).isNotBlank().isNotEqualTo("0");
+        assertThat(query).contains("mid=" + deviceId, "quality=128", "IsFreePart=0", "clientver=11430",
+            "version=11430", "album_id=0", "album_audio_id=0", "ssa_flag=is_fromtrack")
+            .contains("key=" + KugouCrypto.md5Hex(hash + "57ae12eb6890223e355ccfcb74edf70d1005" + deviceId + "0"))
+            .doesNotContain("free_part=", "token=");
+        assertThat(play.status()).isEqualTo(PlayStatus.TRIAL);
+        assertThat(play.identityKind()).isEqualTo(IdentityKind.GUEST);
+        assertThat(play.trial()).isEqualTo(new TrialWindow(12000L, 72000L, 60000L));
+    }
+
+    @Test
+    void searchRetainsAlbumIdsForPlaybackAndLeavesInconclusiveRightsUnknown() {
+        List<String> playbackQueries = new ArrayList<>();
+        var provider = new KugouProvider(req -> {
+            var uri = URI.create(req.url());
+            if ("/v3/search/song".equals(uri.getPath())) {
+                return response("""
+                    {"status":1,"data":{"total":3,"lists":[
+                      {"FileHash":"B3A52A7A958BF0AED0EBFBA2E9A818B7","AlbumID":966846,
+                       "MixSongID":32100650,"PayType":3,"FailProcess":4,"SongName":"晴天"},
+                      {"FileHash":"C0000000000000000000000000000000","Privilege":0},
+                      {"FileHash":"D0000000000000000000000000000000","Privilege":10}
+                    ]}}
+                    """);
+            }
+            assertThat(uri.getPath()).isEqualTo("/v5/url");
+            String query = uri.getQuery();
+            playbackQueries.add(query.replaceAll("(?:key|signature|mid)=[^&]+", ""));
+            return query.contains("album_id=966846") ? response("""
+                {"status":3,"priv_status":0,"url":[]}
+                """) : response("""
+                {"status":1,"priv_status":1,"url":[],"backupUrl":["https://cdn.example.test/full.mp3"],"q":"128"}
+                """);
+        }, Instant::now);
+        var guest = CallerContext.guest(Map.of());
+
+        var tracks = provider.search(guest, "晴天", SearchScope.TRACK, 0, 3).block().tracks().items();
+
+        assertThat(tracks).extracting(track -> track.availabilityHint())
+            .containsExactly(AvailabilityHint.UNKNOWN, AvailabilityHint.UNKNOWN, AvailabilityHint.VIP_OR_PAID);
+        var track = tracks.getFirst();
+        assertThat(track.ref().itemId()).isEqualTo("B3A52A7A958BF0AED0EBFBA2E9A818B7");
+        assertThat(track.opaqueIds()).containsEntry("albumId", "966846").containsEntry("albumAudioId", "32100650");
+        var play = provider.resolvePlay(guest, track.ref().itemId(), "standard").block();
+        assertThat(play.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(play.delivery()).isEqualTo(new DirectHttpsUrl("https://cdn.example.test/full.mp3", false));
+        assertThat(playbackQueries).satisfiesExactly(
+            query -> assertThat(query).contains("IsFreePart=0", "album_id=966846", "album_audio_id=32100650"),
+            query -> assertThat(query).contains("IsFreePart=0", "album_id=0", "album_audio_id=0"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 60, 269})
+    void usesTheUpstreamClipWhenItFitsTheAuthorizedWindow(int clipSeconds) {
+        String hash = "b3a52a7a958bf0aed0ebfba2e9a818b7";
+        String clipHash = "ab000000000000000000000000000000";
+        List<String> playAttempts = new ArrayList<>();
+        var provider = new KugouProvider(req -> {
+            var uri = URI.create(req.url());
+            assertThat(uri.getPath()).isEqualTo("/v5/url");
+            String query = uri.getQuery();
+            assertThat(query).doesNotContain("token=", "userid=");
+            String deviceId = req.headers().get("mid").getFirst();
+            assertThat(query).contains("mid=" + deviceId, "quality=128");
+            if (query.contains("hash=" + clipHash)) {
+                assertThat(query).contains("IsFreePart=1", "album_id=0", "album_audio_id=0");
+                playAttempts.add("clip");
+                return clipSeconds == 0 ? response("""
+                    {"status":3,"url":[]}
+                    """) : response("""
+                    {"status":1,"priv_status":1,"url":["https://cdn.example.test/clip.mp3"],
+                     "timeLength":%d,"fileSize":960575,"bitRate":128000,"extName":"mp3"}
+                    """.formatted(clipSeconds));
+            }
+            assertThat(query).contains("hash=" + hash);
+            if (query.contains("IsFreePart=0")) {
+                playAttempts.add("standard");
+                return response("""
+                    {"status":2,"priv_status":0,"url":[],"fail_process":["pkg","buy"],
+                     "hash_offset":{"start_ms":12000,"end_ms":72000}}
+                    """);
+            }
+            assertThat(query).contains("IsFreePart=1");
+            playAttempts.add("trial");
+            return response("""
+                {"status":1,"priv_status":0,"url":["https://cdn.example.test/long.mp3"],
+                 "timeLength":269,"fileSize":4317292,"bitRate":128000,"extName":"mp3",
+                 "hash_offset":{"clip_hash":"%s","start_ms":12000,"end_ms":72000}}
+                """.formatted(clipHash));
+        }, Instant::now);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()), hash, "standard").block();
+
+        assertThat(playAttempts).containsExactly("standard", "trial", "clip");
+        if (clipSeconds == 60) {
+            assertThat(play.status()).isEqualTo(PlayStatus.TRIAL);
+            assertThat(play.trial()).isEqualTo(new TrialWindow(12000L, 72000L, 60000L));
+            assertThat(play.delivery()).isEqualTo(new DirectHttpsUrl("https://cdn.example.test/clip.mp3", false));
+        } else {
+            assertThat(play.status()).isEqualTo(PlayStatus.UNAVAILABLE);
+            assertThat(play.delivery()).isNull();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"priv_status\":1,\"fail_process\":\"buy\"",
+        "\"priv_status\":1,\"fail_process\":[\"pkg\"]",
+        "\"priv_status\":0",
+        "\"hash_offset\":{\"start_ms\":0,\"end_ms\":60000}",
+        "\"try_begin\":1000,\"try_end\":61000"
+    })
+    void playbackRestrictionTakesPrecedenceOverAnUpstreamSuccessUrl(String restriction) {
+        var provider = new KugouProvider(req -> URI.create(req.url()).getQuery().contains("IsFreePart=1")
+            ? response("{\"status\":3,\"url\":[]}")
+            : response("""
+                {"status":1,"url":"https://cdn.example.test/trial.mp3",%s}
+                """.formatted(restriction)), Instant::now);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()),
+            "B3A52A7A958BF0AED0EBFBA2E9A818B7", "standard").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.UNAVAILABLE);
+        assertThat(play.delivery()).isNull();
+    }
+
+    @Test
+    void qualityFallbackDoesNotPromoteTheSameRestrictedAsset() {
+        var provider = new KugouProvider(req -> {
+            String query = URI.create(req.url()).getQuery();
+            if (query.contains("IsFreePart=1")) return response("{\"status\":3}");
+            if (query.contains("quality=320")) {
+                return response("""
+                    {"status":1,"url":"https://cdn.example.test/primary.mp3",
+                     "backupUrl":["https://cdn.example.test/asset.mp3?variant=a"],
+                     "hash_offset":{"start_ms":0,"end_ms":60000}}
+                    """);
+            }
+            return response("""
+                {"status":1,"url":"https://cdn.example.test/asset.mp3?variant=b","q":"128"}
+                """);
+        }, Instant::now);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()),
+            "B3A52A7A958BF0AED0EBFBA2E9A818B7", "exhigh").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.UNAVAILABLE);
+        assertThat(play.delivery()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void prefersAFullStandardTrackWhenTheRequestedQualityHasNoFullStream(boolean hasHighQualityPreview) {
+        List<SafeHttpClient.Request> requests = new ArrayList<>();
+        var provider = new KugouProvider(req -> {
+            requests.add(req);
+            if (URI.create(req.url()).getQuery().contains("quality=320")) {
+                return response(hasHighQualityPreview ? """
+                    {"status":1,"url":"https://fsandroid.kugou.com/preview.mp3",
+                     "hash_offset":{"clip_hash":"clip","start_ms":0,"end_ms":60000}}
+                    """ : "{\"status\":0,\"url\":[]}");
+            }
+            assertThat(URI.create(req.url()).getQuery()).contains("quality=128");
+            return response("""
+                {"status":1,"url":"https://fsandroid.kugou.com/full.mp3","q":"128","bitRate":128000}
+                """);
+        }, Instant::now);
+
+        var play = provider.resolvePlay(CallerContext.guest(Map.of()),
+            "4A8A981AEA9FE7F8A06C9024E8C15DA8", "exhigh").block();
+
+        assertThat(play.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(play.requestedQuality()).isEqualTo("exhigh");
+        assertThat(play.actualQuality()).isEqualTo("standard");
+        assertThat(requests).hasSize(2).extracting(req -> req.headers().get("mid")).containsOnly(requests.getFirst().headers().get("mid"));
+    }
+
+    @Test
+    void readsBrowsableChartsAndTheirNestedTrackRowsThroughTheRankEndpoints() {
+        var provider = new KugouProvider(req -> {
+            String path = URI.create(req.url()).getPath();
+            if (path.equals("/ocean/v6/rank/list")) {
+                return response("""
+                    {"status":1,"errcode":0,"data":{"info":[{"rankid":8888,"rankname":"TOP500"}]}}
+                    """);
+            }
+            if (path.equals("/ocean/v6/rank/info")) {
+                return response("{\"status\":1,\"data\":{\"rankid\":8888,\"rankname\":\"TOP500\"}}");
+            }
+            assertThat(path).isEqualTo("/openapi/kmr/v2/rank/audio");
+            assertThat(req.headers()).containsEntry("kg-tid", List.of("369"));
+            assertThat(new String(req.body(), StandardCharsets.UTF_8)).contains("\"rank_id\":8888");
+            return response("""
+                {"status":1,"error_code":0,"data":{"total":96,"songlist":[
+                  {"songname":"榜单歌曲","author_name":"歌手","album_audio_id":1234,
+                   "audio_info":{"hash_128":"0123456789ABCDEF0123456789ABCDEF","duration_128":218000}}
+                ]}}
+                """);
+        }, Instant::now);
+        var guest = CallerContext.guest(Map.of());
+
+        var chart = provider.charts(guest).block().getFirst();
+        assertThat(chart.ref().itemId()).isEqualTo("rank:8888");
+        assertThat(chart.title()).isEqualTo("TOP500");
+        var detail = provider.getPlaylist(guest, chart.ref().itemId(), 0, 1).block();
+        assertThat(detail.summary().title()).isEqualTo("TOP500");
+        assertThat(detail.total()).isEqualTo(96);
+        assertThat(detail.hasMore()).isTrue();
+        var track = detail.tracks().getFirst();
+        assertThat(track.ref().itemId()).isEqualTo("0123456789ABCDEF0123456789ABCDEF");
+        assertThat(track.title()).isEqualTo("榜单歌曲");
+        assertThat(track.artists().getFirst().name()).isEqualTo("歌手");
+        assertThat(track.durationMs()).isEqualTo(218_000L);
+    }
+
+    @Test
+    void readsPlaylistMetadataAndSkipsUpstreamShieldedRows() {
+        var provider = new KugouProvider(req -> response("""
+            {"status":1,"error_code":0,"data":{"count":136,
+             "list_info":{"name":"精选歌曲","pic":"https://imge.kugou.com/stdmusic/{size}/list.jpg",
+                          "list_create_username":"站点编辑","intro":"歌单简介","list_ver":12},
+             "songs":[{"name":"单曲","hash":"0123456789ABCDEF0123456789ABCDEF"},{"fileid":71,"shield":1}]}}
+            """), Instant::now);
+
+        var detail = provider.getPlaylist(CallerContext.guest(Map.of()), "collection_3_123_4_0", 0, 2).block();
+
+        assertThat(detail.summary().title()).isEqualTo("精选歌曲");
+        assertThat(detail.summary().coverUrl()).isEqualTo("https://imge.kugou.com/stdmusic/480/list.jpg");
+        assertThat(detail.tracks()).hasSize(1);
+        assertThat(detail.hasMore()).isTrue();
+        assertThat(detail.nextOffset()).isEqualTo(2);
+    }
+
+    @Test
+    void anAnonymousPlaylistRefusalDoesNotRequireRebinding() {
+        var provider = new KugouProvider(req -> response("{\"status\":0,\"error_code\":20010}"), Instant::now);
+
+        assertThatThrownBy(() -> provider.getPlaylist(CallerContext.guest(Map.of()), "8888", 0, 1).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN);
+    }
+
+    private static Mono<SafeHttpClient.Response> response(String json) {
+        return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+    }
 
     @Test
     void matchesDeterministicNodeCryptoVectors() {
@@ -132,7 +405,9 @@ class KugouCryptoAndProviderTest {
         List<SafeHttpClient.Request> seen = new ArrayList<>();
         SafeHttpClient stubHttp = req -> {
             seen.add(req);
-            if (req.url().contains("/v3/album_audio/audio")) {
+            if (req.url().contains("/v1/audio/audio")) {
+                assertThat(req.headers()).containsEntry("x-router", List.of("kmr.service.kugou.com"));
+                assertThat(new String(req.body(), StandardCharsets.UTF_8)).contains("\"audio_id\":0", "\"key\":");
                 String json = """
                     {"errcode":0,"data":[[{
                       "FileHash":"AbCdEf0123456789aBcDeF0123456789",
@@ -147,11 +422,13 @@ class KugouCryptoAndProviderTest {
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }
             if (req.url().startsWith("https://lyrics.kugou.com/v1/search")) {
+                assertThat(req.url()).doesNotContain("token=", "userid=", "mid-alice-001", "dfid-alice-999");
                 String json = """
                     {"errcode":0,"candidates":[{"id":"111","accesskey":"KEY999"}]}""";
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }
             if (req.url().startsWith("https://lyrics.kugou.com/download")) {
+                assertThat(req.url()).doesNotContain("token=", "userid=", "mid-alice-001", "dfid-alice-999");
                 String lrc = Base64.getEncoder().encodeToString("[00:01.00]窗外的麻雀".getBytes(StandardCharsets.UTF_8));
                 String json = "{\"errcode\":0,\"content\":\"" + lrc + "\"}";
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
@@ -255,7 +532,7 @@ class KugouCryptoAndProviderTest {
                 assertThat(req.headers()).containsEntry("x-router", List.of("trackercdn.kugou.com"));
                 assertThat(req.url()).contains("hash=fedcba9876543210fedcba9876543210", "cmd=26");
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(),
-                    "{\"status\":1,\"url\":[\"http://fs.w.kugou.com/test.mp3\"],\"extName\":\"mp3\",\"bitRate\":128000}".getBytes(StandardCharsets.UTF_8)));
+                    "{\"status\":1,\"priv_status\":1,\"url\":[\"http://fs.w.kugou.com/test.mp3\"],\"extName\":\"mp3\",\"bitRate\":128000}".getBytes(StandardCharsets.UTF_8)));
             }
             return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
         };
@@ -279,6 +556,7 @@ class KugouCryptoAndProviderTest {
 
         var detail = provider.getPlaylist(user, "collection_3_123456_2", 0, 50).block();
         assertThat(detail).isNotNull();
+        assertThat(detail.summary().playlistKind()).isEqualTo(PlaylistKind.LIKED);
         assertThat(detail.tracks()).hasSize(1);
         assertThat(detail.tracks().get(0).artists().get(0).name()).isEqualTo("周杰伦");
         assertThat(detail.tracks().get(0).durationMs()).isEqualTo(269_000L);
@@ -289,6 +567,9 @@ class KugouCryptoAndProviderTest {
 
         var play = provider.resolvePlay(user, "FEDCBA9876543210FEDCBA9876543210", "128").block();
         assertThat(play).isNotNull();
-        assertThat(requests).hasSize(5);
+        assertThat(play.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(play.identityKind()).isEqualTo(IdentityKind.USER);
+        assertThat(play.trial()).isNull();
+        assertThat(requests).hasSize(6);
     }
 }

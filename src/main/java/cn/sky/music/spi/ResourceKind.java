@@ -10,7 +10,8 @@ public enum ResourceKind {
     PLAYLIST((byte) 4, "playlist"),
     COVER((byte) 5, "cover"),
     LYRIC((byte) 6, "lyric"),
-    MEDIA((byte) 7, "media");
+    MEDIA((byte) 7, "media"),
+    CLOUD_TRACK((byte) 8, "cloud-track");
 
     private final byte code;
     private final String slug;

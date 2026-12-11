@@ -8,7 +8,10 @@ import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import cn.sky.music.spi.ResourceKind;
+import cn.sky.music.spi.ResourceRef;
+import cn.sky.music.spi.ResourceRefCodec;
 import cn.sky.music.spi.model.CallerContext;
+import cn.sky.music.spi.model.MediaModels.PlayStatus;
 import cn.sky.music.spi.model.MediaModels.SameOriginMediaRef;
 import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
 import cn.sky.music.spi.model.MusicModels.SearchScope;
@@ -21,10 +24,551 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import reactor.core.publisher.Mono;
 
 class FnMusicProviderTest {
+
+    @Test
+    void usesTheTrackGuidProtocolAndKeepsUnavailableMediaUnplayable() {
+        String serverId = UUID.randomUUID().toString();
+        CallerContext ctx = CallerContext.user("alice", "bind-a", serverId, "https://fixture.fnos.net",
+            null, Map.of("musicToken", "fixture-token"), Map.of());
+        var provider = new FnMusicProvider(req -> {
+            assertThat(req.serverId()).isEqualTo(serverId);
+            assertThat(req.url()).isEqualTo("https://fixture.fnos.net/music/api/v1/track/metadata?trackGUID=tr%2F1");
+            assertThat(req.headers().get("Cookie"))
+                .containsExactly("music-token=" + ctx.credentials().get("musicToken") + "; mode=relay");
+            return jsonOk("""
+                {"code":200,"data":{"track":{"guid":"tr/1","title":"Missing file","accessStatus":1}}}
+                """);
+        }, Instant::now);
+
+        assertThat(provider.getTracks(ctx, List.of("tr/1")).block())
+            .singleElement().satisfies(track -> assertThat(track.ref().serverId()).isEqualTo(serverId));
+        assertThat(provider.resolvePlay(ctx, "tr/1", "original").block().status()).isEqualTo(PlayStatus.UNAVAILABLE);
+    }
+
+    @Test
+    void playsAnAllTracksRowOnNasVersionsThatRequireGuidForMetadata() {
+        CallerContext ctx = personalContext();
+        String base = "https://nas-a.example/music/api/v1";
+        List<String> queries = new ArrayList<>();
+        var provider = new FnMusicProvider(req -> {
+            assertThat(req.serverId()).isEqualTo(ctx.serverId());
+            assertThat(req.headers().get("Cookie")).containsExactly("music-token=fixture-token");
+            assertThat(req.headers().get("authx")).isNotEmpty();
+            assertThat(req.url()).startsWith(base);
+            String query = req.url().substring(base.length());
+            queries.add(query);
+            return switch (query) {
+                case "/track/list?page=1&size=1&sort=createdAt%2Cdesc" -> jsonOk("""
+                    {"code":0,"data":{"total":1,"list":[{"guid":"song/1+mix","id":17,"title":"Track One"}]}}
+                    """);
+                case "/track/metadata?trackGUID=song%2F1%2Bmix" -> jsonOk("""
+                    {"code":400,"msg":"invalid arguments"}
+                    """);
+                case "/track/metadata?guid=song%2F1%2Bmix" -> jsonOk("""
+                    {"code":0,"data":{"track":{"guid":"song/1+mix","accessStatus":0},"audioSpec":{"format":"wav"}}}
+                    """);
+                default -> Mono.error(new AssertionError("Unexpected fnOS query: " + query));
+            };
+        }, Instant::now);
+
+        var tracks = provider.getPlaylist(ctx, FnMusicProvider.VIRTUAL_ALL_TRACKS_ID, 0, 1).block().tracks();
+        assertThat(tracks).singleElement().satisfies(track -> assertThat(track.ref())
+            .isEqualTo(new ResourceRef(FnMusicProvider.ID, ctx.serverId(), ResourceKind.TRACK, "song/1+mix")));
+        var play = provider.resolvePlay(ctx, tracks.getFirst().ref().itemId(), "original").block();
+        assertThat(play.status()).isEqualTo(PlayStatus.FULL);
+        assertThat(play.delivery()).isEqualTo(new SameOriginMediaRef(
+            new ResourceRef(FnMusicProvider.ID, ctx.serverId(), ResourceKind.MEDIA, "song/1+mix"), "audio/wav", true));
+
+        var request = provider.buildMediaRequest(ctx, ((SameOriginMediaRef) play.delivery()).mediaRef(),
+            "bytes=12-23", "\"test-etag\"", null).block();
+        assertThat(request.url()).isEqualTo(base + "/track/stream?guid=song%2F1%2Bmix");
+        assertThat(request.headers()).containsEntry("Range", List.of("bytes=12-23"))
+            .containsEntry("If-Range", List.of("\"test-etag\""));
+        assertThat(queries).containsExactly("/track/list?page=1&size=1&sort=createdAt%2Cdesc",
+            "/track/metadata?trackGUID=song%2F1%2Bmix", "/track/metadata?guid=song%2F1%2Bmix");
+    }
+
+    @ParameterizedTest
+    @MethodSource("metadataRefusals")
+    void propagatesMetadataRefusalsWithoutTryingAnAlternative(int code, String message, MusicErrorCode expected) {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            assertThat(req.url()).endsWith("/track/metadata?trackGUID=song-1");
+            return jsonOk("""
+                {"code":%d,"msg":"%s"}
+                """.formatted(code, message));
+        }, Instant::now);
+
+        assertThatThrownBy(() -> provider.resolvePlay(ctx, "song-1", "original").block())
+            .isInstanceOfSatisfying(MusicException.class, error -> assertThat(error.errorCode()).isEqualTo(expected))
+            .hasMessage(message);
+    }
+
+    private static Stream<Arguments> metadataRefusals() {
+        return Stream.of(
+            Arguments.of(120001, "invalid arguments", MusicErrorCode.REBIND_REQUIRED),
+            Arguments.of(403, "invalid arguments", MusicErrorCode.FORBIDDEN),
+            Arguments.of(404, "invalid arguments", MusicErrorCode.NOT_FOUND),
+            Arguments.of(429, "invalid arguments", MusicErrorCode.RATE_LIMITED),
+            Arguments.of(5001, "playback refused", MusicErrorCode.PROTOCOL_ERROR));
+    }
+
+    @Test
+    void rejectsLegacyMetadataForADifferentTrack() {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("/track/metadata?trackGUID=song-1")) {
+                return jsonOk("""
+                    {"code":400,"msg":"invalid arguments"}
+                    """);
+            }
+            assertThat(req.url()).endsWith("/track/metadata?guid=song-1");
+            return jsonOk("""
+                {"code":0,"data":{"guid":"song-2"}}
+                """);
+        }, Instant::now);
+
+        assertThatThrownBy(() -> provider.resolvePlay(ctx, "song-1", "original").block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR))
+            .hasMessage("fnOS returned different track metadata");
+    }
+
+    @Test
+    void boundsRecentHistoryAndUsesTheExplicitTrackGuidOverTheRowId() {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            assertThat(req.url()).endsWith("/play-history/list?page=1&size=2");
+            return jsonOk("""
+                {"code":0,"data":[
+                  {"guid":"history-1","trackGUID":"actual/first","track":{"id":"row-1","title":"Newest"}},
+                  {"guid":"history-2","song":{"guid":"actual/second","title":"Before"}},
+                  {"guid":"history-3","trackGUID":"actual/third","title":"Outside requested page"}]}
+                """);
+        }, Instant::now);
+
+        var recent = provider.getRecentTracks(ctx, 2).block();
+        assertThat(recent).extracting(t -> t.ref().itemId()).containsExactly("actual/first", "actual/second");
+        assertThat(recent).extracting(t -> t.ref().serverId()).containsOnly(ctx.serverId());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rejectedRemovals")
+    void verifiesTheEntireSelectionBeforeGuidRemoval(
+        String scenario, List<String> ids, List<Integer> indices, String lastId, MusicErrorCode code, String reason
+    ) {
+        CallerContext ctx = personalContext();
+        var requests = new ArrayList<SafeHttpClient.Request>();
+        var provider = playlistFixture(ctx, lastId, requests);
+
+        assertThatThrownBy(() -> provider.removeTracksFromPlaylist(ctx, "pl+1", ids, indices).block())
+            .isInstanceOfSatisfying(MusicException.class, error -> assertThat(error.errorCode()).isEqualTo(code))
+            .hasMessageContaining(reason);
+        assertThat(requests).noneMatch(req -> "POST".equals(req.method()));
+    }
+
+    private static Stream<Arguments> rejectedRemovals() {
+        return Stream.of(
+            Arguments.of("duplicate outside the requested page", List.of("tr-first"), List.of(0), "tr-first",
+                MusicErrorCode.CONFLICT, "multiple"),
+            Arguments.of("duplicate GUID without positions", List.of("tr-first"), List.of(), "tr-first",
+                MusicErrorCode.CONFLICT, "multiple"),
+            Arguments.of("position changed", List.of("tr-last"), List.of(0), "tr-last",
+                MusicErrorCode.CONFLICT, "entries changed"),
+            Arguments.of("position outside the current list", List.of("tr-last"), List.of(101), "tr-last",
+                MusicErrorCode.CONFLICT, "positions changed"),
+            Arguments.of("absent ID in multi-select", List.of("tr-first", "missing"), List.of(), "tr-last",
+                MusicErrorCode.NOT_FOUND, "missing"),
+            Arguments.of("multi-select IDs and positions disagree", List.of("tr-first", "tr-last"), List.of(100, 0), "tr-last",
+                MusicErrorCode.CONFLICT, "entries changed"),
+            Arguments.of("duplicate requested GUID", List.of("tr-first", "tr-first"), List.of(), "tr-last",
+                MusicErrorCode.INVALID_ARGUMENT, "Duplicate"),
+            Arguments.of("repeat of a raw position", List.of("tr-first", "tr-last"), List.of(0, 0), "tr-last",
+                MusicErrorCode.INVALID_ARGUMENT, "index"),
+            Arguments.of("selection cardinality mismatch", List.of("tr-first", "tr-last"), List.of(0), "tr-last",
+                MusicErrorCode.INVALID_ARGUMENT, "same number")
+        );
+    }
+
+    @Test
+    void removesUnambiguousGuidsAfterReadingBothBoundPlaylistPages() {
+        CallerContext ctx = personalContext();
+        var requests = new ArrayList<SafeHttpClient.Request>();
+        var provider = playlistFixture(ctx, "tr-last", requests);
+
+        provider.removeTracksFromPlaylist(ctx, "pl+1", List.of("tr-last", "tr-first"), List.of(100, 0)).block();
+        assertThat(requests).extracting(SafeHttpClient.Request::method).containsExactly("GET", "GET", "GET", "GET", "POST");
+        assertThat(requests.getLast().url()).endsWith("/playlist/remove-track");
+        assertThat(new String(requests.getLast().body(), StandardCharsets.UTF_8))
+            .contains("\"guid\":\"pl+1\"", "\"trackGUIDs\":[\"tr-last\",\"tr-first\"]");
+
+        requests.clear();
+        provider.removeTracksFromPlaylist(ctx, "pl+1", List.of("tr-first"), List.of()).block();
+        assertThat(new String(requests.getLast().body(), StandardCharsets.UTF_8)).contains("\"trackGUIDs\":[\"tr-first\"]");
+    }
+
+    @Test
+    void refusesToMutateWhenRevisionChangesDuringThePagedPreflight() {
+        CallerContext ctx = personalContext();
+        var requests = new ArrayList<SafeHttpClient.Request>();
+        var provider = playlistFixture(ctx, "tr-last", requests, 1760000001L);
+
+        assertThatThrownBy(() -> provider.removeTracksFromPlaylist(ctx, "pl+1", List.of("tr-last"), List.of(100)).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.CONFLICT))
+            .hasMessageContaining("revision changed");
+        assertThat(requests).noneMatch(req -> "POST".equals(req.method()));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("singlePageRevisions")
+    void checksTheSelectedRevisionAroundASinglePageScan(
+        String scenario, String selectedRevision, String initialRevision, String finalRevision, List<String> methods
+    ) {
+        CallerContext ctx = personalContext();
+        var requests = new ArrayList<SafeHttpClient.Request>();
+        var provider = new FnMusicProvider(req -> {
+            assertThat(req.serverId()).isEqualTo(ctx.serverId());
+            assertThat(req.url()).startsWith(ctx.serverBaseUrl() + "/music/api/v1/");
+            requests.add(req);
+            if (req.url().endsWith("/playlist/detail?guid=pl%2B1")) {
+                String revision = requests.size() == 1 ? initialRevision : finalRevision;
+                String updatedAt = revision == null ? "" : ",\"updatedAt\":" + revision;
+                return jsonOk("""
+                    {"code":0,"data":{"guid":"pl+1","isOwner":true,"trackCount":1%s}}
+                    """.formatted(updatedAt));
+            }
+            if (req.url().endsWith("/track/playlist-detail/list?playlistGUID=pl%2B1&page=1&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":1,"list":[{"guid":"row-id","trackGUID":"track/guid"}]}}
+                    """);
+            }
+            assertThat(req.url()).endsWith("/playlist/remove-track");
+            return jsonOk("{\"code\":0,\"data\":{}}");
+        }, Instant::now);
+
+        var removal = provider.removeTracksFromPlaylist(ctx, "pl+1", List.of("track/guid"), List.of(0), selectedRevision);
+        if (methods.contains("POST")) {
+            removal.block();
+            assertThat(new String(requests.getLast().body(), StandardCharsets.UTF_8))
+                .contains("\"guid\":\"pl+1\"", "\"trackGUIDs\":[\"track/guid\"]");
+        } else {
+            assertThatThrownBy(removal::block).isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.CONFLICT)).hasMessageContaining("Refresh");
+        }
+        assertThat(requests).extracting(SafeHttpClient.Request::method).containsExactlyElementsOf(methods);
+    }
+
+    private static Stream<Arguments> singlePageRevisions() {
+        return Stream.of(
+            Arguments.of("the current version matches", "1760000000", "1760000000", "1760000000", List.of("GET", "GET", "GET", "POST")),
+            Arguments.of("the selection was stale before the scan", "1760000000", "1760000001", "1760000001", List.of("GET")),
+            Arguments.of("the revision changed during the scan", "1760000000", "1760000000", "1760000001", List.of("GET", "GET", "GET")),
+            Arguments.of("the upstream stopped reporting a revision", "1760000000", "1760000000", null, List.of("GET", "GET", "GET")),
+            Arguments.of("the upstream supplies no revision", null, null, null, List.of("GET", "GET", "POST"))
+        );
+    }
+
+    @Test
+    void rejectsMissingPreflightResponseBeforeWriting() {
+        CallerContext ctx = personalContext();
+        var requests = new ArrayList<SafeHttpClient.Request>();
+        var provider = new FnMusicProvider(req -> {
+            requests.add(req);
+            if (req.url().contains("/playlist/detail?")) {
+                return jsonOk("{\"code\":0,\"data\":{\"guid\":\"mine\",\"trackCount\":1}}");
+            }
+            if (req.url().contains("/track/playlist-detail/list")) return Mono.empty();
+            return jsonOk("{\"code\":0}");
+        }, Instant::now);
+
+        assertThatThrownBy(() -> provider.removeTracksFromPlaylist(ctx, "mine", List.of("song"), List.of(0)).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR))
+            .hasMessageContaining("missing");
+        assertThat(requests).noneMatch(req -> "POST".equals(req.method()));
+    }
+
+    @Test
+    void returnsAbsoluteRawPositionsForTheVersionOfAnEditablePlaylist() {
+        CallerContext ctx = personalContext();
+        var provider = playlistFixture(ctx, "tr-last", new ArrayList<>());
+
+        var playlist = provider.getPlaylist(ctx, "pl+1", 100, 100).block();
+        assertThat(playlist.tracks()).singleElement().satisfies(track -> {
+            assertThat(track.ref().itemId()).isEqualTo("tr-last");
+            assertThat(track.opaqueIds()).containsEntry("playlistRowIndex", "100")
+                .containsEntry("playlistRowRevision", "1760000000");
+            assertThat(ResourceRefCodec.decode(track.opaqueIds().get("playlistRowRef")))
+                .isEqualTo(new ResourceRef(FnMusicProvider.ID, ctx.serverId(), ResourceKind.PLAYLIST, "pl+1"));
+        });
+    }
+
+    private static FnMusicProvider playlistFixture(
+        CallerContext ctx, String lastId, List<SafeHttpClient.Request> requests
+    ) {
+        return playlistFixture(ctx, lastId, requests, 1760000000L);
+    }
+
+    private static FnMusicProvider playlistFixture(
+        CallerContext ctx, String lastId, List<SafeHttpClient.Request> requests, long finalRevision
+    ) {
+        String firstPage = IntStream.range(0, 100)
+            .mapToObj(index -> "{\"trackGUID\":\"" + (index == 0 ? "tr-first" : "unused-" + index) + "\"}")
+            .collect(Collectors.joining(","));
+        return new FnMusicProvider(req -> {
+            assertThat(req.serverId()).isEqualTo(ctx.serverId());
+            assertThat(req.url()).startsWith(ctx.serverBaseUrl() + "/music/api/v1/");
+            requests.add(req);
+            if (req.url().endsWith("/playlist/detail?guid=pl%2B1")) {
+                long version = requests.size() == 1 ? 1760000000L : finalRevision;
+                return jsonOk("""
+                    {"code":0,"data":{"guid":"pl+1","name":"My playlist","isOwner":true,"trackCount":101,"updatedAt":%d}}
+                    """.formatted(version));
+            }
+            if (req.url().endsWith("/track/playlist-detail/list?playlistGUID=pl%2B1&page=1&size=100")) {
+                return jsonOk("{\"code\":0,\"data\":{\"total\":101,\"list\":[" + firstPage + "]}}");
+            }
+            if (req.url().endsWith("/track/playlist-detail/list?playlistGUID=pl%2B1&page=2&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":101,"list":[{"guid":"playlist-row","trackGUID":"%s"}]}}
+                    """.formatted(lastId));
+            }
+            if (req.url().endsWith("/playlist/remove-track")) return jsonOk("{\"code\":0,\"data\":{}}");
+            return Mono.error(new AssertionError("Unexpected playlist endpoint"));
+        }, Instant::now);
+    }
+
+    private static CallerContext personalContext() {
+        return CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(), "https://nas-a.example",
+            null, Map.of("musicToken", "fixture-token", "accountId", "alice"), Map.of());
+    }
+
+    @Test
+    void rejectsMediaRefFromAnotherNasBeforeConstructingAnUpstreamRequest() {
+        CallerContext ctx = CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(),
+            "https://nas-a.example", null, Map.of("musicToken", "fixture-token"), Map.of());
+        var provider = new FnMusicProvider(req -> Mono.error(new AssertionError("Unexpected request")), Instant::now);
+        var otherRef = new ResourceRef(FnMusicProvider.ID, UUID.randomUUID().toString(), ResourceKind.MEDIA, "same-id");
+
+        assertThatThrownBy(() -> provider.buildMediaRequest(ctx, otherRef, "bytes=10-", null, null).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.INVALID_REF));
+    }
+
+    @Test
+    void readsSearchAtAnUnalignedOffsetAcrossTwoUpstreamPages() {
+        CallerContext ctx = CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(),
+            "https://nas-a.example", null, Map.of("musicToken", "fixture-token"), Map.of());
+        var provider = new FnMusicProvider(req -> {
+            assertThat(req.serverId()).isEqualTo(ctx.serverId());
+            if (req.url().endsWith("/search/track?q=test&page=1&size=3")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":6,"list":[{"guid":"0"},{"guid":"1"},{"guid":"2"}]}}
+                    """);
+            }
+            if (req.url().endsWith("/search/track?q=test&page=2&size=3")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":6,"list":[{"guid":"3"},{"guid":"4"},{"guid":"5"}]}}
+                    """);
+            }
+            return Mono.error(new AssertionError("Unexpected test request " + req.url()));
+        }, Instant::now);
+
+        var page = provider.search(ctx, "test", SearchScope.TRACK, 2, 3).block().tracks();
+        assertThat(page.items()).extracting(track -> track.ref().itemId()).containsExactly("2", "3", "4");
+        assertThat(page.total()).isEqualTo(6);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.nextOffset()).isEqualTo(5);
+    }
+
+    @Test
+    void rejectsBusinessErrorsOnHttpSuccessAndResponsesWithoutStatus() {
+        CallerContext ctx = CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(),
+            "https://nas-a.example", null, Map.of("musicToken", "fixture-token"), Map.of());
+        var businessError = new FnMusicProvider(req -> jsonOk("""
+            {"code":"403","msg":"只读曲库"}
+            """), Instant::now);
+        var malformed = new FnMusicProvider(req -> jsonOk("""
+            {"data":{}}
+            """), Instant::now);
+
+        assertThatThrownBy(() -> businessError.setTrackLiked(ctx, "tr-1", true).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN));
+        assertThatThrownBy(() -> malformed.setTrackLiked(ctx, "tr-1", false).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR));
+    }
+
+    @Test
+    void bindsArtistAndAlbumPagesToTheirOwnNasEvenWhenIdsAreIdentical() {
+        CallerContext first = CallerContext.user("same-user", "bind-a", UUID.randomUUID().toString(),
+            "https://nas.example/a", null, Map.of("musicToken", "fixture-a"), Map.of());
+        CallerContext second = CallerContext.user("same-user", "bind-b", UUID.randomUUID().toString(),
+            "https://nas.example/b/music", null, Map.of("musicToken", "fixture-b"), Map.of());
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("/track/artist-detail/list?artistGUID=same%2Bid&page=2&size=2")) {
+                assertThat(req.url()).startsWith("https://nas.example/a/music/api/v1/");
+                assertThat(req.serverId()).isEqualTo(first.serverId());
+                assertThat(req.headers().get("Cookie")).containsExactly("music-token=" + first.credentials().get("musicToken"));
+                return jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"same-track","title":"NAS A","coverId":"same-cover"}]}}
+                    """);
+            }
+            if (req.url().endsWith("/track/album-detail/list?albumGUID=same%2Bid&page=2&size=2")) {
+                assertThat(req.url()).startsWith("https://nas.example/b/music/api/v1/");
+                assertThat(req.serverId()).isEqualTo(second.serverId());
+                assertThat(req.headers().get("Cookie")).containsExactly("music-token=" + second.credentials().get("musicToken"));
+                return jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"same-track","title":"NAS B","coverId":"same-cover"}]}}
+                    """);
+            }
+            return Mono.error(new AssertionError("Unexpected pagination endpoint"));
+        }, Instant::now);
+
+        assertThat(provider.getArtistTracks(first, "same+id", 2, 2).block().items())
+            .singleElement().satisfies(track -> {
+                assertThat(track.title()).isEqualTo("NAS A");
+                assertThat(track.ref().serverId()).isEqualTo(first.serverId());
+                assertThat(track.coverProxyRef().serverId()).isEqualTo(first.serverId());
+            });
+        var albumPage = provider.getAlbumTracks(second, "same+id", 2, 2).block();
+        assertThat(albumPage.hasMore()).isFalse();
+        assertThat(albumPage.nextOffset()).isEqualTo(3);
+        assertThat(albumPage.items()).singleElement().satisfies(track -> {
+            assertThat(track.title()).isEqualTo("NAS B");
+            assertThat(track.ref().serverId()).isEqualTo(second.serverId());
+            assertThat(track.coverProxyRef().serverId()).isEqualTo(second.serverId());
+        });
+    }
+
+    @Test
+    void includesVirtualPlaylistsOnceAcrossPersonalPlaylistPages() {
+        CallerContext ctx = CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(),
+            "https://nas-a.example", null, Map.of("musicToken", "fixture-token"), Map.of());
+        var provider = new FnMusicProvider(req -> {
+            String path = req.url().substring(req.url().indexOf("/api/v1") + "/api/v1".length());
+            return switch (path) {
+                case "/track/list?page=1&size=1&sort=createdAt%2Cdesc", "/favorite-track/list?page=1&size=1" ->
+                    jsonOk("""
+                        {"code":0,"data":{"total":1,"list":[{"guid":"first-track"}]}}
+                        """);
+                case "/playlist/list?page=1&size=1" -> jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"pl-1","name":"One"}]}}
+                    """);
+                case "/playlist/list?page=1&size=2" -> jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"pl-1","name":"One"},{"guid":"pl-2","name":"Two"}]}}
+                    """);
+                case "/playlist/list?page=2&size=2" -> jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"pl-3","name":"Three"}]}}
+                    """);
+                default -> Mono.error(new AssertionError("Unexpected playlist pagination " + path));
+            };
+        }, Instant::now);
+
+        var page = provider.getUserPlaylistPage(ctx, 1, 2).block();
+        assertThat(page.items()).extracting(playlist -> playlist.ref().itemId())
+            .containsExactly(FnMusicProvider.VIRTUAL_FAVORITES_ID, "pl-1");
+        assertThat(page.items()).extracting(playlist -> playlist.ownedByCaller()).containsExactly(false, true);
+        assertThat(page.total()).isEqualTo(5);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.nextOffset()).isEqualTo(3);
+
+        var last = provider.getUserPlaylistPage(ctx, page.nextOffset(), 2).block();
+        assertThat(last.items()).extracting(playlist -> playlist.ref().itemId()).containsExactly("pl-2", "pl-3");
+        assertThat(last.hasMore()).isFalse();
+    }
+
+    @Test
+    void doesNotInferNegativeLikesFromAnIncompleteFavoriteList() {
+        CallerContext ctx = CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(),
+            "https://nas-a.example", null, Map.of("musicToken", "fixture-token"), Map.of());
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("/favorite-track/list?page=1&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"favorite-row","trackGUID":"track/guid"}]}}
+                    """);
+            }
+            if (req.url().endsWith("/favorite-track/list?page=2&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[]}}
+                    """);
+            }
+            if (req.url().endsWith("/favorite-track/list?page=1&size=1")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{"guid":"favorite-row","trackGUID":"track/guid"}]}}
+                    """);
+            }
+            if (req.url().endsWith("/track/metadata?trackGUID=another-track")) {
+                return jsonOk("{\"code\":0,\"data\":{\"guid\":\"another-track\"}}");
+            }
+            return Mono.error(new AssertionError("Unexpected favorite list request"));
+        }, Instant::now);
+
+        var likes = provider.getLikedTracks(ctx).block();
+        assertThat(likes.ids()).containsExactly("track/guid");
+        assertThat(likes.whole()).isFalse();
+        assertThat(provider.getLikedTrackCount(ctx).block()).isEqualTo(3L);
+        assertThatThrownBy(() -> provider.areTracksLiked(ctx, List.of("another-track")).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR));
+    }
+
+    @Test
+    void readsSingleTrackLikeStatusWithoutScanningTheFavoritesCollection() {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("/track/metadata?trackGUID=starred")) {
+                return jsonOk("{\"code\":0,\"data\":{\"track\":{\"guid\":\"starred\",\"isFavorite\":true}}}");
+            }
+            if (req.url().endsWith("/track/metadata?trackGUID=unstarred")) {
+                return jsonOk("{\"code\":0,\"data\":{\"track\":{\"guid\":\"unstarred\",\"isFavorite\":false}}}");
+            }
+            return Mono.error(new AssertionError("Unexpected favorite list request"));
+        }, Instant::now);
+
+        assertThat(provider.areTracksLiked(ctx, List.of("starred")).block()).containsExactlyEntriesOf(Map.of("starred", true));
+        assertThat(provider.areTracksLiked(ctx, List.of("unstarred")).block()).containsExactlyEntriesOf(Map.of("unstarred", false));
+    }
+
+    @Test
+    void confirmsEndOfFavoritesWhenTheUpstreamOmitsTotal() {
+        CallerContext ctx = CallerContext.user("alice", "bind-a", UUID.randomUUID().toString(),
+            "https://nas-a.example", null, Map.of("musicToken", "fixture-token"), Map.of());
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("/favorite-track/list?page=1&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[{"guid":"track-1"}]}}
+                    """);
+            }
+            if (req.url().endsWith("/favorite-track/list?page=2&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[{"guid":"track-2"}]}}
+                    """);
+            }
+            if (req.url().endsWith("/favorite-track/list?page=3&size=100")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[]}}
+                    """);
+            }
+            return Mono.error(new AssertionError("Unexpected favorite list request"));
+        }, Instant::now);
+
+        var likes = provider.getLikedTracks(ctx).block();
+        assertThat(likes.ids()).containsExactlyInAnyOrder("track-1", "track-2");
+        assertThat(likes.whole()).isTrue();
+    }
 
     @Test
     void enforcesAccountOnlySha256LoginAndProxiedMedia() {
@@ -290,6 +834,20 @@ class FnMusicProviderTest {
     }
 
     @Test
+    void carriesAnUpstreamPrivatePlaylistDenialInsteadOfReturningAnEmptySuccessfulPage() {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().contains("/playlist/list")) return jsonOk("{\"code\":0,\"data\":{\"total\":0}}");
+            return jsonOk("{\"code\":403,\"message\":\"private library denied\"}");
+        }, Instant::now);
+
+        assertThatThrownBy(() -> provider.getUserPlaylistPage(ctx, 0, 10).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                error -> assertThat(error.errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN))
+            .hasMessageContaining("private library denied");
+    }
+
+    @Test
     void handlesSearchSuggestLyricsPlaybackMimesRecentAndPlaylistWrites() {
         List<SafeHttpClient.Request> requests = new ArrayList<>();
         SafeHttpClient stub = req -> {
@@ -303,7 +861,7 @@ class FnMusicProviderTest {
             if (req.url().contains("/lyric/list?trackGUID=tr-lrc")) {
                 return jsonOk("{\"code\":0,\"data\":{\"preferred\":\"lrc-2\",\"list\":[{\"guid\":\"lrc-1\",\"content\":\"[00:01.00]old\"},{\"guid\":\"lrc-2\",\"content\":\"[00:02.00]preferred line\"}]}}");
             }
-            if (req.url().contains("/track/metadata?guid=tr-m4a")) {
+            if (req.url().contains("/track/metadata?trackGUID=tr-m4a")) {
                 return jsonOk("{\"code\":0,\"data\":{\"audioSpec\":{\"format\":\"m4a\",\"bitrate\":320000},\"track\":{\"guid\":\"tr-m4a\",\"title\":\"AAC Track\",\"artists\":[{\"guid\":\"ar-1\",\"name\":\"Singer\"}],\"album\":{\"guid\":\"al-1\",\"name\":\"Alb\",\"coverId\":\"al_c\"}}}}");
             }
             if (req.url().contains("/play-history/list?page=1&size=15")) {
@@ -315,12 +873,18 @@ class FnMusicProviderTest {
             if (req.url().endsWith("/playlist/create")) {
                 return jsonOk("{\"code\":0,\"data\":{\"guid\":\"pl-new\",\"name\":\"新建歌单\"}}");
             }
+            if (req.url().endsWith("/playlist/detail?guid=pl-new")) {
+                return jsonOk("{\"code\":0,\"data\":{\"guid\":\"pl-new\",\"trackCount\":2}}");
+            }
+            if (req.url().endsWith("/track/playlist-detail/list?playlistGUID=pl-new&page=1&size=100")) {
+                return jsonOk("{\"code\":0,\"data\":{\"total\":2,\"list\":[{\"guid\":\"tr-1\"},{\"guid\":\"tr-2\"}]}}");
+            }
             if (req.url().endsWith("/playlist/add-track")
                 || req.url().endsWith("/playlist/remove-track")
                 || req.url().endsWith("/playlist/delete")) {
                 return jsonOk("{\"code\":0,\"data\":{}}");
             }
-            if (req.url().contains("/favorite-track/list?page=1&size=500")) {
+            if (req.url().contains("/favorite-track/list?page=1&size=100")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"fav-1\"},{\"track\":{\"guid\":\"fav-2\"}}],\"total\":2}}");
             }
             return Mono.error(new AssertionError("Unexpected URL: " + req.url()));

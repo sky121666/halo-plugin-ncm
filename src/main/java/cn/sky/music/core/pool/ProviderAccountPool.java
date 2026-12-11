@@ -207,7 +207,18 @@ public class ProviderAccountPool extends AbstractExtension {
         private String reusedDeviceSecretName;
         private ConfirmDispatch confirmDispatch;
         private Instant slotDeadline;
+        private Instant qrExpiresAt;
         private Instant createdAt;
+
+        public Instant expiresAt() {
+            return qrExpiresAt != null && (slotDeadline == null || qrExpiresAt.isBefore(slotDeadline))
+                ? qrExpiresAt : slotDeadline;
+        }
+
+        public boolean activeAt(Instant now) {
+            Instant deadline = expiresAt();
+            return deadline != null && now.isBefore(deadline);
+        }
     }
 
     @Data

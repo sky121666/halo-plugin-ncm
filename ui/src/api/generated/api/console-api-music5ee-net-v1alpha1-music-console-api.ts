@@ -136,7 +136,7 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiAxiosParamCreator = fun
             };
         },
         /**
-         * 管理员取消进行中绑号占位
+         * 管理员取消指定绑号占位与本地扫码会话
          * @param {string} p 音源 ID
          * @param {MusicAdminCancelReservationRequest} musicAdminCancelReservationRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
@@ -1328,7 +1328,7 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp = function(configura
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * 管理员取消进行中绑号占位
+         * 管理员取消指定绑号占位与本地扫码会话
          * @param {string} p 音源 ID
          * @param {MusicAdminCancelReservationRequest} musicAdminCancelReservationRequest 
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
@@ -1673,7 +1673,7 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFactory = function (con
             return localVarFp.cancelConsolePreflightJob(requestParameters.jobId, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * 管理员取消进行中绑号占位
+         * 管理员取消指定绑号占位与本地扫码会话
          * @param {ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiCancelConsoleReservationRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -2448,7 +2448,7 @@ export class ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi extends BaseAPI {
     }
 
     /**
-     * 管理员取消进行中绑号占位
+     * 管理员取消指定绑号占位与本地扫码会话
      * @param {ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiCancelConsoleReservationRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}

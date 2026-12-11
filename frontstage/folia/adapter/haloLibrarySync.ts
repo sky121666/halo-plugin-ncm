@@ -27,9 +27,11 @@ import { FAVORITE_PLAYLIST_NAME } from '../services/foliaPlaylist/foliaPlaylistR
 import {
     ensureFoliaPlaylistStorage,
     fromEntryRow,
+    putPlaylistRow,
     readEntryRows,
     readPlaylistRow,
     readPlaylistRows,
+    replaceEntryRows,
     subscribeFoliaPlaylists,
     toEntryRow,
     withFreshCover,
@@ -46,6 +48,7 @@ import {
 import type { SongResult } from '../types';
 import type { FoliaPlaylistEntry, FoliaPlaylistOrigin } from '../types/foliaPlaylist';
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
+import { refreshHaloSongCovers } from './haloCoverRefresh';
 import {
     encodeOwnerKey,
     getActivePrivacyScope,
@@ -53,7 +56,7 @@ import {
     getScopedLocalStorageKey,
     normalizeOwnerKey,
 } from './haloPrivacyScope';
-import { encodeResourceRef } from './resourceRef';
+import { decodeResourceRef, encodeResourceRef } from './resourceRef';
 
 export const LIBRARY_SYNC_ENABLED_KEY = 'halo_music_library_sync_enabled';
 const LIBRARY_REVS_PREFIX = 'halo_music_lib_revs_v1::';
@@ -319,6 +322,10 @@ export function sanitizeCoverUrlForCloud(raw: string | null | undefined): string
         const u = new URL(trimmed);
         if (u.protocol !== 'https:' || u.username || u.password) return null;
         if (isDisallowedCoverHost(u.hostname)) return null;
+        if (u.hash.startsWith('#halo-cover-read=')) {
+            u.hash = '';
+            return u.toString();
+        }
         return trimmed;
     } catch {
         return null;
@@ -335,9 +342,11 @@ export function serializeSongToLibraryTrack(key: string, song: SongResult): Libr
     const pd = (sourceRef.providerData ?? {}) as Record<string, unknown>;
     const serverId = typeof pd.serverId === 'string' && pd.serverId.trim().length > 0 ? pd.serverId.trim() : null;
     let encodedRef = typeof pd.encodedRef === 'string' && pd.encodedRef.trim().length > 0 ? pd.encodedRef.trim() : '';
+    const cloud = sourceRef.variant === 'cloud';
+    if (cloud && (typeof pd.haloBindingId !== 'string' || !pd.haloBindingId)) return null;
     if (!encodedRef) {
         try {
-            encodedRef = encodeResourceRef({ provider, serverId, kind: 'TRACK', itemId: mediaId });
+            encodedRef = encodeResourceRef({ provider, serverId, kind: cloud ? 'CLOUD_TRACK' : 'TRACK', itemId: mediaId });
         } catch {
             return null;
         }
@@ -388,11 +397,13 @@ export function deserializeLibraryTrackToSong(item: LibraryTrackItem): SongResul
             encodedRef = '';
         }
     }
+    let cloud = false;
+    try { cloud = decodeResourceRef(encodedRef).kind === 'CLOUD_TRACK'; } catch { /* legacy track */ }
     const artists = Array.isArray(item.artists) && item.artists.length > 0
         ? item.artists.map(a => ({ id: a.id || a.name || 'unknown', name: a.name || '' }))
         : [{ id: 'unknown', name: '未知歌手' }];
     return {
-        id: mediaId,
+        id: cloud ? encodedRef : mediaId,
         name: item.title || '',
         artists,
         album: {
@@ -405,13 +416,15 @@ export function deserializeLibraryTrackToSong(item: LibraryTrackItem): SongResul
             kind: 'online',
             providerId: provider,
             mediaId,
+            ...(cloud ? { variant: 'cloud' } : {}),
             providerData: {
+                ...(item.opaqueIds ?? {}),
                 encodedRef,
                 serverId,
                 ...(item.coverRef ? { coverRef: item.coverRef } : {}),
-                ...(item.opaqueIds ?? {}),
             },
         },
+        ...(cloud ? { itemKind: 'cloud' } : {}),
     };
 }
 
@@ -1616,6 +1629,8 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
 
     const revs = readCachedRevisions(ownerKey);
     let hadConflict = false;
+    // Only a write moves the quota counters; a pull-only sync is already told by the status above.
+    let didWrite = false;
 
     try {
         if (isCloudCompletelyEmpty(status)) {
@@ -1628,6 +1643,7 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
                         const r = await pushOnePlaylist(ownerKey, gen, row.id, revs, status.maxTracksPerPlaylist);
                         if (!isSessionStill(ownerKey, gen)) return;
                         if (r.conflict) hadConflict = true;
+                        didWrite = true;
                         dirtyPlaylistIds.delete(row.id);
                     } catch (err) {
                         if (isSessionStill(ownerKey, gen)) dirtyPlaylistIds.add(row.id);
@@ -1640,6 +1656,7 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
                     const r = await pushManifestDoc(ownerKey, gen, revs, status.maxPlaylists, status.maxTracksPerPlaylist);
                     if (!isSessionStill(ownerKey, gen)) return;
                     if (r.conflict) hadConflict = true;
+                    didWrite = true;
                     dirtyManifest = false;
                 } catch (err) {
                     if (isSessionStill(ownerKey, gen)) dirtyManifest = true;
@@ -1651,6 +1668,7 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
                     const r = await pushScratchpadDoc(ownerKey, gen, revs);
                     if (!isSessionStill(ownerKey, gen)) return;
                     if (r.conflict) hadConflict = true;
+                    didWrite = true;
                     dirtyScratchpad = false;
                 } catch (err) {
                     if (isSessionStill(ownerKey, gen)) dirtyScratchpad = true;
@@ -1662,6 +1680,7 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
                     const r = await pushNotesShardDoc(ownerKey, gen, shard, revs);
                     if (!isSessionStill(ownerKey, gen)) return;
                     if (r.conflict) hadConflict = true;
+                    didWrite = true;
                     dirtyNoteShards.delete(shard);
                 } catch (err) {
                     if (isSessionStill(ownerKey, gen)) dirtyNoteShards.add(shard);
@@ -1701,6 +1720,7 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
                 const res = await flushDirtyInternal(ownerKey, gen, revs, status.maxPlaylists, status.maxTracksPerPlaylist);
                 if (!isSessionStill(ownerKey, gen)) return;
                 if (res.conflict) hadConflict = true;
+                didWrite = true;
             }
         }
 
@@ -1708,12 +1728,13 @@ async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Pro
         revs.hydrated = true;
         writeCachedRevisions(ownerKey, revs);
 
-        // Refresh quota counters after writes
-        const latestStatus = await fetchHaloLibraryStatus(ownerKey).catch(() => null);
+        // Read the quota back only where this sync wrote: the status read at the start is already
+        // this account's, and a pull-only pass has not changed what it counts.
+        const latestStatus = didWrite ? await fetchHaloLibraryStatus(ownerKey).catch(() => null) : null;
         if (!isSessionStill(ownerKey, gen)) return;
         updateSnapshot({
-            usedBytes: latestStatus?.usedBytes ?? snapshot.usedBytes,
-            playlistCount: latestStatus?.playlistCount ?? snapshot.playlistCount,
+            usedBytes: latestStatus?.usedBytes ?? status.usedBytes ?? snapshot.usedBytes,
+            playlistCount: latestStatus?.playlistCount ?? status.playlistCount ?? snapshot.playlistCount,
             manifestRevision: latestStatus?.manifestRevision ?? revs.manifestRevision,
             status: 'synced',
             message: hadConflict
@@ -1890,7 +1911,7 @@ function scheduleDirtyFlush(): void {
 }
 
 function handleLocalPlaylistsChange(change: FoliaPlaylistsChange): void {
-    if (applyingRemote || change.remote === true) return;
+    if (applyingRemote || change.coverOnly || change.remote === true) return;
     if (!isSyncActive()) return;
     if (change.all) {
         dirtyManifest = true;
@@ -1945,8 +1966,62 @@ function installLocalWatchers(): void {
 
 // ---------- Public driver API ----------
 
+const FAVORITE_COVER_REPAIR_LIMIT = 50;
+
+/**
+ * Local favorites are the one playlist the adapter can repair on its own: it is a Folia row with
+ * the full song snapshots, so a ticket written days ago would be drawn exactly as stored. Re-read
+ * a bounded head of it through the current owner. Update only covers still matching the snapshot
+ * read before the request, since items can be reordered, edited or removed while it is in flight.
+ */
+export async function repairHaloFavoriteCovers(): Promise<number> {
+    const generation = getActivePrivacyScope().generation;
+    const database = foliaPlaylistsDatabase;
+    const isCurrent = () => getActivePrivacyScope().generation === generation && database === foliaPlaylistsDatabase;
+    try {
+        await ensureFoliaPlaylistStorage();
+        if (!isCurrent()) return 0;
+        const rows = await readPlaylistRows();
+        const favorite = rows.find(row => row.isFavorite === true && row.entryCount > 0);
+        if (!favorite || !isCurrent()) return 0;
+        const entries = await readEntryRows(favorite.id, FAVORITE_COVER_REPAIR_LIMIT);
+        if (entries.length === 0 || !isCurrent()) return 0;
+        const refreshed = await refreshHaloSongCovers(entries.map(entry => entry.song), {
+            isCancelled: () => !isCurrent(),
+        });
+        const updates = entries.flatMap((entry, index) => {
+            const coverUrl = refreshed[index]?.album?.coverUrl;
+            return coverUrl && coverUrl !== entry.song.album?.coverUrl ? [{ entry, coverUrl }] : [];
+        });
+        if (updates.length === 0 || !isCurrent()) return 0;
+
+        return await writeFoliaPlaylists(async write => {
+            if (!isCurrent()) return 0;
+            const playlist = await readPlaylistRow(favorite.id);
+            if (!playlist?.isFavorite || !isCurrent()) return 0;
+            const currentRows = await database.entries.bulkGet(updates.map(update => [favorite.id, update.entry.key]));
+            const changed = currentRows.flatMap((row, index) => {
+                const { entry, coverUrl } = updates[index];
+                if (!row || row.song.album?.coverUrl !== entry.song.album?.coverUrl) return [];
+                return [{ ...row, song: { ...row.song, album: { ...row.song.album, coverUrl } } }];
+            });
+            if (changed.length === 0 || !isCurrent()) return 0;
+            await database.entries.bulkPut(changed);
+            if (!isCurrent()) throw new Error('Cover refresh owner changed');
+            const currentSummary = await withFreshCover(playlist);
+            if (!isCurrent()) throw new Error('Cover refresh owner changed');
+            await putPlaylistRow(write, currentSummary);
+            return changed.length;
+        }, { coverOnly: true });
+    } catch {
+        return 0;
+    }
+}
+
 export async function initHaloLibrarySyncDriver(): Promise<void> {
     installLocalWatchers();
+    // Boot repair runs for guests too: their favorites never come back through a cloud pull.
+    void repairHaloFavoriteCovers();
     const ownerKey = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
     const rt = getHaloRuntimeConfig();
     const syncEnabled = readLibrarySyncEnabled();

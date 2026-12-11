@@ -17,7 +17,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -97,15 +99,26 @@ public class MusicMaintenanceScheduler {
         Flux<Integer> providerSweeps = Flux.fromIterable(registry.all())
             .concatMap(provider -> {
                 String providerId = provider.descriptor().id();
-                provider.capability(MusicProvider.AuthCapability.class)
-                    .ifPresent(auth -> {
-                        int purged = auth.purgeExpiredSessions();
-                        if (purged > 0) {
-                            log.debug("[music-v1] Purged {} expired auth sessions for {}", purged, providerId);
-                        }
-                    });
+                var auth = provider.capability(MusicProvider.AuthCapability.class).orElse(null);
+                Set<String> roundsToCheck;
+                if (auth == null) {
+                    roundsToCheck = Set.of();
+                } else {
+                    int purged = auth.purgeExpiredSessions();
+                    if (purged > 0) {
+                        log.debug("[music-v1] Purged {} expired auth sessions for {}", purged, providerId);
+                    }
+                    roundsToCheck = auth.localAuthReservationIds();
+                }
+                // 先取本地快照再读共享池，避免把读池期间刚发起的轮次误当成远端取消。
                 Mono<Integer> drainRetired = poolService.getOrCreatePool(providerId)
                     .flatMapMany(pool -> {
+                        if (!roundsToCheck.isEmpty()) {
+                            var activeRounds = pool.getSpec().getReservations().values().stream()
+                                .map(reservation -> reservation.getOpId()).collect(Collectors.toSet());
+                            roundsToCheck.stream().filter(opId -> !activeRounds.contains(opId))
+                                .forEach(opId -> AccountPoolService.closeLocalAuthSession(auth, opId));
+                        }
                         List<String> retired = pool.getSpec().getServers().entrySet().stream()
                             .filter(e -> e.getValue() != null && e.getValue().getStatus() == ServerStatus.RETIRED)
                             .map(java.util.Map.Entry::getKey)

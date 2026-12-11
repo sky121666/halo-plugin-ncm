@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.1-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.2-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -19,16 +19,18 @@
 | 音源平台 | 游客浏览 / 试听 | 站点「精选歌单」 | 链接直贴解析 | 文章插歌卡片 | 个人绑定方式 | 逐字 / 歌词格式 |
 | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
 | 🔴 **网易云音乐** (`netease`) | ✅ 支持 | ✅ 游客可播 / 默认播 | ✅ 自动识别 | ✅ 支持 | 扫码 · 短信 · 密码 | `LRC` · `YRC` 逐字 |
-| 🟢 **QQ 音乐** (`qq`) | ✅ 支持 | ✅ 游客可播 / 默认播 | ✅ 自动识别 | ✅ 支持 | 微信 · 手机 QQ · QQ 音乐扫码 | `LRC` · `QRC` 逐字 |
+| 🟢 **QQ 音乐** (`qq`) | 可浏览，部分整曲可播，片段试听需绑定 | 可展示、可设为默认，逐曲按访问者权限播放 | ✅ 自动识别 | ✅ 支持 | 微信 · 手机 QQ · QQ 音乐扫码 | `LRC` · `QRC` 逐字 |
 | 🔵 **酷狗音乐** (`kugou`) | ✅ 支持 | ✅ 游客可播 / 默认播 | ✅ 自动识别 | ✅ 支持 | 酷狗 App 扫码 · 短信 | `LRC` · `KRC` 逐字 |
 | 🟣 **OpenSubsonic / Navidrome** (`subsonic`) | 🛡️ 需展柜 | 🛡️ 开启 Showcase 展柜可播 | 手动选源 / ID | ✅ 支持 | 账号密码 · API Key（NAS） | `LRC` · 纯文本 |
-| 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 仅本人 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
+| 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
+
+`v1.0.2` 补齐多音源目录分页、云盘和个人曲库能力，改善试听、播放恢复与旧封面加载。OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。 [版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.2) · [Folia Web 适配与验收](docs/Folia-Web-适配验收.md)
 
 ### 📀 歌单可用范围速览
 
 | 歌单场景 | 可用音源 | 核心能力 |
 | :--- | :--- | :--- |
-| **⭐ 站点精选歌单**（游客免登可听） | **网易云 · QQ 音乐 · 酷狗音乐** + 开启只读 Showcase 的 **Navidrome / OpenSubsonic** | 粘贴分享链接自动解析元信息与封面、自定义排序、设为游客默认播放、纯游客可播率一键预检 |
+| **⭐ 站点精选歌单**（游客可浏览） | **网易云 · QQ 音乐 · 酷狗音乐** + 开启只读 Showcase 的 **Navidrome / OpenSubsonic** | 分享链接解析、排序、默认歌单和游客可播率预检。整曲或试听取决于该访问者获得的播放权限。 |
 | **📂 我的歌单**（个人跨源聚合） | **以上全部 5 个在线音源混编** | 跨平台建单/收藏/速记簿/`#` 标签/歌曲笔记、Halo 个人资料库云端同步、游客本地暂存一键导入 |
 | **💾 本地音乐**（本机目录） | 浏览器本地音频文件夹 | 设备本地隔离读取与播放，不上传服务器 |
 
@@ -77,7 +79,7 @@
 | :--- | :--- | :--- | :--- |
 | **设置与账号绑定** | 旧设置 / 单网易云绑定 | 独立 `v1` 代际，不自动迁移 | 升级后在「设置」「工具 → 网抑云」「个人中心」重配并重绑 |
 | **加密密钥变量** | `NCM_SECRET_KEY` | `MUSIC_SECRET_KEYRING` / `MUSIC_SECRET_KEY` / `MUSIC_SECRET_FILE` | 如自定义过环境变量请切换新变量名 |
-| **API 与写校验头** | 970 项原始透传 · `X-NCM-Request` | 统一 `/music/v1/**` & `v1alpha1` · `X-Music-Request: 1` | 自定义调用方按新 OpenAPI 契约适配 |
+| **API 与写校验头** | 旧网易云 API（`v0.1.1` 注册表共 459 项）· `X-NCM-Request` | 统一 `/music/v1/**` & `v1alpha1` · `X-Music-Request: 1` | 自定义调用方按新 OpenAPI 契约适配 |
 | **主题 Finder / RBAC** | `ncmFinder` · 旧角色模板 | `musicFinder` · `plugin-music-v1-role-*` | 自定义主题改用 `musicFinder`；非超管按需重授角色 |
 | **默认权限策略** | 较宽松 | 绑号 / AI / 云同步默认 `ADMIN_ONLY`；悬浮播放器默认关闭 | 升级后按站点需求在「设置」中开启 |
 | **运行环境** | Halo 2.22+ | **Halo >= 2.27.0**（JDK 21）；AI 需可选 `ai-foundation >=1.4.0 & <2.0.0` | 升级前确认 Halo 版本达标 |
@@ -106,7 +108,7 @@
 ```
 
 - **MIT**：Java 后端（含 5 大音源实现）、Console / UC / 编辑器 Vue UI、`mini-player` 与 `card.js`（见 [LICENSE](LICENSE) 与 [licenses/](licenses/)）。
-- **AGPL-3.0**：`/music` 独立页（基于钉死提交的 `chthollyphile/folia-major`），隔离于 `frontstage/folia/`。插件内置轻量源码构建归档 `/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz`（约 `326 KB`，含补丁、适配器、脚本与 SHA-256 校验）；含上游源码压缩包的完整离线归档 `halo-folia-source-full-<tag>.tar.gz` 随每次 GitHub Release 同步提供。
+- **AGPL-3.0**　`/music` 独立页基于固定提交的 `chthollyphile/folia-major`。插件内置的 `/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz` 包含适配器、补丁、构建脚本和上游源码的 SHA-256。GitHub Release 另提供含上游源码的完整离线归档 `halo-folia-source-full-<tag>.tar.gz`。
 
 ## 📚 进阶文档
 

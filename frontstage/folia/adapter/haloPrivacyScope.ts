@@ -320,16 +320,23 @@ export function getScopedDatabaseName(
     return `${baseName}::${encodeURIComponent(normalized)}`;
 }
 
+/** Return the encoded owner for a Tier-1 localStorage key, or null for a device-local key. */
+export function getScopedLocalStorageOwner(
+    baseKey: string,
+    ownerKey: string = currentScope.ownerKey,
+): string | null {
+    if (!haloRuntimeEnabled || !OWNER_LOCAL_STORAGE_KEYS.has(baseKey)) return null;
+    const normalized = normalizeOwnerKey(ownerKey);
+    return normalized === 'guest' ? null : encodeURIComponent(normalized);
+}
+
 /** Resolve Tier-1 owner-partitioned localStorage key (`baseKey` for guest, `baseKey::<ownerSafe>` for logged-in). */
 export function getScopedLocalStorageKey(
     baseKey: string,
     ownerKey: string = currentScope.ownerKey,
 ): string {
-    if (!haloRuntimeEnabled) return baseKey;
-    if (!OWNER_LOCAL_STORAGE_KEYS.has(baseKey)) return baseKey;
-    const normalized = normalizeOwnerKey(ownerKey);
-    if (normalized === 'guest') return baseKey;
-    return `${baseKey}::${encodeURIComponent(normalized)}`;
+    const owner = getScopedLocalStorageOwner(baseKey, ownerKey);
+    return owner === null ? baseKey : `${baseKey}::${owner}`;
 }
 
 export function isScopedCacheKey(rawKey: string, scope: HaloPrivacySnapshot = currentScope): boolean {

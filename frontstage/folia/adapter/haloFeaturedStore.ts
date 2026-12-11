@@ -5,6 +5,7 @@ import {
     fetchHaloFeatured,
     hasHaloRuntimeConfig,
     type HaloFeaturedPlaylistDto,
+    type HaloProviderDescriptorDto,
 } from './haloApi';
 import { getHaloProviderDescriptor } from './haloAuthFlows';
 
@@ -99,12 +100,19 @@ export async function loadHaloFeaturedPlaylists(force = false): Promise<HaloFeat
     return req;
 }
 
-/** True when an unbound guest can browse the provider's explore feed without hitting a login wall. */
+/** Showcase permits published resources with a server and ref. Search and Explore use the public catalog. */
+export function canHaloReadPublicCatalog(desc: HaloProviderDescriptorDto): boolean {
+    return desc.enabled
+        && (!desc.playbackSurface || desc.playbackSurface === 'audio')
+        && desc.accessModel === 'PUBLIC_GUEST_AND_ACCOUNT'
+        && desc.effective?.canPublicRead === true;
+}
+
 export function canHaloProviderPublicExplore(providerId: string): boolean {
-    if (!providerId) return false;
     const desc = getHaloProviderDescriptor(providerId);
-    if (!desc || !desc.enabled) return false;
-    return Boolean(desc.effective?.canPublicRead && (desc.capabilities ?? []).includes('EXPLORE'));
+    return Boolean(desc && canHaloReadPublicCatalog(desc) && (desc.operations
+        ? desc.operations.some(operation => operation === 'EXPLORE_HOME' || operation === 'EXPLORE_FEED')
+        : desc.capabilities?.includes('EXPLORE')));
 }
 
 export type SmartLandingChoice = 'featured' | 'explore' | 'online' | 'folia' | 'local' | 'keep';

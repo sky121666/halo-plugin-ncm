@@ -22,6 +22,7 @@ import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
@@ -48,14 +49,16 @@ import run.halo.app.extension.ReactiveExtensionClient;
 public class MediaProxyHandler {
 
     private static final int DEFAULT_MAX_SERVER_STREAMS = 16;
-    private static final Duration MAX_AUDIO_STREAM_LIFETIME = Duration.ofMinutes(30);
-    private static final Duration REVOCATION_POLL_INTERVAL = Duration.ofSeconds(15);
+    static final Duration DEFAULT_MAX_AUDIO_STREAM_LIFETIME = Duration.ofMinutes(30);
+    static final Duration DEFAULT_REVOCATION_POLL_INTERVAL = Duration.ofSeconds(15);
 
     private final MusicAccessService access;
     private final RequestGuard guard;
     private final MusicSettings settings;
     private final MusicProvider.SafeHttpClient http;
     private final ReactiveExtensionClient client;
+    private final Duration maxAudioStreamLifetime;
+    private final Duration revocationPollInterval;
     private final AtomicInteger siteInFlight = new AtomicInteger();
     private final Map<String, Integer> ipInFlight = new ConcurrentHashMap<>();
     private final Map<String, Integer> serverInFlight = new ConcurrentHashMap<>();
@@ -79,11 +82,32 @@ public class MediaProxyHandler {
         MusicProvider.SafeHttpClient http,
         ReactiveExtensionClient client
     ) {
+        this(access, guard, settings, http, client,
+            DEFAULT_REVOCATION_POLL_INTERVAL, DEFAULT_MAX_AUDIO_STREAM_LIFETIME);
+    }
+
+    MediaProxyHandler(
+        MusicAccessService access,
+        RequestGuard guard,
+        MusicSettings settings,
+        MusicProvider.SafeHttpClient http,
+        ReactiveExtensionClient client,
+        Duration revocationPollInterval,
+        Duration maxAudioStreamLifetime
+    ) {
+        if (revocationPollInterval == null || revocationPollInterval.isZero() || revocationPollInterval.isNegative()) {
+            throw new IllegalArgumentException("revocationPollInterval must be positive");
+        }
+        if (maxAudioStreamLifetime == null || maxAudioStreamLifetime.isZero() || maxAudioStreamLifetime.isNegative()) {
+            throw new IllegalArgumentException("maxAudioStreamLifetime must be positive");
+        }
         this.access = access;
         this.guard = guard;
         this.settings = settings;
         this.http = http;
         this.client = client;
+        this.revocationPollInterval = revocationPollInterval;
+        this.maxAudioStreamLifetime = maxAudioStreamLifetime;
     }
 
     public Mono<ServerResponse> handle(ServerRequest req) {
@@ -91,6 +115,7 @@ public class MediaProxyHandler {
             ResourceRef ref = ResourceRefCodec.decode(req.pathVariable("ref"));
             String ticket = HttpSupport.singleQueryParam(req, "ticket");
             String size = HttpSupport.singleQueryParam(req, "size");
+            String renewCover = HttpSupport.singleQueryParam(req, "renewCover");
             String rangeHeader = MediaProxyValidator.validateClientRangeHeader(req.headers().firstHeader(HttpHeaders.RANGE));
             String ifRange = req.headers().firstHeader(HttpHeaders.IF_RANGE);
 
@@ -119,18 +144,31 @@ public class MediaProxyHandler {
                         }
                     }
                 };
+                if (renewCover != null) {
+                    return renewCoverResponse(req, ref, ticket, renewCover, rangeHeader, ifRange)
+                        .doFinally(signal -> releaseOnce.run());
+                }
                 return guard.resolveCaller(req)
-                    .flatMap(caller -> access.revalidateMediaTicket(ticket, ref, caller)
-                        .flatMap(auth -> {
+                    .flatMap(caller -> access.authorizeMediaRequest(ticket, ref, caller)
+                        .flatMap(authorized -> {
+                            var auth = authorized.auth();
                             var cap = auth.provider().capability(MusicProvider.MediaProxyCapability.class)
                                 .orElseThrow(() -> new MusicException(MusicErrorCode.NOT_FOUND, "Provider has no media proxy"));
-                            return cap.buildMediaRequest(auth.callerContext(), ref, rangeHeader, ifRange, size)
+                            // 旧 TRACK 票据依原资源种类验签和授权，再按媒体 SPI 的音频种类派发。
+                            ResourceRef nativeRef = authorized.ref();
+                            ResourceRef mediaRef = nativeRef.kind() == ResourceKind.TRACK
+                                ? new ResourceRef(nativeRef.provider(), nativeRef.serverId(), ResourceKind.MEDIA, nativeRef.itemId())
+                                : nativeRef;
+                            return cap.buildMediaRequest(auth.callerContext(), mediaRef, rangeHeader, ifRange, size)
                                 .flatMap(up -> {
                                     var httpReq = new MusicProvider.SafeHttpClient.Request(
                                         up.method(), up.url(), up.headers(), null, serverId, true);
                                     if (up.expectImage()) {
                                         return http.executeStream(httpReq, streamResp ->
                                             buildBoundedImageResponse(up.maxBytes(), streamResp))
+                                            .flatMap(response -> auth.revocable()
+                                                ? access.revalidateMediaTicket(ticket, ref, caller).thenReturn(response)
+                                                : Mono.just(response))
                                             .doFinally(sig -> releaseOnce.run());
                                     }
                                     return http.executeStream(httpReq, streamResp ->
@@ -141,6 +179,39 @@ public class MediaProxyHandler {
                     .doOnCancel(releaseOnce);
             });
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    /**
+     * 封面地址按需续签：只接受有效签名且匹配的 COVER 票据，在有限窗口内重新执行完整授权，
+     * 返回新的展示地址；不读取上游字节，也不能续签音频或任意 URL。
+     */
+    private Mono<ServerResponse> renewCoverResponse(
+        ServerRequest req,
+        ResourceRef ref,
+        String ticket,
+        String renewCover,
+        String rangeHeader,
+        String ifRange
+    ) {
+        if (!"1".equals(renewCover)) {
+            return HttpSupport.errorResponse(new MusicException(
+                MusicErrorCode.INVALID_ARGUMENT, "renewCover must be 1"));
+        }
+        if (ref.kind() != ResourceKind.COVER) {
+            return HttpSupport.errorResponse(new MusicException(
+                MusicErrorCode.FORBIDDEN, "Only covers can be renewed"));
+        }
+        if (rangeHeader != null || (ifRange != null && !ifRange.isBlank())) {
+            return HttpSupport.errorResponse(new MusicException(
+                MusicErrorCode.INVALID_ARGUMENT, "Cover renewal does not accept Range"));
+        }
+        return guard.resolveCaller(req)
+            .flatMap(caller -> access.renewCoverUrl(ticket, ref, caller))
+            .flatMap(url -> ServerResponse.ok()
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_NO_STORE)
+                .header("X-Content-Type-Options", "nosniff")
+                .bodyValue(Map.of("coverUrl", url)));
     }
 
     private Mono<Integer> resolveMaxServerStreams(String serverId) {
@@ -156,7 +227,7 @@ public class MediaProxyHandler {
 
     private Mono<ServerResponse> buildBoundedImageResponse(long maxBytes, MusicProvider.SafeHttpClient.StreamResponse resp) {
         int status = resp.status();
-        Mono<ServerResponse> err = mapErrorStatus(status, firstHeader(resp.headerValues(HttpHeaders.CONTENT_RANGE)));
+        Mono<ServerResponse> err = mapErrorStatus(resp);
         if (err != null) {
             resp.close();
             return err;
@@ -209,7 +280,7 @@ public class MediaProxyHandler {
             releaseOnce.run();
         };
         int status = resp.status();
-        Mono<ServerResponse> err = mapErrorStatus(status, firstHeader(resp.headerValues(HttpHeaders.CONTENT_RANGE)));
+        Mono<ServerResponse> err = mapErrorStatus(resp);
         if (err != null) {
             closeAndRelease.run();
             return err;
@@ -228,13 +299,14 @@ public class MediaProxyHandler {
         copyIfPresent(resp.headerValues(HttpHeaders.ETAG), out, HttpHeaders.ETAG);
         copyIfPresent(resp.headerValues(HttpHeaders.LAST_MODIFIED), out, HttpHeaders.LAST_MODIFIED);
 
-        // 在途流周期性复核撤权/到期 + 最大总时长硬顶，确保撤权后中断长流
-        Flux<Boolean> revocationWatcher = Flux.interval(REVOCATION_POLL_INTERVAL, REVOCATION_POLL_INTERVAL)
-            .concatMap(tick -> access.revalidateMediaTicket(ticket, ref, caller)
+        // 已接受的流不再因原票据到期而中断，但撤权 / 换绑 / epoch 推进仍在轮询周期内生效；
+        // 30 分钟硬上限始终兜底，避免无限长连接。
+        Flux<Boolean> revocationWatcher = Flux.interval(revocationPollInterval, revocationPollInterval)
+            .concatMap(tick -> access.revalidateMediaStream(ticket, ref, caller)
                 .thenReturn(false)
                 .onErrorReturn(true))
             .filter(Boolean::booleanValue);
-        Mono<Long> maxLifetime = Mono.delay(MAX_AUDIO_STREAM_LIFETIME);
+        Mono<Long> maxLifetime = Mono.delay(maxAudioStreamLifetime);
 
         AtomicLong transferred = new AtomicLong();
         Flux<DataBuffer> bodyFlux = resp.bodyChunks()
@@ -263,9 +335,17 @@ public class MediaProxyHandler {
         }
     }
 
-    private static Mono<ServerResponse> mapErrorStatus(int status, String contentRange) {
+    private static Mono<ServerResponse> mapErrorStatus(MusicProvider.SafeHttpClient.StreamResponse resp) {
+        int status = resp.status();
         if (status == 401) {
             return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Upstream media unauthorized"));
+        }
+        if (status == 403) {
+            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Upstream refused media access"));
+        }
+        if (status == 429) {
+            return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "Upstream media rate limited",
+                resp.retryAfter(), null));
         }
         if (status == 404) {
             return Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Upstream media not found"));
@@ -277,6 +357,7 @@ public class MediaProxyHandler {
             ServerResponse.BodyBuilder b = ServerResponse.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                 .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_NO_STORE)
                 .header("X-Content-Type-Options", "nosniff");
+            String contentRange = firstHeader(resp.headerValues(HttpHeaders.CONTENT_RANGE));
             if (contentRange != null) b.header(HttpHeaders.CONTENT_RANGE, contentRange);
             return b.build();
         }

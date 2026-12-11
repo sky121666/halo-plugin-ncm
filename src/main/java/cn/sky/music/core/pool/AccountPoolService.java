@@ -25,6 +25,7 @@ import cn.sky.music.core.security.V1SecretStore;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.MusicProvider.AuthCapability;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import org.springframework.dao.OptimisticLockingFailureException;
 import reactor.core.publisher.Flux;
@@ -138,7 +140,7 @@ public class AccountPoolService {
             Spec spec = pool.getSpec();
             Instant now = clock.now();
             int activeRes = (int) spec.getReservations().values().stream()
-                .filter(r -> r.getSlotDeadline() != null && now.isBefore(r.getSlotDeadline()))
+                .filter(r -> r.activeAt(now))
                 .count();
             int occupied = countOccupied(spec, now);
             PoolAdmission.Snapshot snap = admission.measure(spec);
@@ -187,6 +189,9 @@ public class AccountPoolService {
     ) {
     }
 
+    private record ReservationChange(ReserveResult current, String replacedOpId) {
+    }
+
     /**
      * Step 1（Reserve）：登记预留与全部候选 UUIDv4 Secret 名称。
      * <ul>
@@ -196,6 +201,10 @@ public class AccountPoolService {
      * </ul>
      */
     public Mono<ReserveResult> reserve(ReserveRequest req) {
+        return reserve(req, null);
+    }
+
+    public Mono<ReserveResult> reserve(ReserveRequest req, AuthCapability auth) {
         String opId = UUID.randomUUID().toString();
         Duration ttl = req.ttl() == null ? DEFAULT_RESERVATION_TTL : req.ttl();
         return updatePoolWithRetry(req.providerId(), spec -> {
@@ -247,7 +256,7 @@ public class AccountPoolService {
             spec.getReservations().put(req.ownerKey(), next);
 
             admission.assertAdmissible(spec);
-            return new ReserveResult(
+            var result = new ReserveResult(
                 next.getOpId(),
                 next.getKind(),
                 next.getTargetBindingId(),
@@ -256,7 +265,36 @@ public class AccountPoolService {
                 next.getCandidateDeviceSecretName(),
                 next.getReusedDeviceSecretName(),
                 next.getSlotDeadline());
-        });
+            return new ReservationChange(result, prevRes == null ? null : prevRes.getOpId());
+        }).doOnNext(change -> closeLocalAuthSession(auth, change.replacedOpId()))
+            .map(ReservationChange::current);
+    }
+
+    /** 按当前轮次写入源端实际有效期，保留原占位上限供有效轮次替换时继承。 */
+    public Mono<Void> publishQrExpiry(String providerId, String ownerKey, String opId, Instant deadline) {
+        return updatePoolWithRetry(providerId, spec -> {
+            Reservation res = spec.getReservations().get(ownerKey);
+            Instant now = clock.now();
+            if (res == null || !opId.equals(res.getOpId()) || !res.activeAt(now) || !now.isBefore(deadline)) {
+                throw new MusicException(MusicErrorCode.GONE, "Reservation not found or expired");
+            }
+            if (deadline.isBefore(res.expiresAt())) {
+                res.setQrExpiresAt(deadline);
+                admission.assertAdmissible(spec);
+            }
+            return null;
+        }).then();
+    }
+
+    /** 发出二维码前重新确认轮次仍有效，挡住已被取消或替换的迟到发码结果。 */
+    public Mono<Void> requireActiveReservation(String providerId, String ownerKey, String opId) {
+        return client.fetch(ProviderAccountPool.class, ProviderAccountPool.poolName(providerId))
+            .filter(pool -> {
+                Reservation res = pool.getSpec().getReservations().get(ownerKey);
+                return res != null && opId.equals(res.getOpId()) && res.activeAt(clock.now());
+            })
+            .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.GONE, "Reservation not found or expired")))
+            .then();
     }
 
     public record ClaimConfirmRequest(
@@ -286,7 +324,7 @@ public class AccountPoolService {
             if (res == null || !req.opId().equals(res.getOpId())) {
                 return MutateResult.commitAndFail(new MusicException(MusicErrorCode.GONE, "Reservation not found or superseded"));
             }
-            if (!now.isBefore(res.getSlotDeadline())) {
+            if (!res.activeAt(now)) {
                 retireReservation(spec, req.ownerKey(), res, TerminalState.EXPIRED, now);
                 return MutateResult.commitAndFail(new MusicException(MusicErrorCode.GONE, "Reservation expired"));
             }
@@ -371,7 +409,7 @@ public class AccountPoolService {
             if (res == null || !req.opId().equals(res.getOpId())) {
                 throw new MusicException(MusicErrorCode.GONE, "Reservation not found or superseded");
             }
-            if (!now.isBefore(res.getSlotDeadline())) {
+            if (!res.activeAt(now)) {
                 retireReservation(spec, req.ownerKey(), res, TerminalState.EXPIRED, now);
                 throw new MusicException(MusicErrorCode.GONE, "Reservation expired");
             }
@@ -816,16 +854,11 @@ public class AccountPoolService {
 
     /** 精确按 {@code ownerKey + opId} 取消活动预留（迟到的 {@code Cancel(R1)} 绝不取消 {@code R2}）。 */
     public Mono<Boolean> cancelReservation(String providerId, String ownerKey, String opId) {
-        return updatePoolWithRetry(providerId, spec -> {
-            Instant now = clock.now();
-            Reservation res = spec.getReservations().get(ownerKey);
-            if (res == null || !opId.equals(res.getOpId())) {
-                return false;
-            }
-            retireReservation(spec, ownerKey, res, TerminalState.CANCELED, now);
-            admission.reclaimTerminalOpsIfTight(spec);
-            return true;
-        });
+        return cancelReservation(providerId, ownerKey, opId, null);
+    }
+
+    public Mono<Boolean> cancelReservation(String providerId, String ownerKey, String opId, AuthCapability auth) {
+        return cancelMatchingReservation(providerId, ownerKey, opId, auth, TerminalState.CANCELED, (spec, now) -> {});
     }
 
     /** 普通 UC 解绑：必须携带 {@code expectedBindingId}，防止旧重试删掉后来换绑的新账号。 */
@@ -883,20 +916,62 @@ public class AccountPoolService {
         String adminActor,
         String reason
     ) {
-        return updatePoolWithRetry(providerId, spec -> {
-            Instant now = clock.now();
-            Reservation res = spec.getReservations().get(ownerKey);
-            if (res == null || !opId.equals(res.getOpId())) {
-                return false;
-            }
-            retireReservation(spec, ownerKey, res, TerminalState.REVOKED, now);
+        return adminCancelReservation(providerId, ownerKey, opId, deny, adminActor, reason, null);
+    }
+
+    public Mono<Boolean> adminCancelReservation(
+        String providerId, String ownerKey, String opId, boolean deny, String adminActor, String reason, AuthCapability auth
+    ) {
+        return cancelMatchingReservation(providerId, ownerKey, opId, auth, TerminalState.REVOKED, (spec, now) -> {
             if (deny) {
                 putDeniedOwner(spec, ownerKey, adminActor, reason, now);
             }
             spec.setAuthzEpoch(spec.getAuthzEpoch() + 1);
-            admission.reclaimTerminalOpsIfTight(spec);
-            return true;
         });
+    }
+
+    private enum Cancellation {
+        CANCELED, RETIRED, NO_MATCH
+    }
+
+    private Mono<Boolean> cancelMatchingReservation(
+        String providerId, String ownerKey, String opId, AuthCapability auth, TerminalState state,
+        BiConsumer<Spec, Instant> afterRetire
+    ) {
+        return Mono.defer(() -> client.fetch(ProviderAccountPool.class, ProviderAccountPool.poolName(providerId))
+                .flatMap(pool -> {
+                    Spec spec = pool.getSpec();
+                    Instant now = clock.now();
+                    Reservation res = spec.getReservations().get(ownerKey);
+                    if (res == null || !opId.equals(res.getOpId())) {
+                        TerminalOp terminal = spec.getTerminalOps().get(opId);
+                        boolean ownedRetired = terminal != null && ownerKey.equals(terminal.getOwnerKey())
+                            && terminal.getState() != TerminalState.COMMITTED && terminal.getExpiresAt() != null
+                            && now.isBefore(terminal.getExpiresAt());
+                        return Mono.just(ownedRetired ? Cancellation.RETIRED : Cancellation.NO_MATCH);
+                    }
+                    retireReservation(spec, ownerKey, res, state, now);
+                    afterRetire.accept(spec, now);
+                    admission.reclaimTerminalOpsIfTight(spec);
+                    return client.update(pool).thenReturn(Cancellation.CANCELED);
+                }))
+            .retryWhen(poolRetry())
+            .defaultIfEmpty(Cancellation.NO_MATCH)
+            .doOnNext(result -> {
+                // 已退役的同一轮次允许再次释放本地句柄（上次可能由另一副本处理）。
+                if (result != Cancellation.NO_MATCH) closeLocalAuthSession(auth, opId);
+            })
+            .map(result -> result == Cancellation.CANCELED);
+    }
+
+    /** 轮次已经由本节点发起或由权威池授权退役。关闭失败由本地过期清理兜底。 */
+    public static void closeLocalAuthSession(AuthCapability auth, String opId) {
+        if (auth == null || opId == null) return;
+        try {
+            auth.cancelAuth(opId);
+        } catch (RuntimeException ignored) {
+            // 连接释放是尽力而为，已提交的池状态仍是权威结果。
+        }
     }
 
     public Mono<Boolean> removeDenylist(String providerId, String ownerKey) {
@@ -1279,7 +1354,7 @@ public class AccountPoolService {
     private void pruneExpired(Spec spec, Instant now) {
         List<Map.Entry<String, Reservation>> expiredRes = new ArrayList<>();
         for (var e : spec.getReservations().entrySet()) {
-            if (e.getValue().getSlotDeadline() != null && !now.isBefore(e.getValue().getSlotDeadline())) {
+            if (!e.getValue().activeAt(now)) {
                 expiredRes.add(e);
             }
         }
@@ -1383,9 +1458,7 @@ public class AccountPoolService {
     static int countOccupied(Spec spec, Instant now) {
         int count = spec.getBindings().size();
         for (var e : spec.getReservations().entrySet()) {
-            if (!spec.getBindings().containsKey(e.getKey())
-                && e.getValue().getSlotDeadline() != null
-                && now.isBefore(e.getValue().getSlotDeadline())) {
+            if (!spec.getBindings().containsKey(e.getKey()) && e.getValue().activeAt(now)) {
                 count++;
             }
         }
@@ -1417,10 +1490,14 @@ public class AccountPoolService {
                         return Mono.justOrEmpty(res.value());
                     }));
                 }))
-            .retryWhen(Retry.max(MAX_CAS_RETRIES)
-                .filter(OptimisticLockingFailureException.class::isInstance)
-                .onRetryExhaustedThrow((s, sig) ->
-                    new MusicException(MusicErrorCode.CONFLICT, "Concurrent pool update conflict; please retry", sig.failure())));
+            .retryWhen(poolRetry());
+    }
+
+    private static Retry poolRetry() {
+        return Retry.max(MAX_CAS_RETRIES)
+            .filter(OptimisticLockingFailureException.class::isInstance)
+            .onRetryExhaustedThrow((s, sig) ->
+                new MusicException(MusicErrorCode.CONFLICT, "Concurrent pool update conflict; please retry", sig.failure()));
     }
 
     private <T> Mono<T> updatePoolWithRetry(String providerId, Function<Spec, T> mutator) {

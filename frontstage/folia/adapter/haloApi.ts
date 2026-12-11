@@ -33,6 +33,10 @@ export interface HaloProviderDescriptorDto {
     accessModel: string;
     serverModel: string;
     capabilities: string[];
+    operations?: string[];
+    recommendationPreferenceEntries?: string[];
+    trackDetailsPerRequest?: number;
+    audioQualityLevels?: string[];
     authFlows: Array<{
         id: string;
         kind: string;
@@ -47,6 +51,7 @@ export interface HaloProviderDescriptorDto {
         canPublicRead: boolean;
         canBind: boolean;
         bound: boolean;
+        canReadLibrary?: boolean;
         canWrite: boolean;
         ownerKey?: string;
         bindingId?: string | null;
@@ -73,7 +78,10 @@ export class HaloApiError extends Error {
     readonly status: number;
     readonly code: string;
 
-    constructor(status: number, code: string, message: string) {
+    constructor(
+        status: number, code: string, message: string,
+        readonly retryAfterMs?: number, readonly upstreamCode?: number,
+    ) {
         super(message);
         this.name = 'HaloApiError';
         this.status = status;
@@ -152,6 +160,18 @@ export function getHaloRuntimeConfig(): HaloRuntimeConfig {
     }
 }
 
+function retryAfterMs(header: string | null, seconds: unknown): number | undefined {
+    const value = header?.trim() ?? '';
+    if (value) {
+        const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+        if (Number.isSafeInteger(delay) && delay > 0) return delay;
+    }
+    if (typeof seconds === 'number' && seconds > 0 && Number.isSafeInteger(seconds * 1000)) {
+        return seconds * 1000;
+    }
+    return undefined;
+}
+
 export async function haloFetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     const method = (init.method ?? 'GET').toUpperCase();
     const headers = new Headers(init.headers);
@@ -168,12 +188,16 @@ export async function haloFetchJson<T>(url: string, init: RequestInit = {}): Pro
         credentials: 'same-origin',
         headers,
     });
+    if (init.redirect === 'manual' && (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400))) {
+        throw new HaloApiError(401, 'auth_required', 'Halo sign-in required');
+    }
     const text = await resp.text();
     let payload: unknown = null;
     if (text) {
         try {
             payload = JSON.parse(text);
         } catch {
+            if (resp.ok) throw new HaloApiError(resp.status, 'invalid_response', 'Halo did not return JSON');
             payload = { message: text };
         }
     }
@@ -183,6 +207,8 @@ export async function haloFetchJson<T>(url: string, init: RequestInit = {}): Pro
             resp.status,
             typeof obj.error === 'string' ? obj.error : (typeof obj.code === 'string' ? obj.code : `HTTP_${resp.status}`),
             typeof obj.message === 'string' ? obj.message : `Request failed (${resp.status})`,
+            retryAfterMs(resp.headers.get('Retry-After'), obj.retryAfterSeconds),
+            typeof obj.upstreamCode === 'number' && Number.isSafeInteger(obj.upstreamCode) ? obj.upstreamCode : undefined,
         );
     }
     return payload as T;

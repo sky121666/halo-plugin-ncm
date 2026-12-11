@@ -53,14 +53,15 @@ class ThemeIndependentConsumerTest {
 
         SafeHttpClient stubHttp = req -> {
             if (req.url().contains("musicu.fcg")) {
+                String rpcKey = new String(req.body(), StandardCharsets.UTF_8).contains("\"q0\"") ? "q0" : "req";
                 String json = """
-                    {"req":{"code":0,"data":{"track_info":{
+                    {"code":0,"%s":{"code":0,"data":{"track_info":{
                       "id":97773,"mid":"001JD2","name":"晴天","interval":269,
                       "file":{"media_mid":"001JD2"},
                       "album":{"mid":"000MkM","name":"叶惠美"},
                       "singer":[{"mid":"0025NhlN","name":"周杰伦"}],
                       "pay":{"pay_play":0}
-                    }}}}""";
+                    }}}}""".formatted(rpcKey);
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }
             return Mono.just(new SafeHttpClient.Response(200, Map.of(), "{}".getBytes(StandardCharsets.UTF_8)));

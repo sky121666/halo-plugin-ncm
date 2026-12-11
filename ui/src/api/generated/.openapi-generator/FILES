@@ -101,6 +101,7 @@ models/music-uc-unbind-request.ts
 models/music-uc-unbind-response.ts
 models/music-user-config-update-request.ts
 models/music-user-config-view.ts
+models/page-result.ts
 models/remove-operation.ts
 models/replace-operation.ts
 models/test-operation.ts

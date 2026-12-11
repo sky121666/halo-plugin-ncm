@@ -4,6 +4,7 @@ import type { LyricData, SongResult, UnifiedSong } from '../types';
 import {
     OnlineProviderError,
     type AudioQualityPreference,
+    type ChorusRange,
     type LoginMethod,
     type LoginState,
     type MediaId,
@@ -11,10 +12,7 @@ import {
     type OnlineMusicProvider,
     type ProviderAudioSource,
     type ProviderCollection,
-    type ProviderExploreItem,
-    type ProviderExplorePage,
     type ProviderLyricsResult,
-    type ProviderPage,
     type ProviderUser,
 } from '../types/onlineMusic';
 import {
@@ -27,51 +25,54 @@ import {
 import {
     cancelHaloBinding,
     confirmHaloBinding,
+    haloQrDeadline,
     issueHaloRiskAck,
+    pollHaloBinding,
     renderHaloQrDataUrl,
-    startHaloBindingWithRetry,
+    startHaloBinding,
+    type HaloAuthFlowDto,
+    type HaloBindingPollDto,
 } from './haloAuthFlows';
+import {
+    beginHaloSourceLoginAttempt,
+    createHaloWebLoginSelfCheck,
+    haloSourceLoginObservations,
+    safeHaloQrLoginError,
+    supportsHaloWebLoginSelfCheck,
+    takeHaloLoginProfile,
+    trackHaloLoginProfile,
+    type HaloWebLoginAttempt,
+} from './haloWebLoginSelfCheck';
 import { registerHaloProviderBadgeColor } from './haloHomeTabs';
-import { encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
+import { registerHaloProviderCovers } from './haloProviderCovers';
+import { canHaloReadPublicCatalog } from './haloFeaturedStore';
+import {
+    getOnlineMusicProvider,
+    registerOnlineMusicProvider,
+    unregisterOnlineMusicProvider,
+} from '../services/onlineMusic/providerRegistry';
+import { declareSource } from '../services/onlineMusic/sourceDeclarations';
+import { encodeResourceRef, type HaloResourceRef } from './resourceRef';
+import { absentHaloResource, createHaloCatalog, type HaloQuery } from './haloProviderCatalog';
+import { createHaloPersonalLibrary } from './haloProviderLibrary';
+import { describeHaloFailure, haloPlaybackError, haloSongAvailability, type HaloPlaybackOutcome } from './haloPlaybackFailure';
+import {
+    getHaloSourcePolicy, type BackendLyricTrackDto, type HaloLyricPolicy, type HaloPreparedLyrics, type HaloQrLoginPolicy,
+} from './haloSourcePolicy';
+import {
+    haloSongPageUrl, haloTrackRef, invalidHaloResponse, mapAlbum, mapArtist, mapPlaylist, mapTrack, requiredItems,
+    resourceData, toOnlineProviderError, type BackendAlbumSummaryDto, type BackendArtistSummaryDto,
+    type BackendPlaylistSummaryDto, type BackendTrackDto,
+} from './haloProviderResources';
 import { LyricParserFactory } from '../utils/lyrics/LyricParserFactory';
+import { applyLineTextChorus } from '../utils/lyrics/chorusResolver';
 import { detectTimedLyricFormat } from '../utils/lyrics/formatDetection';
 import { parseLyricsByFormat } from '../utils/lyrics/parserCore';
 import { ensureLyricDataRenderHints } from '../utils/lyrics/renderHints';
+import { registerLyricSource, registerLyricSourceAccess, unregisterLyricSourceAccess } from '../utils/lyrics/lyricSources';
 import type { RawLyricSource } from '../utils/lyrics/types';
 
-interface BackendTrackDto {
-    ref: HaloResourceRef;
-    title: string;
-    artists?: Array<{ ref: HaloResourceRef; name: string }>;
-    album?: { ref: HaloResourceRef; title: string; coverUrl?: string | null } | null;
-    durationMs?: number;
-    coverUrl?: string | null;
-    coverProxyRef?: HaloResourceRef | null;
-    availability?: string;
-    opaqueIds?: Record<string, string>;
-}
-
-interface BackendPlaylistSummaryDto {
-    ref: HaloResourceRef;
-    title: string;
-    description?: string | null;
-    coverUrl?: string | null;
-    creatorName?: string | null;
-    creatorId?: string | null;
-    trackCount?: number;
-    owned?: boolean;
-    ownedByCaller?: boolean;
-}
-
-interface BackendAlbumSummaryDto {
-    ref: HaloResourceRef;
-    title: string;
-    coverUrl?: string | null;
-    trackCount?: number | null;
-}
-
-interface BackendPlayDto {
-    status: string;
+interface BackendPlayDto extends HaloPlaybackOutcome {
     url?: string;
     actualQuality?: string;
     replayGainDb?: number | null;
@@ -81,26 +82,18 @@ interface BackendPlayDto {
         originEndMs: number | null;
         durationMs: number | null;
     } | null;
-    message?: string | null;
 }
 
 interface BackendLyricDocDto {
     pureMusic?: boolean;
-    tracks?: Array<{
-        language: string;
-        role: string;
-        format: string;
-        content: string;
-        fallbackText?: string;
-    }>;
+    instrumental?: boolean;
+    tracks?: BackendLyricTrackDto[];
 }
 
-interface BackendPageDto<T> {
-    items?: T[];
-    offset?: number;
-    limit?: number;
-    total?: number;
-    hasMore?: boolean;
+// The Halo track enrichment API returns milliseconds. Folia consumes seconds on the lyric clock.
+interface BackendChorusRangeDto {
+    startTime: number;
+    endTime: number;
 }
 
 function mapQualityToBackend(quality: AudioQualityPreference): string {
@@ -134,172 +127,19 @@ function mapQualityFromBackend(raw?: string): AudioQualityPreference {
     }
 }
 
-function extractItemId(input: MediaId | SongResult | ProviderCollection): string {
-    if (typeof input === 'string' || typeof input === 'number') return String(input);
-    if ('sourceRef' in input && input.sourceRef && input.sourceRef.kind === 'online') {
-        return input.sourceRef.mediaId;
-    }
-    return String(input.id);
-}
-
-function extractServerId(
-    input: unknown,
-    fallback: string | null,
-): string | null {
-    if (input && typeof input === 'object') {
-        const obj = input as { sourceRef?: { providerData?: Record<string, unknown> }; providerData?: Record<string, unknown> };
-        const pd = obj.sourceRef?.providerData ?? obj.providerData;
-        if (pd && typeof pd.serverId === 'string' && pd.serverId.length > 0) {
-            return pd.serverId;
-        }
-    }
-    return fallback;
-}
-
-function mapTrack(providerId: string, raw: BackendTrackDto): UnifiedSong {
-    const itemId = raw.ref?.itemId ?? '';
-    const serverId = raw.ref?.serverId ?? null;
-    const coverUrl = raw.coverUrl ?? raw.album?.coverUrl ?? undefined;
-    const artists = (raw.artists ?? []).map(a => ({
-        id: a.ref?.itemId ?? a.name,
-        name: a.name ?? '',
-        catalogRef: a.ref?.itemId
-            ? { providerId, kind: 'artist' as const, id: a.ref.itemId }
-            : undefined,
-    }));
-    const albumId = raw.album?.ref?.itemId ?? '';
-    const encodedRef = raw.ref ? encodeResourceRef(raw.ref) : '';
-    const coverRef = raw.coverProxyRef ? encodeResourceRef(raw.coverProxyRef) : null;
-    return {
-        id: itemId,
-        name: raw.title ?? '',
-        artists: artists.length > 0 ? artists : [{ id: 'unknown', name: '未知歌手' }],
-        album: {
-            id: albumId || 'unknown',
-            name: raw.album?.title ?? '',
-            coverUrl,
-            catalogRef: albumId ? { providerId, kind: 'album', id: albumId } : undefined,
-        },
-        durationMs: typeof raw.durationMs === 'number' ? raw.durationMs : 0,
-        sourceRef: {
-            kind: 'online',
-            providerId,
-            mediaId: itemId,
-            providerData: {
-                encodedRef,
-                serverId,
-                ...(coverRef ? { coverRef } : {}),
-                ...(raw.opaqueIds ?? {}),
-            },
-        },
-        fee: raw.availability === 'VIP_OR_PAID' ? 1 : 0,
-    };
-}
-
-function mapPlaylist(providerId: string, raw: BackendPlaylistSummaryDto): ProviderCollection {
-    return {
-        providerId,
-        id: raw.ref?.itemId ?? '',
-        name: raw.title ?? '',
-        type: 'playlist',
-        coverUrl: raw.coverUrl ?? undefined,
-        description: raw.description ?? undefined,
-        trackCount: raw.trackCount ?? undefined,
-        isOwned: Boolean(raw.owned ?? raw.ownedByCaller),
-        creator: raw.creatorName
-            ? { id: raw.creatorId || raw.creatorName, nickname: raw.creatorName }
-            : undefined,
-        providerData: {
-            serverId: raw.ref?.serverId ?? null,
-            encodedRef: raw.ref ? encodeResourceRef(raw.ref) : '',
-        },
-    };
-}
-
-function mapAlbum(providerId: string, raw: BackendAlbumSummaryDto): ProviderCollection {
-    return {
-        providerId,
-        id: raw.ref?.itemId ?? '',
-        name: raw.title ?? '',
-        type: 'album',
-        coverUrl: raw.coverUrl ?? undefined,
-        trackCount: raw.trackCount ?? undefined,
-        providerData: {
-            serverId: raw.ref?.serverId ?? null,
-            encodedRef: raw.ref ? encodeResourceRef(raw.ref) : '',
-        },
-    };
-}
-
-interface BackendBindingStartDto {
-    opId: string;
-    flowId?: string;
-    qrUrl?: string;
-    qrImageDataUrl?: string;
-    slotDeadline?: string;
-    message?: string;
-}
-
-interface BackendBindingPollDto {
-    opId: string;
-    state: string;
-    message?: string;
-    failureHint?: string;
-}
-
-interface BackendBindingStatusDto {
-    provider: string;
-    bound: boolean;
-    denied: boolean;
-    binding?: { bindingId?: string } | null;
-    activeReservation?: { opId?: string } | null;
-}
-
-interface BackendBindingConfirmDto {
-    bindingId?: string;
-}
+type HaloQrRound = { deadline: number; scanned: boolean; attempt?: HaloWebLoginAttempt };
 
 export interface HaloOnlineProviderOptions {
+    authenticated?: boolean;
+    isCurrentScope?: () => boolean;
     onBindingChanged?: (action?: 'bound' | 'unbound', providerId?: string) => Promise<void> | void;
     renderQrDataUrl?: (text: string) => Promise<string>;
 }
 
-function toOnlineAuthError(providerId: string, err: unknown): OnlineProviderError {
-    if (err instanceof OnlineProviderError) return err;
-    if (err instanceof HaloApiError) {
-        const code = err.status === 401 || err.status === 403
-            ? 'auth-required'
-            : err.status === 410
-                ? 'not-playable'
-                : (err.status >= 500 || err.status === 0 ? 'network' : 'unavailable');
-        return new OnlineProviderError(code, err.message, providerId, err, err.status);
-    }
-    return new OnlineProviderError('network', err instanceof Error ? err.message : String(err), providerId, err);
-}
-
-/**
- * Dynamically wraps any backend `ProviderDescriptor` (`playbackSurface === 'audio'`) as a native
- * Folium 2.0 `OnlineMusicProvider` — zero hardcoded `if (provider === ...)` branching.
- */
 function parseSyncFallback(
     source: RawLyricSource,
     romanizationOverride?: string,
 ): LyricData | null {
-    if (source.type === 'netease') {
-        const yrc = source.yrc?.lyric?.trim();
-        const lrc = source.lrc?.lyric?.trim();
-        const trans = source.tlyric?.lyric ?? '';
-        const roma = romanizationOverride ?? source.romalrc?.lyric ?? '';
-        if (yrc) {
-            const parsed = parseLyricsByFormat('yrc', yrc, trans, {}, roma);
-            parsed.isWordByWord = true;
-            return ensureLyricDataRenderHints(parsed);
-        }
-        if (lrc) {
-            return ensureLyricDataRenderHints(parseLyricsByFormat(detectTimedLyricFormat(lrc), lrc, trans, {}, roma));
-        }
-        return null;
-    }
     if (source.type === 'qrc') {
         if (!source.qrcContent?.trim()) return null;
         return ensureLyricDataRenderHints(
@@ -319,12 +159,32 @@ function parseSyncFallback(
 async function parseRawLyricSource(
     source: RawLyricSource,
     romanizationOverride?: string,
+    parseWithoutWorker?: HaloLyricPolicy['parseWithoutWorker'],
 ): Promise<LyricData | null> {
     if (typeof Worker !== 'undefined') {
         const parsed = await LyricParserFactory.parse(source);
         return parsed ?? null;
     }
-    return parseSyncFallback(source, romanizationOverride);
+    return parseWithoutWorker?.(source) ?? parseSyncFallback(source, romanizationOverride);
+}
+
+function prepareLyrics(
+    tracks: BackendLyricTrackDto[], mainText: string | null, wordByWordText: string | null, wordByWordFormat: string,
+): HaloPreparedLyrics {
+    const translationText = tracks.find(track => track.role === 'translation')?.content ?? null;
+    const romanizationText = tracks.find(track => track.role === 'romanization')?.content ?? null;
+    const raw = (): RawLyricSource => wordByWordFormat === 'qrc' && wordByWordText ? {
+        type: 'qrc',
+        qrcContent: wordByWordText,
+        ...(translationText ? { translationContent: translationText } : {}),
+    } : {
+        type: 'local',
+        lrcContent: (wordByWordFormat === 'krc' ? wordByWordText : mainText) ?? mainText ?? wordByWordText ?? '',
+        ...(translationText ? { tLrcContent: translationText } : {}),
+        ...(romanizationText ? { rLrcContent: romanizationText } : {}),
+        ...(wordByWordFormat === 'krc' ? { formatHint: 'krc' } : {}),
+    };
+    return { raw, translationText, romanizationText };
 }
 
 /** Parses backend `LyricDocument` tracks via Folia's `LyricParserFactory` (falling back safely in non-Worker runtimes). */
@@ -336,56 +196,29 @@ export async function parseHaloBackendLyrics(
     const wbw = tracks.find(t => t.role === 'main' && ['yrc', 'qrc', 'krc'].includes((t.format ?? '').toLowerCase()));
     const main = tracks.find(t => t.role === 'main' && !['yrc', 'qrc', 'krc'].includes((t.format ?? '').toLowerCase()))
         ?? tracks.find(t => t.role === 'main');
-    const trans = tracks.find(t => t.role === 'translation');
-    const roma = tracks.find(t => t.role === 'romanization');
-
+    const policy = getHaloSourcePolicy(providerId)?.lyrics;
     const mainText = main?.content ?? main?.fallbackText ?? null;
     const wordByWordText = wbw?.content ?? null;
-    const translationText = trans?.content ?? null;
-    const romanizationText = roma?.content ?? null;
-    const isPureMusic = Boolean(doc.pureMusic);
+    const wordByWordFormat = (wbw?.format ?? '').toLowerCase();
+    const prepared = (policy?.prepare ?? prepareLyrics)(tracks, mainText, wordByWordText, wordByWordFormat);
+    const { translationText, romanizationText } = prepared;
+    const isPureMusic = Boolean(doc.pureMusic ?? doc.instrumental);
 
     let parsedLyrics: LyricData | null = null;
+    let parsedPrimary = false;
     if (!isPureMusic && (mainText?.trim() || wordByWordText?.trim())) {
-        const wbwFmt = (wbw?.format ?? '').toLowerCase();
-        const detectedYrcInMain = !wordByWordText && mainText
-            ? /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(mainText)
-            : false;
-        const primaryRawSource: RawLyricSource = providerId === 'netease'
-            ? {
-                type: 'netease',
-                ...(wbwFmt === 'yrc' && wordByWordText
-                    ? { yrc: { lyric: wordByWordText } }
-                    : (detectedYrcInMain && mainText ? { yrc: { lyric: mainText } } : {})),
-                ...(mainText && !detectedYrcInMain ? { lrc: { lyric: mainText } } : {}),
-                ...(translationText ? { tlyric: { lyric: translationText } } : {}),
-                ...(romanizationText ? { romalrc: { lyric: romanizationText } } : {}),
-                pureMusic: false,
-            }
-            : (wbwFmt === 'qrc' && wordByWordText
-                ? {
-                    type: 'qrc',
-                    qrcContent: wordByWordText,
-                    ...(translationText ? { translationContent: translationText } : {}),
-                }
-                : {
-                    type: 'local',
-                    lrcContent: (wbwFmt === 'krc' ? wordByWordText : mainText) ?? mainText ?? wordByWordText ?? '',
-                    ...(translationText ? { tLrcContent: translationText } : {}),
-                    ...(romanizationText ? { rLrcContent: romanizationText } : {}),
-                    ...(wbwFmt === 'krc' ? { formatHint: 'krc' as const } : {}),
-                });
-
+        const raw = prepared.raw();
         try {
-            const primary = await parseRawLyricSource(primaryRawSource, romanizationText ?? undefined);
+            const primary = await parseRawLyricSource(raw, romanizationText ?? undefined, policy?.parseWithoutWorker);
             if (primary && primary.lines.length > 0) {
                 parsedLyrics = primary;
+                parsedPrimary = true;
             }
         } catch {
             // Fall through to plain LRC fallback if available
         }
 
-        if (!parsedLyrics && mainText?.trim() && primaryRawSource.type !== 'local') {
+        if (!parsedLyrics && mainText?.trim() && raw.type !== 'local') {
             try {
                 const fallback = await parseRawLyricSource({
                     type: 'local',
@@ -406,9 +239,50 @@ export async function parseHaloBackendLyrics(
         lyrics: parsedLyrics,
         mainText,
         wordByWordText,
-        translationText,
-        romanizationText,
+        translationText: parsedPrimary ? prepared.parsedTranslationText ?? translationText : translationText,
+        romanizationText: parsedPrimary ? prepared.parsedRomanizationText ?? romanizationText : romanizationText,
         isPureMusic,
+    };
+}
+
+/** Registers the Halo source and its search access in Folia's provider and search registries. */
+export function registerHaloOnlineProvider(
+    desc: HaloProviderDescriptorDto,
+    options?: HaloOnlineProviderOptions,
+): () => void {
+    const provider = createHaloOnlineProvider(desc, options);
+    const policy = getHaloSourcePolicy(desc.id);
+    const publicCatalog = canHaloReadPublicCatalog(desc);
+    const access = publicCatalog ? 'anonymous' : 'account';
+    const federatedSearchAccess = policy?.federatedSearchAccess ?? access;
+    const lyricMatch = Boolean(provider.lyrics && provider.search && desc.accessModel === 'PUBLIC_GUEST_AND_ACCOUNT');
+    const undeclare = declareSource(desc.id, {
+        checksAvailability: true,
+        search: provider.search ? { access: federatedSearchAccess, directAccess: access } : undefined,
+        songs: provider.capabilities.songDetail ? { access, metadataMatch: publicCatalog } : undefined,
+        lyrics: provider.lyrics ? { access, crossSource: lyricMatch ? { linesOnly: false } : null } : undefined,
+    });
+    const removeLyricSource = lyricMatch ? registerLyricSource({
+        id: desc.id,
+        labelKey: desc.displayName,
+        platform: true,
+        needsAccount: !publicCatalog,
+        needsConfiguredProvider: true,
+        localMetadataIdentity: provider.capabilities.songDetail,
+    }) : undefined;
+    const lyricAccess = lyricMatch ? {
+        sharesChorusRanges: Boolean(provider.lyrics?.getChorusRanges),
+        ...(policy?.lyrics ? { knownById: policy.lyrics.normalizeId } : {}),
+    } : undefined;
+    if (lyricAccess) registerLyricSourceAccess(desc.id, lyricAccess);
+    const removeCoverRules = registerHaloProviderCovers(desc.id);
+    registerOnlineMusicProvider(provider);
+    return () => {
+        removeCoverRules?.();
+        undeclare();
+        removeLyricSource?.();
+        if (lyricAccess) unregisterLyricSourceAccess(desc.id, lyricAccess);
+        if (getOnlineMusicProvider(desc.id) === provider) unregisterOnlineMusicProvider(desc.id);
     };
 }
 
@@ -417,23 +291,122 @@ export function createHaloOnlineProvider(
     options: HaloOnlineProviderOptions = {},
 ): OnlineMusicProvider {
     const providerId = desc.id;
+    const policy = getHaloSourcePolicy(providerId);
     registerHaloProviderBadgeColor(providerId, desc.badge?.color || '#2563EB');
     const caps = new Set(desc.capabilities ?? []);
+    const operations = desc.operations ? new Set(desc.operations) : null;
     const defaultServerId = desc.effective?.serverId ?? null;
     const cfg = getHaloRuntimeConfig();
-    const ucProviderBase = `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}`;
+    const ownerKey = desc.effective?.ownerKey ?? cfg.ownerKey;
+    const authenticated = options.authenticated ?? (ownerKey ? ownerKey !== 'guest' : cfg.authenticated);
+    const canReadPublicCatalog = canHaloReadPublicCatalog(desc);
+    const canReadPersonalCatalog = Boolean(desc.enabled && authenticated && desc.effective?.bound
+        && (desc.effective.canReadLibrary ?? desc.effective.canBind)
+        && (desc.serverModel !== 'ADMIN_MANAGED_SERVER' || defaultServerId));
+    const canReadPublishedShowcase = desc.enabled && desc.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE'
+        && desc.effective?.canPublicRead === true;
+    const canReadCatalog = canReadPublicCatalog || canReadPersonalCatalog || canReadPublishedShowcase;
+    const searchAllowedBySite = authenticated || cfg.publicSearchAudience.toUpperCase() !== 'AUTHENTICATED';
+    const providerPath = encodeURIComponent(providerId);
+    const ucProviderBase = `${cfg.ucBase}/providers/${providerPath}`;
     const qrRenderer = options.renderQrDataUrl ?? renderHaloQrDataUrl;
 
     let latestBound = Boolean(desc.effective?.bound);
     let latestBindingId: string | null = desc.effective?.bindingId ?? null;
-    let latestTtlMs = 180_000;
-    const activeQrSessions = new Map<string, { opId: string; qrUrl: string; qrImageDataUrl: string }>();
+    let latestAccountId: string | null = null;
+    let latestQrRound: HaloQrRound | null = null;
+    const activeQrSessions = new Map<string, {
+        round: HaloQrRound; qrUrl: string; qrImageDataUrl: string; controller: AbortController;
+    }>();
+
+    // Older plugin servers do not publish operations. Keep their established entry points and response shapes.
+    const legacyFamilies: Record<string, string> = {
+        AUTH: 'AUTH', PLAYBACK: 'PLAYBACK', LYRICS: 'LYRICS',
+        TRACK_DETAIL: 'CATALOG', PLAYLIST_DETAIL: 'CATALOG', PLAYLIST_TRACKS: 'CATALOG',
+        ALBUM_DETAIL: 'CATALOG', ALBUM_TRACKS: 'CATALOG', ARTIST_DETAIL: 'CATALOG',
+        SEARCH_TRACKS: 'SEARCH', SEARCH_ALBUMS: 'SEARCH', SEARCH_PLAYLISTS: 'SEARCH', EXPLORE_HOME: 'EXPLORE',
+        PROFILE: 'LIBRARY_READ', USER_PLAYLISTS: 'LIBRARY_READ', SAVED_ALBUMS: 'LIBRARY_READ', LIKED_TRACK_IDS: 'LIBRARY_READ',
+        TRACK_LIKE: 'LIBRARY_WRITE', PLAYLIST_CREATE: 'LIBRARY_WRITE', PLAYLIST_ADD_TRACKS: 'LIBRARY_WRITE',
+        PLAYLIST_REMOVE_TRACKS: 'LIBRARY_WRITE', PLAYLIST_SUBSCRIBE: 'LIBRARY_WRITE',
+    };
+    const supports = (operation: string) => desc.enabled && (operations?.has(operation) ?? caps.has(legacyFamilies[operation] ?? ''));
+    const readOperation = (operation: string) => canReadPersonalCatalog && supports(operation);
+    const writeOperation = (operation: string) => readOperation(operation) && desc.effective.canWrite;
+    const unsupported = (operation: string) => new OnlineProviderError('unsupported', `${providerId}: ${operation}`, providerId);
+    const rebinding = () => new OnlineProviderError('auth-required', 'Music account binding changed', providerId);
+    const ownerHeaders = (): HeadersInit | undefined => ownerKey && ownerKey !== 'guest' ? { 'X-Music-Expected-Owner': ownerKey } : undefined;
+    const assertCurrentScope = () => {
+        if (options.isCurrentScope?.() === false) throw new DOMException('Halo music account scope changed', 'AbortError');
+    };
+
+    const request = async <T>(base: string, path: string, query?: HaloQuery, init?: RequestInit): Promise<T> => {
+        assertCurrentScope();
+        const search = query && new URLSearchParams(query).toString();
+        let result: T;
+        try {
+            result = await haloFetchJson<T>(`${base}${path}${search ? `?${search}` : ''}`, init);
+        } catch (error) {
+            assertCurrentScope();
+            throw toOnlineProviderError(providerId, error);
+        }
+        assertCurrentScope();
+        if (!result || typeof result !== 'object') throw invalidHaloResponse(providerId, path);
+        return result;
+    };
+    const personalRequest = async <T>(view: string, query?: HaloQuery, init?: RequestInit): Promise<T> => {
+        if (!latestBound) throw rebinding();
+        const bindingId = latestBindingId;
+        const params = new URLSearchParams(query);
+        if (defaultServerId && operations) params.set('serverId', defaultServerId);
+        if (bindingId && operations) params.set('expectedBindingId', bindingId);
+        const result = await request<T>(ucProviderBase, `/me/${view}`, params, { ...init, headers: ownerHeaders(), cache: 'no-store', redirect: 'manual' });
+        if (!latestBound || bindingId !== latestBindingId) throw rebinding();
+        return result;
+    };
+    const read = <T>(path: string, query?: HaloQuery, extraHeaders?: Record<string, string>) => {
+        const alreadyBound = operations && canReadPersonalCatalog && latestBound && path !== `/explore/${providerPath}`;
+        const params = new URLSearchParams(query);
+        if (alreadyBound && latestBindingId) params.set('expectedBindingId', latestBindingId);
+        let init: RequestInit | undefined;
+        if (alreadyBound || extraHeaders) {
+            const headers = new Headers(ownerHeaders());
+            for (const [name, value] of Object.entries(extraHeaders ?? {})) headers.set(name, value);
+            init = { headers, cache: 'no-store', redirect: 'manual' };
+        }
+        return request<T>(cfg.apiBase, path, params, init);
+    };
+    const readRef = async <T>(
+        view: string, ref: HaloResourceRef, suffix = '', query?: HaloQuery, input?: MediaId | SongResult | ProviderCollection,
+    ): Promise<T> => {
+        const data = resourceData(input);
+        const storedBinding = data?.haloBindingId;
+        const prefersPublicPlaylist = view === 'catalog' && ref.kind === 'PLAYLIST' && policy?.preferPublicPlaylistById?.(ref.itemId);
+        const personalPlaylist = prefersPublicPlaylist && (data?.isPrivate === true
+            || (typeof input === 'object' && input !== null && 'isOwned' in input && input.isOwned === true));
+        const preferBinding = !prefersPublicPlaylist || !canReadPublicCatalog;
+        const useBinding = Boolean(preferBinding && operations && canReadPersonalCatalog && latestBound && latestBindingId
+            && ref.serverId === defaultServerId);
+        const isPrivate = useBinding || ref.kind === 'CLOUD_TRACK' || typeof storedBinding === 'string' || personalPlaylist;
+        const bindingId = latestBindingId;
+        const params = new URLSearchParams(query);
+        if (isPrivate) {
+            if (!latestBound || (storedBinding && storedBinding !== bindingId)) throw rebinding();
+            if (personalPlaylist && !bindingId) throw rebinding();
+            if (ref.serverId !== defaultServerId) throw rebinding();
+            if (bindingId) params.set('expectedBindingId', bindingId);
+        }
+        const result = await request<T>(cfg.apiBase, `/${view}/${encodeResourceRef(ref)}${suffix}`, params,
+            isPrivate ? { headers: ownerHeaders(), cache: 'no-store', redirect: 'manual' } : undefined);
+        if (isPrivate && (!latestBound || bindingId !== latestBindingId)) throw rebinding();
+        return result;
+    };
 
     const buildAuthProvider = (): OnlineAuthProvider => {
         const qrFlows = (desc.authFlows ?? []).filter(f => f.kind === 'QR' && !f.requiresUpstreamServer);
-        const canBindQr = Boolean(desc.effective?.canBind) && qrFlows.length > 0;
-        const loginMethods: LoginMethod[] = canBindQr && qrFlows.length > 1
-            ? qrFlows.map((f, idx) => ({
+        const qrLogin = policy?.qrLogin;
+        const canBindQr = Boolean(desc.effective?.canBind) && (qrLogin !== undefined || qrFlows.length > 0);
+        const loginMethods = (flows: readonly HaloAuthFlowDto[]): LoginMethod[] => flows.length > 1
+            ? flows.map((f, idx) => ({
                 id: f.id,
                 labelKey: f.label,
                 iconKey: '',
@@ -441,22 +414,36 @@ export function createHaloOnlineProvider(
             }))
             : [];
 
+        const supportsSelfCheck = supportsHaloWebLoginSelfCheck(providerId);
+        const qrError = (err: unknown, message: string) => toOnlineProviderError(
+            providerId, supportsSelfCheck ? safeHaloQrLoginError(err, message) : err,
+        );
+        const { reset: resetSelfCheck, ...selfCheck } = supportsSelfCheck
+            ? createHaloWebLoginSelfCheck(providerId, cfg.apiBase, ownerKey, options.isCurrentScope,
+                () => haloSourceLoginObservations(providerId, ownerKey))
+            : {};
+        let stopProfileTracking: (() => void) | undefined;
         const baseAuth: OnlineAuthProvider = {
+            ...selfCheck,
             getLoginStatus: async () => {
                 if (!latestBound) return null;
+                const attempt = takeHaloLoginProfile(providerId, ownerKey, latestBindingId);
+                const startedAt = Date.now();
                 try {
-                    const p = await haloFetchJson<{ accountId: string; nickname: string; avatarUrl?: string; vip?: boolean }>(
-                        `${ucProviderBase}/me/profile`,
-                    );
-                    return {
-                        id: p.accountId,
-                        nickname: p.nickname,
-                        avatarUrl: p.avatarUrl,
-                        vipType: p.vip ? 1 : 0,
-                    };
-                } catch {
-                    return null;
+                    if (!supports('PROFILE')) throw unsupported('profile');
+                    const profile = await personalRequest<{ accountId: string; nickname: string; avatarUrl?: string; vip?: boolean }>('profile');
+                    if (typeof profile?.accountId !== 'string' || !profile.accountId) throw invalidHaloResponse(providerId, 'profile account id');
+                    latestAccountId = profile.accountId;
+                    attempt?.record('profile', 'ok', startedAt);
+                    return { id: profile.accountId, nickname: profile.nickname, avatarUrl: profile.avatarUrl, vipType: profile.vip ? 1 : 0 };
+                } catch (error) {
+                    attempt?.recordError('profile', error, startedAt);
+                    throw attempt ? qrError(error, '读取账号资料失败') : error;
                 }
+            },
+            signInRanOut: () => {
+                latestBound = false;
+                latestAccountId = null;
             },
             logout: async () => {
                 const bindingId = latestBindingId;
@@ -467,6 +454,7 @@ export function createHaloOnlineProvider(
                 });
                 latestBound = false;
                 latestBindingId = null;
+                latestAccountId = null;
                 await options.onBindingChanged?.('unbound', providerId);
             },
             submitLoginForm: async (values: Record<string, string>) => {
@@ -498,7 +486,7 @@ export function createHaloOnlineProvider(
                         riskToken = await issueHaloRiskAck(providerId);
                     }
                     if (!createdOpId) {
-                        const started = await startHaloBindingWithRetry(providerId, {
+                        const started = await startHaloBinding(providerId, {
                             flowId: flow.id,
                             serverId,
                             input,
@@ -521,137 +509,226 @@ export function createHaloOnlineProvider(
                     if (createdOpId) {
                         void cancelHaloBinding(providerId, createdOpId);
                     }
-                    throw toOnlineAuthError(providerId, err);
+                    throw toOnlineProviderError(providerId, err);
                 }
             },
         };
 
         if (canBindQr) {
-            const startBindingOnce = async (flowId: string): Promise<BackendBindingStartDto> => (
-                await haloFetchJson<BackendBindingStartDto>(`${ucProviderBase}/binding/start`, {
-                    method: 'POST',
-                    body: JSON.stringify({ flowId, input: {} }),
-                })
-            );
+            let resolvedMethods: LoginMethod[] = qrLogin ? [] : loginMethods(qrFlows);
+            let pendingQrWrite: Promise<void> | null = null;
+            let pendingQrCancel: Promise<void> | null = null;
+            type Discovery = { controller: AbortController; startedAt: number; finishedAt: number; result: Promise<HaloAuthFlowDto[]> };
+            let currentDiscovery: Discovery | null = null;
+            const discoverFlows = (login: HaloQrLoginPolicy, signal?: AbortSignal) => {
+                currentDiscovery?.controller.abort();
+                resolvedMethods = [];
+                const controller = new AbortController();
+                const startedAt = Date.now();
+                const abort = () => controller.abort();
+                if (signal?.aborted) abort();
+                else signal?.addEventListener('abort', abort, { once: true });
+                const result = login.readFlows(cfg.apiBase, ownerKey, controller.signal).then(flows => {
+                    assertCurrentScope();
+                    if (currentDiscovery?.controller === controller) resolvedMethods = loginMethods(flows);
+                    return flows;
+                }).finally(() => {
+                    discovery.finishedAt = Date.now();
+                    signal?.removeEventListener('abort', abort);
+                });
+                const discovery = { controller, startedAt, finishedAt: startedAt, result };
+                currentDiscovery = discovery;
+                return discovery;
+            };
+            const removeSession = (key: string) => {
+                activeQrSessions.get(key)?.controller.abort();
+                activeQrSessions.delete(key);
+            };
+            const cancelSession = (key: string) => {
+                removeSession(key);
+                const canceled = cancelHaloBinding(providerId, key, ownerKey);
+                pendingQrCancel = canceled;
+                void canceled.then(() => {
+                    if (pendingQrCancel === canceled) pendingQrCancel = null;
+                });
+                return canceled;
+            };
 
             return {
                 ...baseAuth,
-                getLoginMethods: () => loginMethods,
-                getLoginTtlMs: () => latestTtlMs,
-                startLogin: async (methodId?: string) => {
-                    const chosenFlow = (methodId && qrFlows.find(f => f.id === methodId)) || qrFlows[0]!;
-                    try {
-                        let started: BackendBindingStartDto;
+                getLoginMethods: () => resolvedMethods,
+                ...(qrLogin ? { resolveLoginMethods: async (signal?: AbortSignal) => {
+                    const discovery = discoverFlows(qrLogin, signal);
+                    // The native controller starts its single-step path when no picker is
+                    // needed. Let that round report a failed read without issuing a POST.
+                    const flows = await discovery.result.catch(() => []);
+                    return currentDiscovery === discovery ? loginMethods(flows) : [];
+                } } : {}),
+                getLoginTtlMs: () => latestQrRound ? Math.max(1, latestQrRound.deadline - Date.now()) : 180_000,
+                startLogin: async (methodId?: string, signal?: AbortSignal) => {
+                    resetSelfCheck?.();
+                    stopProfileTracking?.();
+                    const round: HaloQrRound = {
+                        deadline: Date.now() + 180_000, scanned: false,
+                        attempt: supportsSelfCheck ? beginHaloSourceLoginAttempt(providerId, ownerKey) : undefined,
+                    };
+                    latestQrRound = round;
+                    const assertCurrentRound = () => {
+                        signal?.throwIfAborted();
+                        assertCurrentScope();
+                        if (latestQrRound !== round) throw new DOMException('Login round changed', 'AbortError');
+                    };
+                    let flows = qrFlows;
+                    if (qrLogin) {
+                        const discovery = currentDiscovery ?? discoverFlows(qrLogin, signal);
                         try {
-                            started = await startBindingOnce(chosenFlow.id);
-                        } catch (err) {
-                            // If a leftover pending reservation exists for this caller, release it and retry once.
-                            if (err instanceof HaloApiError && err.status === 409) {
-                                const st = await haloFetchJson<BackendBindingStatusDto>(`${ucProviderBase}/binding/status`);
-                                if (st.activeReservation?.opId) {
-                                    await haloFetchJson(`${ucProviderBase}/binding/cancel`, {
-                                        method: 'POST',
-                                        body: JSON.stringify({ opId: st.activeReservation.opId }),
-                                    }).catch(() => undefined);
-                                    started = await startBindingOnce(chosenFlow.id);
-                                } else {
-                                    throw err;
-                                }
-                            } else {
-                                throw err;
+                            flows = await discovery.result;
+                            assertCurrentRound();
+                            if (currentDiscovery !== discovery) throw new DOMException('Login methods changed', 'AbortError');
+                            round.attempt?.record('channels', 'ok', discovery.startedAt, undefined, discovery.finishedAt);
+                        } catch (error) {
+                            round.attempt?.recordError('channels', error, discovery.startedAt, discovery.finishedAt);
+                            throw qrError(error, qrLogin.readFailedMessage);
+                        } finally {
+                            if (latestQrRound === round && currentDiscovery === discovery) currentDiscovery = null;
+                        }
+                    }
+                    const explicitFlow = methodId && flows.find(flow => flow.id === methodId);
+                    if (qrLogin && methodId && !explicitFlow) {
+                        const error = new HaloApiError(409, 'unsupported_operation', qrLogin.methodUnavailableMessage);
+                        round.attempt?.recordError('channels', error, Date.now());
+                        throw toOnlineProviderError(providerId, error);
+                    }
+                    const chosenFlow = explicitFlow || flows[0]!;
+                    if (qrLogin) round.attempt?.recordChannels(flows, chosenFlow.id);
+                    try {
+                        assertCurrentRound();
+                        await Promise.all([pendingQrWrite, pendingQrCancel, ...Array.from(activeQrSessions.keys(), cancelSession)]);
+                        assertCurrentRound();
+                    } catch (error) {
+                        throw qrError(error, '扫码登录已结束');
+                    }
+                    const startedAt = Date.now();
+                    try {
+                        const request = startHaloBinding(providerId, { flowId: chosenFlow.id }, ownerKey).then(async started => {
+                            if (signal?.aborted || latestQrRound !== round || options.isCurrentScope?.() === false) {
+                                if (started?.opId) await cancelSession(started.opId);
+                                assertCurrentRound();
                             }
-                        }
-                        if (!started.opId) {
-                            throw new OnlineProviderError('invalid-response', 'Missing binding opId', providerId);
-                        }
-                        if (started.slotDeadline) {
-                            const remaining = Date.parse(started.slotDeadline) - Date.now();
-                            if (Number.isFinite(remaining) && remaining > 5_000) {
-                                latestTtlMs = Math.min(300_000, Math.max(30_000, remaining));
-                            }
-                        }
-                        activeQrSessions.set(started.opId, {
-                            opId: started.opId,
-                            qrUrl: started.qrUrl ?? '',
-                            qrImageDataUrl: started.qrImageDataUrl ?? '',
+                            if (!started?.opId) throw new HaloApiError(500, 'invalid_response', 'Missing binding opId');
+                            round.deadline = haloQrDeadline(started.slotDeadline);
+                            activeQrSessions.set(started.opId, {
+                                round,
+                                qrUrl: started.qrUrl ?? '',
+                                qrImageDataUrl: started.qrImageDataUrl ?? '',
+                                controller: new AbortController(),
+                            });
+                            round.attempt?.record('create', 'ok', startedAt);
+                            return started.opId;
                         });
-                        return started.opId;
+                        const settled = request.then(() => undefined, () => undefined);
+                        pendingQrWrite = settled;
+                        return await request.finally(() => {
+                            if (pendingQrWrite === settled) pendingQrWrite = null;
+                        });
                     } catch (err) {
-                        throw toOnlineAuthError(providerId, err);
+                        round.attempt?.recordError('create', err, startedAt);
+                        throw qrError(err, '获取二维码失败');
                     }
                 },
                 createQr: async (key: string) => {
-                    const sess = activeQrSessions.get(key);
-                    if (!sess) {
-                        throw new OnlineProviderError('unavailable', 'Login session not found', providerId);
-                    }
-                    if (sess.qrImageDataUrl.startsWith('data:image/')) {
-                        return sess.qrImageDataUrl;
-                    }
-                    if (sess.qrUrl) {
-                        try {
-                            return await qrRenderer(sess.qrUrl);
-                        } catch (err) {
-                            throw toOnlineAuthError(providerId, err);
+                    const session = activeQrSessions.get(key);
+                    const startedAt = Date.now();
+                    try {
+                        assertCurrentScope();
+                        if (!session || session.round !== latestQrRound || Date.now() >= session.round.deadline) {
+                            throw new HaloApiError(410, 'gone', '登录会话已过期');
                         }
+                        const image = session.qrImageDataUrl.startsWith('data:image/') ? session.qrImageDataUrl
+                            : session.qrUrl ? await qrRenderer(session.qrUrl) : '';
+                        assertCurrentScope();
+                        if (activeQrSessions.get(key) !== session || session.round !== latestQrRound
+                            || Date.now() >= session.round.deadline) {
+                            throw new HaloApiError(410, 'gone', '登录会话已过期');
+                        }
+                        if (!image) throw new HaloApiError(502, 'invalid_response', '未获取到二维码');
+                        return image;
+                    } catch (error) {
+                        session?.round.attempt?.recordError('create', error, startedAt);
+                        if (session && activeQrSessions.get(key) === session) await cancelSession(key);
+                        throw qrError(error, '获取二维码失败');
                     }
-                    throw new OnlineProviderError('invalid-response', 'Provider returned empty QR payload', providerId);
                 },
                 checkLogin: async (key: string): Promise<LoginState> => {
+                    const session = activeQrSessions.get(key);
+                    const expired = (): LoginState => ({ state: 'expired' });
+                    const expire = (): LoginState => {
+                        if (session?.round.scanned) session.round.attempt?.expireAfterScan();
+                        removeSession(key);
+                        return session?.round.scanned && supportsSelfCheck
+                            ? { state: 'expired', failure: { case: 'expired-after-scan' } } : expired();
+                    };
+                    if (!session || session.round !== latestQrRound) return expired();
+                    if (Date.now() >= session.round.deadline) return expire();
+                    const { round } = session;
+                    const current = () => activeQrSessions.get(key) === session && latestQrRound === round
+                        && options.isCurrentScope?.() !== false;
+                    const startedAt = Date.now();
+                    let res: HaloBindingPollDto;
                     try {
-                        const res = await haloFetchJson<BackendBindingPollDto>(
-                            `${ucProviderBase}/binding/poll?opId=${encodeURIComponent(key)}`,
-                        );
-                        switch (res.state) {
-                            case 'WAITING':
-                                return { state: 'waiting' };
-                            case 'SCANNED':
-                                return { state: 'scanned' };
-                            case 'CONFIRMED': {
-                                const confirmed = await haloFetchJson<BackendBindingConfirmDto>(
-                                    `${ucProviderBase}/binding/confirm`,
-                                    {
-                                        method: 'POST',
-                                        body: JSON.stringify({ opId: key, input: {} }),
-                                    },
-                                );
-                                activeQrSessions.delete(key);
+                        assertCurrentScope();
+                        res = await pollHaloBinding(providerId, key, ownerKey, session.controller.signal);
+                        assertCurrentScope();
+                    } catch (err) {
+                        if (!current()) return expired();
+                        round.attempt?.recordError('poll', err, startedAt);
+                        if (Date.now() >= round.deadline || err instanceof HaloApiError && err.status === 410) return expire();
+                        if (err instanceof TypeError || err instanceof HaloApiError && (err.status >= 500 || err.status === 429)) {
+                            return { state: 'error', transient: true };
+                        }
+                        throw qrError(err, '检查扫码状态失败');
+                    }
+                    if (!current()) return expired();
+                    if (Date.now() >= round.deadline) return expire();
+                    round.deadline = haloQrDeadline(res.slotDeadline, round.deadline);
+                    round.attempt?.recordPoll(res, startedAt);
+                    if (res.state === 'SCANNED' || res.state === 'CONFIRMED') round.scanned = true;
+                    if (Date.now() >= round.deadline) return expire();
+                    switch (res.state) {
+                        case 'WAITING': return { state: 'waiting' };
+                        case 'SCANNED': return { state: 'scanned' };
+                        case 'CONFIRMED': {
+                            const confirmStarted = Date.now();
+                            try {
+                                const confirmed = await confirmHaloBinding(providerId, { opId: key }, ownerKey);
+                                if (!current()) return expired();
+                                round.attempt?.record('confirm', 'ok', confirmStarted);
+                                removeSession(key);
                                 latestBound = true;
                                 latestBindingId = confirmed.bindingId ?? latestBindingId;
+                                if (round.attempt && confirmed.bindingId) {
+                                    stopProfileTracking = trackHaloLoginProfile(providerId, ownerKey, confirmed.bindingId, round.attempt);
+                                }
                                 await options.onBindingChanged?.('bound', providerId);
                                 return { state: 'confirmed' };
+                            } catch (err) {
+                                if (latestQrRound !== round || options.isCurrentScope?.() === false) return expired();
+                                round.attempt?.recordError('confirm', err, confirmStarted);
+                                if (err instanceof HaloApiError && err.status === 410) return expire();
+                                throw qrError(err, '确认绑定失败');
                             }
-                            case 'EXPIRED':
-                                activeQrSessions.delete(key);
-                                return { state: 'expired' };
-                            case 'TRANSIENT_ERROR':
-                                return {
-                                    state: 'error',
-                                    transient: true,
-                                    message: res.message || res.failureHint || undefined,
-                                };
-                            default:
-                                activeQrSessions.delete(key);
-                                return {
-                                    state: 'error',
-                                    message: res.failureHint || res.message || undefined,
-                                };
                         }
-                    } catch (err) {
-                        if (err instanceof HaloApiError && err.status === 410) {
-                            activeQrSessions.delete(key);
-                            return { state: 'expired' };
-                        }
-                        throw toOnlineAuthError(providerId, err);
+                        case 'EXPIRED': return expire();
+                        case 'TRANSIENT_ERROR':
+                            return { state: 'error', transient: true, message: supportsSelfCheck
+                                ? '检查扫码状态暂时失败' : res.message || res.failureHint || undefined };
+                        default:
+                            removeSession(key);
+                            return { state: 'error', message: supportsSelfCheck
+                                ? '扫码登录未完成' : res.failureHint || res.message || undefined };
                     }
                 },
-                cancelLogin: async (key: string) => {
-                    activeQrSessions.delete(key);
-                    await haloFetchJson(`${ucProviderBase}/binding/cancel`, {
-                        method: 'POST',
-                        body: JSON.stringify({ opId: key }),
-                    }).catch(() => undefined);
-                },
+                cancelLogin: cancelSession,
             };
         }
 
@@ -691,28 +768,94 @@ export function createHaloOnlineProvider(
         };
     };
 
-    const makeRef = (kind: ResourceKindName, itemId: string, serverId: string | null = defaultServerId): string =>
-        encodeResourceRef({ provider: providerId, serverId, kind, itemId });
-
-    const toPage = <T, R>(page: BackendPageDto<T> | null | undefined, mapFn: (x: T) => R, offset: number): ProviderPage<R> => {
-        const items = Array.isArray(page?.items) ? page.items.map(mapFn) : [];
-        return {
-            items,
-            total: typeof page?.total === 'number' ? page.total : items.length,
-            hasMore: Boolean(page?.hasMore),
-            nextOffset: offset + items.length,
-        };
+    const parts = createHaloCatalog({
+        providerId,
+        serverId: defaultServerId,
+        legacy: operations === null,
+        canSearch: searchAllowedBySite && (canReadPublicCatalog || canReadPersonalCatalog),
+        canReadCatalog,
+        canExplore: canReadPublicCatalog || (canReadPersonalCatalog && supports('EXPLORE_FEED')),
+        authenticated,
+        canReadPersonalExplore: () => canReadPersonalCatalog && latestBound,
+        bindingId: () => latestBindingId,
+        supports,
+        read,
+        readRef,
+    });
+    const personal = createHaloPersonalLibrary({
+        providerId,
+        serverId: defaultServerId,
+        legacy: operations === null,
+        preferenceEntries: desc.recommendationPreferenceEntries,
+        readOperation,
+        writeOperation,
+        read: personalRequest,
+        write: (action, body, method = 'POST') => personalRequest(action, undefined, { method, body: JSON.stringify(body) }),
+        accountId: () => latestAccountId,
+        bindingId: () => latestBindingId,
+        getPlaylistTracks: parts.catalog.getPlaylistTracks,
+    });
+    const catalog = { ...parts.catalog, ...personal.catalog };
+    const hasPlayback = canReadCatalog && supports('PLAYBACK');
+    const hasLyrics = canReadCatalog && supports('LYRICS');
+    const hasSongDetail = canReadCatalog && supports('TRACK_DETAIL');
+    const wordByWord = hasLyrics && (desc.lyricFormats ?? []).some(f => ['yrc', 'qrc', 'krc'].includes(f));
+    const trackOf = (raw: BackendTrackDto) => mapTrack(providerId, raw,
+        raw.ref?.kind === 'CLOUD_TRACK' ? latestBindingId ?? undefined : undefined);
+    const enrichment = <T>(song: SongResult | MediaId, view: string) => {
+        const ref = haloTrackRef(providerId, song, defaultServerId);
+        return readRef<T>('tracks', ref, `/${view}`, undefined, song);
     };
-
-    const hasSearch = caps.has('SEARCH');
-    const hasPlayback = caps.has('PLAYBACK');
-    const hasLyrics = caps.has('LYRICS');
-    const hasAuth = caps.has('AUTH');
-    const hasLibRead = caps.has('LIBRARY_READ');
-    const hasLibWrite = caps.has('LIBRARY_WRITE') && Boolean(desc.effective?.canWrite);
-    const hasCatalog = caps.has('CATALOG');
-    const hasExplore = caps.has('EXPLORE');
-    const wordByWord = (desc.lyricFormats ?? []).some(f => ['yrc', 'qrc', 'krc'].includes(f));
+    const lyricRefOf = (input: SongResult | MediaId): HaloResourceRef | null => {
+        const ref = haloTrackRef(providerId, input, defaultServerId);
+        if (!policy?.lyrics || ref.kind === 'CLOUD_TRACK') return ref;
+        const itemId = policy.lyrics.normalizeId(ref.itemId);
+        return itemId ? { ...ref, itemId } : null;
+    };
+    const getChorusRanges = supports('LYRIC_CHORUS') ? async (input: SongResult | MediaId): Promise<ChorusRange[]> => {
+        const ref = lyricRefOf(input);
+        if (!ref || ref.kind === 'CLOUD_TRACK') return [];
+        const wasBound = latestBound;
+        const bindingId = latestBindingId;
+        try {
+            const result = await readRef<{ items: Array<BackendChorusRangeDto | null> }>('tracks', ref, '/chorus', undefined, input);
+            return requiredItems(providerId, result).flatMap(range => {
+                if (!range) return [];
+                const { startTime, endTime } = range;
+                return Number.isFinite(startTime) && Number.isFinite(endTime) && startTime >= 0 && endTime > startTime
+                    ? [{ startTime: startTime / 1000, endTime: endTime / 1000 }]
+                    : [];
+            });
+        } catch (error) {
+            assertCurrentScope();
+            if (wasBound !== latestBound || bindingId !== latestBindingId) throw error;
+            return [];
+        }
+    } : undefined;
+    const getSongDetail = async (id: MediaId) => {
+        const ref = haloTrackRef(providerId, id, defaultServerId);
+        if (ref.kind === 'CLOUD_TRACK' ? !readOperation('CLOUD_TRACK_DETAIL') : !hasSongDetail) throw unsupported('song detail');
+        const result = await readRef<BackendTrackDto>('catalog', ref)
+            .catch(error => { if (absentHaloResource(error)) return null; throw error; });
+        return result ? trackOf(result) : null;
+    };
+    const catalogRefs = canReadCatalog && supports('TRACK_CATALOG_REFS');
+    if (catalogRefs) {
+        catalog.canUseEmbeddedSongCatalogRef = (song, kind) =>
+            kind !== 'album' || !policy?.needsAlbumCatalogLookup?.(resourceData(song) ?? {});
+        catalog.resolveSongCatalogRefs = async song => {
+            if (haloTrackRef(providerId, song, defaultServerId).kind === 'CLOUD_TRACK') return song;
+            const result = await enrichment<{ item?: BackendTrackDto }>(song, 'catalog-refs');
+            if (!result?.item) return song;
+            const resolved = trackOf(result.item);
+            return { ...song, album: { ...song.album, ...resolved.album }, artists: resolved.artists };
+        };
+    }
+    const batchSize = Math.max(1, Math.min(50, desc.trackDetailsPerRequest ?? 50));
+    const hasBatch = canReadCatalog && supports('TRACK_DETAILS');
+    const qualityLevels = desc.audioQualityLevels?.length
+        ? Array.from(new Set(desc.audioQualityLevels.map(mapQualityFromBackend))) : undefined;
+    const recommendationMethods = personal.recommendations;
 
     return {
         id: providerId,
@@ -722,94 +865,97 @@ export function createHaloOnlineProvider(
             letter: desc.badge?.glyph || providerId.slice(0, 1).toUpperCase(),
             color: desc.badge?.color || '#2563EB',
         },
+        describeFailure: describeHaloFailure,
         getAvailability: () => ({
             configured: desc.enabled,
             reason: desc.enabled ? undefined : 'not-configured',
         }),
         capabilities: {
-            search: hasSearch,
+            search: Boolean(parts.search),
             playback: hasPlayback,
             lyrics: hasLyrics,
-            auth: hasAuth,
-            userLibrary: hasLibRead,
-            playlists: hasCatalog,
-            albums: hasCatalog,
-            artists: hasCatalog,
-            recommendations: false,
-            mutations: hasLibWrite,
+            auth: supports('AUTH'),
+            userLibrary: Boolean(personal.library),
+            userPlaylists: readOperation('USER_PLAYLIST_PAGE') || readOperation('USER_PLAYLISTS'),
+            playlists: Boolean(catalog.getPlaylistTracks),
+            albums: Boolean(catalog.getAlbumTracks),
+            artists: Boolean(catalog.getArtistDetail && (catalog.getArtistSongs || !operations)),
+            songDetail: hasSongDetail,
+            recommendations: Boolean(recommendationMethods && (
+                recommendationMethods.getDailySongs || recommendationMethods.getPersonalFm || recommendationMethods.getRecommendedCollections
+            )),
+            personalFmModes: Boolean(recommendationMethods?.getPersonalFm && recommendationMethods.getPersonalFmCatalog && readOperation('PERSONAL_FM_MODES')),
+            historyRecommendations: Boolean(recommendationMethods?.getHistoryEntries && recommendationMethods.getHistorySongs),
+            dailyStyleRecommendations: Boolean(recommendationMethods?.getDailyStyleGroups && recommendationMethods.getDailyStyleSongs && recommendationMethods.setDailyStyle),
+            recommendationPreferences: Boolean(recommendationMethods?.getRecommendationPreferences && recommendationMethods.saveRecommendationPreferences),
+            mutations: Boolean(personal.mutations),
             wordByWordLyrics: wordByWord,
-            playlistSubscription: hasLibWrite,
-            playlistTrackMutations: hasLibWrite,
-            likes: hasLibWrite,
-            userAlbums: hasLibRead,
-            playbackReports: false, // Halo never auto-scrobbles behind the user's back
-            explore: hasExplore,
+            playlistSubscription: Boolean(personal.mutations?.subscribePlaylist || personal.mutations?.subscribeAlbum),
+            playlistTrackMutations: Boolean(personal.mutations?.updatePlaylistTracks),
+            playlistAddTracks: writeOperation('PLAYLIST_ADD_TRACKS'),
+            likes: Boolean(personal.mutations?.likeSong || personal.library?.getLikedSongIds || personal.library?.areSongsLiked),
+            userAlbums: Boolean(personal.library?.getUserAlbums),
+            userCloud: Boolean(personal.library?.getCloudCollection && catalog.getCloudTracks),
+            listeningRank: Boolean(personal.library?.getListeningRankCollections && catalog.getListeningRankTracks),
+            // Halo has no authorized listening report operation.
+            playbackReports: false,
+            explore: Boolean(parts.explore),
         },
-        normalizeSong: (raw: unknown) => mapTrack(providerId, raw as BackendTrackDto),
+        itemKinds: { cloud: { likable: false, lyrics: 'own', reported: false } },
+        normalizeSong: raw => trackOf(raw as BackendTrackDto),
         normalizeUser: (raw: unknown): ProviderUser => {
             const u = (raw ?? {}) as Record<string, unknown>;
             return {
                 id: String(u.accountId ?? u.id ?? ''),
                 nickname: String(u.nickname ?? ''),
                 avatarUrl: typeof u.avatarUrl === 'string' ? u.avatarUrl : undefined,
-                vipType: u.vip ? 1 : 0,
+                vipType: typeof u.vipType === 'number' ? u.vipType : u.vip ? 1 : 0,
             };
         },
-        normalizeCollection: (raw: unknown, type?: string): ProviderCollection => {
+        normalizeCollection: (raw, type) => {
+            const kept = raw as Partial<ProviderCollection> | null;
+            if (kept?.providerId === providerId && kept.type && typeof kept.name === 'string'
+                && (typeof kept.id === 'number' || typeof kept.id === 'string')) return kept as ProviderCollection;
             if (type === 'album') return mapAlbum(providerId, raw as BackendAlbumSummaryDto);
+            if (type === 'artist') return mapArtist(providerId, raw as BackendArtistSummaryDto);
             return mapPlaylist(providerId, raw as BackendPlaylistSummaryDto);
         },
-        search: hasSearch ? {
-            searchSongs: async (query, limit, offset) => {
-                const params = new URLSearchParams({ q: query, scope: 'TRACK', limit: String(limit), offset: String(offset) });
-                if (defaultServerId) params.set('serverId', defaultServerId);
-                const res = await haloFetchJson<{ tracks?: BackendPageDto<BackendTrackDto> }>(
-                    `${cfg.apiBase}/search/${encodeURIComponent(providerId)}?${params.toString()}`,
-                );
-                return toPage(res.tracks, t => mapTrack(providerId, t), offset);
-            },
-            searchAlbums: async (query, limit, offset) => {
-                const params = new URLSearchParams({ q: query, scope: 'ALBUM', limit: String(limit), offset: String(offset) });
-                if (defaultServerId) params.set('serverId', defaultServerId);
-                const res = await haloFetchJson<{ albums?: BackendPageDto<BackendAlbumSummaryDto> }>(
-                    `${cfg.apiBase}/search/${encodeURIComponent(providerId)}?${params.toString()}`,
-                );
-                return toPage(res.albums, a => mapAlbum(providerId, a), offset);
-            },
-            searchPlaylists: async (query, limit, offset) => {
-                const params = new URLSearchParams({ q: query, scope: 'PLAYLIST', limit: String(limit), offset: String(offset) });
-                if (defaultServerId) params.set('serverId', defaultServerId);
-                const res = await haloFetchJson<{ playlists?: BackendPageDto<BackendPlaylistSummaryDto> }>(
-                    `${cfg.apiBase}/search/${encodeURIComponent(providerId)}?${params.toString()}`,
-                );
-                return toPage(res.playlists, p => mapPlaylist(providerId, p), offset);
-            },
-        } : undefined,
+        getSongPageUrl: song => haloSongPageUrl(providerId, song, defaultServerId),
+        search: parts.search,
         playback: hasPlayback ? {
-            getSongDetail: async (id) => {
-                const encoded = makeRef('TRACK', String(id));
-                const t = await haloFetchJson<BackendTrackDto>(`${cfg.apiBase}/catalog/${encoded}`);
-                return t ? mapTrack(providerId, t) : null;
+            getSongDetail,
+            getSongDetails: hasBatch ? async ids => {
+                if (ids.length === 0) return [];
+                const refs = ids.map(id => haloTrackRef(providerId, id, defaultServerId));
+                if (refs.some(ref => ref.kind !== 'TRACK' || ref.serverId !== defaultServerId)) return Promise.all(ids.map(getSongDetail));
+                const query = new URLSearchParams(refs.map(ref => ['id', ref.itemId]));
+                if (defaultServerId) query.set('serverId', defaultServerId);
+                const rows = requiredItems(providerId, await read<{ items: Array<BackendTrackDto | null> }>(`/tracks/${providerPath}`, query));
+                if (rows.length !== ids.length) throw invalidHaloResponse(providerId, 'track details count');
+                return rows.map(row => row ? trackOf(row) : null);
+            } : undefined,
+            songDetailsPerRequest: hasBatch ? batchSize : undefined,
+            audioQualityLevels: qualityLevels,
+            getAvailability: song => {
+                const data = resourceData(song);
+                return haloSongAvailability(data?.availability, providerId, data?.availabilityLabel);
             },
+            getReplacement: supports('TRACK_REPLACEMENT') ? async song => {
+                if (haloTrackRef(providerId, song, defaultServerId).kind === 'CLOUD_TRACK') return null;
+                const result = await enrichment<{ item?: { song: BackendTrackDto; label?: string } }>(song, 'replacement');
+                return result?.item ? { song: trackOf(result.item.song), label: result.item.label } : null;
+            } : undefined,
             getAudioSource: async (song, quality): Promise<ProviderAudioSource | null> => {
-                const itemId = extractItemId(song);
-                const serverId = extractServerId(song, defaultServerId);
-                const encoded = makeRef('TRACK', itemId, serverId);
-                const q = encodeURIComponent(mapQualityToBackend(quality));
-                let dto: BackendPlayDto;
-                try {
-                    dto = await haloFetchJson<BackendPlayDto>(`${cfg.apiBase}/play/${encoded}?quality=${q}`);
-                } catch (err) {
-                    throw toOnlineAuthError(providerId, err);
+                const ref = haloTrackRef(providerId, song, defaultServerId);
+                if (ref.kind === 'CLOUD_TRACK' && !readOperation('CLOUD_PLAYBACK')) throw unsupported('cloud playback');
+                const dto = await readRef<BackendPlayDto>('play', ref, '', { quality: mapQualityToBackend(quality) }, song);
+                if (typeof dto.status !== 'string' || !dto.status) throw invalidHaloResponse(providerId, 'playback status');
+                if (dto.failure || (dto.status !== 'FULL' && dto.status !== 'TRIAL')) {
+                    throw haloPlaybackError(providerId, dto);
                 }
-                if (!dto.url || (dto.status !== 'FULL' && dto.status !== 'TRIAL')) {
-                    throw new OnlineProviderError(
-                        dto.status === 'REBIND_REQUIRED' ? 'auth-required' : 'not-playable',
-                        dto.message || `Track ${dto.status}`,
-                        providerId,
-                    );
-                }
+                if (typeof dto.url !== 'string' || !dto.url.trim()) throw invalidHaloResponse(providerId, 'playback URL');
                 const expiresAt = dto.expiresAt ? Date.parse(dto.expiresAt) : undefined;
+                const trial = dto.status === 'TRIAL' ? dto.trial : null;
                 return {
                     url: dto.url,
                     fetchedAt: Date.now(),
@@ -820,140 +966,63 @@ export function createHaloOnlineProvider(
                         : undefined,
                     preview: dto.status === 'TRIAL',
                     // Never fabricate 0 when upstream trial originStartMs is unknown (null)
-                    clipStartMs: typeof dto.trial?.originStartMs === 'number' ? dto.trial.originStartMs : undefined,
+                    clipStartMs: typeof trial?.originStartMs === 'number' ? trial.originStartMs : undefined,
+                    clipDurationMs: typeof trial?.durationMs === 'number' && trial.durationMs > 0 ? trial.durationMs : undefined,
                 };
             },
         } : undefined,
         lyrics: hasLyrics ? {
             getLyrics: async (song): Promise<ProviderLyricsResult> => {
-                const itemId = extractItemId(song);
-                const serverId = extractServerId(song, defaultServerId);
-                const encoded = makeRef('TRACK', itemId, serverId);
-                const doc = await haloFetchJson<BackendLyricDocDto>(`${cfg.apiBase}/lyrics/${encoded}`);
-                return parseHaloBackendLyrics(providerId, doc);
+                const ref = lyricRefOf(song);
+                if (!ref) throw new OnlineProviderError('unavailable', policy?.lyrics?.invalidIdMessage ?? 'Invalid lyric song id', providerId);
+                if (ref.kind === 'CLOUD_TRACK' && !readOperation('CLOUD_LYRICS')) throw unsupported('cloud lyrics');
+                const bindingId = latestBindingId;
+                const wasBound = latestBound;
+                const doc = await readRef<BackendLyricDocDto>('lyrics', ref, '', undefined, song);
+                const result = await parseHaloBackendLyrics(providerId, doc);
+                assertCurrentScope();
+                if (wasBound !== latestBound || bindingId !== latestBindingId) throw rebinding();
+                if (!getChorusRanges || result.isPureMusic || ref.kind === 'CLOUD_TRACK') return result;
+                if (!result.lyrics && !policy?.lyrics?.chorusWithoutLines) return result;
+
+                const chorusRanges = await getChorusRanges(song);
+                if (chorusRanges.length > 0) return { ...result, chorusRanges };
+                // Word-timed-only documents have no LRC text for Folia's chorus resolver to read.
+                return result.lyrics && result.wordByWordText && result.mainText === result.wordByWordText
+                    ? { ...result, chorusRanges, lyrics: applyLineTextChorus(result.lyrics) }
+                    : result;
             },
+            prefersOwnWordByWord: wordByWord,
+            getSearchAlias: supports('LYRIC_SEARCH_ALIAS') ? async song => {
+                if (haloTrackRef(providerId, song, defaultServerId).kind === 'CLOUD_TRACK') return null;
+                const originalName = resourceData(song)?.originalName;
+                const aliases = [originalName, ...(Array.isArray(song.aliases) ? song.aliases : [])];
+                const currentTitle = song.name?.trim();
+                const title = aliases.find(value => typeof value === 'string' && value.trim() && value.trim() !== currentTitle);
+                if (typeof title === 'string') {
+                    const artist = (song.artists ?? []).map(item => item.name).join(', ');
+                    return { song, title: title.trim(), artist, album: song.album?.name || undefined };
+                }
+                // The track carries its alias list, so an empty answer here is the whole answer: it
+                // has no other title. Only a track with no alias metadata at all is asked about.
+                if (Array.isArray(song.aliases)) return null;
+                const result = await enrichment<{ item?: { title: string; artist: string; album?: string | null } }>(song, 'lyric-alias');
+                return result?.item ? { song, title: result.item.title, artist: result.item.artist, album: result.item.album ?? undefined } : null;
+            } : undefined,
+            getChorusRanges,
+            getAlternateArtistName: supports('LYRIC_ALTERNATE_ARTIST') ? async song => {
+                const name = resourceData(song)?.alternateArtistName;
+                if (typeof name === 'string') return name;
+                if (haloTrackRef(providerId, song, defaultServerId).kind === 'CLOUD_TRACK') return null;
+                const result = await enrichment<{ item?: string }>(song, 'alternate-artist');
+                return result?.item ?? null;
+            } : undefined,
         } : undefined,
-        auth: hasAuth ? buildAuthProvider() : undefined,
-        library: hasLibRead ? {
-            getUserPlaylists: async (_userId, limit, offset) => {
-                const res = await haloFetchJson<{ items?: BackendPlaylistSummaryDto[] }>(
-                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/playlists?offset=${offset}&limit=${limit}`,
-                );
-                const items = (res.items ?? []).map(p => mapPlaylist(providerId, p));
-                const baseOffset = offset ?? 0;
-                return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
-            },
-            getLikedSongIds: async () => {
-                const res = await haloFetchJson<{ ids?: string[] }>(
-                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/likes`,
-                );
-                return { ids: res.ids ?? [], whole: true };
-            },
-            getUserAlbums: async (_userId, limit, offset) => {
-                const pageLimit = Math.max(1, Math.min(limit || 50, 200));
-                const baseOffset = Math.max(0, offset ?? 0);
-                const res = await haloFetchJson<{ items?: BackendAlbumSummaryDto[] }>(
-                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/albums?offset=${baseOffset}&limit=${pageLimit}`,
-                );
-                const items = (res.items ?? []).map(a => mapAlbum(providerId, a));
-                return {
-                    items,
-                    total: baseOffset + items.length,
-                    hasMore: items.length >= pageLimit && items.length > 0,
-                    nextOffset: baseOffset + items.length,
-                };
-            },
-        } : undefined,
-        catalog: hasCatalog ? {
-            getPlaylistDetail: async (id, collection) => {
-                const encoded = makeRef('PLAYLIST', String(id), extractServerId(collection, defaultServerId));
-                const res = await haloFetchJson<{ summary?: BackendPlaylistSummaryDto }>(
-                    `${cfg.apiBase}/catalog/${encoded}?offset=0&limit=1`,
-                );
-                return res.summary ? mapPlaylist(providerId, res.summary) : null;
-            },
-            getPlaylistTracks: async (id, limit, offset, collection) => {
-                const encoded = makeRef('PLAYLIST', String(id), extractServerId(collection, defaultServerId));
-                const res = await haloFetchJson<{ tracks?: BackendTrackDto[]; hasMore?: boolean; total?: number }>(
-                    `${cfg.apiBase}/catalog/${encoded}?offset=${offset}&limit=${limit}`,
-                );
-                const items = (res.tracks ?? []).map(t => mapTrack(t.ref?.provider || providerId, t));
-                return {
-                    items,
-                    total: typeof res.total === 'number' ? res.total : items.length,
-                    hasMore: Boolean(res.hasMore),
-                    nextOffset: offset + items.length,
-                };
-            },
-            getAlbumDetail: async (id, collection) => {
-                const encoded = makeRef('ALBUM', String(id), extractServerId(collection, defaultServerId));
-                const res = await haloFetchJson<{ summary?: BackendAlbumSummaryDto }>(`${cfg.apiBase}/catalog/${encoded}`);
-                return res.summary ? mapAlbum(providerId, res.summary) : null;
-            },
-            getAlbumTracks: async (id, _limit, offset, collection) => {
-                const encoded = makeRef('ALBUM', String(id), extractServerId(collection, defaultServerId));
-                const res = await haloFetchJson<{ tracks?: BackendTrackDto[] }>(`${cfg.apiBase}/catalog/${encoded}`);
-                const items = (res.tracks ?? []).map(t => mapTrack(t.ref?.provider || providerId, t));
-                const baseOffset = offset ?? 0;
-                return { items, total: items.length, hasMore: false, nextOffset: baseOffset + items.length };
-            },
-        } : undefined,
-        explore: hasExplore ? {
-            getFeed: async (): Promise<ProviderExplorePage> => {
-                const res = await haloFetchJson<{
-                    blocks?: Array<{
-                        id: string;
-                        title: string;
-                        playlists?: BackendPlaylistSummaryDto[];
-                        tracks?: BackendTrackDto[];
-                        albums?: BackendAlbumSummaryDto[];
-                    }>;
-                }>(`${cfg.apiBase}/explore/${encodeURIComponent(providerId)}?limit=12`);
-                const sections = (res.blocks ?? []).map(block => {
-                    const items: ProviderExploreItem[] = [];
-                    for (const pl of block.playlists ?? []) {
-                        items.push({ kind: 'collection', collection: mapPlaylist(providerId, pl) });
-                    }
-                    for (const al of block.albums ?? []) {
-                        items.push({ kind: 'collection', collection: mapAlbum(providerId, al) });
-                    }
-                    for (const tr of block.tracks ?? []) {
-                        items.push({ kind: 'song', song: mapTrack(providerId, tr) });
-                    }
-                    return { id: block.id, title: block.title, items };
-                });
-                return { sections, refreshReadsAnew: true };
-            },
-        } : undefined,
-        mutations: hasLibWrite ? {
-            likeSong: async (song, liked) => {
-                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/like`, {
-                    method: liked ? 'POST' : 'DELETE',
-                    body: JSON.stringify({ trackId: extractItemId(song) }),
-                });
-            },
-            createPlaylist: async (name) => {
-                const res = await haloFetchJson<BackendPlaylistSummaryDto>(
-                    `${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/playlist`,
-                    { method: 'POST', body: JSON.stringify({ title: name, isPrivate: false }) },
-                );
-                return mapPlaylist(providerId, res);
-            },
-            updatePlaylistTracks: async (operation, playlist, tracks) => {
-                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/playlist-tracks`, {
-                    method: operation === 'add' ? 'POST' : 'DELETE',
-                    body: JSON.stringify({
-                        playlistId: extractItemId(playlist),
-                        trackIds: tracks.map(extractItemId),
-                    }),
-                });
-            },
-            subscribePlaylist: async (playlist, subscribed) => {
-                await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(providerId)}/me/subscribe`, {
-                    method: subscribed ? 'POST' : 'DELETE',
-                    body: JSON.stringify({ playlistId: extractItemId(playlist) }),
-                });
-            },
-        } : undefined,
+        auth: supports('AUTH') ? buildAuthProvider() : undefined,
+        library: personal.library,
+        catalog: Object.values(catalog).some(value => typeof value === 'function') ? catalog : undefined,
+        recommendations: recommendationMethods,
+        explore: parts.explore,
+        mutations: personal.mutations,
     };
 }

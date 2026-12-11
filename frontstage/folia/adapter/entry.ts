@@ -1,7 +1,6 @@
 // AGPL-3.0 · Thin Halo bootstrap entry mounted from src/bootstrap.tsx (Seam 2)
 
 import i18n from '../i18n/config';
-import { resetRecentPlays } from '../components/app/home/explore/recentPlays';
 import { syncSongNotesDatabaseScope } from '../components/song-notes/songNotesDatabase';
 import { emitSongNotesChange } from '../components/song-notes/songNotesService';
 import { syncFoliaPlaylistsDatabaseScope } from '../services/foliaPlaylist/foliaPlaylistDatabase';
@@ -9,7 +8,6 @@ import { resetFoliaPlaylistStorage } from '../services/foliaPlaylist/foliaPlayli
 import { omni } from '../services/onlineMusic/omni';
 import {
     listOnlineMusicProviders,
-    registerOnlineMusicProvider,
     unregisterOnlineMusicProvider,
 } from '../services/onlineMusic/providerRegistry';
 import { getSyncConfig, saveSyncConfig, setSyncStatus } from '../services/sync/syncConfig';
@@ -18,6 +16,7 @@ import { getStoredString } from '../stores/storagePrimitives';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { useExploreFeedStore } from '../stores/useExploreFeedStore';
 import { useFoliaPlaylistsStore } from '../stores/useFoliaPlaylistsStore';
+import { useOnlineProviderAccountStore } from '../stores/useOnlineProviderAccountStore';
 import {
     SCRATCHPAD_STORAGE_KEY,
     parseStoredScratchpad,
@@ -43,9 +42,11 @@ import {
     installHaloCrossTabAuthWatch,
 } from './haloAuthRevocation';
 import { handleHaloConfigSyncOwnerChange, initHaloConfigSyncDriver } from './haloConfigSync';
+import { installHaloCoverRenewal } from './haloCoverRenewal';
 import { enforceHaloDiagnosticsPolicy } from './haloDiagnostics';
-import { parseHaloMusicPathname } from './haloDirectAndSession';
+import { invalidateHaloEntryPlaylist, parseHaloMusicPathname } from './haloDirectAndSession';
 import {
+    canHaloProviderPublicExplore,
     hasHaloUserSelectedTab,
     loadHaloFeaturedPlaylists,
     noteHaloUserSelectedTab,
@@ -56,6 +57,7 @@ import { handleHaloLibrarySyncOwnerChange, initHaloLibrarySyncDriver } from './h
 import { refreshHaloAiStatus, resetHaloAiAvailability } from './haloMusicAi';
 import { enableHaloNavidromeGuard } from './haloNavidromeBridge';
 import {
+    buildProviderScopeTag,
     enableHaloPrivacyScope,
     filterEnabledAudioProviders,
     getActivePrivacyScope,
@@ -71,7 +73,7 @@ import {
     subscribeFollowSiteTheme,
     type HaloThemeChoice,
 } from './haloSiteTheme';
-import { createHaloOnlineProvider } from './haloSourceAdapter';
+import { registerHaloOnlineProvider } from './haloSourceAdapter';
 
 declare global {
     interface Window {
@@ -86,11 +88,13 @@ declare global {
 const LAST_OWNER_KEY = 'halo_music_last_owner_v1';
 const SEARCH_HISTORY_KEY = 'folia_search_history_v1';
 const LAST_HOME_VIEW_TAB_KEY = 'last_home_view_tab';
+const haloProviderRegistrations = new Map<string, () => void>();
 
 let audioLockInstalled = false;
 let visibilityWatchInstalled = false;
 let initialScopeHydrated = false;
 let runtimeOwnerInvalidated = false;
+let providerRequestVersion = 0;
 let bootReadyPromise: Promise<boolean> | null = null;
 let bootReadyResolve: ((ready: boolean) => void) | null = null;
 
@@ -135,6 +139,16 @@ function recordLastKnownOwner(ownerKey: string): void {
     } catch {
         // ignore storage errors
     }
+}
+
+function clearHaloSearchForRevocation(revokedProviders?: ReadonlySet<string>): void {
+    const search = useSearchNavigationStore.getState();
+    if (!revokedProviders || revokedProviders.has(search.searchSourceTab)) {
+        search.keepSearchSourceWithin([], '');
+    }
+    useSearchNavigationStore.setState(revokedProviders ? { searchCache: {} } : {
+        searchCache: {}, searchHistory: [], searchQuery: '', submittedQuery: '',
+    });
 }
 
 /** Overrides the upstream `Folia` home tab label to `我的歌单` without patching locale files. */
@@ -187,7 +201,6 @@ export async function repointHaloOwnerStores(): Promise<void> {
     }
 
     try {
-        resetRecentPlays(true);
         resetExploreMemory();
         useExploreFeedStore.getState().clear();
     } catch {
@@ -327,14 +340,36 @@ function createFoliaStoreDriver() {
     };
 }
 
-async function refreshHaloProviders(): Promise<HaloProviderDescriptorDto[]> {
+function beginProviderRequest(): () => boolean {
+    const request = ++providerRequestVersion;
+    const scope = getActivePrivacyScope().generation;
+    return () => request === providerRequestVersion && scope === getActivePrivacyScope().generation;
+}
+
+function invalidateHaloPendingLoads(): void {
+    providerRequestVersion += 1;
+    invalidateHaloEntryPlaylist();
+}
+
+// Returning to the tab asks for the provider list again, but not while an account change is already
+// asking for exactly that answer: the visibility event that follows the change must not double it.
+let providerAuthRefresh: Promise<void> | null = null;
+
+function refreshHaloProvidersFromAuth(): void {
+    const task = refreshHaloProviders();
+    providerAuthRefresh = task;
+    void task.finally(() => {
+        if (providerAuthRefresh === task) providerAuthRefresh = null;
+    });
+}
+
+async function refreshHaloProviders(): Promise<void> {
+    const isCurrent = beginProviderRequest();
     try {
         const res = await fetchHaloProvidersWithOwner();
-        syncProvidersAndScope(res.items, res.ownerKey);
-        return res.items;
+        if (isCurrent()) syncProvidersAndScope(res.items, res.ownerKey);
     } catch (err) {
-        console.warn('[HaloMusic] Failed to refresh /music/v1/providers:', err);
-        return [];
+        if (isCurrent()) console.warn('[HaloMusic] Failed to refresh /music/v1/providers:', err);
     }
 }
 
@@ -372,6 +407,7 @@ function syncProvidersAndScope(
     if (changed && initialScopeHydrated) {
         const { ownerChanged, revoked } = diffRevokedProviders(prev, next);
         if (ownerChanged || revoked.size > 0) {
+            clearHaloSearchForRevocation(ownerChanged ? undefined : revoked);
             clearRevokedPlaybackState({
                 fullReset: ownerChanged,
                 revokedProviders: revoked,
@@ -401,20 +437,30 @@ function syncProvidersAndScope(
     }
     initialScopeHydrated = true;
 
+    for (const [id, unregister] of haloProviderRegistrations) {
+        if (wantedIds.has(id)) continue;
+        unregister();
+        haloProviderRegistrations.delete(id);
+    }
     for (const existing of listOnlineMusicProviders()) {
-        if (!wantedIds.has(existing.id)) {
-            unregisterOnlineMusicProvider(existing.id);
-        }
+        if (!wantedIds.has(existing.id)) unregisterOnlineMusicProvider(existing.id);
     }
     for (const d of sorted) {
-        registerOnlineMusicProvider(createHaloOnlineProvider(d, {
+        const oldRegistration = haloProviderRegistrations.get(d.id);
+        const providerScope = buildProviderScopeTag(d.id, next);
+        const registration = registerHaloOnlineProvider(d, {
+            authenticated: ownerKey !== 'guest',
+            isCurrentScope: () => Boolean(getActivePrivacyScope().providers[d.id]) && buildProviderScopeTag(d.id) === providerScope,
             onBindingChanged: async (action, pid) => {
                 if (action) {
+                    invalidateHaloEntryPlaylist();
                     broadcastHaloAuthChange(action, pid ?? d.id);
                 }
                 await refreshHaloProviders();
             },
-        }));
+        });
+        oldRegistration?.();
+        haloProviderRegistrations.set(d.id, registration);
     }
     return sorted;
 }
@@ -426,8 +472,18 @@ function applyInitialSmartLanding(
 ): void {
     if (typeof window === 'undefined') return;
     const route = parseHaloMusicPathname(window.location.pathname);
+    const activeProviderId = omni.getActiveProviderSummary()?.providerId;
+    const exploreProviderId = activeProviderId && canHaloProviderPublicExplore(activeProviderId)
+        ? activeProviderId
+        : omni.getProviderSummaries().find(p => canHaloProviderPublicExplore(p.providerId))?.providerId;
+    const selectExploreProvider = () => {
+        if (exploreProviderId && exploreProviderId !== activeProviderId) {
+            useOnlineProviderAccountStore.getState().setActiveProviderId(exploreProviderId);
+        }
+    };
     if (route.kind === 'section') {
         if (route.section === 'explore') {
+            selectExploreProvider();
             setHaloFeaturedTabActive(false);
             noteHaloUserSelectedTab();
             useSearchNavigationStore.getState().setHomeViewTab('explore');
@@ -441,13 +497,6 @@ function applyInitialSmartLanding(
     if (route.kind !== 'home') return;
 
     const hasBoundProvider = sortedProviders.some(p => Boolean(p.effective?.bound));
-    const activeProviderId = omni.getActiveProviderSummary()?.providerId || sortedProviders[0]?.id || '';
-    const activeDesc = sortedProviders.find(p => p.id === activeProviderId) ?? sortedProviders[0];
-    const activeSupportsExplore = Boolean(
-        activeDesc
-        && activeDesc.effective?.canPublicRead !== false
-        && (activeDesc.capabilities ?? []).includes('EXPLORE'),
-    );
 
     const runtimeCfg = getHaloRuntimeConfig();
     const target = resolveSmartLandingTarget({
@@ -456,7 +505,7 @@ function applyInitialSmartLanding(
         currentTab: useSearchNavigationStore.getState().homeViewTab,
         hasFeatured: featuredCount > 0,
         hasBoundProvider,
-        activeSupportsExplore,
+        activeSupportsExplore: Boolean(exploreProviderId),
         defaultHomeTab: runtimeCfg.defaultHomeTab,
         showMyPlaylistsTab: runtimeCfg.showMyPlaylistsTab,
         showLocalTab: runtimeCfg.showLocalTab,
@@ -464,6 +513,7 @@ function applyInitialSmartLanding(
     if (target === 'featured') {
         setHaloFeaturedTabActive(true);
     } else if (target === 'explore') {
+        selectExploreProvider();
         setHaloFeaturedTabActive(false);
         useSearchNavigationStore.setState({ homeViewTab: 'explore', homeOnlineTab: 'explore' });
     } else if (target === 'online') {
@@ -534,21 +584,23 @@ export async function bootHaloFrontstage(): Promise<boolean> {
     enableHaloPrivacyScope(true);
     enableHaloNavidromeGuard(true);
     installAudioOwnershipLock();
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', invalidateHaloPendingLoads);
 
     // Seed ownerKey immediately from SSR runtime config so logged-in users with 0 enabled audio providers
     // are never misclassified as 'guest' and Tier-1 DBs open under the right owner partition on first query.
     const initialOwner = (runtimeCfg.ownerKey || 'guest').trim() || 'guest';
     setActivePrivacyScope(initialOwner, {});
     recordLastKnownOwner(initialOwner);
+    const isCurrentProviderRequest = beginProviderRequest();
     await repointHaloOwnerStores();
 
     let activeProviders: HaloProviderDescriptorDto[] = [];
     const [providersResult, featuredResult] = await Promise.allSettled([
-        fetchHaloProvidersWithOwner(),
+        isCurrentProviderRequest() ? fetchHaloProvidersWithOwner() : undefined,
         loadHaloFeaturedPlaylists(),
     ]);
 
-    if (providersResult.status === 'fulfilled') {
+    if (isCurrentProviderRequest() && providersResult.status === 'fulfilled' && providersResult.value) {
         const { items: rawItems, ownerKey: respOwnerKey } = providersResult.value;
         activeProviders = syncProvidersAndScope(rawItems, respOwnerKey);
         const resolvedOwner = respOwnerKey
@@ -558,7 +610,9 @@ export async function bootHaloFrontstage(): Promise<boolean> {
             await repointHaloOwnerStores();
         }
     } else {
-        console.warn('[HaloMusic] Failed to load /music/v1/providers on boot:', providersResult.reason);
+        if (isCurrentProviderRequest() && providersResult.status === 'rejected') {
+            console.warn('[HaloMusic] Failed to load /music/v1/providers on boot:', providersResult.reason);
+        }
         initialScopeHydrated = true;
     }
 
@@ -567,9 +621,13 @@ export async function bootHaloFrontstage(): Promise<boolean> {
     bootReadyResolve?.(true);
     bootReadyResolve = null;
 
+    installHaloCoverRenewal();
+
     installHaloCrossTabAuthWatch((ev) => {
+        invalidateHaloEntryPlaylist();
         if (ev.action === 'logout') {
             runtimeOwnerInvalidated = true;
+            clearHaloSearchForRevocation();
             const prev = getActivePrivacyScope();
             const switchedFromUser = prev.ownerKey !== 'guest';
             if (switchedFromUser) {
@@ -594,15 +652,18 @@ export async function bootHaloFrontstage(): Promise<boolean> {
                 })();
             }
         } else if (ev.action === 'unbound' || ev.action === 'rebind') {
+            const revokedProviders = ev.providerId ? new Set([ev.providerId]) : undefined;
+            clearHaloSearchForRevocation(revokedProviders);
             clearRevokedPlaybackState({
                 fullReset: !ev.providerId,
-                revokedProviders: ev.providerId ? new Set([ev.providerId]) : undefined,
+                revokedProviders,
                 prevScope: getActivePrivacyScope(),
                 notice: '检测到其他标签页退出或换绑了音乐账号，已停止并清理旧音源。',
             });
             notifyOwningFoliaFrameIdentityChanged();
         }
-        void refreshHaloProviders();
+        // The change itself asks for the list; a visibility event right behind it must not ask again.
+        refreshHaloProvidersFromAuth();
     });
 
     void initHaloConfigSyncDriver(createFoliaStoreDriver()).then(res => {
@@ -616,7 +677,7 @@ export async function bootHaloFrontstage(): Promise<boolean> {
     if (!visibilityWatchInstalled && typeof document !== 'undefined') {
         visibilityWatchInstalled = true;
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
+            if (document.visibilityState === 'visible' && !providerAuthRefresh) {
                 void refreshHaloProviders();
             }
         });

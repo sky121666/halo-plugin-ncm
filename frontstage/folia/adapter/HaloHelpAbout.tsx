@@ -4,6 +4,7 @@ import React from 'react';
 import { Download, ExternalLink } from 'lucide-react';
 import { CopyButton, Group, Link, Row, type SettingsGroupDef } from '../components/modal/settings/kit';
 import { getHaloRuntimeConfig } from './haloApi';
+import { HALO_SOURCE_POLICIES } from './haloSourcePolicy';
 
 const OSS_GROUP: SettingsGroupDef = { id: 'haloHelpOpenSource', titleKey: '开源许可与对应源码' };
 
@@ -14,18 +15,7 @@ const UPSTREAM_PROJECTS = [
         license: 'AGPL-3.0',
         href: 'https://github.com/chthollyphile/folia-major',
     },
-    {
-        name: 'NeteaseCloudMusicApiEnhanced',
-        usage: '网易云音乐协议与加解密参考',
-        license: 'MIT',
-        href: 'https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced',
-    },
-    {
-        name: 'KuGouMusicApi',
-        usage: '酷狗音乐签名与登录协议参考',
-        license: 'MIT',
-        href: 'https://github.com/MakcRe/KuGouMusicApi',
-    },
+    ...HALO_SOURCE_POLICIES.flatMap(({ about }) => about.credit ? [about.credit] : []),
     {
         name: 'node-qrcode',
         usage: '同源本地二维码渲染',
@@ -45,7 +35,8 @@ export const HaloHelpAbout: React.FC = () => {
     const version = cfg.version;
     const repo = cfg.repositoryUrl;
     const aboutGroup: SettingsGroupDef = { id: 'haloHelpAbout', titleKey: `${cfg.title} · Halo 插件` };
-    const defaultHint = '多音源 Halo 音乐插件（网易云 / OpenSubsonic / 飞牛 / QQ / 酷狗），提供独立音乐页、精选歌单、文章卡片与主题播放器。';
+    const sourceNames = HALO_SOURCE_POLICIES.map(({ about }) => about.name).join(' / ');
+    const defaultHint = `多音源 Halo 音乐插件（${sourceNames}），提供独立音乐页、精选歌单、文章卡片与主题播放器。`;
 
     return (
         <div data-halo-help-about>

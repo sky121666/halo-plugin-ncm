@@ -9,6 +9,8 @@ import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import cn.sky.music.spi.model.CallerContext;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
+import cn.sky.music.spi.model.MusicModels.SearchScope;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
@@ -28,6 +30,82 @@ class NeteaseCryptoVectorTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final HexFormat HEX = HexFormat.of();
+
+    @Test
+    void guestCloudSearchUsesThePcRouteAndMapsResultPrivileges() {
+        SafeHttpClient upstream = req -> {
+            if (req.url().endsWith("/weapi/register/anonimous")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of("Set-Cookie", List.of("MUSIC_A=guest; Path=/")),
+                    "{\"code\":200}".getBytes(StandardCharsets.UTF_8)));
+            }
+            if (!req.url().equals("https://interface.music.163.com/eapi/cloudsearch/pc")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"code\":50000005}".getBytes(StandardCharsets.UTF_8)));
+            }
+            assertThat(req.headers().get("Cookie").getFirst()).contains("MUSIC_A=guest").doesNotContain("MUSIC_U=");
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            assertThat(body).startsWith("params=");
+            assertThat(NeteaseCrypto.eapiReqDecrypt(URLDecoder.decode(body.substring("params=".length()), StandardCharsets.UTF_8)))
+                .startsWith("/api/cloudsearch/pc-")
+                .contains("\"s\":\"晴天\"", "\"type\":1", "\"offset\":3", "\"limit\":2");
+            String answer = """
+                {"code":200,"result":{"songCount":12,
+                  "songs":[{"id":186016,"name":"晴天","dt":269000,"fee":0,"ar":[{"id":6452,"name":"周杰伦"}],
+                            "al":{"id":18912,"name":"叶惠美"}}],
+                  "privileges":[{"id":186016,"st":0,"fee":1}]}}
+                """;
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(), answer.getBytes(StandardCharsets.UTF_8)));
+        };
+        var provider = new NeteaseProvider(upstream, Instant::now);
+
+        var page = provider.search(CallerContext.guest(Map.of()), "晴天", SearchScope.TRACK, 3, 2).block().tracks();
+
+        assertThat(page.total()).isEqualTo(12);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.items()).singleElement().satisfies(track -> {
+            assertThat(track.title()).isEqualTo("晴天");
+            assertThat(track.availabilityHint()).isEqualTo(AvailabilityHint.VIP_OR_PAID);
+        });
+    }
+
+    @Test
+    void cloudSearchDoesNotTurnAnUpstreamBusinessErrorIntoZeroMatches() {
+        var provider = new NeteaseProvider(req -> Mono.just(new SafeHttpClient.Response(200, Map.of(),
+            "{\"code\":50000005}".getBytes(StandardCharsets.UTF_8))), Instant::now);
+        var caller = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("cookie", "MUSIC_U=test"), Map.of());
+
+        assertThatThrownBy(() -> provider.search(caller, "晴天", SearchScope.TRACK, 0, 5).block())
+            .isInstanceOf(MusicException.class)
+            .satisfies(error -> assertThat(((MusicException) error).errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR));
+    }
+
+    @Test
+    void savedAlbumsReadTheBoundAccountAndPageByUpstreamRows() {
+        var caller = CallerContext.user("tester", "test-binding", null, null, null,
+            Map.of("cookie", "MUSIC_U=test"), Map.of());
+        var provider = new NeteaseProvider(req -> {
+            assertThat(req.url()).isEqualTo("https://music.163.com/weapi/album/sublist");
+            assertThat(req.headers().get("Cookie").getFirst()).contains("MUSIC_U=test");
+            String answer = """
+                {"code":200,"count":20,"hasMore":true,"data":[
+                    {"id":42,"name":"收藏专辑","picUrl":"http://p1.music.163.com/cover.jpg"},{}
+                ]}
+                """;
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(), answer.getBytes(StandardCharsets.UTF_8)));
+        }, Instant::now);
+
+        var page = provider.getSavedAlbumPage(caller, 4, 2).block();
+
+        assertThat(page.items()).singleElement().satisfies(album -> {
+            assertThat(album.ref().itemId()).isEqualTo("42");
+            assertThat(album.title()).isEqualTo("收藏专辑");
+            assertThat(album.coverUrl()).isEqualTo("https://p1.music.163.com/cover.jpg");
+        });
+        assertThat(page.total()).isEqualTo(20);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.nextOffset()).isEqualTo(6);
+    }
 
     @Test
     void matchesDeterministicNodeCryptoVectorsIncludingFixedX25519() throws Exception {

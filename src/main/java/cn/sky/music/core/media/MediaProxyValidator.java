@@ -93,6 +93,11 @@ public final class MediaProxyValidator {
             throw new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Missing image Content-Type");
         }
         String mime = declaredContentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        // 旧代理封面 URL 的上游（网易云 CDN 等）会把 JPEG 标成非标准的 image/jpg：只按 image/jpeg 别名放行，
+        // 魔数字节仍须是 JPEG，响应与缓存一律输出标准的 image/jpeg。
+        if ("image/jpg".equals(mime)) {
+            mime = "image/jpeg";
+        }
         if (!ALLOWED_IMAGE_TYPES.contains(mime)) {
             throw new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Disallowed image Content-Type: " + mime);
         }
