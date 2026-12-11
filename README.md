@@ -26,6 +26,8 @@
 
 `v1.0.2` 补齐多音源目录分页、云盘和个人曲库能力，改善试听、播放恢复与旧封面加载。OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。 [版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.2) · [Folia Web 适配与验收](docs/Folia-Web-适配验收.md)
 
+本版修复了酷狗歌单与探索加载异常、播放失败误提示登录失效，以及 QQ 音乐「喜欢」歌单的读取。 [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/main/docs/站点管理.md#歌单加载与播放排障)
+
 ### 📀 歌单可用范围速览
 
 | 歌单场景 | 可用音源 | 核心能力 |
