@@ -27,6 +27,12 @@ import type { MusicLibraryTagDef } from './music-library-tag-def';
  */
 export interface MusicLibraryManifestView {
     /**
+     *
+     * @type {number}
+     * @memberof MusicLibraryManifestView
+     */
+    'generation': number;
+    /**
      * 
      * @type {{ [key: string]: number; }}
      * @memberof MusicLibraryManifestView

@@ -130,6 +130,9 @@ public class MusicAccessService {
             if (!operation.supportedBy(provider)) {
                 throw operation.unsupported();
             }
+            if (operation == Operation.CLOUD_PLAYBACK && !poolSpec.isCloudPlaybackEnabled()) {
+                throw new MusicException(MusicErrorCode.CLOUD_PLAYBACK_DISABLED, "站点已关闭此音源的云盘播放");
+            }
             return provider.capability(capability).orElseThrow(operation::unsupported);
         }
 
@@ -1206,6 +1209,16 @@ public class MusicAccessService {
                 spec.getAuthzEpoch(), sc.getShowcaseEpoch(), true));
     }
 
+    static boolean canReadLibrary(Spec spec, RequestGuard.ResolvedCaller caller) {
+        Binding activeBinding = caller.authenticated() ? spec.getBindings().get(caller.ownerKey()) : null;
+        boolean bound = activeBinding != null;
+        ServerEntry server = bound && activeBinding.getServerId() != null ? spec.getServers().get(activeBinding.getServerId()) : null;
+        return bound && spec.isEnabled() && !spec.getDeniedOwners().containsKey(caller.ownerKey())
+            && activeBinding.getStatus() != BindingStatus.REBIND_REQUIRED
+            && (activeBinding.getServerId() == null || server != null && server.getStatus() == ServerStatus.ACTIVE)
+            && AudiencePolicy.matches(spec.toBindRule(), RuleAction.LIBRARY_READ, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
+    }
+
     /** 计算指定音源对当前访问者的运行时有效能力（声明 ∩ 开关 ∩ 权限）。 */
     public Map<String, Object> describeForCaller(MusicProvider provider, Spec spec, RequestGuard.ResolvedCaller caller) {
         var d = provider.descriptor();
@@ -1218,11 +1231,7 @@ public class MusicAccessService {
             && AudiencePolicy.matches(spec.toBindRule(), RuleAction.BIND, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
         Binding activeBinding = caller.authenticated() ? spec.getBindings().get(caller.ownerKey()) : null;
         boolean bound = activeBinding != null;
-        ServerEntry server = bound && activeBinding.getServerId() != null ? spec.getServers().get(activeBinding.getServerId()) : null;
-        boolean canReadLibrary = bound && spec.isEnabled() && !spec.getDeniedOwners().containsKey(caller.ownerKey())
-            && activeBinding.getStatus() != BindingStatus.REBIND_REQUIRED
-            && (activeBinding.getServerId() == null || server != null && server.getStatus() == ServerStatus.ACTIVE)
-            && AudiencePolicy.matches(spec.toBindRule(), RuleAction.LIBRARY_READ, caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
+        boolean canReadLibrary = canReadLibrary(spec, caller);
         boolean canWrite = canReadLibrary && canBind && switch (spec.getLibraryWriteMode()) {
             case DISABLED -> false;
             case ADMIN_ONLY -> AudiencePolicy.isEffectiveSuperAdmin(caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
@@ -1258,7 +1267,15 @@ public class MusicAccessService {
                 .ifPresent(cap -> out.put("trackDetailsPerRequest", Math.clamp(cap.trackDetailsPerRequest(), 1, 50)));
         }
         provider.capability(MusicProvider.PlaybackCapability.class)
-            .ifPresent(cap -> out.put("audioQualityLevels", cap.audioQualityLevels()));
+            .ifPresent(cap -> {
+                out.put("audioQualityLevels", cap.audioQualityLevels());
+                cap.trackDelivery().ifPresent(type -> out.put("trackDelivery", type.name()));
+                // 与 play 路由一致，私有云盘只接受可撤销的同源媒体引用。
+                if (Operation.CLOUD_PLAYBACK.supportedBy(provider)) {
+                    out.put("cloudTrackDelivery", MusicProvider.AudioDelivery.PROXY.name());
+                    out.put("cloudPlaybackEnabled", spec.isCloudPlaybackEnabled());
+                }
+            });
         if (Operation.RECOMMENDATION_PREFERENCES.supportedBy(provider)) {
             provider.capability(MusicProvider.RecommendationCapability.class)
                 .map(MusicProvider.RecommendationCapability::recommendationPreferenceEntries)

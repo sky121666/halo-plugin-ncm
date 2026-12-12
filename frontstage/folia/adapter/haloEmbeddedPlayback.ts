@@ -18,14 +18,16 @@ import {
     usePlaybackStore,
 } from '../stores/usePlaybackStore';
 import { setStatusMessage, useStatusMessageStore } from '../stores/useStatusMessageStore';
+import { haloOccurrenceIndex } from '../utils/appPlaybackGuards';
+import { markHaloPlaylistRow, streamHaloPlaylist } from './haloPlaylistPlayback';
 import { PlayerState, type SongResult } from '../types';
 import { shownLoopMode } from '../utils/loopMode';
 import { whenHaloFrontstageReady } from './entry';
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
+import { describeHaloFailure } from './haloPlaybackFailure';
 import {
     handleHaloDirectRoute,
     invalidateHaloEntryPlaylist,
-    loadHaloPlaylistSongs,
     owningFoliaFrame,
     playHaloEntryPlaylist,
     rememberHaloPlayedPlaylist,
@@ -105,7 +107,7 @@ export interface HaloEmbeddedActions {
         song: SongResult,
         queue?: SongResult[],
         isFm?: boolean,
-        options?: { shouldNavigateToPlayer?: boolean },
+        options?: { shouldNavigateToPlayer?: boolean; haloCancelled?: () => boolean },
     ) => Promise<void> | void;
     resumePlayback: () => Promise<void>;
     pausePlayback: () => void;
@@ -211,6 +213,38 @@ function isBlockedAutoplayError(err: unknown): boolean {
     return false;
 }
 
+type CardFailureReason = 'auth-required' | 'unavailable' | 'rate-limited' | 'network';
+
+// This is an opaque, stable hand-off to the blog mini player. It deliberately
+// never derives a reason from provider text, which may be localized or volatile.
+function markCardPlaybackFailure(error: unknown): unknown {
+    if (!error || typeof error !== 'object') return error;
+    const target = error as { cardFailure?: CardFailureReason; status?: unknown };
+    let reason: CardFailureReason | undefined;
+    const detail = describeHaloFailure('audio', error);
+    if (detail?.case === 'sign-in-needed') reason = 'auth-required';
+    else if (detail?.case === 'retry-later') reason = 'rate-limited';
+    else if (detail?.case === 'unreachable') reason = 'network';
+    else if (detail?.case === 'no-audio' || detail?.case === 'taken-down'
+        || detail?.case === 'access-denied' || detail?.case === 'entitlement-required'
+        || detail?.case === 'subscription-required' || detail?.case === 'purchase-required'
+        || detail?.case === 'region-restricted') reason = 'unavailable';
+    else if (error instanceof HaloApiError) {
+        if (error.status === 401 || error.code === 'auth_required') reason = 'auth-required';
+        else if (error.status === 429) reason = 'rate-limited';
+        else if (error.status === 404 || error.status === 410 || error.status === 403) reason = 'unavailable';
+        else if (error.status >= 500) reason = 'network';
+    }
+    if (reason) target.cardFailure = reason;
+    return error;
+}
+
+function unavailablePlaybackFailure(): Error & { cardFailure: CardFailureReason } {
+    const error = new Error('曲目起播失败') as Error & { cardFailure: CardFailureReason };
+    error.cardFailure = 'unavailable';
+    return error;
+}
+
 export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
@@ -248,6 +282,24 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
             const queues = queueStartsSoFar();
             return () => cancelled() || selection.signal.aborted || !stillSelected()
                 || playsStartedSoFar() !== plays || queueStartsSoFar() !== queues;
+        };
+        // Folia reports some resolution failures in its own UI and fulfills playSong without
+        // changing the track. Match the exact requested occurrence, even on a same-song retry.
+        const playSelection = async (songs: SongResult[], index: number, signal?: AbortSignal) => {
+            const queue = songs.map(markHaloPlaylistRow);
+            const song = queue[index];
+            const cancelled = watchPlaybackCancellation(song.sourceRef?.kind === 'online' ? song.sourceRef.providerId : undefined, signal);
+            const plays = playsStartedSoFar();
+            try {
+                await actionsRef.current.playSong(song, queue, false, {
+                    shouldNavigateToPlayer: false, haloCancelled: cancelled,
+                });
+            } catch (error) {
+                throw markCardPlaybackFailure(error);
+            }
+            if (cancelled() || playsStartedSoFar() > plays + 1) return;
+            const current = usePlaybackStore.getState().currentSong;
+            if (!current || haloOccurrenceIndex(queue, current) !== index) throw unavailablePlaybackFailure();
         };
         const listeners = new Set<() => void>();
         const changed = () => {
@@ -342,6 +394,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
             } else if (queueChanged || song !== lastSong || lastIndex >= state.playQueue.length) {
                 lastSong = song;
                 let found = song ? state.playQueue.indexOf(song) : -1;
+                if (song && found < 0) found = haloOccurrenceIndex(state.playQueue, song);
                 if (song && found < 0) {
                     const id = songEncodedRef(song);
                     found = cachedQueue.findIndex(track => track.id === id);
@@ -563,7 +616,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                     personal: meta?.personal,
                 });
                 if (!song) throw new Error('无效的曲目引用');
-                await actionsRef.current.playSong(song, [song], false, { shouldNavigateToPlayer: false });
+                await playSelection([song], 0, signal);
             },
             playQueue: async (items, startIndex = 0, signal) => {
                 if (disposed || signal?.aborted || !Array.isArray(items) || items.length === 0) return;
@@ -573,40 +626,37 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 const songs = items
                     .map(sharedTrackToSongResult)
                     .filter((s): s is SongResult => s !== null);
-                if (songs.length === 0) return;
+                if (songs.length === 0) throw new Error('无效的播放队列');
                 const idx = Math.max(0, Math.min(songs.length - 1, Math.trunc(startIndex) || 0));
-                await actionsRef.current.playSong(songs[idx], songs, false, { shouldNavigateToPlayer: false });
+                await playSelection(songs, idx, signal);
             },
             playPlaylist: async (playlistRef, startIndex = 0, signal) => {
                 if (disposed || signal?.aborted) return;
                 let providerId: string | undefined;
                 try { providerId = decodeResourceRef(playlistRef).provider; } catch { /* catalog handles invalid refs */ }
                 const isCancelled = beginManualSelection(signal, providerId);
+                const isObsolete = watchPlaybackCancellation(providerId, signal);
+                const previous = usePlaybackStore.getState().playQueue;
                 await whenHaloFrontstageReady();
-                if (isCancelled()) return;
-                const request = linkSelection(signal);
-                const stopWatching = subscribePrivacyScope(request.abort);
-                let songs: SongResult[];
+                if (isCancelled() || previous !== usePlaybackStore.getState().playQueue) return;
                 try {
-                    songs = await loadHaloPlaylistSongs(playlistRef, { signal: request.signal, isCancelled });
+                    const result = await streamHaloPlaylist(playlistRef, {
+                        startIndex, signal, selection: selection.signal, isCancelled, isObsolete,
+                        start: (song, songs, haloCancelled) => {
+                            rememberHaloPlayedPlaylist(playlistRef, false);
+                            return actionsRef.current.playSong(song, songs, false, { shouldNavigateToPlayer: false, haloCancelled });
+                        },
+                    });
+                    if (result === 'empty') throw unavailablePlaybackFailure();
                 } catch (error) {
-                    if (isCancelled()) return;
-                    throw error;
-                } finally {
-                    stopWatching();
-                    request.unlink();
+                    throw markCardPlaybackFailure(error);
                 }
-                if (isCancelled()) return;
-                if (songs.length === 0) throw new Error('歌单为空');
-                rememberHaloPlayedPlaylist(playlistRef, false);
-                const idx = Math.max(0, Math.min(songs.length - 1, Math.trunc(startIndex) || 0));
-                await actionsRef.current.playSong(songs[idx], songs, false, { shouldNavigateToPlayer: false });
             },
             playEntryPlaylist: async (fromEntry = true, signal) => {
                 if (disposed || signal?.aborted) return;
                 cancelSelection();
                 const request = linkSelection(signal);
-                const isCancelled = () => disposed || request.signal.aborted;
+                const isCancelled = () => disposed || request.signal.aborted || signal?.aborted === true;
                 return playHaloEntryPlaylist({
                     playSong: async (...args) => {
                         await actionsRef.current.playSong(...args);

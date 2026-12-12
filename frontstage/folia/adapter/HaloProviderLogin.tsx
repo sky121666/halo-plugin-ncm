@@ -773,7 +773,7 @@ export function useHaloLoginPane(params: {
             return;
         }
         if (currentFlow.requiresUpstreamServer && !riskAck) {
-            setFormError('请先开启托管授权');
+            setFormError('请先同意站点加密保存登录信息');
             return;
         }
         const allFields = currentFlow.fields ?? [];
@@ -1016,7 +1016,7 @@ export function useHaloLoginPane(params: {
                     return;
                 }
                 if (currentFlow.requiresUpstreamServer && !riskAck) {
-                    setFormError('请先开启托管授权');
+                    setFormError('请先同意站点加密保存登录信息');
                     return;
                 }
                 void startQrFlow(providerId, currentFlow, serverId);
@@ -1105,7 +1105,7 @@ export function useHaloLoginPane(params: {
                                         <div className="flex items-center justify-between gap-3 px-0.5 pt-0.5">
                                             <span id={riskLabelId} className="inline-flex items-center gap-1.5 text-xs text-[color:var(--st-t2)]">
                                                 <ShieldCheck size={13} className="text-[color:var(--st-t3)]" />
-                                                同意加密托管凭据
+                                                仅连接本人账号，同意站点加密保存登录信息
                                             </span>
                                             <Toggle checked={riskAck} onChange={setRiskAck} labelledBy={riskLabelId} />
                                         </div>
@@ -1333,7 +1333,7 @@ export function useHaloLoginPane(params: {
                                 <div className="flex items-center justify-between gap-3 px-0.5 pt-1">
                                     <span id={riskLabelId} className="inline-flex items-center gap-1.5 text-xs text-[color:var(--st-t2)]">
                                         <ShieldCheck size={13} className="text-[color:var(--st-t3)]" />
-                                        同意加密托管凭据
+                                        仅连接本人账号，同意站点加密保存登录信息
                                     </span>
                                     <Toggle
                                         checked={riskAck}

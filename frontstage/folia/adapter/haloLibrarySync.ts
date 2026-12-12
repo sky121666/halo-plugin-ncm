@@ -41,12 +41,13 @@ import { setStoredString } from '../stores/storagePrimitives';
 import {
     SCRATCHPAD_CAPACITY,
     SCRATCHPAD_STORAGE_KEY,
+    parseStoredScratchpad,
     useScratchpadStore,
     type ScratchpadEntry,
 } from '../stores/useScratchpadStore';
 import type { SongResult } from '../types';
 import type { FoliaPlaylistEntry, FoliaPlaylistOrigin } from '../types/foliaPlaylist';
-import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
+import { getHaloRuntimeConfig, HaloApiError } from './haloApi';
 import { refreshHaloSongCovers } from './haloCoverRefresh';
 import {
     getActivePrivacyScope,
@@ -60,136 +61,37 @@ import {
     type LibraryWork,
 } from './haloLibraryJournal';
 
+import {
+    type LibraryTrackItem,
+    type LibraryPlaylistOriginDto,
+    type LibraryManifestPlaylistDto,
+    type HaloLibraryStatusDto,
+    type LibraryManifestDocDto,
+    type LibraryPlaylistEntryDto,
+    type LibraryPlaylistDocDto,
+    type LibraryScratchpadEntryDto,
+    type LibraryScratchpadDocDto,
+    type LibraryNoteSongDto,
+    type LibraryNotesShardDocDto,
+    fetchHaloLibraryStatus,
+    fetchHaloLibraryManifest,
+    putHaloLibraryManifest,
+    deleteHaloLibraryManifest,
+    fetchHaloLibraryPlaylist,
+    putHaloLibraryPlaylist,
+    deleteHaloLibraryPlaylist,
+    fetchHaloLibraryScratchpad,
+    putHaloLibraryScratchpad,
+    fetchHaloLibraryNotesShard,
+    putHaloLibraryNotesShard,
+} from './haloLibraryApi';
+import { checkLibraryConflicts, type LibraryReview, PlaylistLimitError, ReviewRequired, sameEdits } from './haloLibraryReview';
+export * from './haloLibraryApi';
+
 export const LIBRARY_SYNC_ENABLED_KEY = 'halo_music_library_sync_enabled';
 const SYNC_DEBOUNCE_MS = 1200;
 export const FAVORITES_CLOUD_ID = 'favorites';
 const ALL_NOTE_SHARDS: readonly (0 | 1 | 2 | 3)[] = [0, 1, 2, 3];
-
-// ---------- Exact backend wire DTOs ----------
-
-export interface LibraryTrackItem {
-    key: string;
-    encodedRef: string;
-    provider: string;
-    serverId: string | null;
-    mediaId: string;
-    title: string;
-    artists: Array<{ id: string; name: string }>;
-    album: { id: string; title: string } | null;
-    durationMs: number;
-    coverUrl: string | null;
-    coverRef?: string | null;
-    opaqueIds?: Record<string, string>;
-}
-
-export interface LibraryPlaylistOriginDto {
-    sourceId: string;
-    collectionId: string;
-    name: string;
-    collectionType?: 'playlist' | 'album';
-}
-
-export interface LibraryManifestPlaylistDto {
-    id: string;
-    name: string;
-    isFavorite: boolean;
-    rank: number;
-    trackCount: number;
-    revision: number;
-    createdAt: number;
-    updatedAt: number;
-    coverUrl: string | null;
-    origin: LibraryPlaylistOriginDto | null;
-}
-
-export interface LibraryTagDto {
-    key: string;
-    name: string;
-    order: number;
-    createdAt: number;
-}
-
-export interface HaloLibraryStatusDto {
-    cleared?: boolean;
-    enabled: boolean;
-    allowed: boolean;
-    audience: string;
-    maxPlaylists: number;
-    maxTracksPerPlaylist: number;
-    maxBytes: number;
-    usedBytes: number;
-    playlistCount: number;
-    manifestRevision: number;
-    scratchpadRevision: number;
-    notesRevisions: Record<string, number>;
-}
-
-export interface LibraryManifestDocDto {
-    revision: number;
-    updatedAt: number | string | null;
-    playlists: LibraryManifestPlaylistDto[];
-    tags: LibraryTagDto[];
-    scratchpadRevision: number;
-    notesRevisions: Record<string, number>;
-    usedBytes: number;
-}
-
-export interface LibraryPlaylistEntryDto {
-    key: string;
-    pos: number;
-    addedAt: number;
-    fromOrigin?: boolean;
-    track: LibraryTrackItem;
-}
-
-export interface LibraryPlaylistDocDto {
-    id: string;
-    revision: number;
-    name: string;
-    isFavorite: boolean;
-    rank: number;
-    updatedAt: number;
-    origin: LibraryPlaylistOriginDto | null;
-    entries: LibraryPlaylistEntryDto[];
-    manifestRevision?: number;
-}
-
-export interface LibraryScratchpadEntryDto {
-    key: string;
-    addedAt: number;
-    originLabel?: string | null;
-    track: LibraryTrackItem;
-}
-
-export interface LibraryScratchpadDocDto {
-    revision: number;
-    updatedAt: number;
-    entries: LibraryScratchpadEntryDto[];
-}
-
-export interface LibraryNoteCommentDto {
-    id: string;
-    text: string;
-    at?: number | null;
-    createdAt: number;
-    editedAt?: number | null;
-}
-
-export interface LibraryNoteSongDto {
-    key: string;
-    tags: string[];
-    tagAddedAt: Record<string, number>;
-    updatedAt: number;
-    track: LibraryTrackItem;
-    comments: LibraryNoteCommentDto[];
-}
-
-export interface LibraryNotesShardDocDto {
-    shard: number;
-    revision: number;
-    updatedAt: number;
-    songs: LibraryNoteSongDto[];
-}
 
 export type LibrarySyncStatusKind =
     | 'local'
@@ -204,6 +106,13 @@ export type LibrarySyncStatusKind =
     | 'error';
 
 export interface HaloLibrarySyncSnapshot {
+    canRemoveBackup?: boolean;
+    conflict?: LibraryReview['playlists'][number];
+    review?: LibraryReview;
+    lastSyncedAt?: number;
+    clearing?: boolean;
+    remoteRestored?: boolean;
+    quota?: PlaylistLimitError['details'];
     authenticated: boolean;
     enabledOnSite: boolean;
     allowed: boolean;
@@ -619,143 +528,13 @@ function readLibrarySyncEnabled(): boolean {
     }
 }
 
-// ---------- Wire API helpers ----------
-
-function libraryBase(): string {
-    return `${getHaloRuntimeConfig().ucBase}/library`;
-}
-
-function libraryOwnerHeaders(expectedOwner?: string): HeadersInit {
-    const owner = normalizeOwnerKey(expectedOwner ?? getActivePrivacyScope().ownerKey);
-    return owner !== 'guest' ? { 'X-Music-Expected-Owner': owner } : {};
-}
-
-export async function fetchHaloLibraryStatus(expectedOwner?: string): Promise<HaloLibraryStatusDto> {
-    return haloFetchJson<HaloLibraryStatusDto>(`${libraryBase()}/status/me`, {
-        cache: 'no-store',
-        headers: libraryOwnerHeaders(expectedOwner),
-    });
-}
-
-export async function fetchHaloLibraryManifest(expectedOwner?: string): Promise<LibraryManifestDocDto> {
-    return haloFetchJson<LibraryManifestDocDto>(`${libraryBase()}/manifest/doc`, {
-        cache: 'no-store',
-        headers: libraryOwnerHeaders(expectedOwner),
-    });
-}
-
-export async function putHaloLibraryManifest(
-    body: {
-        expectedRevision: number;
-        resumeAfterClear?: true;
-        playlists: LibraryManifestPlaylistDto[];
-        tags: LibraryTagDto[];
-    },
-    expectedOwner?: string,
-): Promise<LibraryManifestDocDto> {
-    return haloFetchJson<LibraryManifestDocDto>(`${libraryBase()}/manifest/doc`, {
-        method: 'PUT',
-        headers: libraryOwnerHeaders(expectedOwner),
-        body: requestJson(body),
-    });
-}
-
-export async function deleteHaloLibraryManifest(expectedOwner?: string): Promise<{ deleted: boolean; manifestRevision?: number | null }> {
-    return haloFetchJson<{ deleted: boolean; manifestRevision?: number | null }>(`${libraryBase()}/manifest/doc`, {
-        method: 'DELETE',
-        headers: libraryOwnerHeaders(expectedOwner),
-    });
-}
-
-export async function fetchHaloLibraryPlaylist(cloudId: string, expectedOwner?: string): Promise<LibraryPlaylistDocDto> {
-    return haloFetchJson<LibraryPlaylistDocDto>(
-        `${libraryBase()}/playlists/${encodeURIComponent(cloudId)}/doc`,
-        { cache: 'no-store', headers: libraryOwnerHeaders(expectedOwner) },
-    );
-}
-
-export async function putHaloLibraryPlaylist(
-    cloudId: string,
-    body: {
-        expectedRevision: number;
-        name: string;
-        isFavorite: boolean;
-        rank: number;
-        createdAt?: number;
-        coverUrl?: string | null;
-        updatedAt: number;
-        origin: LibraryPlaylistOriginDto | null;
-        entries: LibraryPlaylistEntryDto[];
-    },
-    expectedOwner?: string,
-): Promise<LibraryPlaylistDocDto> {
-    return haloFetchJson<LibraryPlaylistDocDto>(
-        `${libraryBase()}/playlists/${encodeURIComponent(cloudId)}/doc`,
-        { method: 'PUT', headers: libraryOwnerHeaders(expectedOwner), body: requestJson(body) },
-    );
-}
-
-export async function deleteHaloLibraryPlaylist(
-    cloudId: string,
-    expectedOwner?: string,
-): Promise<{ deleted: boolean; manifestRevision?: number }> {
-    return haloFetchJson<{ deleted: boolean; manifestRevision?: number }>(
-        `${libraryBase()}/playlists/${encodeURIComponent(cloudId)}/doc`,
-        { method: 'DELETE', headers: libraryOwnerHeaders(expectedOwner) },
-    );
-}
-
-export async function fetchHaloLibraryScratchpad(expectedOwner?: string): Promise<LibraryScratchpadDocDto> {
-    return haloFetchJson<LibraryScratchpadDocDto>(`${libraryBase()}/scratchpad/doc`, {
-        cache: 'no-store',
-        headers: libraryOwnerHeaders(expectedOwner),
-    });
-}
-
-export async function putHaloLibraryScratchpad(
-    body: {
-        expectedRevision: number;
-        updatedAt: number;
-        entries: LibraryScratchpadEntryDto[];
-    },
-    expectedOwner?: string,
-): Promise<LibraryScratchpadDocDto> {
-    return haloFetchJson<LibraryScratchpadDocDto>(`${libraryBase()}/scratchpad/doc`, {
-        method: 'PUT',
-        headers: libraryOwnerHeaders(expectedOwner),
-        body: requestJson(body),
-    });
-}
-
-export async function fetchHaloLibraryNotesShard(shard: 0 | 1 | 2 | 3, expectedOwner?: string): Promise<LibraryNotesShardDocDto> {
-    return haloFetchJson<LibraryNotesShardDocDto>(`${libraryBase()}/notes/${shard}/doc`, {
-        cache: 'no-store',
-        headers: libraryOwnerHeaders(expectedOwner),
-    });
-}
-
-export async function putHaloLibraryNotesShard(
-    shard: 0 | 1 | 2 | 3,
-    body: {
-        expectedRevision: number;
-        updatedAt: number;
-        songs: LibraryNoteSongDto[];
-    },
-    expectedOwner?: string,
-): Promise<LibraryNotesShardDocDto> {
-    return haloFetchJson<LibraryNotesShardDocDto>(`${libraryBase()}/notes/${shard}/doc`, {
-        method: 'PUT',
-        headers: libraryOwnerHeaders(expectedOwner),
-        body: requestJson(body),
-    });
-}
-
 // ---------- Reactive singleton state ----------
 
 let watchersInstalled = false;
 let journal: LibraryJournal | undefined;
 let applyingNotes = false;
 let applyingScratchpad = false;
+let scratchpadSource: { key: string; raw: string | null } | undefined;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let activeSyncPromise: Promise<void> | null = null;
 let ownerGeneration = 0;
@@ -778,7 +557,7 @@ let snapshot: HaloLibrarySyncSnapshot = {
 };
 
 function updateSnapshot(patch: Partial<HaloLibrarySyncSnapshot>): void {
-    snapshot = { ...snapshot, ...patch };
+    snapshot = { ...snapshot, ...(patch.status && { conflict: undefined, review: undefined, quota: undefined, clearing: false, remoteRestored: false }), ...patch };
     snapListeners.forEach(fn => {
         try { fn(); } catch { /* isolate */ }
     });
@@ -844,9 +623,12 @@ function notifyRemoteNotes(): void {
 const writeRemotePlaylists = (operation: Parameters<typeof writeFoliaPlaylists>[0]) =>
     writeFoliaPlaylists(operation, { coverOnly: true });
 
-function shouldMerge(key: LibraryWork, resolve: boolean): boolean {
+type MergePermit = ReadonlyMap<LibraryWork, number> | undefined;
+
+function shouldMerge(key: LibraryWork, resolve: MergePermit): boolean {
+    journal?.refreshPending();
     if (!journal?.pending.has(key) && !(key.startsWith('playlist:') && journal?.pending.has('all'))) return false;
-    if (!resolve) throw new LibraryConflict();
+    if (!resolve || !journal || !sameEdits(resolve, journal.pending)) throw new LibraryConflict();
     return true;
 }
 
@@ -854,7 +636,7 @@ async function applyRemotePlaylistDoc(
     ownerKey: string,
     gen: number,
     doc: LibraryPlaylistDocDto,
-    resolve: boolean,
+    resolve: MergePermit,
     manifestMeta?: LibraryManifestPlaylistDto,
 ): Promise<void> {
     if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
@@ -928,7 +710,7 @@ async function reconcileDeletedRemotePlaylists(
     gen: number,
     remoteIds: ReadonlySet<string>,
     previouslySyncedIds: readonly string[],
-    resolve: boolean,
+    resolve: MergePermit,
 ): Promise<void> {
     const removedCloudIds = previouslySyncedIds.filter(
         id => id !== FAVORITES_CLOUD_ID && !remoteIds.has(id),
@@ -943,8 +725,9 @@ async function reconcileDeletedRemotePlaylists(
         if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedDbName) return;
         for (const cloudId of removedCloudIds) {
             const existing = await readPlaylistRow(cloudId);
-            if (!existing || existing.isFavorite || shouldMerge(`playlist:${existing.id}`, resolve)) continue;
+            if (!existing || existing.isFavorite) continue;
             const entries = await readEntryRows(existing.id);
+            if (shouldMerge(`playlist:${existing.id}`, resolve)) continue;
             const localOnly = entries.filter(row => isLocalEntryKey(row.key, row.localSongId));
             if (localOnly.length === 0) {
                 await plDb.entries
@@ -1050,15 +833,100 @@ async function applyRemoteManifestMetadata(
     }
 }
 
+function withoutScratchpadEcho<T>(apply: () => T): T {
+    const previous = applyingScratchpad;
+    applyingScratchpad = true;
+    try {
+        return apply();
+    } finally {
+        applyingScratchpad = previous;
+    }
+}
+
+// A completed upload removes the work ID, but other pages may still hold an older list.
+// Compare the owner-scoped document itself, including an explicit empty list or removal.
+function refreshSharedScratchpad(): ScratchpadEntry[] {
+    const current = useScratchpadStore.getState().entries;
+    if (typeof window === 'undefined') return current;
+    const key = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
+    if (scratchpadSource?.key === key && scratchpadSource.raw === raw) return current;
+    // On first boot Folia has already loaded this owner's store, possibly only in memory.
+    if (!scratchpadSource && raw === null) {
+        scratchpadSource = { key, raw };
+        return current;
+    }
+    let entries: ScratchpadEntry[] = [];
+    if (raw !== null) {
+        const saved = JSON.parse(raw);
+        entries = parseStoredScratchpad(raw);
+        if (saved?.version !== 1 || !Array.isArray(saved.entries) || saved.entries.length !== entries.length) {
+            throw new LibrarySyncError('无法读取其他页面的速记簿，请在原页面检查。');
+        }
+    }
+    scratchpadSource = { key, raw };
+    withoutScratchpadEcho(() => useScratchpadStore.setState({ entries }));
+    return entries;
+}
+
+function tryRefreshScratchpad(): boolean {
+    try {
+        refreshSharedScratchpad();
+        return true;
+    } catch {
+        const key = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY);
+        if (scratchpadSource?.key !== key) {
+            // Even an unreadable destination must not expose the previous owner's list.
+            scratchpadSource = { key, raw: null };
+            withoutScratchpadEcho(() => useScratchpadStore.setState({ entries: [] }));
+        }
+        updateSnapshot({ status: 'error', message: '无法读取本机速记簿，已暂停写入。' });
+        return false;
+    }
+}
+
+// Folia calculates each operation from get().entries, notifies subscribers, then writes
+// the calculated array. Refresh before calculation and publish work only after that write.
+function installScratchpadActions(): void {
+    const { add, remove, move, clear } = useScratchpadStore.getState();
+    function edit<T>(run: () => T, failed: T): T {
+        if (!tryRefreshScratchpad()) return failed;
+        const before = useScratchpadStore.getState().entries;
+        const result = withoutScratchpadEcho(run);
+        const entries = useScratchpadStore.getState().entries;
+        if (before === entries || !scratchpadSource) return result;
+        const { key, raw: previous } = scratchpadSource;
+        try {
+            const raw = JSON.stringify({ version: 1, entries });
+            if (raw === previous) return result;
+            const stored = window.localStorage.getItem(key);
+            if (stored === previous) throw new Error('Scratchpad write failed');
+            // Another tab may already have written again. Never cache its bytes as our entries.
+            scratchpadSource = { key, raw };
+            if (stored !== raw) tryRefreshScratchpad();
+            else recordChanges(['scratchpad']);
+        } catch {
+            updateSnapshot({ status: 'error', message: '无法在本机保存速记簿，请释放浏览器存储空间后重试。' });
+        }
+        return result;
+    }
+    useScratchpadStore.setState({
+        add: (songs, origin) => edit(() => add(songs, origin), { added: 0, duplicates: 0, rejected: songs.length, unsaved: true }),
+        remove: keys => edit(() => remove(keys), undefined),
+        move: (group, keys, index) => edit(() => move(group, keys, index), undefined),
+        clear: () => edit(clear, undefined),
+    });
+}
+
 async function applyRemoteScratchpadDoc(
     ownerKey: string,
     gen: number,
     doc: LibraryScratchpadDocDto,
-    resolve: boolean,
+    resolve: MergePermit,
 ): Promise<void> {
     if (!isSessionStill(ownerKey, gen)) return;
-    const current = useScratchpadStore.getState().entries;
     const combine = shouldMerge('scratchpad', resolve);
+    const current = refreshSharedScratchpad();
     const seen = new Set(current.map(e => e.key));
     const merged = combine
         ? [...current, ...mergeRemoteScratchpadWithLocal([], doc.entries ?? []).filter(e => !seen.has(e.key))]
@@ -1066,20 +934,17 @@ async function applyRemoteScratchpadDoc(
     checkCount('本机速记簿', merged.length, SCRATCHPAD_CAPACITY);
     try {
         const scopedKey = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, ownerKey);
+        const raw = JSON.stringify({ version: 1, entries: merged });
         if (typeof window !== 'undefined' && window.localStorage) {
-            window.localStorage.setItem(scopedKey, JSON.stringify({ version: 1, entries: merged }));
+            window.localStorage.setItem(scopedKey, raw);
         } else {
-            setStoredString(SCRATCHPAD_STORAGE_KEY, JSON.stringify({ version: 1, entries: merged }));
+            setStoredString(SCRATCHPAD_STORAGE_KEY, raw);
         }
+        scratchpadSource = { key: scopedKey, raw };
     } catch {
         throw new LibrarySyncError('无法在本机保存速记簿，请释放浏览器存储空间后重试。');
     }
-    applyingScratchpad = true;
-    try {
-        useScratchpadStore.setState({ entries: merged });
-    } finally {
-        applyingScratchpad = false;
-    }
+    withoutScratchpadEcho(() => useScratchpadStore.setState({ entries: merged }));
 }
 
 async function applyRemoteNotesShardDoc(
@@ -1087,7 +952,7 @@ async function applyRemoteNotesShardDoc(
     gen: number,
     shard: 0 | 1 | 2 | 3,
     doc: LibraryNotesShardDocDto,
-    resolve: boolean,
+    resolve: MergePermit,
 ): Promise<void> {
     if (!isSessionStill(ownerKey, gen) || !isNotesDbPinned(ownerKey)) return;
     const expectedNotesDbName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey);
@@ -1180,8 +1045,8 @@ async function enqueueInitialBackup(state: LibraryJournal): Promise<void> {
             work.push(`playlist:${row.id}`);
         }
     }
-    if (serializeScratchpadEntriesForCloud(useScratchpadStore.getState().entries).length) work.push('scratchpad');
     requireCurrent(state);
+    if (serializeScratchpadEntriesForCloud(refreshSharedScratchpad()).length) work.push('scratchpad');
     const notes = await songNotesDatabase().songs.toArray();
     requireCurrent(state);
     const shards = new Set(notes.filter(n => !isLocalEntryKey(n.key) && isOnlineLibrarySong(n.song, n.key))
@@ -1191,7 +1056,46 @@ async function enqueueInitialBackup(state: LibraryJournal): Promise<void> {
     state.mark(work);
 }
 
-async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, resolve: boolean) {
+async function reviewOverlap(state: LibraryJournal, status: HaloLibraryStatusDto,
+    manifest: LibraryManifestDocDto | undefined, local: FoliaPlaylistRow[]) {
+    const notes = songNotesDatabase();
+    let data: [SongNoteRow[], SongNoteComment[]] | undefined;
+    await checkLibraryConflicts(state, status, manifest, {
+        rows: local, check: () => requireCurrent(state),
+        playlist: async id => serializePlaylistEntriesForCloud(await readEntryRows(id)),
+        scratchpad: () => serializeScratchpadEntriesForCloud(refreshSharedScratchpad()),
+        notes: async shard => {
+            data ??= await Promise.all([notes.songs.toArray(), notes.comments.toArray()]);
+            return serializeNotesShardForCloud(shard, ...data);
+        },
+    });
+    requireCurrent(state);
+}
+
+async function latestReview(state: LibraryJournal, latest: HaloLibraryStatusDto, error: unknown) {
+    try {
+        requireCurrent(state);
+        state.refreshPending();
+        if (error instanceof ReviewRequired && sameEdits(error.review.pending, state.pending)
+            && latest.manifestRevision === snapshot.manifestRevision && latest.generation === error.review.generation) {
+            return error.review;
+        }
+        // A PUT can lose a race after the initial check. Re-read the winning versions for
+        // the preview without retrying the write or applying any of the documents.
+        if (!state.pending.size || !latest.allowed || !latest.enabled) return;
+        const manifest = await fetchHaloLibraryManifest(state.owner);
+        requireCurrent(state);
+        if (manifest.revision !== latest.manifestRevision || manifest.generation !== latest.generation) return;
+        const rows = await readPlaylistRows();
+        requireCurrent(state);
+        await reviewOverlap(state, latest, manifest, rows);
+    } catch (err) {
+        // Without a complete, current preview the only action is to recheck.
+        if (err instanceof ReviewRequired) return err.review;
+    }
+}
+
+async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, resolve: MergePermit) {
     const { owner, revisions: base, pending } = state;
     const gen = ownerGeneration;
     let manifest: LibraryManifestDocDto | undefined;
@@ -1200,9 +1104,14 @@ async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, 
         manifest = await fetchHaloLibraryManifest(owner);
         requireCurrent(state);
         // A deletion between status and manifest must never look like individual playlist removals.
-        if (manifest.revision !== status.manifestRevision && !manifest.playlists.length) throw new LibraryConflict();
-        const local = await readPlaylistRows();
-        requireCurrent(state);
+        if (manifest.generation !== status.generation || manifest.revision !== status.manifestRevision) {
+            throw new LibraryConflict();
+        }
+    }
+    const local = manifest ? await readPlaylistRows() : [];
+    requireCurrent(state);
+    if (!resolve) await reviewOverlap(state, status, manifest, local);
+    if (manifest) {
         const localIds = new Set(local.map(canonicalCloudPlaylistId));
         const remoteIds = new Set<string>();
         const previous = Object.keys(base.playlistRevisions);
@@ -1213,7 +1122,7 @@ async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, 
             if (base.playlistRevisions[id] === meta.revision && (localIds.has(id) || pending.has(`playlist:${id}`))) continue;
             const doc = await fetchHaloLibraryPlaylist(id, owner);
             requireCurrent(state);
-            if (doc.revision < meta.revision) throw new LibraryConflict();
+            if (doc.revision !== meta.revision) throw new LibraryConflict();
             await applyRemotePlaylistDoc(owner, gen, doc, resolve, meta);
             requireCurrent(state);
             base.playlistRevisions[id] = doc.revision;
@@ -1231,7 +1140,7 @@ async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, 
     if (status.scratchpadRevision !== base.scratchpadRevision) {
         const doc = await fetchHaloLibraryScratchpad(owner);
         requireCurrent(state);
-        if (doc.revision < status.scratchpadRevision) throw new LibraryConflict();
+        if (doc.revision !== status.scratchpadRevision) throw new LibraryConflict();
         await applyRemoteScratchpadDoc(owner, gen, doc, resolve);
         requireCurrent(state);
         base.scratchpadRevision = doc.revision;
@@ -1241,7 +1150,7 @@ async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, 
         if ((status.notesRevisions?.[shard] ?? 0) === (base.notesRevisions[shard] ?? 0)) continue;
         const doc = await fetchHaloLibraryNotesShard(shard, owner);
         requireCurrent(state);
-        if (doc.revision < (status.notesRevisions?.[shard] ?? 0)) throw new LibraryConflict();
+        if (doc.revision !== (status.notesRevisions?.[shard] ?? 0)) throw new LibraryConflict();
         await applyRemoteNotesShardDoc(owner, gen, shard, doc, resolve);
         requireCurrent(state);
         base.notesRevisions[shard] = doc.revision;
@@ -1318,7 +1227,7 @@ async function prepareUploads(state: LibraryJournal, status: HaloLibraryStatusDt
             writes.push(async () => {
                 if (localId !== FAVORITES_CLOUD_ID && base.playlistRevisions[localId] !== undefined) {
                     try {
-                        await deleteHaloLibraryPlaylist(localId, owner);
+                        await deleteHaloLibraryPlaylist(localId, base.playlistRevisions[localId], owner);
                     } catch (err) {
                         if (!(err instanceof HaloApiError && err.status === 404)) throw err;
                     }
@@ -1331,10 +1240,13 @@ async function prepareUploads(state: LibraryJournal, status: HaloLibraryStatusDt
         }
         const id = canonicalCloudPlaylistId(row);
         projected.add(id);
-        const entries = serializePlaylistEntriesForCloud(await readEntryRows(row.id), status.maxTracksPerPlaylist);
+        const entries = serializePlaylistEntriesForCloud(await readEntryRows(row.id));
+        if (status.maxTracksPerPlaylist > 0 && entries.length > status.maxTracksPerPlaylist) {
+            throw new PlaylistLimitError({ name: row.name, playlistId: row.id, count: entries.length, limit: status.maxTracksPerPlaylist });
+        }
         requireCurrent(state);
         const body = {
-            expectedRevision: base.playlistRevisions[id] ?? 0,
+            expectedGeneration: status.generation, expectedRevision: base.playlistRevisions[id] ?? 0,
             name: row.isFavorite ? FAVORITE_PLAYLIST_NAME : row.name,
             isFavorite: row.isFavorite === true, rank: row.rank, createdAt: row.createdAt, updatedAt: row.updatedAt,
             coverUrl: sanitizeCoverUrlForCloud(row.coverUrl), origin: serializeOriginForCloud(row.origin), entries,
@@ -1350,9 +1262,9 @@ async function prepareUploads(state: LibraryJournal, status: HaloLibraryStatusDt
     }
     checkCount('歌单', projected.size, status.maxPlaylists);
     if (batch.has('scratchpad')) {
-        const entries = serializeScratchpadEntriesForCloud(useScratchpadStore.getState().entries);
+        const entries = serializeScratchpadEntriesForCloud(refreshSharedScratchpad());
         checkCount('速记簿', entries.length, 500);
-        const body = { expectedRevision: base.scratchpadRevision, updatedAt: Date.now(), entries };
+        const body = { expectedGeneration: status.generation, expectedRevision: base.scratchpadRevision, updatedAt: Date.now(), entries };
         requestJson(body);
         writes.push(async () => {
             const saved = await putHaloLibraryScratchpad(body, owner);
@@ -1370,7 +1282,7 @@ async function prepareUploads(state: LibraryJournal, status: HaloLibraryStatusDt
             checkCount('单曲标签', song.tags.length, 32);
             checkCount('单曲评论', song.comments.length, 50);
         }
-        const body = { expectedRevision: base.notesRevisions[shard] ?? 0, updatedAt: Date.now(), songs };
+        const body = { expectedGeneration: status.generation, expectedRevision: base.notesRevisions[shard] ?? 0, updatedAt: Date.now(), songs };
         requestJson(body);
         writes.push(async () => {
             const saved = await putHaloLibraryNotesShard(shard, body, owner);
@@ -1382,12 +1294,29 @@ async function prepareUploads(state: LibraryJournal, status: HaloLibraryStatusDt
     return writes;
 }
 
+function generationChanged(state: LibraryJournal, status: HaloLibraryStatusDto): boolean {
+    if (status.generation === undefined) return false;
+    return state.hasOlderEdits(status.generation)
+        || (state.revisions.generation !== status.generation
+            && (state.revisions.hydrated || state.hasBackup || state.pending.size > 0));
+}
+
+function interruptedClear(status: HaloLibraryStatusDto): boolean {
+    if (!status.clearing) return false;
+    cancelDebounce();
+    updateSnapshot({ status: 'error', clearing: true, canRemoveBackup: true, manifestRevision: status.manifestRevision,
+        message: '清空尚未完成，上传已暂停。本机资料保留。' });
+    return true;
+}
+
 function pauseBackup(state: LibraryJournal, status?: HaloLibraryStatusDto): void {
     cancelDebounce();
     state.paused = true;
+    state.lastSyncedAt = undefined;
     state.save();
     updateSnapshot({
-        status: 'cleared',
+        status: 'cleared', canRemoveBackup: false, lastSyncedAt: undefined,
+        remoteRestored: Boolean(status && !hasBeenCleared(status, state)),
         ...(status && { usedBytes: status.usedBytes, playlistCount: status.playlistCount, manifestRevision: status.manifestRevision }),
         message: status && !hasBeenCleared(status, state)
             ? '本机仍暂停上传。站点已有备份，点击「恢复备份」将合并两端资料，可能恢复已删除的条目。'
@@ -1395,10 +1324,13 @@ function pauseBackup(state: LibraryJournal, status?: HaloLibraryStatusDto): void
     });
 }
 
-async function runSync(state: LibraryJournal, action: SyncAction): Promise<void> {
+async function runSync(state: LibraryJournal, action: SyncAction, reviewed: HaloLibrarySyncSnapshot): Promise<void> {
     const { owner } = state;
     let checking = true;
     try {
+        if (journal !== state || !isOwnerStill(owner)) return;
+        state.refreshForSync();
+        updateSnapshot({ lastSyncedAt: state.lastSyncedAt });
         if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('Offline');
         updateSnapshot({ status: 'syncing', message: '正在同步资料库…' });
         const status = await fetchHaloLibraryStatus(owner);
@@ -1406,26 +1338,40 @@ async function runSync(state: LibraryJournal, action: SyncAction): Promise<void>
         checking = false;
         updateSnapshot({
             authenticated: true, enabledOnSite: status.enabled, allowed: status.allowed,
+            canRemoveBackup: !status.cleared && Boolean(status.clearing || status.usedBytes || status.playlistCount),
             maxPlaylists: status.maxPlaylists, maxTracksPerPlaylist: status.maxTracksPerPlaylist,
             maxBytes: status.maxBytes, usedBytes: status.usedBytes, playlistCount: status.playlistCount,
             manifestRevision: status.manifestRevision,
         });
+        if (interruptedClear(status)) return;
         if (!status.enabled || !status.allowed) {
             updateSnapshot({ status: 'disabled', message: '站点暂未启用或未对当前账号开通云端资料库。' });
             return;
         }
-        if ((hasBeenCleared(status, state) || state.paused) && action !== 'resume') return pauseBackup(state, status);
+        if (action === 'resume' && (!state.paused || reviewed.status !== 'cleared'
+            || reviewed.manifestRevision !== status.manifestRevision
+            || reviewed.remoteRestored !== !hasBeenCleared(status, state))) action = 'sync';
+        if ((hasBeenCleared(status, state) || state.paused || generationChanged(state, status)) && action !== 'resume') {
+            return pauseBackup(state, status);
+        }
         if (!snapshot.syncEnabled) {
             updateSnapshot({ status: 'local', message: '自动保存已关闭，歌单与笔记仅保存在当前浏览器。' });
             return;
         }
         await ensureFoliaPlaylistStorage();
         requireCurrent(state);
+        // Refresh the preview when a different edit arrived while the confirmation was open.
+        if (action === 'resolve' && (!reviewed.review || reviewed.manifestRevision !== status.manifestRevision
+            || reviewed.review.generation !== status.generation || !sameEdits(reviewed.review.pending, state.pending))) {
+            action = 'sync';
+        }
+        refreshSharedScratchpad();
         const initial = isEmpty(status) || status.cleared;
         if (action === 'resume') {
             state.revisions = emptyRevisions();
             state.tagKeys = [];
         }
+        state.revisions.generation = status.generation ?? 0;
         if (initial || action === 'resume') await enqueueInitialBackup(state);
         requireCurrent(state);
         if (state.pending.has('all')) {
@@ -1435,7 +1381,8 @@ async function runSync(state: LibraryJournal, action: SyncAction): Promise<void>
             state.mark(rows.map(r => `playlist:${r.id}` as const));
             state.acknowledge(batch, 'all');
         }
-        const manifest = initial ? undefined : await pullChanges(state, status, action !== 'sync');
+        const permit = action === 'resume' ? new Map(state.pending) : action === 'resolve' ? reviewed.review?.pending : undefined;
+        const manifest = initial ? undefined : await pullChanges(state, status, permit);
         requireCurrent(state);
         const writes = await prepareUploads(state, status, manifest);
         requireCurrent(state);
@@ -1457,11 +1404,16 @@ async function runSync(state: LibraryJournal, action: SyncAction): Promise<void>
         state.revisions.hydrated = true;
         state.save();
         const latest = writes.length || (action === 'resume' && status.cleared)
-            ? await fetchHaloLibraryStatus(owner).catch(() => null) : null;
+            ? await fetchHaloLibraryStatus(owner) : null;
         requireCurrent(state);
-        if (latest && hasBeenCleared(latest, state)) return pauseBackup(state, latest);
+        if (latest && interruptedClear(latest)) return;
+        if (latest && (hasBeenCleared(latest, state) || generationChanged(state, latest))) return pauseBackup(state, latest);
+        state.refreshPending();
         if (state.pending.size) return scheduleDirtyFlush();
+        state.lastSyncedAt = Date.now();
+        state.save();
         updateSnapshot({
+            lastSyncedAt: state.lastSyncedAt,
             usedBytes: latest?.usedBytes ?? status.usedBytes, playlistCount: latest?.playlistCount ?? status.playlistCount,
             manifestRevision: latest?.manifestRevision ?? status.manifestRevision,
             status: 'synced', message: '在线歌单、笔记与速记簿已与站点同步。',
@@ -1475,10 +1427,16 @@ async function runSync(state: LibraryJournal, action: SyncAction): Promise<void>
         if (err instanceof LibraryConflict || isRevisionConflictError(err)) {
             const latest = await fetchHaloLibraryStatus(owner).catch(() => null);
             if (journal !== state || !isOwnerStill(owner)) return;
-            if (latest && hasBeenCleared(latest, state)) return pauseBackup(state, latest);
-            updateSnapshot({ status: 'conflict', message: new LibraryConflict().message });
+            if (latest && interruptedClear(latest)) return;
+            if (latest && (hasBeenCleared(latest, state) || generationChanged(state, latest))) return pauseBackup(state, latest);
+            const review = latest ? await latestReview(state, latest, err) : undefined;
+            if (journal !== state || !isOwnerStill(owner)) return;
+            updateSnapshot({ status: 'conflict', message: review ? new LibraryConflict().message : '资料有更新，请重新检查。',
+                manifestRevision: latest?.manifestRevision ?? snapshot.manifestRevision,
+                review, conflict: review?.playlists[0] });
         } else if (err instanceof LibrarySyncError) {
-            updateSnapshot({ status: 'error', message: err.message });
+            updateSnapshot({ status: 'error', message: err.message,
+                quota: err instanceof PlaylistLimitError ? err.details : undefined });
         } else if (isQuotaExceededError(err)) {
             updateSnapshot({ status: 'error', message: '超出站点资料库上限，本机修改已保留。' });
         } else if (err instanceof HaloApiError && err.status === 401) {
@@ -1493,7 +1451,7 @@ async function runSync(state: LibraryJournal, action: SyncAction): Promise<void>
 
 function scheduleDirtyFlush(): void {
     const state = journal;
-    if (!state || state.paused || !snapshot.syncEnabled || !snapshot.authenticated || snapshot.status === 'disabled') return;
+    if (!state || state.paused || snapshot.clearing || !snapshot.syncEnabled || !snapshot.authenticated || snapshot.status === 'disabled') return;
     cancelDebounce();
     updateSnapshot({ status: 'pending', message: '已保存在本机，等待同步…' });
     debounceTimer = globalThis.setTimeout(() => {
@@ -1532,6 +1490,11 @@ function installLocalWatchers(): void {
         if (!applyingScratchpad && next.entries !== prev.entries) recordChanges(['scratchpad']);
     });
     if (typeof window !== 'undefined') {
+        installScratchpadActions();
+        window.addEventListener('storage', event => {
+            // Events can arrive after another write. Read the current value, never event.newValue.
+            if (event.key === getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY)) tryRefreshScratchpad();
+        });
         window.addEventListener('online', () => {
             if (journal && snapshot.syncEnabled && (snapshot.status === 'offline' || journal.pending.size)) {
                 void triggerHaloLibrarySyncNow();
@@ -1603,8 +1566,9 @@ export async function initHaloLibrarySyncDriver(): Promise<void> {
     const syncEnabled = readLibrarySyncEnabled();
     const isAuthed = ownerKey !== 'guest' || rt.authenticated;
     if (!isAuthed || ownerKey === 'guest') {
+        tryRefreshScratchpad();
         updateSnapshot({
-            authenticated: false,
+            authenticated: false, lastSyncedAt: undefined,
             enabledOnSite: false,
             allowed: false,
             syncEnabled,
@@ -1616,17 +1580,25 @@ export async function initHaloLibrarySyncDriver(): Promise<void> {
         });
         return;
     }
-    updateSnapshot({ authenticated: true, syncEnabled, status: 'loading', message: '正在检查站点存储…' });
+    updateSnapshot({ authenticated: true, syncEnabled, allowed: false, canRemoveBackup: false, lastSyncedAt: undefined, status: 'loading', message: '正在检查站点存储…' });
+    const scratchpadReady = tryRefreshScratchpad();
     try {
         if (journal?.owner !== ownerKey) journal = new LibraryJournal(ownerKey);
     } catch {
         updateSnapshot({ status: 'error', message: '无法读取本机待同步记录，已暂停同步。' });
         return;
     }
-    await startSync('sync');
+    if (scratchpadReady) await startSync('sync');
+}
+
+// Serialize tabs sharing the same IndexedDB. Server revisions remain authoritative without Web Locks.
+function withLibraryLock(state: LibraryJournal, operation: () => Promise<void>): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.locks) return operation();
+    return navigator.locks.request(`halo-library:${state.owner}`, operation);
 }
 
 async function startSync(action: SyncAction): Promise<void> {
+    const reviewed = snapshot;
     const state = journal;
     if (!state || !isOwnerStill(state.owner)) return;
     while (activeSyncPromise) {
@@ -1634,7 +1606,7 @@ async function startSync(action: SyncAction): Promise<void> {
         if (journal !== state || !isOwnerStill(state.owner)) return;
     }
     cancelDebounce();
-    const run = runSync(state, action);
+    const run = withLibraryLock(state, () => runSync(state, action, reviewed));
     activeSyncPromise = run;
     try {
         await run;
@@ -1653,7 +1625,10 @@ export function resolveHaloLibraryConflict(): Promise<void> {
 
 export function resumeHaloLibraryBackup(): Promise<void> {
     if (!journal?.paused) return Promise.resolve();
-    if (!snapshot.syncEnabled) setHaloLibrarySyncEnabled(true);
+    if (!snapshot.syncEnabled) {
+        try { window.localStorage.setItem(LIBRARY_SYNC_ENABLED_KEY, 'true'); } catch { /* session only */ }
+        updateSnapshot({ syncEnabled: true });
+    }
     return startSync('resume');
 }
 
@@ -1674,7 +1649,7 @@ export function setHaloLibrarySyncEnabled(enabled: boolean): void {
     }
 }
 
-export async function clearHaloCloudLibrary(): Promise<void> {
+export async function clearHaloCloudLibrary(expectedRevision = snapshot.manifestRevision): Promise<void> {
     const state = journal;
     if (!state || !isOwnerStill(state.owner)) return;
     while (activeSyncPromise) {
@@ -1683,14 +1658,21 @@ export async function clearHaloCloudLibrary(): Promise<void> {
     }
     cancelDebounce();
     updateSnapshot({ status: 'syncing', message: '正在清空站点备份…' });
-    const run = deleteHaloLibraryManifest(state.owner).then(result => {
+    const run = withLibraryLock(state, async () => {
+        if (journal !== state || !isOwnerStill(state.owner)) return;
+        state.refreshForSync();
+        const result = await deleteHaloLibraryManifest(expectedRevision, state.owner);
         if (journal !== state || !isOwnerStill(state.owner)) return;
         updateSnapshot({ usedBytes: 0, playlistCount: 0, manifestRevision: result.manifestRevision ?? 0 });
         pauseBackup(state);
-    }).catch(() => {
-        if (journal === state && isOwnerStill(state.owner)) {
-            updateSnapshot({ status: 'error', message: '清空站点备份或保存暂停状态失败，请稍后重试。' });
-        }
+    }).catch(async err => {
+        if (journal !== state || !isOwnerStill(state.owner)) return;
+        const latest = await fetchHaloLibraryStatus(state.owner).catch(() => null);
+        if (journal !== state || !isOwnerStill(state.owner)) return;
+        if (latest && interruptedClear(latest)) return;
+        if (latest?.cleared) return pauseBackup(state, latest);
+        updateSnapshot({ status: 'error', manifestRevision: latest?.manifestRevision ?? expectedRevision,
+            message: isRevisionConflictError(err) ? '站点备份已更新，请重新确认清空。' : '清空失败，请稍后重试。' });
     });
     activeSyncPromise = run;
     try {
@@ -1706,8 +1688,9 @@ export async function handleHaloLibrarySyncOwnerChange(nextOwnerKey: string): Pr
     journal = undefined;
     activeSyncPromise = null;
     if (normalizeOwnerKey(nextOwnerKey) === 'guest') {
+        tryRefreshScratchpad();
         updateSnapshot({
-            authenticated: false, enabledOnSite: false, allowed: false, status: 'local',
+            authenticated: false, enabledOnSite: false, allowed: false, lastSyncedAt: undefined, status: 'local',
             message: '未登录 Halo，歌单与笔记仅保存在当前浏览器。',
             usedBytes: 0, playlistCount: 0, manifestRevision: 0,
         });
@@ -1721,6 +1704,7 @@ export function resetHaloLibrarySyncForTests(): void {
     ownerGeneration += 1;
     cancelDebounce();
     journal = undefined;
+    scratchpadSource = undefined;
     activeSyncPromise = null;
     snapshot = {
         authenticated: false,

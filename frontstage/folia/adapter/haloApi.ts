@@ -30,6 +30,8 @@ export interface HaloProviderDescriptorDto {
     order: number;
     enabled: boolean;
     playbackSurface: string;
+    cloudPlaybackEnabled?: boolean;
+    cloudTrackDelivery?: 'DIRECT' | 'PROXY';
     accessModel: string;
     serverModel: string;
     capabilities: string[];

@@ -24,6 +24,18 @@ public final class HttpSupport {
     private HttpSupport() {
     }
 
+    static long expectedRevision(ServerRequest req) {
+        var values = req.headers().header("X-Music-Expected-Revision");
+        if (values.size() == 1 && values.get(0).matches("[0-9]{1,19}")) {
+            try {
+                return Long.parseLong(values.get(0));
+            } catch (NumberFormatException ignored) {
+                // Outside the supported revision range.
+            }
+        }
+        throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "请刷新后重新确认");
+    }
+
     /** 读取单值查询参数：出现同名重复值时直接返 {@code 400 invalid_argument}。 */
     public static String singleQueryParam(ServerRequest req, String name) {
         List<String> values = req.queryParams().get(name);

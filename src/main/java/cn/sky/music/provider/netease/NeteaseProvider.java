@@ -71,13 +71,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 
 /**
  * 网易云音乐产品级音源实现（MIT，仅依赖 {@code cn.sky.music.spi}）。
@@ -170,9 +174,9 @@ public class NeteaseProvider implements
     private final NeteaseProviderCaches.PlaylistSnapshots playlistSnapshots;
     private final NeteaseProviderCaches.CloudMediaCache cloudMediaCache;
     private final AtomicReference<GuestSession> guestSession = new AtomicReference<>();
-    private Mono<String> guestRegistration;
+    private Mono<GuestSession> guestRegistration;
 
-    private record GuestSession(String cookie, Instant expiresAt) {
+    private record GuestSession(String cookie, Instant expiresAt, Set<String> successfulReads) {
     }
 
     public NeteaseProvider(SafeHttpClient http, MusicClock clock) {
@@ -271,7 +275,7 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<ArtistDetail> getArtist(CallerContext ctx, String artistId) {
-        return eapiPc(ctx, "/api/artist/head/info/get", Map.of("id", requireId(artistId)))
+        return eapiPc(ctx, Operation.ARTIST_DETAIL, "/api/artist/head/info/get", Map.of("id", requireId(artistId)))
             .flatMap(root -> {
                 JsonNode artist = root.path("data").path("artist");
                 if (!artistId.equals(artist.path("id").asText())) {
@@ -286,7 +290,7 @@ public class NeteaseProvider implements
     public Mono<PageResult<Track>> getArtistTracks(CallerContext ctx, String artistId, int offset, int limit) {
         int start = Math.max(0, offset);
         int size = Math.clamp(limit, 1, 100);
-        return eapiPc(ctx, "/api/v1/artist/songs",
+        return eapiPc(ctx, Operation.ARTIST_TRACKS, "/api/v1/artist/songs",
             Map.of("id", requireId(artistId), "private_cloud", "false", "work_type", 1, "order", "hot", "offset", start, "limit", size))
             .map(root -> {
                 JsonNode rows = requireArray(root.path("songs"), "歌手曲目");
@@ -401,7 +405,13 @@ public class NeteaseProvider implements
         };
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(1, Math.min(limit, 100));
-        return eapi(ctx, "/api/cloudsearch/pc", Map.of(
+        Operation read = switch (scope) {
+            case TRACK -> Operation.SEARCH_TRACKS;
+            case ALBUM -> Operation.SEARCH_ALBUMS;
+            case ARTIST -> Operation.SEARCH_ARTISTS;
+            case PLAYLIST -> Operation.SEARCH_PLAYLISTS;
+        };
+        return eapi(ctx, read, "/api/cloudsearch/pc", Map.of(
             "s", query, "type", type, "offset", safeOffset, "limit", safeLimit, "total", true, "e_r", false))
             .map(root -> {
                 JsonNode res = root.path("result");
@@ -501,6 +511,11 @@ public class NeteaseProvider implements
     // ---- Playback ----
 
     @Override
+    public Optional<AudioDelivery> trackDelivery() {
+        return Optional.of(AudioDelivery.DIRECT);
+    }
+
+    @Override
     public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
         return requestTrackStream(ctx, trackId, requestedQuality).flatMap(play -> {
             if (ctx.identityKind() != IdentityKind.USER || play.delivery() == null) {
@@ -533,7 +548,7 @@ public class NeteaseProvider implements
         Mono<JsonNode> stream = "vivid".equals(level)
             ? resolveCookie(ctx).flatMap(cookie -> xeapi.execute("song/enhance/player/url/v1",
                 Map.of("ids", "[" + trackId + "]", "level", level, "encodeType", "mp3"), cookie, "9.5.61"))
-            : eapi(ctx, "/api/song/enhance/player/url/v1", payload);
+            : eapi(ctx, Operation.PLAYBACK, "/api/song/enhance/player/url/v1", payload);
         return stream
             .map(root -> {
                 JsonNode item = requireArray(root.path("data"), "播放地址").path(0);
@@ -695,7 +710,7 @@ public class NeteaseProvider implements
     public Mono<LyricDocument> getLyrics(CallerContext ctx, String trackId) {
         Map<String, Object> body = Map.of(
             "id", requireId(trackId), "cp", false, "tv", 0, "lv", 0, "rv", 0, "kv", 0, "yv", 0, "ytv", 0, "yrv", 0);
-        return eapi(ctx, "/api/song/lyric/v1", body)
+        return eapi(ctx, Operation.LYRICS, "/api/song/lyric/v1", body)
             .map(root -> {
                 JsonNode lrc = root.path("lrc");
                 String main = lyricText(root, "lrc");
@@ -744,7 +759,7 @@ public class NeteaseProvider implements
     @Override
     public Mono<LyricDocument> getCloudLyrics(CallerContext ctx, String trackId) {
         return getCloudTrack(ctx, trackId).then(Mono.defer(() -> getProfile(ctx)))
-            .flatMap(profile -> personalEapi(ctx, "/api/cloud/lyric/get",
+            .flatMap(profile -> personalEapi(ctx, Operation.CLOUD_LYRICS, "/api/cloud/lyric/get",
                 Map.of("userId", profile.accountId(), "songId", trackId, "lv", -1, "kv", -1)))
             .map(root -> {
                 JsonNode data = root.path("data");
@@ -758,7 +773,7 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<List<ChorusRange>> getChorusRanges(CallerContext ctx, String trackId) {
-        return eapiPc(ctx, "/api/song/chorus", Map.of("ids", "[" + requireId(trackId) + "]"))
+        return eapiPc(ctx, Operation.LYRIC_CHORUS, "/api/song/chorus", Map.of("ids", "[" + requireId(trackId) + "]"))
             .map(root -> firstArray(root.path("chorus"), root.path("data")).valueStream()
                 .filter(row -> row.path("startTime").asLong(-1) >= 0
                     && row.path("endTime").asLong(-1) > row.path("startTime").asLong())
@@ -795,7 +810,7 @@ public class NeteaseProvider implements
     }
 
     private Mono<TrackReplacement> recommendReplacement(CallerContext ctx, String trackId, String originalLabel) {
-        return eapiPc(ctx, "/api/song/copyright/rcmd", Map.of("songid", trackId)).flatMap(root -> {
+        return eapiPc(ctx, Operation.TRACK_REPLACEMENT, "/api/song/copyright/rcmd", Map.of("songid", trackId)).flatMap(root -> {
             JsonNode data = root.path("data");
             JsonNode song = data.path("rcmd");
             String alternateId = song.path("id").asText();
@@ -1037,15 +1052,17 @@ public class NeteaseProvider implements
     @Override
     public Mono<UserProfile> getProfile(CallerContext ctx) {
         return personalWeapi(ctx, "/weapi/w/nuser/account/get", Map.of())
-            .onErrorMap(MusicException.class, error -> error.errorCode() == MusicErrorCode.FORBIDDEN
-                ? new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase account session invalid or expired")
-                : error)
             .map(root -> {
                 JsonNode acc = root.path("account");
                 JsonNode p = root.path("profile");
+                // A logged-out account response explicitly clears both fields. A generic 403
+                // or a malformed success must not permanently invalidate the binding.
+                if (acc.isNull() && p.isNull()) {
+                    throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase account session invalid or expired");
+                }
                 String uid = acc.path("id").asText("");
                 if (!isPositiveId(uid) || p.hasNonNull("userId") && !uid.equals(p.path("userId").asText())) {
-                    throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase account session invalid or expired");
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid NetEase profile identity");
                 }
                 int vipType = p.path("vipType").asInt(acc.path("vipType").asInt(0));
                 Map<String, String> extras = new LinkedHashMap<>();
@@ -1187,7 +1204,7 @@ public class NeteaseProvider implements
     public Mono<Boolean> getSubscriptionStatus(CallerContext ctx, ResourceKind kind, String itemId) {
         String id = requireId(itemId);
         return switch (kind) {
-            case PLAYLIST -> personalEapi(ctx, "/api/playlist/detail/dynamic", Map.of("id", id, "n", 100000, "s", 0))
+            case PLAYLIST -> personalEapi(ctx, Operation.PLAYLIST_SUBSCRIPTION_STATUS, "/api/playlist/detail/dynamic", Map.of("id", id, "n", 100000, "s", 0))
                 .map(root -> requireBoolean(root.path("subscribed"), "歌单收藏状态"));
             case ALBUM -> personalWeapi(ctx, "/weapi/album/detail/dynamic", Map.of("id", id))
                 .map(root -> requireBoolean(root.path("isSub"), "专辑收藏状态"));
@@ -1380,7 +1397,7 @@ public class NeteaseProvider implements
             if ("SCENE_RCMD".equals(mode) && options.submode() != null && !options.submode().isBlank()) {
                 body.put("subMode", options.submode());
             }
-            return personalEapi(ctx, "/api/v1/radio/get", body)
+            return personalEapi(ctx, null, "/api/v1/radio/get", body)
                 .map(NeteaseProvider::fmTracks)
                 .filter(songs -> !songs.isEmpty())
                 .onErrorResume(MusicException.class, error -> {
@@ -1575,20 +1592,21 @@ public class NeteaseProvider implements
             String nmtid = ctx.deviceCredentials().get("nmtid");
             return Mono.just(buildClientCookie(c, devId, nmtid, true));
         }
-        return Mono.defer(this::guestCookie);
+        return Mono.defer(this::resolveGuestSession).map(GuestSession::cookie);
     }
 
-    private synchronized Mono<String> guestCookie() {
+    private synchronized Mono<GuestSession> resolveGuestSession() {
         GuestSession cached = guestSession.get();
         if (cached != null && clock.now().isBefore(cached.expiresAt())) {
-            return Mono.just(cached.cookie());
+            return Mono.just(cached);
         }
         if (guestRegistration != null) {
             return guestRegistration;
         }
-        String devId = NeteaseCrypto.randomDeviceIdHex();
+        String devId = NeteaseCrypto.randomGuestDeviceId();
         String encoded = NeteaseCrypto.encodeAnonymousUsername(devId);
         guestRegistration = Mono.defer(() -> rawWeapi("/weapi/register/anonimous", Map.of("username", encoded), null, devId, null))
+            .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "网易云未返回游客注册结果")))
             .map(resp -> {
                 JsonNode root = checkedResponse(resp);
                 Map<String, String> fields = cookieFields(resp.cookieHeader());
@@ -1599,15 +1617,25 @@ public class NeteaseProvider implements
                 }
                 fields.put("MUSIC_A", token);
                 String cookie = buildClientCookie(cookieHeader(fields), devId, fields.get("NMTID"), true);
-                guestSession.set(new GuestSession(cookie, clock.now().plus(Duration.ofHours(6))));
-                return cookie;
+                return new GuestSession(cookie, clock.now().plus(Duration.ofHours(6)), ConcurrentHashMap.newKeySet());
             })
-            .doFinally(signal -> clearGuestRegistration())
+            // 游客注册参数由插件生成，拒绝注册不代表调用方的歌单或歌曲 ID 有误。
+            .onErrorMap(MusicException.class, error -> error.errorCode() == MusicErrorCode.INVALID_ARGUMENT
+                ? new MusicException(MusicErrorCode.PROTOCOL_ERROR, "网易云游客初始化失败，请稍后重试", error)
+                : error)
+            // 成功时先结束单飞，否则同步发起的下一次查询可能重用已失效的注册结果。失败仍由本批共享。
+            .doOnSuccess(this::finishGuestRegistration)
+            .doFinally(signal -> {
+                if (signal != SignalType.ON_COMPLETE) finishGuestRegistration(null);
+            })
             .cache();
         return guestRegistration;
     }
 
-    private synchronized void clearGuestRegistration() {
+    private synchronized void finishGuestRegistration(GuestSession session) {
+        if (session != null) {
+            guestSession.set(session);
+        }
         guestRegistration = null;
     }
 
@@ -1625,14 +1653,44 @@ public class NeteaseProvider implements
     }
 
     Mono<JsonNode> weapi(CallerContext ctx, String path, Map<String, Object> body, int... additionalCodes) {
-        return resolveCookie(ctx)
-            .flatMap(cookie -> rawWeapi(
-                path,
-                body,
-                cookie,
-                ctx.deviceCredentials().get("deviceId"),
-                ctx.deviceCredentials().get("nmtid")))
-            .map(resp -> checkedResponse(resp, additionalCodes));
+        // 探索页各栏的访问条件可能不同。按公开接口分别记录成功，不保存动态资源 ID。
+        String read = switch (path) {
+            case "/weapi/toplist", "/weapi/playlist/list", "/weapi/v3/song/detail", "/weapi/search/suggest/keyword",
+                "/weapi/homepage/block/page", "/weapi/v1/discovery/new/songs", "/weapi/v1/discovery/simiSong",
+                "/weapi/album/new" -> path;
+            case String p when p.startsWith("/weapi/v1/album/") -> "/weapi/v1/album/";
+            case String p when p.startsWith("/weapi/artist/albums/") -> "/weapi/artist/albums/";
+            default -> null;
+        };
+        return checkedRequest(ctx, read, false, cookie -> postWeapi(path, body, cookie,
+            ctx.deviceCredentials().get("deviceId"), ctx.deviceCredentials().get("nmtid")), additionalCodes);
+    }
+
+    private Mono<JsonNode> checkedRequest(CallerContext ctx, String read, boolean encrypted,
+        Function<String, Mono<SafeHttpClient.Response>> send, int... additionalCodes) {
+        // 301 也可能表示资源要求登录。排除播放和私密性未知的歌单详情，只采信本会话成功过的公开查询。
+        if (ctx.identityKind() != IdentityKind.GUEST || read == null) {
+            return resolveCookie(ctx).flatMap(send)
+                .map(resp -> checkedResponse(parseJsonResponse(resp, encrypted), additionalCodes));
+        }
+        return Mono.defer(this::resolveGuestSession).flatMap(session -> {
+            boolean previouslySucceeded = session.successfulReads().contains(read);
+            return send.apply(session.cookie()).map(resp -> {
+                JsonNode root = parseResponseBody(resp, encrypted);
+                if (previouslySucceeded && resp.status() >= 200 && resp.status() < 300 && loginRequired(root)) {
+                    guestSession.compareAndSet(session, null);
+                }
+                JsonNode result = checkedResponse(checkEnvelope(resp, root), additionalCodes);
+                session.successfulReads().add(read);
+                return result;
+            });
+        });
+    }
+
+    private static boolean loginRequired(JsonNode root) {
+        int code = responseCode(root.path("code"));
+        return code == 301 || ((!root.has("code") || code == 200)
+            && responseCode(root.path("body").path("code")) == 301);
     }
 
     private Mono<RawResp> rawWeapi(
@@ -1641,6 +1699,12 @@ public class NeteaseProvider implements
         String cookie,
         String deviceId,
         String nmtid
+    ) {
+        return postWeapi(path, body, cookie, deviceId, nmtid).map(resp -> parseJsonResponse(resp, false));
+    }
+
+    private Mono<SafeHttpClient.Response> postWeapi(
+        String path, Map<String, Object> body, String cookie, String deviceId, String nmtid
     ) {
         String fullCookie = buildClientCookie(cookie, deviceId, nmtid, true);
         Map<String, Object> mutable = new LinkedHashMap<>(body);
@@ -1654,8 +1718,7 @@ public class NeteaseProvider implements
             "Referer", List.of(BASE),
             "Cookie", List.of(fullCookie)
         );
-        return http.execute(SafeHttpClient.Request.post(BASE + path, headers, form, null))
-            .map(resp -> parseJsonResponse(resp, false));
+        return http.execute(SafeHttpClient.Request.post(BASE + path, headers, form, null));
     }
 
     private Mono<RawResp> rawEapi(String apiPath, Map<String, Object> body, String deviceId, String nmtid) {
@@ -1695,18 +1758,18 @@ public class NeteaseProvider implements
             .map(resp -> parseJsonResponse(resp, true));
     }
 
-    private Mono<JsonNode> eapi(CallerContext ctx, String apiPath, Map<String, Object> body) {
-        return eapiAt(ctx, EAPI_BASE, apiPath, body);
+    private Mono<JsonNode> eapi(CallerContext ctx, Operation read, String apiPath, Map<String, Object> body) {
+        return eapiAt(ctx, read, EAPI_BASE, apiPath, body);
     }
 
-    private Mono<JsonNode> eapiPc(CallerContext ctx, String apiPath, Map<String, Object> body) {
-        return eapiAt(ctx, PC_API_BASE, apiPath, body);
+    private Mono<JsonNode> eapiPc(CallerContext ctx, Operation read, String apiPath, Map<String, Object> body) {
+        return eapiAt(ctx, read, PC_API_BASE, apiPath, body);
     }
 
-    private Mono<JsonNode> personalEapi(CallerContext ctx, String apiPath, Map<String, Object> body) {
+    private Mono<JsonNode> personalEapi(CallerContext ctx, Operation read, String apiPath, Map<String, Object> body) {
         return Mono.defer(() -> {
             requirePersonal(ctx);
-            return eapiPc(ctx, apiPath, body);
+            return eapiPc(ctx, read, apiPath, body);
         });
     }
 
@@ -1717,8 +1780,12 @@ public class NeteaseProvider implements
         });
     }
 
-    private Mono<JsonNode> eapiAt(CallerContext ctx, String domain, String apiPath, Map<String, Object> body) {
-        return resolveCookie(ctx).flatMap(cookie -> {
+    /** EAPI 以 POST 承载查询。仅显式标记的只读操作允许重放，私人电台换批等请求传 null。 */
+    private Mono<JsonNode> eapiAt(
+        CallerContext ctx, Operation read, String domain, String apiPath, Map<String, Object> body
+    ) {
+        String guestRead = read == null || read == Operation.PLAYBACK ? null : read.name();
+        return checkedRequest(ctx, guestRead, true, cookie -> {
             Map<String, Object> mutable = new LinkedHashMap<>(body);
             Map<String, String> client = new LinkedHashMap<>();
             for (String key : List.of("deviceId", "os", "osver", "appver", "channel", "NMTID", "MUSIC_U", "MUSIC_A")) {
@@ -1743,12 +1810,16 @@ public class NeteaseProvider implements
                 "Referer", List.of(BASE),
                 "Cookie", List.of(cookie)
             );
-            return http.execute(SafeHttpClient.Request.post(url, headers, form, null))
-                .map(resp -> checkedResponse(parseJsonResponse(resp, true)));
+            var request = SafeHttpClient.Request.post(url, headers, form, null);
+            return read == null ? http.execute(request) : http.executeRead(request, read);
         });
     }
 
     private static RawResp parseJsonResponse(SafeHttpClient.Response resp, boolean allowEapiDecrypt) {
+        return checkEnvelope(resp, parseResponseBody(resp, allowEapiDecrypt));
+    }
+
+    private static JsonNode parseResponseBody(SafeHttpClient.Response resp, boolean allowEapiDecrypt) {
         if (resp.status() == 429) {
             throw new MusicException(MusicErrorCode.RATE_LIMITED, "NetEase rate limited", resp.retryAfter(), null);
         }
@@ -1784,6 +1855,10 @@ public class NeteaseProvider implements
             }
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid NetEase JSON response");
         }
+        return root;
+    }
+
+    private static RawResp checkEnvelope(SafeHttpClient.Response resp, JsonNode root) {
         int code = root.path("code").asInt(200);
         if (code == 301) {
             throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase login required (301)");

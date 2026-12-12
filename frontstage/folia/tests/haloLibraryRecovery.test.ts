@@ -2,7 +2,7 @@
 // AGPL-3.0 · Real Folia transactions and sync driver, with a revision-checked HTTP peer.
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { enableHaloPrivacyScope, getActivePrivacyScope, setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
+import { enableHaloPrivacyScope, getActivePrivacyScope, getScopedLocalStorageKey, setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
 import {
     clearHaloCloudLibrary, getHaloLibrarySyncSnapshot as view, initHaloLibrarySyncDriver as boot,
     handleHaloLibrarySyncOwnerChange,
@@ -18,7 +18,8 @@ import {
 } from '../../../src/services/foliaPlaylist/foliaPlaylistStorage';
 import { songNotesDatabase, syncSongNotesDatabaseScope } from '../../../src/components/song-notes/songNotesDatabase';
 import { emitSongNotesChange } from '../../../src/components/song-notes/songNotesService';
-import { useScratchpadStore } from '../../../src/stores/useScratchpadStore';
+import { LibraryJournal } from '../../../src/halo/haloLibraryJournal';
+import { useScratchpadStore, SCRATCHPAD_STORAGE_KEY } from '../../../src/stores/useScratchpadStore';
 import type { SongResult } from '../../../src/types';
 
 function entry(i: number, title = `Track ${i}`) {
@@ -46,7 +47,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 
 function peer() {
     const state = {
-        manifest: 0, cleared: false as boolean | undefined, maxPlaylists: 50, limit: 500,
+        manifest: 0, generation: 0, clearing: false, cleared: false as boolean | undefined, maxPlaylists: 50, limit: 500,
         playlists: new Map<string, { revision: number; entries: LibraryPlaylistEntryDto[]; rank: number }>(),
         tags: [] as LibraryTagDto[], scratchpad: [] as LibraryScratchpadEntryDto[], scratchRev: 0,
         notes: [] as LibraryNoteSongDto[], notesRev: 0,
@@ -66,6 +67,7 @@ function peer() {
         state.notesRev = 0;
         if (state.cleared === undefined) state.manifest = 0;
         else {
+            state.generation++;
             state.cleared = true;
             state.manifest++;
         }
@@ -74,18 +76,21 @@ function peer() {
         const path = String(url).split('/library/')[1];
         const body = options.body ? JSON.parse(String(options.body)) : null;
         if (path === 'status/me') return json({
-            enabled: true, allowed: true, cleared: state.cleared, maxPlaylists: state.maxPlaylists,
+            enabled: true, allowed: true, generation: state.generation, clearing: state.clearing, cleared: state.cleared, maxPlaylists: state.maxPlaylists,
             maxTracksPerPlaylist: state.limit, maxBytes: 1048576, usedBytes: 0, playlistCount: state.playlists.size,
             manifestRevision: state.manifest, scratchpadRevision: state.scratchRev, notesRevisions: { [shard]: state.notesRev },
         });
+        const deletionRevision = new Headers(options.headers).get('X-Music-Expected-Revision');
         const conflict = () => json({ error: 'conflict' }, 409);
         if (options.method === 'PUT') {
             state.puts.push({ path, body, expectedRevision: body.expectedRevision });
             await state.beforeWrite?.(path);
+            if (path !== 'manifest/doc' && body.expectedGeneration !== state.generation) return conflict();
             if (state.cleared && !body.resumeAfterClear) return conflict();
         }
         if (path === 'manifest/doc') {
             if (options.method === 'DELETE') {
+                if (deletionRevision !== String(state.manifest)) return conflict();
                 wipe();
                 return json({ deleted: true, manifestRevision: state.manifest });
             }
@@ -101,7 +106,7 @@ function peer() {
                 state.playlists = next;
                 state.manifest++;
             }
-            return json({ revision: state.manifest, tags: state.tags, playlists: Array.from(state.playlists, ([id, doc]) => ({
+            return json({ revision: state.manifest, generation: state.generation, tags: state.tags, playlists: Array.from(state.playlists, ([id, doc]) => ({
                 id, name: id, isFavorite: id === 'favorites', rank: doc.rank, revision: doc.revision,
                 trackCount: doc.entries.length, createdAt: 1, updatedAt: 1,
             })) });
@@ -109,6 +114,7 @@ function peer() {
         if (path?.startsWith('playlists/')) {
             const id = path.split('/')[1];
             if (options.method === 'DELETE') {
+                if (deletionRevision !== String(state.playlists.get(id)?.revision)) return conflict();
                 state.playlists.delete(id);
                 return json({ deleted: true, manifestRevision: ++state.manifest });
             }
@@ -159,6 +165,14 @@ async function fixture(count = 1) {
     return peer();
 }
 
+async function selectOwner(name: string) {
+    setActivePrivacyScope(name, {});
+    syncFoliaPlaylistsDatabaseScope();
+    syncSongNotesDatabaseScope();
+    await resetFoliaPlaylistStorage({ keepData: true });
+    await handleHaloLibrarySyncOwnerChange(name);
+}
+
 afterEach(async () => {
     reset();
     vi.restoreAllMocks();
@@ -204,6 +218,9 @@ it('restores dirty revisions before a pull and explicitly merges both devices af
     reset();
     await boot();
     expect(view().status).toBe('conflict');
+    expect(view().conflict).toMatchObject({
+        localCount: 2, remoteCount: 2, localOnly: ['Track 2'], remoteOnly: ['Track 3'], more: false,
+    });
     expect(await keys()).toEqual([entry(1).key, entry(2).key]);
     expect(cloudKeys()).toEqual([entry(1).key, entry(3).key]);
     await resolveHaloLibraryConflict();
@@ -301,15 +318,8 @@ it('keeps pending edits and their bases private across owner switches', async ()
     const owner = getActivePrivacyScope().ownerKey;
     await boot();
     await add(2);
-    const select = async (name: string) => {
-        setActivePrivacyScope(name, {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage({ keepData: true });
-        await handleHaloLibrarySyncOwnerChange(name);
-    };
     const bob = peer();
-    await select('audit-bob');
+    await selectOwner('audit-bob');
     expect(bob.state.puts).toHaveLength(0);
     expect(await keys()).toEqual([]);
     await add(8);
@@ -318,7 +328,7 @@ it('keeps pending edits and their bases private across owner switches', async ()
     await foliaPlaylistsDatabase.delete();
     await songNotesDatabase().delete();
     vi.stubGlobal('fetch', alice.handle);
-    await select(owner);
+    await selectOwner(owner);
     expect(alice.state.puts.map(p => p.expectedRevision)).toEqual([0, 1]);
     expect(alice.cloudKeys()).toEqual([entry(1).key, entry(2).key]);
 });
@@ -367,6 +377,7 @@ it.each([499, 500, 501])('checks %i synchronizable tracks without truncation', a
     if (count > 500) {
         expect(view().status).toBe('error');
         expect(view().message).toContain('501');
+        expect(view().quota).toMatchObject({ count: 501, limit: 500, playlistId: (await favorite()).id });
         expect(state.puts).toHaveLength(0);
     } else {
         expect(view().status).toBe('synced');
@@ -451,4 +462,391 @@ it('keeps a second device paused when the remote library has already been restor
     await resumeHaloLibraryBackup();
     expect(state.puts.some(put => put.body.resumeAfterClear)).toBe(false);
     expect(cloudKeys()).toEqual(['online:netease:1', 'online:netease:2']);
+});
+
+it.each([true, false])('pauses after missing a full clear and restore cycle, pending=%s', async dirty => {
+    const { state, wipe, setPlaylist, cloudKeys } = await fixture();
+    await boot();
+    if (dirty) await add(2);
+    wipe();
+    state.cleared = false;
+    setPlaylist('favorites', tracks(3));
+    state.puts.length = 0;
+    reset();
+    await boot();
+    expect(view().status).toBe('cleared');
+    expect(cloudKeys()).toEqual([entry(3).key]);
+    if (!dirty) await add(2);
+    await sync();
+    expect(state.puts).toHaveLength(0);
+    expect(await keys()).toEqual([entry(1).key, entry(2).key]);
+    await resumeHaloLibraryBackup();
+    expect(view().status).toBe('synced');
+    expect(state.puts[0].body.expectedGeneration).toBe(1);
+    expect(cloudKeys()).toEqual([entry(1).key, entry(2).key, entry(3).key]);
+});
+
+it('recognizes a generation change even after submitting the old revision', async () => {
+    const { state, wipe, setPlaylist, cloudKeys } = await fixture();
+    await boot();
+    await add(2);
+    state.beforeWrite = async () => {
+        wipe();
+        state.cleared = false;
+        setPlaylist('favorites', tracks(4));
+    };
+    await sync();
+    expect(view().status).toBe('cleared');
+    expect(cloudKeys()).toEqual([entry(4).key]);
+    expect(await keys()).toEqual([entry(1).key, entry(2).key]);
+});
+
+it('cannot clear an edit made while the confirmation was open', async () => {
+    const { state, setPlaylist, cloudKeys } = await fixture();
+    await boot();
+    const old = view().manifestRevision;
+    setPlaylist('favorites', tracks(7));
+    await clearHaloCloudLibrary(old);
+    expect(view().status).toBe('error');
+    expect(view().message).toContain('重新确认');
+    expect(view().manifestRevision).toBe(state.manifest);
+    expect(cloudKeys()).toEqual([entry(7).key]);
+    await clearHaloCloudLibrary(view().manifestRevision);
+    expect(view().status).toBe('cleared');
+    expect(state.cleared).toBe(true);
+});
+
+it('offers a retry after interrupted cleanup without uploading pending edits', async () => {
+    const { state } = await fixture();
+    await boot();
+    await add(2);
+    state.puts.length = 0;
+    state.clearing = true;
+    await sync();
+    expect(view().status).toBe('error');
+    expect(view().message).toContain('清空尚未完成');
+    expect(state.puts).toHaveLength(0);
+});
+
+it('requires an updated preview if the cloud playlist changed during confirmation', async () => {
+    const { setPlaylist, cloudKeys } = await fixture();
+    await boot();
+    await add(2);
+    setPlaylist('favorites', tracks(1, 3));
+    await sync();
+    expect(view().conflict?.remoteOnly).toEqual(['Track 3']);
+    setPlaylist('favorites', tracks(1, 4));
+    await resolveHaloLibraryConflict();
+    expect(view().conflict?.remoteOnly).toEqual(['Track 4']);
+    expect(cloudKeys()).toEqual([entry(1).key, entry(4).key]);
+    await resolveHaloLibraryConflict();
+    expect(cloudKeys()).toEqual([entry(1).key, entry(2).key, entry(4).key]);
+});
+
+it('uploads the other tab’s current scratchpad instead of the empty in-memory store', async () => {
+    const { state } = await fixture();
+    await boot();
+    const owner = getActivePrivacyScope().ownerKey;
+    localStorage.setItem(getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, owner), JSON.stringify({
+        version: 1, entries: [entry(42)],
+    }));
+    new LibraryJournal(owner).mark(['scratchpad']);
+    expect(useScratchpadStore.getState().entries).toHaveLength(0);
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(42).key]);
+    expect(new LibraryJournal(owner).pending.size).toBe(0);
+});
+
+const scratchKeys = () => useScratchpadStore.getState().entries.map(item => item.key);
+const scratchStorageKey = () => getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY);
+const savedScratchKeys = () => JSON.parse(localStorage.getItem(scratchStorageKey())!).entries.map((item: { key: string }) => item.key);
+
+// Simulate the other page between this page's reads, before its storage event is delivered.
+function editOtherScratchpad(state: ReturnType<typeof peer>['state'], ids: number[], uploaded = true) {
+    const other = new LibraryJournal(getActivePrivacyScope().ownerKey);
+    const entries = ids.map(id => entry(id));
+    other.mark(['scratchpad']);
+    localStorage.setItem(scratchStorageKey(), JSON.stringify({ version: 1, entries }));
+    if (uploaded) {
+        state.scratchpad = serializeScratchpadEntriesForCloud(entries);
+        other.revisions.scratchpadRevision = ++state.scratchRev;
+        state.manifest++;
+        other.acknowledge(new Map(other.pending), 'scratchpad');
+    }
+}
+
+it('edits the acknowledged scratchpad even before the other page’s storage event arrives', async () => {
+    const { state } = await fixture(0);
+    await boot();
+    editOtherScratchpad(state, [1]);
+    expect(new LibraryJournal(getActivePrivacyScope().ownerKey).pending.size).toBe(0);
+    useScratchpadStore.getState().add([entry(2).song]);
+    expect(savedScratchKeys()).toEqual([entry(1).key, entry(2).key]);
+    await sync();
+    expect(state.puts.at(-1)?.expectedRevision).toBe(1);
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(1).key, entry(2).key]);
+
+    // A removed 1 and added 3. B only meant to remove 2.
+    editOtherScratchpad(state, [2, 3]);
+    useScratchpadStore.getState().remove([entry(2).key]);
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(3).key]);
+    expect(savedScratchKeys()).toEqual([entry(3).key]);
+    editOtherScratchpad(state, []);
+    useScratchpadStore.getState().add([entry(4).song]);
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(4).key]);
+    useScratchpadStore.getState().clear();
+    await sync();
+    expect(state.scratchpad).toEqual([]);
+});
+
+it('preserves offline scratchpad edits, including changes made while uploading', async () => {
+    const { state } = await fixture(0);
+    await boot();
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    editOtherScratchpad(state, [1], false);
+    useScratchpadStore.getState().add([entry(2).song]);
+    expect(savedScratchKeys()).toEqual([entry(1).key, entry(2).key]);
+    await sync();
+    expect(view().status).toBe('offline');
+    online.mockReturnValue(true);
+    state.beforeWrite = async () => {
+        state.beforeWrite = undefined;
+        useScratchpadStore.getState().remove([entry(1).key]);
+    };
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(1).key, entry(2).key]);
+    expect(view().status).toBe('pending');
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(2).key]);
+    expect(scratchKeys()).toEqual(savedScratchKeys());
+});
+
+it('checks duplicates and reorders against the current list before publishing work to other tabs', async () => {
+    const { state } = await fixture(0);
+    await boot();
+    const store = useScratchpadStore.getState();
+    editOtherScratchpad(state, [1, 2]);
+    expect(store.add([entry(2).song])).toMatchObject({ added: 0, duplicates: 1 });
+    expect(new LibraryJournal(getActivePrivacyScope().ownerKey).pending.size).toBe(0);
+    editOtherScratchpad(state, [2, 3]);
+    const writes = vi.spyOn(localStorage, 'setItem');
+    store.move('online:netease', [entry(3).key], 0);
+    expect(savedScratchKeys()).toEqual([entry(3).key, entry(2).key]);
+    const keys = writes.mock.calls.map(([key]) => key);
+    expect(keys.indexOf(scratchStorageKey())).toBeGreaterThanOrEqual(0);
+    expect(keys.findIndex(key => key.includes('::work::'))).toBeGreaterThan(keys.indexOf(scratchStorageKey()));
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual(savedScratchKeys());
+    // A second tab can return to the exact bytes this page read before its last action.
+    editOtherScratchpad(state, [2, 3]);
+    store.add([entry(4).song]);
+    expect(savedScratchKeys()).toEqual([entry(2).key, entry(3).key, entry(4).key]);
+});
+
+it('reads a scratchpad edit discovered during a manifest pull before acknowledging it', async () => {
+    const { state, handle, setPlaylist } = await fixture(0);
+    await boot();
+    setPlaylist('road', tracks(4));
+    vi.stubGlobal('fetch', (url: string, options: RequestInit) => {
+        if (String(url).endsWith('/library/manifest/doc')) editOtherScratchpad(state, [5], false);
+        return handle(url, options);
+    });
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(5).key]);
+    expect(new LibraryJournal(getActivePrivacyScope().ownerKey).pending.size).toBe(0);
+});
+
+it('does not mistake a following tab’s write for its own saved list', async () => {
+    const { state } = await fixture(0);
+    await boot();
+    const save = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce((key, value) => {
+        save(key, value);
+        editOtherScratchpad(state, [1, 2], false);
+    });
+    const store = useScratchpadStore.getState();
+    store.add([entry(1).song]);
+    store.add([entry(3).song]);
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(1).key, entry(2).key, entry(3).key]);
+});
+
+it('keeps an unsaved local addition for the next edit without announcing stale work', async () => {
+    const { state } = await fixture(0);
+    await boot();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+    const store = useScratchpadStore.getState();
+    expect(store.add([entry(1).song]).unsaved).toBe(true);
+    expect(view().status).toBe('error');
+    expect(new LibraryJournal(getActivePrivacyScope().ownerKey).pending.size).toBe(0);
+    store.add([entry(2).song]);
+    await sync();
+    expect(state.scratchpad.map(item => item.key)).toEqual([entry(1).key, entry(2).key]);
+});
+
+it.each([false, true])('keeps an offline scratchpad private across account changes, corrupt destination=%s', async corrupt => {
+    const alice = await fixture(0);
+    await boot();
+    const owner = getActivePrivacyScope().ownerKey;
+    useScratchpadStore.getState().add([entry(1).song]);
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    await sync();
+    expect(view().status).toBe('offline');
+    const bob = peer();
+    const bobKey = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, 'bob-scratch');
+    if (corrupt) localStorage.setItem(bobKey, 'bad data');
+    await selectOwner('bob-scratch');
+    expect(scratchKeys()).toEqual([]);
+    expect(bob.state.puts).toHaveLength(0);
+    const result = useScratchpadStore.getState().add([entry(2).song]);
+    online.mockReturnValue(true);
+    if (corrupt) {
+        expect(result.unsaved).toBe(true);
+        expect(localStorage.getItem(bobKey)).toBe('bad data');
+    } else {
+        await sync();
+        expect(bob.state.scratchpad.map(item => item.key)).toEqual([entry(2).key]);
+    }
+    await foliaPlaylistsDatabase.delete();
+    await songNotesDatabase().delete();
+    vi.stubGlobal('fetch', alice.handle);
+    await selectOwner(owner);
+    expect(scratchKeys()).toEqual([entry(1).key]);
+    expect(alice.state.scratchpad.map(item => item.key)).toEqual([entry(1).key]);
+});
+
+it('reflects only current-owner scratchpad events without echoing them or applying delayed values', async () => {
+    const { state } = await fixture(0);
+    await boot();
+    editOtherScratchpad(state, [1]);
+    const key = scratchStorageKey();
+    const old = localStorage.getItem(key);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: old }));
+    expect(scratchKeys()).toEqual([entry(1).key]);
+    useScratchpadStore.getState().add([entry(2).song]);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: old }));
+    await sync();
+    expect(scratchKeys()).toEqual([entry(1).key, entry(2).key]);
+    editOtherScratchpad(state, []);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: old }));
+    expect(scratchKeys()).toEqual([]);
+    expect(new LibraryJournal(getActivePrivacyScope().ownerKey).pending.size).toBe(0);
+    const foreign = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, 'other-owner');
+    localStorage.setItem(foreign, old!);
+    window.dispatchEvent(new StorageEvent('storage', { key: foreign, newValue: old }));
+    expect(scratchKeys()).toEqual([]);
+});
+
+it('reviews all overlapping playlists, changed song notes and scratchpad entries before merging', async () => {
+    const { state, setPlaylist } = await fixture();
+    await create('road');
+    await boot();
+    state.puts.length = 0;
+    await add(2);
+    await writeFoliaPlaylists(w => deletePlaylistRows(w, 'road'));
+    setPlaylist('favorites', tracks(1, 3));
+    setPlaylist('road', tracks(22, 24));
+    const { key, song } = entry(7);
+    await songNotesDatabase().songs.put({ key, song, tags: ['home'], tagAddedAt: {}, commentCount: 0, timedCount: 0, updatedAt: 1 });
+    emitSongNotesChange([key]);
+    state.notes = [{ key, track: serializeSongToLibraryTrack(key, song)!, tags: ['away'], tagAddedAt: {}, updatedAt: 1, comments: [] }];
+    state.notesRev++;
+    useScratchpadStore.setState({ entries: [entry(4), entry(6)] });
+    state.scratchpad = serializeScratchpadEntriesForCloud([entry(5), entry(6)]);
+    state.scratchRev++;
+    state.manifest++;
+    await sync();
+    expect(view().review?.playlists).toHaveLength(2);
+    expect(view().review?.playlists.find(p => p.name === 'road')).toMatchObject({ deleted: 'local', remoteCount: 2 });
+    expect(view().review).toMatchObject({ noteCount: 1, scratchpadCount: 2 });
+    expect(state.puts).toHaveLength(0);
+    expect(await readEntryRows('road')).toHaveLength(0);
+    await resolveHaloLibraryConflict();
+    expect(view().status).toBe('synced');
+    expect(await readEntryRows('road')).toHaveLength(2);
+});
+
+it('rechecks local edits arriving in another tab after the conflict preview', async () => {
+    const { setPlaylist, cloudKeys } = await fixture();
+    await boot();
+    await add(2);
+    setPlaylist('favorites', tracks(1, 3));
+    await sync();
+    new LibraryJournal(getActivePrivacyScope().ownerKey).mark([`playlist:${(await favorite()).id}`]);
+    await resolveHaloLibraryConflict();
+    expect(view().status).toBe('conflict');
+    expect(cloudKeys()).toEqual([entry(1).key, entry(3).key]);
+    await resolveHaloLibraryConflict();
+    expect(cloudKeys()).toHaveLength(3);
+});
+
+it('asks again when another device restores the backup during resume confirmation', async () => {
+    const { state, cloudKeys, setPlaylist } = await fixture();
+    await boot();
+    await clearHaloCloudLibrary();
+    expect(view().remoteRestored).toBe(false);
+    state.cleared = false;
+    setPlaylist('favorites', tracks(6));
+    await resumeHaloLibraryBackup();
+    expect(view()).toMatchObject({ status: 'cleared', remoteRestored: true });
+    expect(cloudKeys()).toEqual([entry(6).key]);
+    await resumeHaloLibraryBackup();
+    expect(cloudKeys()).toEqual([entry(1).key, entry(6).key]);
+});
+
+it('stores the last successful sync per owner, preserving it through offline reload and clearing it on reset', async () => {
+    const { handle } = await fixture();
+    await boot();
+    const at = view().lastSyncedAt;
+    expect(at).toBeGreaterThan(0);
+    expect(new LibraryJournal('different').lastSyncedAt).toBeUndefined();
+    reset();
+    vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
+    await boot();
+    expect(view()).toMatchObject({ status: 'offline', lastSyncedAt: at });
+    vi.stubGlobal('fetch', handle);
+    await sync();
+    await clearHaloCloudLibrary();
+    expect(view().lastSyncedAt).toBeUndefined();
+    expect(new LibraryJournal(getActivePrivacyScope().ownerKey).lastSyncedAt).toBeUndefined();
+});
+
+it('preserves sequential edits from two independent drivers sharing one browser profile', async () => {
+    const { state } = await fixture(0);
+    const owner = getActivePrivacyScope().ownerKey;
+    await boot();
+    // Keep this tab's imports alive and load a second set of Zustand stores and sync singletons.
+    vi.resetModules();
+    const scope = await import('../../../src/halo/haloPrivacyScope');
+    scope.enableHaloPrivacyScope(true);
+    scope.setActivePrivacyScope(owner, {});
+    const other = await import('../../../src/halo/haloLibrarySync');
+    const { useScratchpadStore: otherScratchpad } = await import('../../../src/stores/useScratchpadStore');
+    const playlists = await import('../../../src/services/foliaPlaylist/foliaPlaylistDatabase');
+    const notes = await import('../../../src/components/song-notes/songNotesDatabase');
+    try {
+        await other.initHaloLibrarySyncDriver();
+        expect(other.getHaloLibrarySyncSnapshot().status).toBe('synced');
+        otherScratchpad.getState().add([entry(1).song]);
+        await other.triggerHaloLibrarySyncNow();
+        expect(state.scratchpad.map(item => item.key)).toEqual([entry(1).key]);
+        expect(scratchKeys()).toEqual([]);
+        useScratchpadStore.getState().add([entry(2).song]);
+        await sync();
+        expect(state.scratchpad.map(item => item.key)).toEqual([entry(1).key, entry(2).key]);
+        otherScratchpad.getState().remove([entry(1).key]);
+        await other.triggerHaloLibrarySyncNow();
+        useScratchpadStore.getState().add([entry(3).song]);
+        await sync();
+        expect(savedScratchKeys()).toEqual([entry(2).key, entry(3).key]);
+        expect(state.scratchpad.map(item => item.key)).toEqual(savedScratchKeys());
+        expect(state.puts.map(p => p.expectedRevision)).toEqual([0, 1, 2, 3]);
+    } finally {
+        other.resetHaloLibrarySyncForTests();
+        playlists.foliaPlaylistsDatabase.close();
+        notes.songNotesDatabase().close();
+    }
 });

@@ -453,6 +453,20 @@ class UiContractAndSecurityTest {
     }
 
     @Test
+    void disabledMusicPageDoesNotInjectAPlayerWhoseEngineWouldReturn404() {
+        var settings = Mockito.mock(MusicSettings.class);
+        Mockito.when(settings.frontstage()).thenReturn(Mono.just(new MusicSettings.Frontstage(false, "Music", "ALL")));
+        Mockito.when(settings.player()).thenReturn(Mono.just(
+            new MusicSettings.Player(true, true, "bottom-left", "bottom-right", false, true)));
+        var processor = new MusicHeadProcessors.MiniPlayerHeadProcessor(Mockito.mock(PluginContext.class), settings);
+        ITemplateContext context = Mockito.mock(ITemplateContext.class);
+        Mockito.when(context.getModelFactory()).thenReturn(Mockito.mock(IModelFactory.class));
+        IModel model = Mockito.mock(IModel.class);
+        processor.process(context, model, null).block();
+        Mockito.verifyNoInteractions(model);
+    }
+
+    @Test
     void miniPlayerHeadProcessorInjectsAssetFingerprintAndBrandTitle() {
         PluginContext ctx = Mockito.mock(PluginContext.class);
         Mockito.when(ctx.getVersion()).thenReturn("1.2.3");

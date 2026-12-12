@@ -112,18 +112,17 @@ public final class MusicHeadProcessors {
             return Mono.zip(settings.frontstage(), settings.player()).flatMap(tuple -> {
                 var front = tuple.getT1();
                 var cfg = tuple.getT2();
-                if (!front.pageEnabled() && !cfg.enabled()) return Mono.empty();
+                // The theme player loads its audio engine from /music. A disabled page returns 404.
+                if (!front.pageEnabled()) return Mono.empty();
                 return Mono.fromRunnable(() -> {
                     IModelFactory f = context.getModelFactory();
                     String v = "?v=" + assetVersion;
-                    if (front.pageEnabled()) {
-                        Map<String, String> appJs = new LinkedHashMap<>();
-                        appJs.put("type", "module");
-                        appJs.put("src", ASSETS + "mini-player/appearance.js" + v);
-                        appJs.put("data-ncm-appearance-source", "true");
-                        model.add(f.createOpenElementTag("script", appJs, AttributeValueQuotes.DOUBLE, false));
-                        model.add(f.createCloseElementTag("script"));
-                    }
+                    Map<String, String> appJs = new LinkedHashMap<>();
+                    appJs.put("type", "module");
+                    appJs.put("src", ASSETS + "mini-player/appearance.js" + v);
+                    appJs.put("data-ncm-appearance-source", "true");
+                    model.add(f.createOpenElementTag("script", appJs, AttributeValueQuotes.DOUBLE, false));
+                    model.add(f.createCloseElementTag("script"));
                     if (!cfg.enabled()) return;
 
                     Map<String, String> css = new LinkedHashMap<>();

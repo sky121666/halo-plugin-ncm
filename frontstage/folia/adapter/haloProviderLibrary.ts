@@ -35,6 +35,8 @@ export interface HaloPersonalClient {
     serverId: string | null;
     legacy: boolean;
     preferenceEntries?: string[];
+    cloudPlaybackEnabled?: boolean;
+    cloudTrackDelivery?: 'DIRECT' | 'PROXY';
     readOperation(operation: string): boolean;
     writeOperation(operation: string): boolean;
     read<T>(view: string, query?: Query): Promise<T>;
@@ -202,9 +204,11 @@ export function createHaloPersonalLibrary(client: HaloPersonalClient): {
             const item = result.item;
             if (!item) return null;
             if (!item.id) throw invalidHaloResponse(providerId, 'cloud collection id');
+            const notice = client.cloudPlaybackEnabled === false ? '站点已关闭云盘播放，仍可浏览'
+                : client.cloudTrackDelivery === 'PROXY' ? '云盘音频由站点转发' : undefined;
             return {
                 providerId, id: `cloud-${user?.id ?? client.accountId() ?? client.bindingId()}-${item.id}`, type: 'cloud',
-                name: item.title || i18n.t('home.cloud'), description: item.description ?? undefined,
+                name: item.title || i18n.t('home.cloud'), description: notice ?? item.description ?? undefined,
                 coverUrl: item.coverUrl ?? undefined, trackCount: item.trackCount ?? undefined,
                 creator: user, isOwned: false, providerData: personalCollectionData(user?.id),
             };

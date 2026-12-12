@@ -74,6 +74,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -1337,6 +1338,11 @@ public class KugouProvider implements
         return new PlaylistSummary(new ResourceRef(ID, null, ResourceKind.PLAYLIST, ref),
             firstNonBlank(rank.path("rankname").asText(""), "酷狗排行榜"), rank.path("intro").asText(""),
             cover, coverProxyRefForUrl(cover), "酷狗音乐", "", total, false, false, "", null, PlaylistKind.TOPLIST);
+    }
+
+    @Override
+    public Optional<AudioDelivery> trackDelivery() {
+        return Optional.of(AudioDelivery.DIRECT);
     }
 
     @Override

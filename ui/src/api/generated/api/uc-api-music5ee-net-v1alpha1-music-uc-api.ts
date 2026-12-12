@@ -258,11 +258,14 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
         },
         /**
          * 自助清空当前用户的全部云端资料库分片（即使权限被撤回仍允许）
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryAll: async (xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteUcLibraryAll: async (xMusicExpectedRevision: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'xMusicExpectedRevision' is not null or undefined
+            assertParamExists('deleteUcLibraryAll', 'xMusicExpectedRevision', xMusicExpectedRevision)
             const localVarPath = `/apis/uc.api.music.5ee.net/v1alpha1/library/manifest/doc`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -282,6 +285,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicExpectedRevision != null) {
+                localVarHeaderParameter['X-Music-Expected-Revision'] = String(xMusicExpectedRevision);
+            }
 
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
@@ -370,13 +377,16 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
         /**
          * 删除歌曲笔记分片（即使权限被撤回仍允许）
          * @param {string} shard 分片编号 0..3
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryNotes: async (shard: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteUcLibraryNotes: async (shard: string, xMusicExpectedRevision: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'shard' is not null or undefined
             assertParamExists('deleteUcLibraryNotes', 'shard', shard)
+            // verify required parameter 'xMusicExpectedRevision' is not null or undefined
+            assertParamExists('deleteUcLibraryNotes', 'xMusicExpectedRevision', xMusicExpectedRevision)
             const localVarPath = `/apis/uc.api.music.5ee.net/v1alpha1/library/notes/{shard}/doc`
                 .replace(`{${"shard"}}`, encodeURIComponent(String(shard)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
@@ -398,6 +408,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (xMusicExpectedRevision != null) {
+                localVarHeaderParameter['X-Music-Expected-Revision'] = String(xMusicExpectedRevision);
+            }
+
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
@@ -416,13 +430,16 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
         /**
          * 删除单个个人歌单分片（即使权限被撤回仍允许）
          * @param {string} id 歌单 ID
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryPlaylist: async (id: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteUcLibraryPlaylist: async (id: string, xMusicExpectedRevision: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'id' is not null or undefined
             assertParamExists('deleteUcLibraryPlaylist', 'id', id)
+            // verify required parameter 'xMusicExpectedRevision' is not null or undefined
+            assertParamExists('deleteUcLibraryPlaylist', 'xMusicExpectedRevision', xMusicExpectedRevision)
             const localVarPath = `/apis/uc.api.music.5ee.net/v1alpha1/library/playlists/{id}/doc`
                 .replace(`{${"id"}}`, encodeURIComponent(String(id)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
@@ -444,6 +461,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (xMusicExpectedRevision != null) {
+                localVarHeaderParameter['X-Music-Expected-Revision'] = String(xMusicExpectedRevision);
+            }
+
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
@@ -461,11 +482,14 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
         },
         /**
          * 清空个人暂存列表分片（即使权限被撤回仍允许）
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryScratchpad: async (xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteUcLibraryScratchpad: async (xMusicExpectedRevision: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'xMusicExpectedRevision' is not null or undefined
+            assertParamExists('deleteUcLibraryScratchpad', 'xMusicExpectedRevision', xMusicExpectedRevision)
             const localVarPath = `/apis/uc.api.music.5ee.net/v1alpha1/library/scratchpad/doc`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -486,6 +510,10 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
 
+            if (xMusicExpectedRevision != null) {
+                localVarHeaderParameter['X-Music-Expected-Revision'] = String(xMusicExpectedRevision);
+            }
+
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
             }
@@ -504,10 +532,12 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
         /**
          * 读取当前用户在该音源的绑定与占位状态
          * @param {string} p 音源 ID
+         * @param {boolean} [refreshProfile] 仅对当前可读的绑定核对资料，默认只读本地摘要
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getUcBindingStatus: async (p: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getUcBindingStatus: async (p: string, refreshProfile?: boolean, xMusicExpectedOwner?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'p' is not null or undefined
             assertParamExists('getUcBindingStatus', 'p', p)
             const localVarPath = `/apis/uc.api.music.5ee.net/v1alpha1/providers/{p}/binding/status`
@@ -530,6 +560,14 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiAxiosParamCreator = function (con
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (refreshProfile !== undefined) {
+                localVarQueryParameter['refreshProfile'] = refreshProfile;
+            }
+
+            if (xMusicExpectedOwner != null) {
+                localVarHeaderParameter['X-Music-Expected-Owner'] = String(xMusicExpectedOwner);
+            }
 
 
     
@@ -1474,12 +1512,13 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
         },
         /**
          * 自助清空当前用户的全部云端资料库分片（即使权限被撤回仍允许）
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteUcLibraryAll(xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryAll(xMusicRequest, options);
+        async deleteUcLibraryAll(xMusicExpectedRevision: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryAll(xMusicExpectedRevision, xMusicRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.deleteUcLibraryAll']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1505,12 +1544,13 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
         /**
          * 删除歌曲笔记分片（即使权限被撤回仍允许）
          * @param {string} shard 分片编号 0..3
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteUcLibraryNotes(shard: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryNotes(shard, xMusicRequest, options);
+        async deleteUcLibraryNotes(shard: string, xMusicExpectedRevision: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryNotes(shard, xMusicExpectedRevision, xMusicRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.deleteUcLibraryNotes']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1518,24 +1558,26 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
         /**
          * 删除单个个人歌单分片（即使权限被撤回仍允许）
          * @param {string} id 歌单 ID
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteUcLibraryPlaylist(id: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryPlaylist(id, xMusicRequest, options);
+        async deleteUcLibraryPlaylist(id: string, xMusicExpectedRevision: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryPlaylist(id, xMusicExpectedRevision, xMusicRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.deleteUcLibraryPlaylist']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
          * 清空个人暂存列表分片（即使权限被撤回仍允许）
+         * @param {string} xMusicExpectedRevision 清空时传所见清单修订，删除单项时传该文档修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteUcLibraryScratchpad(xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryScratchpad(xMusicRequest, options);
+        async deleteUcLibraryScratchpad(xMusicExpectedRevision: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicLibraryDeleteResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteUcLibraryScratchpad(xMusicExpectedRevision, xMusicRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.deleteUcLibraryScratchpad']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1543,11 +1585,13 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFp = function(configuration?: Con
         /**
          * 读取当前用户在该音源的绑定与占位状态
          * @param {string} p 音源 ID
+         * @param {boolean} [refreshProfile] 仅对当前可读的绑定核对资料，默认只读本地摘要
+         * @param {string} [xMusicExpectedOwner] 校验前端记录的 Halo 会话 ownerKey
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getUcBindingStatus(p: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingStatusView>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getUcBindingStatus(p, options);
+        async getUcBindingStatus(p: string, refreshProfile?: boolean, xMusicExpectedOwner?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicUcBindingStatusView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getUcBindingStatus(p, refreshProfile, xMusicExpectedOwner, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['UcApiMusic5eeNetV1alpha1MusicUcApi.getUcBindingStatus']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -1832,8 +1876,8 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryAll(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAllRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<MusicLibraryDeleteResponse> {
-            return localVarFp.deleteUcLibraryAll(requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        deleteUcLibraryAll(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAllRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicLibraryDeleteResponse> {
+            return localVarFp.deleteUcLibraryAll(requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 个人曲库写操作（DELETE）
@@ -1851,7 +1895,7 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @throws {RequiredError}
          */
         deleteUcLibraryNotes(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryNotesRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicLibraryDeleteResponse> {
-            return localVarFp.deleteUcLibraryNotes(requestParameters.shard, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.deleteUcLibraryNotes(requestParameters.shard, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 删除单个个人歌单分片（即使权限被撤回仍允许）
@@ -1860,7 +1904,7 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @throws {RequiredError}
          */
         deleteUcLibraryPlaylist(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryPlaylistRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicLibraryDeleteResponse> {
-            return localVarFp.deleteUcLibraryPlaylist(requestParameters.id, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.deleteUcLibraryPlaylist(requestParameters.id, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 清空个人暂存列表分片（即使权限被撤回仍允许）
@@ -1868,8 +1912,8 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteUcLibraryScratchpad(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpadRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<MusicLibraryDeleteResponse> {
-            return localVarFp.deleteUcLibraryScratchpad(requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+        deleteUcLibraryScratchpad(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpadRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicLibraryDeleteResponse> {
+            return localVarFp.deleteUcLibraryScratchpad(requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 读取当前用户在该音源的绑定与占位状态
@@ -1878,7 +1922,7 @@ export const UcApiMusic5eeNetV1alpha1MusicUcApiFactory = function (configuration
          * @throws {RequiredError}
          */
         getUcBindingStatus(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiGetUcBindingStatusRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicUcBindingStatusView> {
-            return localVarFp.getUcBindingStatus(requestParameters.p, options).then((request) => request(axios, basePath));
+            return localVarFp.getUcBindingStatus(requestParameters.p, requestParameters.refreshProfile, requestParameters.xMusicExpectedOwner, options).then((request) => request(axios, basePath));
         },
         /**
          * 读取当前用户个人资料库总清单
@@ -2166,6 +2210,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiCreateUcLibraryMutationReques
  */
 export interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAllRequest {
     /**
+     * 清空时传所见清单修订，删除单项时传该文档修订
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAll
+     */
+    readonly xMusicExpectedRevision: string
+
+    /**
      * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAll
@@ -2243,6 +2294,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryNotesRequest {
     readonly shard: string
 
     /**
+     * 清空时传所见清单修订，删除单项时传该文档修订
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryNotes
+     */
+    readonly xMusicExpectedRevision: string
+
+    /**
      * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryNotes
@@ -2264,6 +2322,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryPlaylistReques
     readonly id: string
 
     /**
+     * 清空时传所见清单修订，删除单项时传该文档修订
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryPlaylist
+     */
+    readonly xMusicExpectedRevision: string
+
+    /**
      * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
      * @type {string}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryPlaylist
@@ -2277,6 +2342,13 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryPlaylistReques
  * @interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpadRequest
  */
 export interface UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpadRequest {
+    /**
+     * 清空时传所见清单修订，删除单项时传该文档修订
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpad
+     */
+    readonly xMusicExpectedRevision: string
+
     /**
      * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
      * @type {string}
@@ -2297,6 +2369,20 @@ export interface UcApiMusic5eeNetV1alpha1MusicUcApiGetUcBindingStatusRequest {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcBindingStatus
      */
     readonly p: string
+
+    /**
+     * 仅对当前可读的绑定核对资料，默认只读本地摘要
+     * @type {boolean}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcBindingStatus
+     */
+    readonly refreshProfile?: boolean
+
+    /**
+     * 校验前端记录的 Halo 会话 ownerKey
+     * @type {string}
+     * @memberof UcApiMusic5eeNetV1alpha1MusicUcApiGetUcBindingStatus
+     */
+    readonly xMusicExpectedOwner?: string
 }
 
 /**
@@ -2794,8 +2880,8 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @throws {RequiredError}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
-    public deleteUcLibraryAll(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAllRequest = {}, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryAll(requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    public deleteUcLibraryAll(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryAllRequest, options?: RawAxiosRequestConfig) {
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryAll(requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2817,7 +2903,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public deleteUcLibraryNotes(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryNotesRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryNotes(requestParameters.shard, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryNotes(requestParameters.shard, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2828,7 +2914,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public deleteUcLibraryPlaylist(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryPlaylistRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryPlaylist(requestParameters.id, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryPlaylist(requestParameters.id, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2838,8 +2924,8 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @throws {RequiredError}
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
-    public deleteUcLibraryScratchpad(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpadRequest = {}, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryScratchpad(requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+    public deleteUcLibraryScratchpad(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiDeleteUcLibraryScratchpadRequest, options?: RawAxiosRequestConfig) {
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).deleteUcLibraryScratchpad(requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -2850,7 +2936,7 @@ export class UcApiMusic5eeNetV1alpha1MusicUcApi extends BaseAPI {
      * @memberof UcApiMusic5eeNetV1alpha1MusicUcApi
      */
     public getUcBindingStatus(requestParameters: UcApiMusic5eeNetV1alpha1MusicUcApiGetUcBindingStatusRequest, options?: RawAxiosRequestConfig) {
-        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).getUcBindingStatus(requestParameters.p, options).then((request) => request(this.axios, this.basePath));
+        return UcApiMusic5eeNetV1alpha1MusicUcApiFp(this.configuration).getUcBindingStatus(requestParameters.p, requestParameters.refreshProfile, requestParameters.xMusicExpectedOwner, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

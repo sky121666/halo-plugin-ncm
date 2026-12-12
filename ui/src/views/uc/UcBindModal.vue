@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
           v-model="riskAck"
           type="switch"
           name="riskAck"
-          label="同意加密保存凭据且仅限本人使用"
+          label="仅连接本人账号，同意站点加密保存登录信息"
           validation="accepted"
         />
       </FormKit>

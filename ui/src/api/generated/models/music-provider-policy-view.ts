@@ -33,6 +33,12 @@ export interface MusicProviderPolicyView {
      */
     'bindRoles': Array<string>;
     /**
+     * 私有云盘播放开关，仅支持的音源返回
+     * @type {boolean}
+     * @memberof MusicProviderPolicyView
+     */
+    'cloudPlaybackEnabled'?: boolean;
+    /**
      * 
      * @type {boolean}
      * @memberof MusicProviderPolicyView

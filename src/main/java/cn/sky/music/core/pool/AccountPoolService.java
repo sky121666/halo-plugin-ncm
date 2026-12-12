@@ -36,6 +36,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.springframework.dao.OptimisticLockingFailureException;
 import reactor.core.publisher.Flux;
@@ -657,6 +658,24 @@ public class AccountPoolService {
         boolean oneTimeRefreshToken,
         boolean supportsUpstreamRecovery
     ) {
+        return claimAndDispatchRefresh(providerId, ownerKey, expectedBindingId, leaseTtl,
+            oneTimeRefreshToken, supportsUpstreamRecovery, null, null, null);
+    }
+
+    /** 只允许续期刚被拒绝的那一版绑定，迟到的失败不得消耗新一版的续期机会。 */
+    public Mono<RefreshLeaseResult> claimRejectedRefresh(
+        String providerId, String ownerKey, Binding rejected,
+        AudiencePolicy.CallerRoles caller, AudiencePolicy.RoleContains roleContains
+    ) {
+        return claimAndDispatchRefresh(providerId, ownerKey, rejected.getBindingId(), null,
+            true, false, rejected, caller, roleContains);
+    }
+
+    private Mono<RefreshLeaseResult> claimAndDispatchRefresh(
+        String providerId, String ownerKey, String expectedBindingId, Duration leaseTtl,
+        boolean oneTimeRefreshToken, boolean supportsUpstreamRecovery, Binding rejected,
+        AudiencePolicy.CallerRoles caller, AudiencePolicy.RoleContains roleContains
+    ) {
         String opId = UUID.randomUUID().toString();
         String attemptId = UUID.randomUUID().toString();
         Duration ttl = leaseTtl == null ? Duration.ofSeconds(45) : leaseTtl;
@@ -671,6 +690,15 @@ public class AccountPoolService {
             if (b.getStatus() == BindingStatus.REBIND_REQUIRED) {
                 throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "Binding requires rebind");
             }
+            if (rejected != null) {
+                assertBindEligible(spec, ownerKey, caller, roleContains, b.getServerId());
+                if (b.getStatus() != BindingStatus.ACTIVE || !sameVersion(b, rejected)) {
+                    throw new MusicException(MusicErrorCode.CONFLICT, "Binding changed during profile check");
+                }
+            }
+            if (b.getStatus() == BindingStatus.PENDING_RECOVERY) {
+                throw new MusicException(MusicErrorCode.CONFLICT, "Binding awaits refresh recovery");
+            }
 
             long nextEpoch = 1L;
             RefreshLease old = b.getRefreshLease();
@@ -680,16 +708,9 @@ public class AccountPoolService {
                         old.getLeaseEpoch(), old.getCandidateCredSecretName(), b.getSecretName(),
                         b.getCredentialVersion(), old.getIdempotencyKey(), old.getExpiresAt());
                 }
-                // 先清租约引用，再将过期旧租约候选 Secret 入待删队列
-                String oldCandidate = old.getCandidateCredSecretName();
                 nextEpoch = old.getLeaseEpoch() + 1;
-                b.setRefreshLease(null);
-                enqueueDeleteIfUnreferenced(spec, oldCandidate, SecretKind.CRED,
-                    now, maxInstant(now.plus(DEFAULT_DELETE_GRACE), old.getExpiresAt().plus(DEFAULT_DELETE_GRACE)));
-
-                if (old.getState() == DispatchState.DISPATCHED && oneTimeRefreshToken) {
-                    b.setStatus(supportsUpstreamRecovery ? BindingStatus.PENDING_RECOVERY : BindingStatus.REBIND_REQUIRED);
-                    recordTerminal(spec, old.getOpId(), ownerKey, TerminalState.EXPIRED, b.getBindingId(), now);
+                // 旧版 QQ 派发只支持一次性续期，不能由接管方降级为可重试。
+                if (expireRefreshLease(spec, ownerKey, b, now, oneTimeRefreshToken || "qq".equals(providerId))) {
                     return new RefreshLeaseResult(false, true, old.getOpId(), old.getAttemptId(),
                         old.getLeaseEpoch(), null, b.getSecretName(), b.getCredentialVersion(),
                         old.getIdempotencyKey(), old.getExpiresAt());
@@ -703,6 +724,7 @@ public class AccountPoolService {
             lease.setLeaseEpoch(nextEpoch);
             lease.setState(DispatchState.DISPATCHED);
             lease.setCandidateCredSecretName(newSecretName("cred", providerId));
+            lease.setOneTimeRefreshToken(oneTimeRefreshToken);
             lease.setIdempotencyKey(supportsUpstreamRecovery ? opId : null);
             lease.setDispatchedAt(now);
             lease.setExpiresAt(now.plus(ttl));
@@ -713,6 +735,42 @@ public class AccountPoolService {
                 lease.getCandidateCredSecretName(), b.getSecretName(), b.getCredentialVersion(),
                 lease.getIdempotencyKey(), lease.getExpiresAt());
         });
+    }
+
+    /** 接管与迟到写回按同一份派发记录退役租约，返回是否必须阻止再次派发。 */
+    private boolean expireRefreshLease(Spec spec, String ownerKey, Binding binding, Instant now, boolean legacyOneTime) {
+        RefreshLease lease = binding.getRefreshLease();
+        binding.setRefreshLease(null);
+        enqueueDeleteIfUnreferenced(spec, lease.getCandidateCredSecretName(), SecretKind.CRED,
+            now, now.plus(DEFAULT_DELETE_GRACE));
+
+        boolean oneTime = lease.getOneTimeRefreshToken() != null ? lease.getOneTimeRefreshToken() : legacyOneTime;
+        if (lease.getState() != DispatchState.DISPATCHED || !oneTime) {
+            return false;
+        }
+        // 仅支持上游恢复的派发会登记幂等键。
+        binding.setStatus(lease.getIdempotencyKey() == null ? BindingStatus.REBIND_REQUIRED : BindingStatus.PENDING_RECOVERY);
+        recordTerminal(spec, lease.getOpId(), ownerKey, TerminalState.EXPIRED, binding.getBindingId(), now);
+        return true;
+    }
+
+    /** 明确拒绝且无法续期时保留绑定和摘要，允许本人直接重新连接。 */
+    public Mono<Void> requireRebindIfCurrent(String providerId, String ownerKey, Binding rejected) {
+        return updatePoolWithRetry(providerId, spec -> {
+            Binding current = spec.getBindings().get(ownerKey);
+            if (current != null && sameVersion(current, rejected)
+                && current.getStatus() == BindingStatus.ACTIVE && current.getRefreshLease() == null) {
+                current.setStatus(BindingStatus.REBIND_REQUIRED);
+            }
+            return null;
+        }).then();
+    }
+
+    private static boolean sameVersion(Binding current, Binding expected) {
+        return Objects.equals(current.getBindingId(), expected.getBindingId())
+            && current.getCredentialVersion() == expected.getCredentialVersion()
+            && current.getAuthzEpoch() == expected.getAuthzEpoch()
+            && Objects.equals(current.getSecretName(), expected.getSecretName());
     }
 
     public record CompleteRefreshRequest(
@@ -767,10 +825,8 @@ public class AccountPoolService {
                 }
             }
             if (!now.isBefore(lease.getExpiresAt())) {
-                String expiredCandidate = lease.getCandidateCredSecretName();
-                b.setRefreshLease(null);
-                enqueueDeleteIfUnreferenced(spec, expiredCandidate, SecretKind.CRED,
-                    now, lease.getExpiresAt().plus(DEFAULT_DELETE_GRACE));
+                // 旧版仅 QQ 实际派发一次性续期，其他音源保留原有的重试行为。
+                expireRefreshLease(spec, req.ownerKey(), b, now, "qq".equals(req.providerId()));
                 return MutateResult.commitAndFail(
                     new MusicException(MusicErrorCode.GONE, "Refresh lease expired"));
             }
@@ -996,8 +1052,14 @@ public class AccountPoolService {
         AudiencePolicy.Mode bindMode,
         Set<String> bindRoles,
         ProviderAccountPool.LibraryWriteMode libraryWriteMode,
+        Boolean cloudPlaybackEnabled,
         Long expectedPoolVersion
     ) {
+        public PolicyUpdate(boolean enabled, AudiencePolicy.Mode publicReadMode, Set<String> publicReadRoles,
+            AudiencePolicy.Mode bindMode, Set<String> bindRoles, ProviderAccountPool.LibraryWriteMode libraryWriteMode,
+            Long expectedPoolVersion) {
+            this(enabled, publicReadMode, publicReadRoles, bindMode, bindRoles, libraryWriteMode, null, expectedPoolVersion);
+        }
     }
 
     public Mono<ProviderAccountPool> updatePolicy(String providerId, PolicyUpdate req) {
@@ -1005,13 +1067,28 @@ public class AccountPoolService {
             return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
                 "bindMode cannot be ALL; anonymous guests cannot bind personal accounts"));
         }
-        return updatePoolSingleCasOrRetry(providerId, req.expectedPoolVersion(), spec -> {
+        return changePolicy(providerId, req.expectedPoolVersion(), spec -> {
             spec.setEnabled(req.enabled());
             spec.setPublicReadMode(req.publicReadMode());
             spec.setPublicReadRoles(req.publicReadRoles() == null ? Set.of() : Set.copyOf(req.publicReadRoles()));
             spec.setBindMode(req.bindMode());
             spec.setBindRoles(req.bindRoles() == null ? Set.of() : Set.copyOf(req.bindRoles()));
             spec.setLibraryWriteMode(req.libraryWriteMode());
+            if (req.cloudPlaybackEnabled() != null) {
+                spec.setCloudPlaybackEnabled(req.cloudPlaybackEnabled());
+            }
+        });
+    }
+
+    public Mono<ProviderAccountPool> updateCloudPlayback(String providerId, boolean enabled, long expectedPoolVersion) {
+        return changePolicy(providerId, expectedPoolVersion, spec -> spec.setCloudPlaybackEnabled(enabled));
+    }
+
+    private Mono<ProviderAccountPool> changePolicy(
+        String providerId, Long expectedPoolVersion, Consumer<Spec> change
+    ) {
+        return updatePoolSingleCasOrRetry(providerId, expectedPoolVersion, spec -> {
+            change.accept(spec);
             spec.setPolicyVersion(spec.getPolicyVersion() + 1);
             spec.setAuthzEpoch(spec.getAuthzEpoch() + 1);
             return null;

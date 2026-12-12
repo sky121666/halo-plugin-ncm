@@ -311,6 +311,8 @@ export function createHaloOnlineProvider(
     const ucProviderBase = `${cfg.ucBase}/providers/${providerPath}`;
     const qrRenderer = options.renderQrDataUrl ?? renderHaloQrDataUrl;
 
+    // Only the explicit site denial updates this provider instance. Visibility refresh replaces it.
+    let cloudPlaybackEnabled = desc.cloudPlaybackEnabled;
     let latestBound = Boolean(desc.effective?.bound);
     let latestBindingId: string | null = desc.effective?.bindingId ?? null;
     let latestAccountId: string | null = null;
@@ -347,6 +349,9 @@ export function createHaloOnlineProvider(
             result = await haloFetchJson<T>(`${base}${path}${search ? `?${search}` : ''}`, init);
         } catch (error) {
             assertCurrentScope();
+            if (error instanceof HaloApiError && error.status === 403 && error.code === 'cloud_playback_disabled') {
+                cloudPlaybackEnabled = false;
+            }
             throw toOnlineProviderError(providerId, error);
         }
         assertCurrentScope();
@@ -426,7 +431,8 @@ export function createHaloOnlineProvider(
         const baseAuth: OnlineAuthProvider = {
             ...selfCheck,
             getLoginStatus: async () => {
-                if (!latestBound) return null;
+                if (!latestBound || (desc.effective?.canReadLibrary === false
+                    && latestBindingId === (desc.effective.bindingId ?? null))) return null;
                 const attempt = takeHaloLoginProfile(providerId, ownerKey, latestBindingId);
                 const startedAt = Date.now();
                 try {
@@ -787,6 +793,8 @@ export function createHaloOnlineProvider(
         serverId: defaultServerId,
         legacy: operations === null,
         preferenceEntries: desc.recommendationPreferenceEntries,
+        get cloudPlaybackEnabled() { return cloudPlaybackEnabled; },
+        cloudTrackDelivery: desc.cloudTrackDelivery,
         readOperation,
         writeOperation,
         read: personalRequest,
@@ -937,6 +945,9 @@ export function createHaloOnlineProvider(
             songDetailsPerRequest: hasBatch ? batchSize : undefined,
             audioQualityLevels: qualityLevels,
             getAvailability: song => {
+                if (cloudPlaybackEnabled === false && song.sourceRef?.kind === 'online' && song.sourceRef.variant === 'cloud') {
+                    return { state: 'unknown', reason: 'restricted', label: '云盘仅可浏览' };
+                }
                 const data = resourceData(song);
                 return haloSongAvailability(data?.availability, providerId, data?.availabilityLabel);
             },
@@ -947,7 +958,12 @@ export function createHaloOnlineProvider(
             } : undefined,
             getAudioSource: async (song, quality): Promise<ProviderAudioSource | null> => {
                 const ref = haloTrackRef(providerId, song, defaultServerId);
-                if (ref.kind === 'CLOUD_TRACK' && !readOperation('CLOUD_PLAYBACK')) throw unsupported('cloud playback');
+                if (ref.kind === 'CLOUD_TRACK') {
+                    if (!readOperation('CLOUD_PLAYBACK')) throw unsupported('cloud playback');
+                    if (cloudPlaybackEnabled === false) {
+                        throw new OnlineProviderError('unavailable', '站点已关闭云盘播放', providerId, undefined, 403);
+                    }
+                }
                 const dto = await readRef<BackendPlayDto>('play', ref, '', { quality: mapQualityToBackend(quality) }, song);
                 if (typeof dto.status !== 'string' || !dto.status) throw invalidHaloResponse(providerId, 'playback status');
                 if (dto.failure || (dto.status !== 'FULL' && dto.status !== 'TRIAL')) {

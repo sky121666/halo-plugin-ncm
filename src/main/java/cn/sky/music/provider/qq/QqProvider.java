@@ -83,6 +83,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -929,6 +930,11 @@ public class QqProvider implements
         return new PlaylistSummary(new ResourceRef(ID, null, ResourceKind.PLAYLIST, ref),
             top.path("title").asText(), description, cover, coverProxyRefForUrl(cover),
             "QQ 音乐", "", total, false, false, top.path("period").asText(""), null, PlaylistKind.TOPLIST);
+    }
+
+    @Override
+    public Optional<AudioDelivery> trackDelivery() {
+        return Optional.of(AudioDelivery.DIRECT);
     }
 
     @Override
@@ -1826,6 +1832,11 @@ public class QqProvider implements
         return new AuthConfirmResult(
             uin, profile, creds, Map.of("qimei", qimei, "guid", guid),
             true, false, clock.now().plus(Duration.ofDays(3)));
+    }
+
+    @Override
+    public boolean supportsCredentialRefresh() {
+        return true;
     }
 
     @Override

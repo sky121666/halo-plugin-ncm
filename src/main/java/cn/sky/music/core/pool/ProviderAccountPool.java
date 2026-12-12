@@ -114,6 +114,8 @@ public class ProviderAccountPool extends AbstractExtension {
         private String providerId;
         private String policyInstanceId;
         private boolean enabled = true;
+        // 旧记录未设置此字段时保持原有的云盘播放行为。
+        private boolean cloudPlaybackEnabled = true;
         private int effectiveMaxBindings = 1;
         private AudiencePolicy.Mode publicReadMode = AudiencePolicy.Mode.ALL;
         private Set<String> publicReadRoles = new LinkedHashSet<>();
@@ -229,6 +231,8 @@ public class ProviderAccountPool extends AbstractExtension {
         private long leaseEpoch;
         private DispatchState state;
         private String candidateCredSecretName;
+        /** 派发时的续期语义，旧租约未记录此字段。 */
+        private Boolean oneTimeRefreshToken;
         private String idempotencyKey;
         private Instant dispatchedAt;
         private Instant expiresAt;

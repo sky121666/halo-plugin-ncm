@@ -1,6 +1,6 @@
 // AGPL-3.0 · Halo preference sync, personal library storage & admin site-default publish panel (Settings → Integration)
 
-import React from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { Button, Group, Row, Status, Toggle, type SettingsGroupDef } from '../components/modal/settings/kit';
 import {
     publishCurrentAsSiteDefaults,
@@ -11,183 +11,127 @@ import {
     setHaloConfigSyncEnabled,
     useHaloConfigSync,
 } from './haloConfigSync';
-import {
-    clearHaloCloudLibrary,
-    resolveHaloLibraryConflict,
-    resumeHaloLibraryBackup,
-    setHaloLibrarySyncEnabled,
-    triggerHaloLibrarySyncNow,
-    useHaloLibrarySync,
-} from './haloLibrarySync';
+import { HaloReviewDialog } from './HaloReviewDialog';
+import { HaloLibraryPanel } from './HaloLibraryPanel';
 
 const SYNC_GROUP: SettingsGroupDef = { id: 'haloConfigSync', titleKey: 'Halo 配置同步' };
-const LIBRARY_GROUP: SettingsGroupDef = { id: 'haloLibrarySync', titleKey: '个人资料库存储' };
 const SITE_GROUP: SettingsGroupDef = { id: 'haloSiteDefaults', titleKey: '站点默认配置（管理员）' };
 
-function formatKiB(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes <= 0) return '0';
-    return String(Math.max(1, Math.round(bytes / 1024)));
+type Config = ReturnType<typeof useHaloConfigSync>;
+type Action = 'pull' | 'overwrite' | 'clear' | 'publish' | 'rollback';
+
+const statusText: Record<Config['status'], string> = {
+    local: '仅本机', loading: '读取中…', saved: '已同步', pending: '待同步', saving: '同步中…',
+    offline: '离线暂存', conflict: '版本冲突', error: '同步失败', cleared: '已清除',
+};
+
+function Confirmation({ action, state, dismiss }: { action: Action; state: Config; dismiss: () => void }) {
+    const copy: Record<Action, { title: string; body: React.ReactNode; confirm: string }> = {
+        pull: {
+            title: '使用云端配置？',
+            body: <>将以{state.personalRevision ? `云端第 ${state.personalRevision} 版` : '站点默认'}替换当前浏览器设置。未上传的本机修改会被放弃。</>,
+            confirm: '使用云端配置',
+        },
+        overwrite: {
+            title: '覆盖云端配置？',
+            body: <>将用当前浏览器设置{state.personalRevision ? `覆盖云端第 ${state.personalRevision} 版` : '创建云端配置'}。其他设备下次同步时会收到新版本。</>,
+            confirm: '覆盖云端',
+        },
+        clear: {
+            title: '清除个人云端配置？',
+            body: <>将删除云端第 {state.personalRevision} 版个人偏好，并恢复继承站点默认。若版本已变化，本机草稿会保留以供你确认。</>,
+            confirm: '确认清除',
+        },
+        publish: {
+            title: '发布为全站默认？',
+            body: <>将把当前外观发布为全站默认。游客与尚未保存个人偏好的用户刷新后会看到此设置。</>,
+            confirm: '确认发布',
+        },
+        rollback: {
+            title: '恢复上一版站点默认？',
+            body: <>将从第 {state.siteRevision} 版恢复至上一版。游客和未保存个人偏好的用户会看到更改。</>,
+            confirm: '确认恢复',
+        },
+    };
+    const item = copy[action];
+    function confirm() {
+        dismiss();
+        if (action === 'pull') void pullMyCloudConfig(state.personalRevision);
+        else if (action === 'overwrite') void pushMyCloudConfigOverwrite();
+        else if (action === 'clear') void resetMyCloudConfig(state.personalRevision);
+        else if (action === 'publish') void publishCurrentAsSiteDefaults();
+        else void rollbackPreviousSiteDefaults();
+    }
+    return <HaloReviewDialog title={item.title} confirmLabel={item.confirm}
+        danger={action === 'clear' || action === 'overwrite' || action === 'rollback'} dismiss={dismiss} confirm={confirm}>
+        <p>{item.body}</p>
+    </HaloReviewDialog>;
 }
 
 export const HaloConfigPanel: React.FC = () => {
     const state = useHaloConfigSync();
-    const lib = useHaloLibrarySync();
+    const [review, setReview] = useState<{ action: Action; state: Config }>();
     const busy = state.status === 'loading' || state.status === 'saving';
-    const libBusy = lib.status === 'loading' || lib.status === 'syncing';
     const siteBusy = state.siteStatus === 'loading' || state.siteStatus === 'saving';
 
-    const tone = state.status === 'saved'
-        ? 'ok'
-        : state.status === 'conflict' || state.status === 'offline' || state.status === 'pending'
-            ? 'warn'
-            : state.status === 'error'
-                ? 'error'
-                : undefined;
+    // Any refreshed revision or account snapshot invalidates a pending decision.
+    useLayoutEffect(() => {
+        if (review && review.state !== state) setReview(undefined);
+    }, [review, state]);
 
-    const libTone = lib.status === 'synced'
-        ? 'ok'
-        : lib.status === 'pending' || lib.status === 'offline' || lib.status === 'conflict'
-            ? 'warn'
-            : lib.status === 'error'
-                ? 'error'
-                : undefined;
-
-    const libQuotaText = lib.authenticated && lib.allowed && lib.maxBytes > 0
-        ? `${lib.playlistCount}/${lib.maxPlaylists} 歌单 · ${formatKiB(lib.usedBytes)}/${formatKiB(lib.maxBytes)} KiB`
-        : '';
-
-    const libHint = libQuotaText
-        ? (lib.message ? `${libQuotaText} · ${lib.message}` : libQuotaText)
-        : lib.message;
+    const personalTone = state.status === 'saved' ? 'ok'
+        : ['conflict', 'offline', 'pending'].includes(state.status) ? 'warn'
+            : state.status === 'error' ? 'error' : undefined;
+    const personalHint = !state.authenticated || ['conflict', 'offline', 'error'].includes(state.status)
+        ? state.message : undefined;
 
     return (
         <>
             <Group def={SYNC_GROUP}>
                 <Row
                     label="自动同步个人偏好"
-                    hint="登录 Halo 后自动同步明暗模式、语言、音量、循环模式、歌词背景与可视化样式（仅保存在你的 Halo 站点）。"
-                    disabled={!state.authenticated}
+                    disabled={!state.authenticated || busy}
                 >
                     <Toggle
                         checked={state.authenticated && state.syncEnabled}
                         onChange={setHaloConfigSyncEnabled}
                     />
                 </Row>
-                <Row label="同步状态" hint={state.message}>
-                    <Status tone={tone}>
-                        {!state.authenticated
-                            ? '未登录'
-                            : !state.syncEnabled
-                                ? '仅本机'
-                                : state.status === 'saved'
-                                    ? `已同步 v${state.personalRevision}`
-                                    : state.status === 'saving'
-                                        ? '同步中…'
-                                        : state.status === 'pending'
-                                            ? '待同步'
-                                            : state.status === 'conflict'
-                                                ? '版本冲突'
-                                                : state.status === 'offline'
-                                                    ? '离线暂存'
-                                                    : state.status === 'cleared'
-                                                        ? '已清除'
-                                                        : '异常'}
-                    </Status>
+                <Row label={<Status tone={personalTone}>{!state.authenticated ? '未登录' : !state.syncEnabled ? '仅本机' : statusText[state.status]}</Status>} hint={personalHint}>
+                    {state.authenticated && state.syncEnabled && state.status === 'conflict' && (
+                        <>
+                            <Button onClick={() => setReview({ action: 'pull', state })}>使用云端</Button>
+                            <Button onClick={() => setReview({ action: 'overwrite', state })}>保留本机</Button>
+                        </>
+                    )}
                 </Row>
                 {state.authenticated && state.syncEnabled && (
-                    <Row
-                        label="同步操作"
-                        hint={state.status === 'conflict'
-                            ? '可选择拉取云端最新配置，或用当前浏览器设置覆盖云端。'
-                            : '清除云端配置后会立即恢复继承站点默认设置。'}
-                    >
-                        <span className="flex flex-wrap items-center gap-2">
-                            <Button disabled={busy} onClick={() => void pullMyCloudConfig()}>
-                                拉取云端
-                            </Button>
-                            {(state.status === 'conflict' || state.status === 'error' || state.status === 'pending') && (
-                                <Button variant="primary" disabled={busy} onClick={() => void pushMyCloudConfigOverwrite()}>
-                                    覆盖云端
-                                </Button>
+                    <details className="px-4 py-2 text-xs leading-5 text-[color:var(--st-t2)]">
+                        <summary className="cursor-pointer">更多</summary>
+                        <p className="my-2">{state.personalRevision ? `云端版本 ${state.personalRevision}` : '尚未保存个人偏好'}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                            {state.status !== 'conflict' && <Button disabled={busy} onClick={() => setReview({ action: 'pull', state })}>拉取云端</Button>}
+                            {(state.status === 'error' || state.status === 'pending') && (
+                                <Button variant="primary" disabled={busy} onClick={() => setReview({ action: 'overwrite', state })}>覆盖云端</Button>
                             )}
                             {state.hasPersonalCloud && (
-                                <Button variant="quiet" disabled={busy} onClick={() => void resetMyCloudConfig()}>
-                                    清除个人云端配置
-                                </Button>
+                                <Button variant="quiet" disabled={busy} onClick={() => setReview({ action: 'clear', state })}>清除个人云端配置</Button>
                             )}
-                        </span>
-                    </Row>
+                        </div>
+                    </details>
                 )}
             </Group>
 
-            <Group def={LIBRARY_GROUP}>
-                <Row
-                    label="自动保存歌单与笔记到站点"
-                    hint="仅同步在线曲目（本机磁盘文件留在当前设备），换设备登录 Halo 自动恢复。"
-                    disabled={!lib.authenticated || !lib.allowed || libBusy || lib.status === 'cleared'}
-                >
-                    <Toggle
-                        checked={lib.authenticated && lib.allowed && lib.syncEnabled && lib.status !== 'cleared'}
-                        onChange={setHaloLibrarySyncEnabled}
-                    />
-                </Row>
-                <Row label="备份状态" hint={libHint}>
-                    <Status tone={libTone}>
-                        {!lib.authenticated
-                            ? '仅本机'
-                            : !lib.allowed
-                                ? '未开通'
-                                : lib.status === 'cleared' ? '已暂停'
-                                : lib.status === 'conflict' ? '待合并'
-                                : !lib.syncEnabled
-                                    ? '仅本机'
-                                    : lib.status === 'synced'
-                                        ? '已同步'
-                                        : lib.status === 'syncing' || lib.status === 'loading'
-                                            ? '同步中…'
-                                            : lib.status === 'pending'
-                                                ? '待同步'
-                                                : lib.status === 'offline'
-                                                    ? '离线'
-                                                    : '异常'}
-                    </Status>
-                </Row>
-                {lib.authenticated && (
-                    <Row
-                        label="存储操作"
-                        hint="清空后暂停上传，保留本机歌单、笔记和速记簿。恢复备份时会上传本机资料。"
-                    >
-                        <span className="flex flex-wrap items-center gap-2">
-                            {lib.allowed && lib.status === 'cleared' && (
-                                <Button onClick={() => void resumeHaloLibraryBackup()}>恢复备份</Button>
-                            )}
-                            {lib.allowed && lib.status === 'conflict' && (
-                                <Button onClick={() => void resolveHaloLibraryConflict()}>合并并同步</Button>
-                            )}
-                            {lib.allowed && lib.syncEnabled && lib.status !== 'cleared' && lib.status !== 'conflict' && (
-                                <Button disabled={libBusy} onClick={() => void triggerHaloLibrarySyncNow()}>
-                                    立即同步
-                                </Button>
-                            )}
-                            <Button variant="quiet" disabled={libBusy || lib.status === 'cleared'} onClick={() => void clearHaloCloudLibrary()}>
-                                清空并暂停备份
-                            </Button>
-                        </span>
-                    </Row>
-                )}
-            </Group>
+            <HaloLibraryPanel />
 
             {state.isAdmin && (
                 <Group def={SITE_GROUP}>
-                    <Row
-                        label="发布当前外观为全站默认"
-                        hint={state.siteMessage}
-                    >
+                    <Row label={<Status tone={state.siteStatus === 'saved' || state.siteStatus === 'restored' ? 'ok' : state.siteStatus === 'conflict' ? 'warn' : state.siteStatus === 'error' ? 'error' : undefined}>{state.siteStatus === 'saving' ? '发布中…' : state.siteStatus === 'saved' ? '已发布' : state.siteStatus === 'restored' ? '已恢复' : state.siteStatus === 'conflict' ? '版本冲突' : state.siteStatus === 'error' ? '发布失败' : '站点默认'}</Status>} hint={['conflict', 'error'].includes(state.siteStatus) ? state.siteMessage : undefined}>
                         <span className="flex flex-wrap items-center gap-2">
                             <Button
                                 variant={state.siteDirty ? 'primary' : 'quiet'}
                                 disabled={siteBusy}
-                                onClick={() => void publishCurrentAsSiteDefaults()}
+                                onClick={() => setReview({ action: 'publish', state })}
                             >
                                 {state.siteDirty ? '发布修改为全站默认' : '发布为全站默认'}
                             </Button>
@@ -195,15 +139,20 @@ export const HaloConfigPanel: React.FC = () => {
                                 <Button
                                     variant="quiet"
                                     disabled={siteBusy}
-                                    onClick={() => void rollbackPreviousSiteDefaults()}
+                                    onClick={() => setReview({ action: 'rollback', state })}
                                 >
                                     恢复上一版
                                 </Button>
                             )}
                         </span>
                     </Row>
+                    <details className="px-4 py-2 text-xs leading-5 text-[color:var(--st-t2)]">
+                        <summary className="cursor-pointer">详情</summary>
+                        <p className="my-2">{state.siteRevision ? `当前版本 ${state.siteRevision}` : '尚未发布站点默认'}</p>
+                    </details>
                 </Group>
             )}
+            {review && review.state === state && <Confirmation {...review} dismiss={() => setReview(undefined)} />}
         </>
     );
 };

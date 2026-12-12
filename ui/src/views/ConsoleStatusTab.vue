@@ -13,6 +13,7 @@ import {
   VSpace,
   VTag,
 } from '@halo-dev/components'
+import { isAxiosError } from 'axios'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import RiArrowGoBackLine from '~icons/ri/arrow-go-back-line'
@@ -82,9 +83,10 @@ async function loadStatus() {
 
 function rollbackDefaults() {
   if (!siteDefaults.value?.hasPrevious) return
+  const reviewedRevision = siteDefaults.value.revision
   Dialog.warning({
     title: '回滚默认偏好',
-    description: '恢复 /music 站点默认偏好至上一版本？',
+    description: `将从第 ${reviewedRevision} 版恢复到上一版。游客和未保存个人偏好的用户会看到更改。`,
     confirmType: 'danger',
     confirmText: '回滚',
     cancelText: '取消',
@@ -94,11 +96,15 @@ function rollbackDefaults() {
         const { data } = await musicPublicApi.rollbackMusicConfigDefaults({
           ...MUSIC_WRITE_HEADER,
           client: 'folia',
+          xMusicExpectedRevision: String(reviewedRevision),
         })
         siteDefaults.value = data
         Toast.success('已回滚')
       } catch (e) {
-        Toast.error(formatApiError(e, '回滚失败'))
+        if (isAxiosError(e) && e.response?.status === 409) {
+          Toast.error('默认偏好已更新，请重新确认')
+          await loadStatus()
+        } else Toast.error(formatApiError(e, '回滚失败'))
       } finally {
         busy.value = false
       }

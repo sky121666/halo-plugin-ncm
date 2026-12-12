@@ -68,7 +68,7 @@ function openMusicPage() {
           <template #icon><RiSettings3Line /></template>
           设置
         </VButton>
-        <VButton size="sm" @click="openMusicPage">
+        <VButton v-if="branding.pageEnabled" size="sm" @click="openMusicPage">
           <template #icon><RiExternalLinkLine /></template>
           音乐页
         </VButton>

@@ -31,6 +31,6 @@ export interface MusicUserConfigUpdateRequest {
      * @type {number}
      * @memberof MusicUserConfigUpdateRequest
      */
-    'expectedRevision'?: number;
+    'expectedRevision': number;
 }
 

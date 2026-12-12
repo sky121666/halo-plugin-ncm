@@ -1,12 +1,12 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.3-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.4-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
 
-> **后端优先 · 能力自描述 · 零断音跨页续播** — 单 JAR 一体交付独立音乐页 `/music`、多源精选歌单、文章音乐卡片与主题悬浮播放器。
+> **后端优先 · 能力自描述 · Swup 无刷新续播** — 单 JAR 一体交付独立音乐页 `/music`、多源精选歌单、文章音乐卡片与主题悬浮播放器。
 
 [Halo 官方应用市场](https://www.halo.run/store/apps/app-lsaaxitg) · [正式版下载](https://github.com/sky121666/halo-plugin-ncm/releases) · [GitHub Issues](https://github.com/sky121666/halo-plugin-ncm/issues) · [开发与接口文档](docs/开发与接口.md)
 
@@ -26,13 +26,16 @@
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
 
-### v1.0.3 更新与升级
+### v1.0.4 更新与升级
 
-- **多设备同步**　其他设备新增的歌单会保留。两端同时编辑同一歌单时，可点「合并并同步」。刷新页面或网络恢复后可继续上传，超出配额会提示处理。清空站点备份后保留本机资料，点「恢复备份」才会重新上传。
-- **长歌单与文章卡片**　默认播放、小播放器和文章歌单卡片支持分页加载整单。快速切歌时以最后一次选择为准。使用 Swup 换页后，新文章中的卡片也会自动加载。
-- **从 v1.0.x 升级**　需要 Halo 2.27.0 或更高版本。安装新版 JAR 后，请刷新各设备上已打开的音乐页和文章页。遇到「待合并」时，合并会追加另一端独有的曲目，之前删除的曲目可能重新出现。
+> **升级前请备份 Halo 数据库。** 本版调整了个人资料库的存储方式。多实例站点请统一升级，避免新旧版本同时写入。建立新索引后，回退需同时恢复升级前的数据库和插件。[升级与回退说明](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/构建与发布.md#个人资料库升级与回退)
 
-[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.3) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.3/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.3/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.3/docs/Folia-Web-适配验收.md)
+- **站点流量**　在「工具 → 网抑云 → 音源」展开「转发流量」，查看实时速率、近 60 秒趋势及今日、本月用量。直连不计。悬停或点按音源旁的标签可查看传输方式。网易云和酷狗可单独关闭云盘播放，保留浏览和歌词。
+- **播放体验**　长歌单读到目标曲目就起播，其余曲目在后台追加。暂停换页保留进度，队列区分重复曲目和同 ID 的公开、云盘歌曲。文章卡片支持键盘操作，起播失败时可重试或打开详情。
+- **同步与恢复**　合并前能核对歌单、笔记和速记簿差异。修改偏好后再撤销，刷新页面也会保留最终选择。清空备份、清除偏好和回退站点默认均需确认。旧页面请刷新后再操作。
+- **音源与账号**　修复网易云游客首次打开歌单偶发的 400 错误。QQ 登录失效时会先尝试续期，必要时可直接重新连接。切换音源后，迟到的响应不会覆盖当前列表。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.4) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/Folia-Web-适配验收.md)
 
 ### 📀 歌单可用范围速览
 
@@ -49,7 +52,7 @@ OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/pro
 | 模块 | 入口 | 关键亮点 |
 | :--- | :--- | :--- |
 | **🎼 独立音乐页** | `/music` | 顶栏多已登录音源直切胶囊 · 3D 精选歌单 · 后台自定义品牌标题/图标（SSR Favicon）与默认首屏 · 手机端纯图标极简栏与横向触控滑动 · 三层隐私隔离（`owner::` / `prov::` / 本机）与跨标签页独占音频锁 |
-| **🫧 主题小播放器 & 卡片** | 全站页面 / 文章 | 独立 MIT Shadow DOM 液态玻璃悬浮条 · Swup 无刷新 `/` ↔ `/music` 零断音续播 · 跟随站点明暗色 · 新版多源 `data-music-card` 与旧版 `data-ncm-card` 双兼容 |
+| **🫧 主题小播放器 & 卡片** | 全站页面 / 文章 | 独立 MIT Shadow DOM 液态玻璃悬浮条 · Swup 无刷新换页续播 · 跟随站点明暗色 · 新版多源 `data-music-card` 与旧版 `data-ncm-card` 双兼容 |
 | **👤 个人中心** | `/uc/music` | 浏览器本地同源渲染二维码（零外链泄露）· 多方式绑定与非等价通道显式切换 · 昵称/同源代理头像自动自愈 · 防误删解绑与设备标识重置 |
 | **🛠️ 后台工作台** | `/console/tools/music` | 低噪点音源矩阵与名额配额 · 账号池审计/强退/黑名单 · NAS 不可变地址与 SPKI 公钥双指纹轮换 · Showcase 只读展柜 · AI 配色与歌词分段增强（可选 `ai-foundation`） |
 
@@ -96,12 +99,12 @@ OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/pro
 
 ---
 
-## ⚡ 主题快速接入（无需 Folia）
+## ⚡ 主题快速接入（无需单独打包 Folia）
 
 | 能力 | 接入方式 |
 | :--- | :--- |
 | **Thymeleaf Finder** | `${musicFinder.featuredPlaylists()}`（只读、6s 超时优雅降级） |
-| **全站悬浮播放器** | 开启「主题播放器」后通过 `window.MusicPlayer.playPlaylist(ref, startIndex)` / `playTrack(ref)` / `toggle()` / `getState()` 控制 |
+| **全站悬浮播放器** | 开启「独立音乐页」和「主题播放器」后通过 `window.MusicPlayer.playPlaylist(ref, startIndex)` / `playTrack(ref)` / `toggle()` / `getState()` 控制 |
 | **前台统一 API** | `GET /music/v1/providers` · `featured` · `explore/{p}` · `search/{p}` · `catalog/{ref}` · `play/{ref}` · `lyrics/{ref}` |
 
 ---

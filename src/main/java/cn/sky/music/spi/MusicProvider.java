@@ -308,6 +308,11 @@ public interface MusicProvider {
 
         Mono<Response> execute(Request request);
 
+        /** 仅用于可安全重放的固定上游只读查询，包括以 POST 传输的查询。登录、写操作和媒体流仍走原入口。 */
+        default Mono<Response> executeRead(Request request, Operation operation) {
+            return execute(request);
+        }
+
         /**
          * 流式出站请求（供受控音频代理逐块透传大体积 FLAC/MP3，避免整文件缓冲入堆）。
          * 默认回退到 {@link #execute(Request)}，确保轻量测试桩无需额外实现。
@@ -406,7 +411,14 @@ public interface MusicProvider {
         }
     }
 
+    enum AudioDelivery { DIRECT, PROXY }
+
     non-sealed interface PlaybackCapability extends ProviderCapability {
+        /** 普通曲目的音频传输方式。未声明时不展示，不根据封面代理能力推断。 */
+        default Optional<AudioDelivery> trackDelivery() {
+            return Optional.empty();
+        }
+
         Mono<MediaModels.PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality);
 
         default Mono<MediaModels.PlayResolution> resolveCloudPlay(CallerContext ctx, String trackId, String requestedQuality) {
@@ -456,6 +468,11 @@ public interface MusicProvider {
         Mono<AuthModels.AuthConfirmResult> confirmAuth(
             String flowId, String serverId, String serverBaseUrl,
             Map<String, String> input, Map<String, String> sessionState, Map<String, String> deviceFields);
+
+        /** 是否允许在已绑定账号的资料被明确拒绝后，按一次性续期流程恢复。 */
+        default boolean supportsCredentialRefresh() {
+            return false;
+        }
 
         default Mono<AuthModels.RefreshResult> refreshCredentials(CallerContext ctx) {
             return Mono.just(new AuthModels.RefreshResult(false, false, Map.of(), null, "Refresh not required"));

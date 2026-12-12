@@ -77,6 +77,19 @@ final class OpenApiSupport {
             .schema(schemaBuilder().type("string")));
     }
 
+    static Builder libraryDeleteHeaders(Builder b) {
+        return revisionHeaders(b, "清空时传所见清单修订，删除单项时传该文档修订");
+    }
+
+    static Builder revisionHeaders(Builder b, String description) {
+        return writeHeader(b).parameter(parameterBuilder()
+            .in(ParameterIn.HEADER)
+            .name("X-Music-Expected-Revision")
+            .required(true)
+            .description(description)
+            .schema(schemaBuilder().type("string")));
+    }
+
     static Builder expectedOwnerHeader(Builder b) {
         return headerParam(b, RequestGuard.EXPECTED_OWNER_HEADER, "校验前端记录的 Halo 会话 ownerKey");
     }

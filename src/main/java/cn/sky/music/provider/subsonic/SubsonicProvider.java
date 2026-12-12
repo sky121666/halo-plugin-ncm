@@ -285,6 +285,11 @@ public class SubsonicProvider implements
     }
 
     @Override
+    public Optional<AudioDelivery> trackDelivery() {
+        return Optional.of(AudioDelivery.PROXY);
+    }
+
+    @Override
     public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
         requireServerAndAuth(ctx);
         ResourceRef mediaRef = new ResourceRef(ID, ctx.serverId(), ResourceKind.MEDIA, trackId);

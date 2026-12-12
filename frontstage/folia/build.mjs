@@ -242,6 +242,8 @@ try {
             run('npm', [
                 'test', '--', 'test/unit/halo',
                 'test/unit/onlinePlayback.test.ts',
+                'test/unit/playback/currentSongPlaySong.test.ts',
+                'test/unit/playback/playbackNeighbors.test.ts',
                 'test/unit/library/inactiveSurfaceFocus.test.ts',
             ], project);
         }

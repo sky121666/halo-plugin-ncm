@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -309,6 +310,11 @@ public class FnMusicProvider implements
     }
 
     @Override
+    public Optional<AudioDelivery> trackDelivery() {
+        return Optional.of(AudioDelivery.PROXY);
+    }
+
+    @Override
     public Mono<PlayResolution> resolvePlay(CallerContext ctx, String trackId, String requestedQuality) {
         requireAuth(ctx);
         ResourceRef mediaRef = new ResourceRef(ID, ctx.serverId(), ResourceKind.MEDIA, trackId);
@@ -440,7 +446,7 @@ public class FnMusicProvider implements
                     uid = ctx.credentials().get("username");
                 }
                 if (uid == null || uid.isBlank()) {
-                    throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "Invalid fnOS user profile response");
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid fnOS user profile response");
                 }
                 String nick = firstText(userNode, "nickname", "displayName", "name", "username");
                 return new UserProfile(uid, nick == null ? uid : nick, null, false, Map.of());

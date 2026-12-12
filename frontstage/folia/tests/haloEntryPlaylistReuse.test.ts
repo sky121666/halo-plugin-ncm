@@ -142,7 +142,7 @@ describe('Halo entry playlist reuses the startup reads', () => {
 });
 
 describe('Halo whole-playlist playback', () => {
-    it('starts the default playlist with all 230 rows even when the source caps pages at 100', async () => {
+    it('starts the default playlist at 100 rows and appends the remaining pages once', async () => {
         setHaloProviderDescriptors([descriptor()]);
         await loadHaloFeaturedPlaylists();
         const offsets: number[] = [];
@@ -160,9 +160,11 @@ describe('Halo whole-playlist playback', () => {
 
         await playHaloEntryPlaylist({ playSong });
 
+        expect(playSong.mock.calls[0]![1]).toHaveLength(100);
+        await vi.waitFor(() => expect(usePlaybackStore.getState().playQueue).toHaveLength(230));
         expect(offsets).toEqual([0, 100, 200]);
         expect(playSong).toHaveBeenCalledTimes(1);
-        const queue = playSong.mock.calls[0]![1]!;
+        const queue = usePlaybackStore.getState().playQueue;
         expect(queue).toHaveLength(230);
         expect(queue[150].name).toBe('Song 151');
         expect(queue[229].name).toBe('Song 230');

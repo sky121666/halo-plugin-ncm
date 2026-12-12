@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { submitForm } from '@formkit/core'
 import { Toast, VButton, VModal, VSpace } from '@halo-dev/components'
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { formatApiError, MUSIC_WRITE_HEADER, musicConsoleApi } from '@/api'
 
 export interface PoolActionTarget {
@@ -48,9 +48,15 @@ function handleVisibleChange(v: boolean) {
   if (!v) emit('close')
 }
 
+onBeforeUnmount(() => {
+  visible.value = false
+})
+
 async function submit() {
   const t = props.target
-  if (!t) return
+  if (!t || !visible.value || busy.value) return
+  const isCurrent = () => visible.value && props.target === t
+  const deny = form.value.deny
   const reason = form.value.reason.trim() || undefined
   busy.value = true
   try {
@@ -59,10 +65,11 @@ async function submit() {
         ...MUSIC_WRITE_HEADER,
         p: t.providerId,
         bindingId: t.bindingId,
-        deny: form.value.deny ? '1' : '0',
+        deny: deny ? '1' : '0',
         reason,
       })
-      Toast.success(form.value.deny ? '已强退并拉黑' : '已强制解绑')
+      if (!isCurrent()) return
+      Toast.success(deny ? '已强退并拉黑' : '已强制解绑')
     } else {
       await musicConsoleApi.cancelConsoleReservation({
         ...MUSIC_WRITE_HEADER,
@@ -70,17 +77,18 @@ async function submit() {
         musicAdminCancelReservationRequest: {
           ownerKey: t.ownerKey,
           opId: t.opId,
-          deny: form.value.deny,
+          deny,
           reason,
         },
       })
-      Toast.success(form.value.deny ? '已取消并拉黑' : '已取消占位')
+      if (!isCurrent()) return
+      Toast.success(deny ? '已取消并拉黑' : '已取消占位')
     }
     visible.value = false
     emit('done')
     emit('close')
   } catch (e) {
-    Toast.error(formatApiError(e, '操作失败'))
+    if (isCurrent()) Toast.error(formatApiError(e, '操作失败'))
   } finally {
     busy.value = false
   }
@@ -102,7 +110,12 @@ async function submit() {
   >
     <div v-if="props.target" class="music-scope wb-modal-body">
       <div class="wb-muted">
-        对象：<strong>{{ props.target.label }}</strong>（立即失效）
+        <template v-if="props.target.mode === 'revoke'">
+          <strong>{{ props.target.label }}</strong> 将立即失去此音源的访问权限。
+        </template>
+        <template v-else>
+          将释放 <strong>{{ props.target.label }}</strong> 的连接占位。对方需要重新发起连接。
+        </template>
       </div>
       <FormKit
         id="wb-pool-action-form"
@@ -110,13 +123,13 @@ async function submit() {
         :actions="false"
         @submit="submit"
       >
-        <FormKit v-model="form.deny" type="switch" name="deny" label="加入禁绑黑名单" />
+        <FormKit v-model="form.deny" type="switch" name="deny" label="同时禁止再次连接" />
         <FormKit
           v-model="form.reason"
           type="text"
           name="reason"
-          label="原因"
-          placeholder="可选"
+          label="处理说明"
+          placeholder="可选，供其他管理员查看"
           validation="length:0,120"
         />
       </FormKit>

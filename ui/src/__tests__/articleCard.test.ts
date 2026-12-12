@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createMusicPlayer, FoliaPlayer } from '../../../frontstage/mini-player/foliaPlayer'
 
 type PlayTrack = (ref: string, meta: object) => void
 type PlayPlaylist = (ref: string, index: number) => Promise<void>
@@ -44,6 +45,24 @@ function fixture(data: object = playlist, player?: object) {
   return { doc, win, fetcher, load, start, ready, play }
 }
 
+function bridge(engine: object) {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  const playback = new FoliaPlayer(() => {})
+  const idle = playback.view()
+  Object.assign(playback, { engine: { view: () => idle, ...engine } })
+  return createMusicPlayer(playback, new Set())
+}
+
+function pendingPlayback() {
+  let reject!: (error: Error) => void
+  const promise = new Promise<void>((_, fail) => {
+    reject = fail
+  })
+  return { promise, reject }
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
 describe('article card playback', () => {
   it('uses the full playlist even when the player loads after the 20-track preview', async () => {
     const page = fixture()
@@ -60,7 +79,7 @@ describe('article card playback', () => {
     expect(player.playQueue).not.toHaveBeenCalled()
     expect(page.doc.body.textContent).not.toContain('仅播放预览')
     expect(page.doc.querySelectorAll('li')).toHaveLength(5)
-    page.doc.querySelector('li')!.click()
+    page.doc.querySelector<HTMLButtonElement>('li button')!.click()
     expect(player.playTrack).toHaveBeenCalledWith(
       'track0',
       expect.objectContaining({ title: '歌曲 1' }),
@@ -91,7 +110,7 @@ describe('article card playback', () => {
       0,
     )
     expect(playQueue.mock.calls[0]![0]).toHaveLength(20)
-    page.doc.querySelector('li')!.click()
+    page.doc.querySelector<HTMLButtonElement>('li button')!.click()
     expect(playQueue).toHaveBeenLastCalledWith([expect.objectContaining({ ref: 'track0' })], 0)
   })
 
@@ -110,18 +129,128 @@ describe('article card playback', () => {
     expect(page.win.location.href).toBe('/post')
   })
 
-  it('discloses a preview fallback if playlist playback rejects, then uses the link on queue failure', async () => {
-    const playPlaylist = vi.fn<PlayPlaylist>().mockRejectedValue(new Error('unsupported'))
-    const playQueue = vi.fn<PlayQueue>(() => {
-      throw new Error('unavailable')
+  it('reports a built-in playlist failure in place and retries the full playlist', async () => {
+    const playPlaylist = vi.fn<PlayPlaylist>().mockRejectedValueOnce(new Error('offline'))
+    const playQueue = vi.fn<PlayQueue>()
+    const player = bridge({ playPlaylist, playQueue })
+    const page = fixture(playlist, player)
+    page.start()
+    await page.ready()
+    page.play()
+    const status = page.doc.querySelector('[role=status]')!
+    await vi.waitFor(() => expect(status.textContent).toContain('播放失败'))
+    expect(player.getState().phase).toBe('error')
+    expect(status.querySelector('a')!.getAttribute('href')).toBe(playlist.path)
+    expect(page.win.location.href).toBe('/post')
+    status.querySelector('button')!.click()
+    await vi.waitFor(() => expect(playPlaylist).toHaveBeenCalledTimes(2))
+    expect(status.textContent).toBe('')
+    expect(playQueue).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['auth-required', '请登录并连接音源', '连接音源', '/uc/music?provider=netease'],
+    ['unavailable', '该内容暂不可播放', '打开歌单', playlist.path],
+    ['rate-limited', '请求过于频繁，请稍后重试', '打开歌单', playlist.path],
+    ['network', '网络异常，请检查连接后重试', '打开歌单', playlist.path],
+  ] as const)('uses the structured %s card reason without exposing an error message', async (reason, text, action, href) => {
+    const page = fixture(playlist, {
+      playPlaylist: vi.fn<() => Promise<string>>().mockResolvedValue('error'),
+      getState: () => ({ failureReason: reason, message: 'upstream secret https://example.invalid' }),
     })
+    page.start()
+    await page.ready()
+    page.play()
+    const status = page.doc.querySelector('[role=status]')!
+    await vi.waitFor(() => expect(status.textContent).toContain(text))
+    expect(status.textContent).toContain(action)
+    expect(status.textContent).not.toContain('upstream')
+    expect(status.querySelector('a')!.getAttribute('href')).toBe(href)
+  })
+
+  it('settles superseded operations, engine aborts and failures without rejection', async () => {
+    const pending = pendingPlayback()
+    const playPlaylist = vi.fn<PlayPlaylist>(() => pending.promise)
+    const player = bridge({
+      playPlaylist,
+      playTrack: vi.fn<PlayTrack>().mockRejectedValueOnce(new DOMException('', 'AbortError')),
+      playQueue: vi.fn<PlayQueue>().mockRejectedValue(new Error('offline')),
+    })
+    const old = player.playPlaylist(playlist.ref)
+    await vi.waitFor(() => expect(playPlaylist).toHaveBeenCalledOnce())
+    expect(await player.playTrack('track0')).toBe('cancelled')
+    pending.reject(new Error('late'))
+    expect(await old).toBe('cancelled')
+    expect(player.getState().phase).not.toBe('error')
+    expect(await player.playQueue([])).toBe('error')
+    expect(await player.playTrack('track1')).toBe('success')
+  })
+
+  it('keeps keyboard focus and native activation on named track buttons across scans', async () => {
+    const playTrack = vi.fn<PlayTrack>()
+    const page = fixture(playlist, { playTrack })
+    page.start()
+    await page.ready()
+    page.load()
+    page.doc.dispatchEvent(new CustomEvent('swup:page:view'))
+    const row = page.doc.querySelector<HTMLButtonElement>('li button[type=button]')!
+    expect(row.tabIndex).toBe(0)
+    expect(row.getAttribute('aria-label')).toBe('歌曲 1')
+    // createHTMLDocument has no browsing context, so move the card into the live document.
+    const card = page.doc.querySelector('article')!
+    document.body.append(card)
+    try {
+      row.focus()
+      expect(document.activeElement).toBe(row)
+      row.click()
+      expect(playTrack).toHaveBeenCalledOnce()
+    } finally {
+      card.remove()
+    }
+  })
+
+  it('retries only the selected track after a synchronous theme failure', async () => {
+    const playTrack = vi.fn<PlayTrack>().mockImplementationOnce(() => {
+      throw new Error('offline')
+    })
+    const page = fixture(playlist, { playTrack })
+    page.start()
+    await page.ready()
+    page.doc.querySelector<HTMLButtonElement>('li:nth-child(2) button')!.click()
+    const status = page.doc.querySelector('[role=status]')!
+    status.querySelector('button')!.click()
+    expect(playTrack.mock.calls.map(([ref]) => ref)).toEqual(['track1', 'track1'])
+    expect(status.textContent).toBe('')
+  })
+
+  it('ignores late failures and aborts, but offers retry for a rejected theme command', async () => {
+    const pending = pendingPlayback()
+    const playPlaylist = vi.fn<PlayPlaylist>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new DOMException('', 'AbortError'))
+      .mockRejectedValueOnce(new Error('offline'))
+    const playQueue = vi.fn<PlayQueue>()
     const page = fixture(playlist, { playPlaylist, playQueue })
     page.start()
     await page.ready()
     page.play()
-    await vi.waitFor(() => expect(page.win.location.href).toBe(playlist.path))
-    expect(playQueue).toHaveBeenCalledOnce()
-    expect(page.doc.body.textContent).toContain('仅播放预览 20 首')
+    page.play()
+    pending.reject(new Error('late'))
+    await Promise.resolve()
+    expect(page.doc.querySelector('[role=status]')!.textContent).toBe('')
+    page.play()
+    await vi.waitFor(() => expect(page.doc.body.textContent).toContain('重试'))
+    expect(playQueue).not.toHaveBeenCalled()
+    expect(page.win.location.href).toBe('/post')
+  })
+
+  it('keeps a regular playlist link without a player', async () => {
+    const page = fixture()
+    page.start()
+    await page.ready()
+    expect(page.doc.querySelector('a')!.getAttribute('href')).toBe(playlist.path)
+    page.play()
+    expect(page.win.location.href).toBe(playlist.path)
   })
 
   it('keeps legacy songs on playTrack and respects the legacy API prefix', async () => {
@@ -170,14 +299,14 @@ describe('article card initialization', () => {
     const first = page.doc.querySelector('button')
     page.doc.body.insertAdjacentHTML('beforeend', article('othertrack1234'))
     page.load()
-    await vi.waitFor(() => expect(page.doc.querySelectorAll('button')).toHaveLength(2))
+    await vi.waitFor(() => expect(page.doc.querySelectorAll('.ncm-card__play')).toHaveLength(2))
     expect(page.doc.querySelector('button')).toBe(first)
     page.doc.body.innerHTML = article('newtrack5678')
     view()
     page.load()
     view()
     await page.ready()
-    expect(page.doc.querySelectorAll('button')).toHaveLength(1)
+    expect(page.doc.querySelectorAll('.ncm-card__play')).toHaveLength(1)
     expect(page.fetcher.mock.calls.map(([url]) => url)).toEqual([
       `/music/v1/cards/${playlist.ref}`,
       '/music/v1/cards/othertrack1234',

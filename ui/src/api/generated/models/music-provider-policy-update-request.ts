@@ -33,6 +33,12 @@ export interface MusicProviderPolicyUpdateRequest {
      */
     'bindRoles'?: Array<string>;
     /**
+     * 允许站点转发云盘音频，省略保持原值，需提供 expectedPoolVersion
+     * @type {boolean}
+     * @memberof MusicProviderPolicyUpdateRequest
+     */
+    'cloudPlaybackEnabled'?: boolean;
+    /**
      * 
      * @type {boolean}
      * @memberof MusicProviderPolicyUpdateRequest

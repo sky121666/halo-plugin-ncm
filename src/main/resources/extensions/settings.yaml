@@ -83,6 +83,7 @@ spec:
           id: playerEnabled
           name: enabled
           label: 主题播放器
+          help: "需开启独立音乐页"
           value: false
         - $formkit: switch
           id: playerShowMiniVinyl
@@ -118,7 +119,7 @@ spec:
         - $formkit: text
           id: proxyOutboundUrl
           name: outboundProxy
-          label: 代理地址
+          label: 站点出站代理地址
           placeholder: "http://127.0.0.1:7890"
           help: "支持 http:// / socks5:// / socks4://，不含账号密码"
           value: ""
@@ -212,16 +213,15 @@ spec:
           validation: "required|number|min:0|max:7200"
         - $formkit: number
           name: proxyMaxConcurrentSite
-          label: 全站并发
-          help: "媒体代理流"
+          label: 全站音频转发并发数
+          help: "直连播放不占名额，封面单独计数"
           value: 16
           min: 1
           max: 256
           validation: "required|number|min:1|max:256"
         - $formkit: number
           name: proxyMaxConcurrentPerIp
-          label: 单 IP 并发
-          help: "媒体代理流"
+          label: 单 IP 音频转发并发数
           value: 2
           min: 1
           max: 16

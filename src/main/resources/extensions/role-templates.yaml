@@ -363,3 +363,7 @@ rules:
     resources: [ "library-sync" ]
     resourceNames: [ "status" ]
     verbs: [ "get" ]
+  - apiGroups: [ "console.api.music.5ee.net" ]
+    resources: [ "traffic" ]
+    resourceNames: [ "summary" ]
+    verbs: [ "get" ]

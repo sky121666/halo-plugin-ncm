@@ -36,6 +36,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -48,6 +49,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
@@ -57,7 +60,9 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.yaml.snakeyaml.Yaml;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 import run.halo.app.core.extension.User;
 import run.halo.app.extension.GroupVersionKind;
 import run.halo.app.extension.Metadata;
@@ -279,6 +284,7 @@ class UserLibraryServiceAndEndpointTest {
 
         // 携带 X-Music-Request: 1 后自助清空成功
         aliceWeb.delete().uri("/library/manifest/doc")
+            .header("X-Music-Expected-Revision", "1")
             .header(RequestGuard.WRITE_HEADER, "1")
             .exchange()
             .expectStatus().isOk()
@@ -305,6 +311,7 @@ class UserLibraryServiceAndEndpointTest {
             .jsonPath("$.allowed").isEqualTo(false);
 
         adminWeb.delete().uri("/library/manifest/doc")
+            .header("X-Music-Expected-Revision", "0")
             .header(RequestGuard.WRITE_HEADER, "1")
             .exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.manifestRevision").isEqualTo(1);
@@ -347,9 +354,40 @@ class UserLibraryServiceAndEndpointTest {
         assertThat(extra.trackCount()).isEqualTo(1);
         assertThat(libraryService.getPlaylist(caller, extra.id()).block().entries()).hasSize(1);
 
-        libraryService.deletePlaylist(caller, extra.id()).block();
+        libraryService.deletePlaylist(caller, extra.id(), extra.revision()).block();
         assertThat(libraryService.getManifest(caller).block().playlists()).extracting(h -> h.id())
             .containsExactly("favorites");
+    }
+
+    @Test
+    void playlistDocumentReadsAndEditsKeepTheLatestManifestOrder() {
+        var caller = libraryCaller();
+        var first = libraryService.putPlaylist(caller, "mix", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "name", "Mix", "rank", 100.5, "entries", List.of()))).block();
+        assertThat(first.rank()).isEqualTo(100.5);
+        libraryService.putManifest(caller, MAPPER.valueToTree(Map.of(
+            "expectedRevision", first.manifestRevision(), "playlists", List.of(
+                Map.of("id", "mix", "rank", 200.5), Map.of("id", "empty", "rank", 50)), "tags", List.of()))).block();
+
+        var read = libraryService.getPlaylist(caller, "mix").block();
+        assertThat(read.rank()).isEqualTo(200.5);
+        assertThat(read.revision()).isEqualTo(first.revision());
+        // A client that edited the songs before the reorder still sends its old rank.
+        var saved = libraryService.putPlaylist(caller, "mix", MAPPER.valueToTree(Map.of(
+            "expectedRevision", first.revision(), "name", "Updated", "rank", first.rank(),
+            "entries", List.of(playlistEntry("online:alpha:30",
+                trackMap("alpha", null, "30", "Third", null, null)))))).block();
+        assertThat(saved.rank()).isEqualTo(200.5);
+        assertThat(saved.entries()).hasSize(1);
+        assertThat(libraryService.getPlaylist(caller, "mix").block().rank()).isEqualTo(200.5);
+
+        // A manifest-only playlist already has an order before its first document is saved.
+        assertThat(libraryService.getPlaylist(caller, "empty").block().rank()).isEqualTo(50);
+        var empty = libraryService.putPlaylist(caller, "empty", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "entries", List.of()))).block();
+        assertThat(empty.rank()).isEqualTo(50);
+        assertThat(libraryService.getManifest(caller).block().playlists())
+            .extracting(h -> h.rank()).containsExactly(200.5, 50.0);
     }
 
     @Test
@@ -366,8 +404,223 @@ class UserLibraryServiceAndEndpointTest {
         var preserved = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of(
             "expectedRevision", 1, "playlists", List.of(), "tags", List.of()))).block();
         assertThat(preserved.playlists()).extracting(h -> h.id()).containsExactly("empty");
-        libraryService.deletePlaylist(caller, "empty").block();
+        libraryService.deletePlaylist(caller, "empty", 0L).block();
         assertThat(libraryService.getManifest(caller).block().playlists()).isEmpty();
+    }
+
+    @Test
+    void newLibraryGenerationRejectsADeviceThatMissedClearAndResume() {
+        var caller = libraryCaller();
+        var web = ucClientFor("test-sync", List.of("authenticated"));
+        var first = MAPPER.valueToTree(Map.of("expectedRevision", 0, "entries", List.of()));
+        libraryService.putPlaylist(caller, "favorites", first).block();
+        web.delete().uri("/library/manifest/doc").header(RequestGuard.WRITE_HEADER, "1")
+            .header("X-Music-Expected-Revision", "1").exchange().expectStatus().isOk();
+        putManifest(web, Map.of("expectedRevision", 2, "resumeAfterClear", true,
+            "playlists", List.of(), "tags", List.of())).expectStatus().isOk();
+        libraryService.putPlaylist(caller, "favorites", MAPPER.valueToTree(Map.of(
+            "expectedGeneration", 1, "expectedRevision", 0, "name", "Restored", "entries", List.of()))).block();
+        for (String path : List.of("playlists/favorites", "scratchpad", "notes/0")) {
+            web.put().uri("/library/" + path + "/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("expectedRevision", path.startsWith("playlists") ? 1 : 0,
+                    "expectedGeneration", 0, "entries", List.of(), "songs", List.of()))
+                .exchange().expectStatus().isEqualTo(409);
+        }
+        web.get().uri("/library/status/me").exchange().expectBody().jsonPath("$.generation").isEqualTo(1);
+        assertThat(libraryService.getPlaylist(caller, "favorites").block().name()).isEqualTo("Restored");
+    }
+
+    @Test
+    void staleDeleteAndClearCannotRemoveANewerEdit() {
+        var caller = libraryCaller();
+        var web = ucClientFor("test-sync", List.of("authenticated"));
+        for (int i = 0; i < 2; i++) {
+            libraryService.putPlaylist(caller, "road", MAPPER.valueToTree(Map.of(
+                "expectedRevision", i, "entries", List.of()))).block();
+        }
+        for (String path : List.of("playlists/road", "manifest")) {
+            web.delete().uri("/library/" + path + "/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .header("X-Music-Expected-Revision", "1").exchange().expectStatus().isEqualTo(409);
+            web.delete().uri("/library/" + path + "/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .exchange().expectStatus().isBadRequest();
+        }
+        assertThat(libraryService.getPlaylist(caller, "road").block().revision()).isEqualTo(2);
+        for (int i = 0; i < 2; i++) {
+            web.delete().uri("/library/playlists/road/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .header("X-Music-Expected-Revision", "2").exchange().expectStatus().isOk();
+        }
+        var next = libraryService.putPlaylist(caller, "road", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "entries", List.of()))).block();
+        assertThat(next.revision()).isGreaterThan(2);
+    }
+
+    @Test
+    void interruptedManifestCommitKeepsOldVersionAndRetryPublishesExactlyOnce() {
+        var caller = libraryCaller();
+        var body = MAPPER.valueToTree(Map.of("expectedRevision", 0, "entries", List.of(), "name", "Before"));
+        libraryService.putPlaylist(caller, "one", body).block();
+        var fault = new AtomicInteger(1);
+        var interrupted = interceptLibrary((method, args) -> {
+            if ("update".equals(method) && args[0] instanceof UserLibraryManifest && fault.getAndDecrement() > 0) {
+                return Mono.error(new IllegalStateException("interrupted"));
+            }
+            return null;
+        });
+        var edit = MAPPER.valueToTree(Map.of("expectedRevision", 1, "entries", List.of(), "name", "After"));
+        assertThat(interrupted.putPlaylist(caller, "one", edit).materialize().block().isOnError()).isTrue();
+        assertThat(libraryService.getPlaylist(caller, "one").block().name()).isEqualTo("Before");
+        assertThat(libraryService.putPlaylist(caller, "one", edit).block().revision()).isEqualTo(2);
+        fault.set(1);
+        assertThat(interrupted.putPlaylist(caller, "two", body).materialize().block().isOnError()).isTrue();
+        assertThat(libraryService.getPlaylist(caller, "two").block().revision()).isZero();
+        libraryService.putPlaylist(caller, "two", body).block();
+        assertThat(libraryService.getManifest(caller).block().playlists()).hasSize(2);
+    }
+
+    private UserLibraryService interceptLibrary(java.util.function.BiFunction<String, Object[], Object> interceptor) {
+        var proxy = (ReactiveExtensionClient) Proxy.newProxyInstance(ReactiveExtensionClient.class.getClassLoader(),
+            new Class<?>[] { ReactiveExtensionClient.class }, (p, m, args) -> {
+                Object result = interceptor.apply(m.getName(), args);
+                return result != null ? result : m.invoke(fake.client(), args);
+            });
+        return new UserLibraryService(proxy, registry, access, settings, clock);
+    }
+
+    @Test
+    void concurrentInstancesCannotBothClaimTheLastPlaylistSlot() {
+        var caller = libraryCaller();
+        librarySyncRef.set(new MusicSettings.LibrarySync(true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 1, 500, 128));
+        var body = MAPPER.valueToTree(Map.of("expectedRevision", 0, "entries", List.of()));
+        var second = interceptLibrary((method, args) -> "create".equals(method) && args[0] instanceof UserLibraryPlaylist pl
+            ? libraryService.putPlaylist(caller, "first", body).then(fake.client().create(pl)) : null);
+        var result = second.putPlaylist(caller, "second", body).materialize().block();
+        assertThat(result.getThrowable()).isInstanceOf(MusicException.class);
+        assertThat(libraryService.getStatus(caller).block().playlistCount()).isEqualTo(1);
+        assertThat(libraryService.getPlaylist(caller, "second").block().revision()).isZero();
+    }
+
+    @Test
+    void batchImportDoesNotScanTheSiteOnEveryEdit() {
+        var caller = libraryCaller();
+        var scans = new AtomicInteger();
+        var service = interceptLibrary((name, args) -> {
+            if ("listAll".equals(name) && args[0] == UserLibraryPlaylist.class) scans.incrementAndGet();
+            return null;
+        });
+        for (int i = 0; i < 50; i++) {
+            service.putPlaylist(caller, "p-" + i, MAPPER.valueToTree(Map.of(
+                "expectedRevision", 0, "entries", List.of()))).block();
+        }
+        assertThat(scans.get()).isLessThanOrEqualTo(1);
+        scans.set(0);
+        service.putPlaylist(caller, "p-1", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 1, "entries", List.of()))).block();
+        assertThat(scans.get()).isZero();
+    }
+
+    @Test
+    void legacyPlaylistWithInterruptedRegistrationIsAdoptedButStagedRowsAreNot() {
+        var caller = libraryCaller();
+        String owner = caller.ownerKey();
+        String hash = UserLibraryData.ownerHash(owner);
+        var head = UserLibraryManifest.create(owner, hash);
+        head.getSpec().setRevision(2);
+        fake.client().create(head).block();
+        var legacy = UserLibraryPlaylist.create(owner, hash, "road");
+        legacy.getSpec().setName("Legacy");
+        legacy.getSpec().setRevision(1);
+        fake.client().create(legacy).block();
+        var staged = UserLibraryPlaylist.create(owner, hash, "staged");
+        staged.getMetadata().setName(LibraryShardStore.PREFIX + "staged");
+        fake.client().create(staged).block();
+        assertThat(libraryService.getPlaylist(caller, "road").block().name()).isEqualTo("Legacy");
+        assertThat(libraryService.getManifest(caller).block().playlists())
+            .extracting(h -> h.id()).containsExactly("road");
+        libraryService.putScratchpad(caller, MAPPER.valueToTree(Map.of("expectedRevision", 0, "entries", List.of()))).block();
+        var index = new LibraryShardStore(fake.client()).raw(owner).block().getSpec();
+        assertThat(index.getShardRefs()).containsEntry("pl:road", legacy.getMetadata().getName())
+            .doesNotContainKey("pl:staged");
+        assertThat(index.getShardBytes().get("pl:road")).isPositive();
+        assertThat(libraryService.getPlaylist(caller, "road").block().name()).isEqualTo("Legacy");
+        libraryService.deletePlaylist(caller, "road", 1L).block();
+        assertThat(libraryService.getPlaylist(caller, "road").block().revision()).isZero();
+        assertThat(libraryService.getManifest(caller).block().playlists()).isEmpty();
+    }
+
+    @Test
+    void maintenanceRemovesAbandonedStagingButRechecksActivePointersAndSkipsNewUploads() {
+        var caller = libraryCaller();
+        String owner = caller.ownerKey();
+        String hash = UserLibraryData.ownerHash(owner);
+        libraryService.putPlaylist(caller, "road", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "name", "Active", "entries", List.of()))).block();
+        for (String id : List.of("old", "new")) {
+            var staged = UserLibraryPlaylist.create(owner, hash, id);
+            staged.getMetadata().setName(LibraryShardStore.PREFIX + id);
+            if ("old".equals(id)) staged.getMetadata().setCreationTimestamp(Instant.now().minusSeconds(7200));
+            fake.client().create(staged).block();
+        }
+        var scheduler = new MusicMaintenanceScheduler(registry, poolService, fake.client());
+        assertThat(scheduler.sweepOrphanUserExtensions().block()).isEqualTo(1);
+        assertThat(fake.existsRaw(UserLibraryPlaylist.class, LibraryShardStore.PREFIX + "old")).isFalse();
+        assertThat(fake.existsRaw(UserLibraryPlaylist.class, LibraryShardStore.PREFIX + "new")).isTrue();
+        var store = new LibraryShardStore(fake.client());
+        // Simulate a scan that missed the current manifest and sees every row as a candidate.
+        assertThat(store.sweepUnreferenced(owner, store.owned(owner).collectList().block(),
+            Instant.now().plusSeconds(7200)).block()).isEqualTo(1);
+        assertThat(libraryService.getPlaylist(caller, "road").block().name()).isEqualTo("Active");
+    }
+
+    @Test
+    void failedDeletionDoesNotLoseTheLastCommittedVersion() {
+        var caller = libraryCaller();
+        libraryService.putPlaylist(caller, "road", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "entries", List.of()))).block();
+        var interrupted = interceptLibrary((method, args) -> "update".equals(method)
+            && args[0] instanceof UserLibraryManifest ? Mono.error(new IllegalStateException("disk")) : null);
+        assertThat(interrupted.deletePlaylist(caller, "road", 1).materialize().block().isOnError()).isTrue();
+        assertThat(libraryService.getPlaylist(caller, "road").block().revision()).isOne();
+        assertThat(libraryService.getManifest(caller).block().playlists()).hasSize(1);
+        libraryService.deletePlaylist(caller, "road", 1).block();
+        assertThat(libraryService.getManifest(caller).block().playlists()).isEmpty();
+    }
+
+    @Test
+    void maintenanceRegistersInterruptedFirstLegacyWriteOnlyOnce() {
+        var caller = libraryCaller();
+        var owner = caller.ownerKey();
+        var legacy = UserLibraryPlaylist.create(owner, UserLibraryData.ownerHash(owner), "orphan");
+        legacy.getSpec().setName("Recovered");
+        legacy.getSpec().setRevision(1);
+        fake.client().create(legacy).block();
+        var scheduler = new MusicMaintenanceScheduler(registry, poolService, fake.client());
+        scheduler.sweepOrphanUserExtensions().block();
+        scheduler.sweepOrphanUserExtensions().block();
+        var status = libraryService.getStatus(caller).block();
+        assertThat(status.playlistCount()).isOne();
+        assertThat(status.manifestRevision()).isOne();
+        assertThat(libraryService.getPlaylist(caller, "orphan").block().name()).isEqualTo("Recovered");
+    }
+
+    @Test
+    void preGenerationClearMarkerStillBlocksLegacyWritersAfterResume() {
+        var caller = libraryCaller();
+        String owner = caller.ownerKey();
+        var head = UserLibraryManifest.create(owner, UserLibraryData.ownerHash(owner));
+        head.getSpec().setCleared(true);
+        head.getSpec().setRevision(7);
+        fake.client().create(head).block();
+        assertThat(libraryService.getStatus(caller).block().generation()).isOne();
+        var restored = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of(
+            "expectedRevision", 7, "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))).block();
+        assertThat(restored.generation()).isOne();
+        var stale = libraryService.putNotes(caller, "0", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "songs", List.of()))).materialize().block();
+        assertThat(stale.getThrowable()).isInstanceOfSatisfying(MusicException.class,
+            ex -> assertThat(ex.errorCode()).isEqualTo(MusicErrorCode.CONFLICT));
+        assertThat(libraryService.putNotes(caller, "0", MAPPER.valueToTree(Map.of(
+            "expectedGeneration", 1, "expectedRevision", 0, "songs", List.of()))).block().revision()).isGreaterThan(7);
     }
 
     private RequestGuard.ResolvedCaller libraryCaller() {
@@ -557,6 +810,7 @@ class UserLibraryServiceAndEndpointTest {
 
         // 幂等删除不存在的歌单不递增 manifestRevision
         web.delete().uri("/library/playlists/never-existed/doc")
+            .header("X-Music-Expected-Revision", "0")
             .header(RequestGuard.WRITE_HEADER, "1")
             .exchange().expectStatus().isOk()
             .expectBody()
@@ -565,14 +819,17 @@ class UserLibraryServiceAndEndpointTest {
 
         // 删除已有歌单 / scratchpad / notes 分片同步更新 manifest
         web.delete().uri("/library/playlists/pl_work-1/doc")
+            .header("X-Music-Expected-Revision", "1")
             .header(RequestGuard.WRITE_HEADER, "1")
             .exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.manifestRevision").isEqualTo(6);
         web.delete().uri("/library/scratchpad/doc")
+            .header("X-Music-Expected-Revision", "1")
             .header(RequestGuard.WRITE_HEADER, "1")
             .exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.manifestRevision").isEqualTo(7);
         web.delete().uri("/library/notes/" + expectedShard + "/doc")
+            .header("X-Music-Expected-Revision", "1")
             .header(RequestGuard.WRITE_HEADER, "1")
             .exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.manifestRevision").isEqualTo(8);
@@ -886,7 +1143,8 @@ class UserLibraryServiceAndEndpointTest {
         // ownerKey 哈希碰撞防御：若底层 Extension ownerKey 与调用者不符 -> 403
         String adminHash = UserLibraryData.ownerHash(adminOwnerKey);
         UserLibraryPlaylist tampered = fake.client()
-            .fetch(UserLibraryPlaylist.class, UserLibraryPlaylist.extensionName(adminHash, "clean")).block();
+            .fetch(UserLibraryPlaylist.class, fake.client().fetch(UserLibraryManifest.class,
+                UserLibraryManifest.extensionName(adminHash)).block().getSpec().getShardRefs().get("pl:clean")).block();
         tampered.getSpec().setOwnerKey("other-user#" + NOW);
         fake.client().update(tampered).block();
 
@@ -933,6 +1191,41 @@ class UserLibraryServiceAndEndpointTest {
             .contentType(MediaType.APPLICATION_JSON)
             .bodyValue("{\"text\":\"\"}")
             .exchange().expectStatus().isEqualTo(429);
+    }
+
+    @Test
+    void maintenanceWaitsAfterSlowOrFailedSweepsAndCancelsOnStop() {
+        var calls = new AtomicInteger();
+        var cancelled = new AtomicInteger();
+        var scheduler = new MusicMaintenanceScheduler(registry, poolService) {
+            @Override
+            Flux<Integer> runOnce() {
+                return switch (calls.incrementAndGet()) {
+                    case 1 -> Mono.delay(Duration.ofSeconds(61)).thenReturn(1).flux();
+                    case 2 -> throw new IllegalStateException("before subscription");
+                    case 3 -> Flux.error(new IllegalStateException("during sweep"));
+                    default -> Flux.<Integer>never().doOnCancel(cancelled::incrementAndGet);
+                };
+            }
+        };
+        try {
+            StepVerifier.withVirtualTime(() -> {
+                scheduler.start();
+                return Mono.never();
+            }).thenAwait(Duration.ofSeconds(59)).then(() -> assertThat(calls).hasValue(0))
+                .thenAwait(Duration.ofSeconds(1)).then(() -> assertThat(calls).hasValue(1))
+                .thenAwait(Duration.ofSeconds(120)).then(() -> assertThat(calls).hasValue(1))
+                .thenAwait(Duration.ofSeconds(1)).then(() -> assertThat(calls).hasValue(2))
+                .thenAwait(Duration.ofSeconds(60)).then(() -> assertThat(calls).hasValue(3))
+                .thenAwait(Duration.ofSeconds(60)).then(() -> assertThat(calls).hasValue(4))
+                .then(scheduler::stop)
+                .thenAwait(Duration.ofMinutes(5)).then(() -> {
+                    assertThat(calls).hasValue(4);
+                    assertThat(cancelled).hasValue(1);
+                }).thenCancel().verify(Duration.ofSeconds(3));
+        } finally {
+            scheduler.stop();
+        }
     }
 
     @Test
@@ -1042,6 +1335,81 @@ class UserLibraryServiceAndEndpointTest {
             .expectStatus().isOk();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/my-configs/folia", "/config-defaults/folia"})
+    void configPutRequiresAnExplicitObjectAndNonNegativeIntegerRevision(String path) {
+        createUser("admin", NOW, List.of("super-role"));
+        var web = publicClientFor("admin", List.of("super-role", "authenticated"));
+        String readPath = path.startsWith("/my-configs") ? path : "/config-defaults?client=folia";
+        web.put().uri(path).header(RequestGuard.WRITE_HEADER, "1")
+            .exchange().expectStatus().isBadRequest();
+        web.put().uri(path).header(RequestGuard.WRITE_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("expectedRevision", 0, "config", Map.of("language", "zh-CN")))
+            .exchange().expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(1);
+        for (String invalid : List.of(
+            "{}", "{", "[]", "null", "{\"language\":\"en\"}", "{\"config\":{}}",
+            "{\"expectedRevision\":1}", "{\"expectedRevision\":1,\"config\":null}",
+            "{\"expectedRevision\":1,\"config\":[]}", "{\"expectedRevision\":1,\"config\":\"{}\"}",
+            "{\"expectedRevision\":null,\"config\":{}}", "{\"expectedRevision\":true,\"config\":{}}",
+            "{\"expectedRevision\":\"0\",\"config\":{}}", "{\"expectedRevision\":-1,\"config\":{}}",
+            "{\"expectedRevision\":1.9,\"config\":{}}", "{\"expectedRevision\":9223372036854775808,\"config\":{}}",
+            "{\"expectedRevision\":0,\"expectedRevision\":1,\"config\":{}}",
+            "{\"expectedRevision\":1,\"config\":{}} {}")) {
+            web.put().uri(path).header(RequestGuard.WRITE_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(invalid).exchange().expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.error").isEqualTo("invalid_argument");
+        }
+        web.put().uri(path).header(RequestGuard.WRITE_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("expectedRevision", 0, "config", Map.of()))
+            .exchange().expectStatus().isEqualTo(409);
+        web.get().uri(readPath).exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.revision").isEqualTo(1).jsonPath("$.config.language").isEqualTo("zh-CN");
+        web.put().uri(path).header(RequestGuard.WRITE_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("expectedRevision", 1, "config", Map.of()))
+            .exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.revision").isEqualTo(2).jsonPath("$.config").isEmpty();
+    }
+
+    @Test
+    void configRemovalAndSiteRollbackRespectReviewedRevisions() {
+        createUser("admin", NOW, List.of("super-role"));
+        var web = publicClientFor("admin", List.of("super-role", "authenticated"));
+        String personal = "/my-configs/folia";
+        String site = "/config-defaults/folia";
+        String revision = "X-Music-Expected-Revision";
+        for (String path : List.of(personal, site)) {
+            for (int i = 0; i < 2; i++) {
+                web.put().uri(path).header(RequestGuard.WRITE_HEADER, "1")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(Map.of("expectedRevision", i, "config", Map.of("language", i == 0 ? "en" : "zh-CN")))
+                    .exchange().expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(i + 1)
+                    .jsonPath("$.config.language").isEqualTo(i == 0 ? "en" : "zh-CN");
+            }
+        }
+        web.post().uri(site + "/rollback").header(RequestGuard.WRITE_HEADER, "1").header(revision, "1")
+            .exchange().expectStatus().isEqualTo(409);
+        web.post().uri(site + "/rollback").header(RequestGuard.WRITE_HEADER, "1").header(revision, "2")
+            .exchange().expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(3);
+        web.delete().uri(personal).header(RequestGuard.WRITE_HEADER, "1").exchange().expectStatus().isBadRequest();
+        web.delete().uri(personal).header(RequestGuard.WRITE_HEADER, "1").header(revision, "1")
+            .exchange().expectStatus().isEqualTo(409);
+        for (boolean existed : List.of(true, false)) {
+            web.delete().uri(personal).header(RequestGuard.WRITE_HEADER, "1").header(revision, "2")
+                .exchange().expectStatus().isOk().expectBody().jsonPath("$.existed").isEqualTo(existed);
+        }
+        web.get().uri(personal).exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.revision").isEqualTo(0).jsonPath("$.config").isEmpty();
+        web.put().uri(personal).header(RequestGuard.WRITE_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("expectedRevision", 0, "config", Map.of("language", "en")))
+            .exchange().expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(3);
+        web.delete().uri(personal).header(RequestGuard.WRITE_HEADER, "1").header(revision, "2")
+            .exchange().expectStatus().isEqualTo(409);
+        web.get().uri(personal).exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.revision").isEqualTo(3).jsonPath("$.config.language").isEqualTo("en");
+        web.get().uri("/config-defaults?client=folia").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.config.language").isEqualTo("en");
+    }
+
     @Test
     void concurrentPutPlaylistSerializesOwnerQuotaAndPreventsOverrun() {
         User alice = createUser("alice", NOW, List.of("authenticated"));
@@ -1085,6 +1453,7 @@ class UserLibraryServiceAndEndpointTest {
             "tags", List.of(Map.of("key", "private"))))).block();
         for (int attempt = 0; attempt < 2; attempt++) {
             web.delete().uri("/library/manifest/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .header("X-Music-Expected-Revision", "1")
                 .exchange().expectStatus().isOk()
                 .expectBody().jsonPath("$.manifestRevision").isEqualTo(2);
         }
@@ -1127,7 +1496,7 @@ class UserLibraryServiceAndEndpointTest {
             .jsonPath("$.cleared").isEqualTo(false).jsonPath("$.manifestRevision").isEqualTo(3);
         putManifest(web, Map.of("expectedRevision", 3, "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))
             .expectStatus().isEqualTo(409);
-        var body = MAPPER.valueToTree(Map.of("expectedRevision", 0, "entries", List.of(), "songs", List.of()));
+        var body = MAPPER.valueToTree(Map.of("expectedGeneration", 1, "expectedRevision", 0, "entries", List.of(), "songs", List.of()));
         assertThat(libraryService.putPlaylist(caller, "favorites", body).block().manifestRevision()).isEqualTo(4L);
         assertThat(libraryService.putScratchpad(caller, body).block().manifestRevision()).isEqualTo(5L);
         assertThat(libraryService.putNotes(caller, "0", body).block().manifestRevision()).isEqualTo(6L);
@@ -1146,7 +1515,7 @@ class UserLibraryServiceAndEndpointTest {
             (proxy, method, args) -> {
                 if ("create".equals(method.getName()) && args[0] instanceof UserLibraryPlaylist playlist) {
                     // 分片已通过旧实例的写入检查，在真正落库前让另一实例完成清空。
-                    return libraryService.deleteAll(caller).then(fake.client().create(playlist));
+                    return libraryService.deleteAll(caller, 0L).then(fake.client().create(playlist));
                 }
                 return method.invoke(fake.client(), args);
             });
@@ -1157,6 +1526,7 @@ class UserLibraryServiceAndEndpointTest {
             ex -> assertThat(ex.errorCode()).isEqualTo(MusicErrorCode.CONFLICT));
         assertThat(fake.existsRaw(UserLibraryPlaylist.class,
             UserLibraryPlaylist.extensionName(UserLibraryData.ownerHash(caller.ownerKey()), "late"))).isFalse();
+        assertThat(new LibraryShardStore(fake.client()).owned(caller.ownerKey()).count().block()).isZero();
         assertThat(libraryService.getStatus(caller).block().cleared()).isTrue();
         var resumed = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of("expectedRevision", 1,
             "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))).block();
@@ -1186,13 +1556,20 @@ class UserLibraryServiceAndEndpointTest {
         var caller = new RequestGuard.ResolvedCaller(
             true, "alice", aliceKey, AudiencePolicy.CallerRoles.session(Set.of("authenticated")));
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> failingService.deleteAll(caller).block())
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> failingService.deleteAll(caller, 0L).block())
             .hasMessageContaining("Simulated disk error");
 
         // Manifest must NOT be deleted when a child shard deletion failed
         assertThat(fake.existsRaw(UserLibraryManifest.class, UserLibraryManifest.extensionName(ownerHash))).isTrue();
         assertThat(libraryService.getStatus(caller).block().cleared()).isFalse();
-        assertThat(libraryService.deleteAll(caller).block().manifestRevision()).isEqualTo(1L);
+        assertThat(libraryService.getStatus(caller).block().clearing()).isTrue();
+        librarySyncRef.set(new MusicSettings.LibrarySync(
+            true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 50, 500, 1024));
+        var blocked = libraryService.putPlaylist(caller, "new", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "entries", List.of()))).materialize().block();
+        assertThat(blocked.getThrowable()).isInstanceOfSatisfying(MusicException.class,
+            ex -> assertThat(ex.errorCode()).isEqualTo(MusicErrorCode.CONFLICT));
+        assertThat(libraryService.deleteAll(caller, 0L).block().manifestRevision()).isEqualTo(1L);
         assertThat(libraryService.getStatus(caller).block().cleared()).isTrue();
     }
 

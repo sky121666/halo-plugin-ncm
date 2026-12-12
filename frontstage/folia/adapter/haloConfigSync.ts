@@ -132,10 +132,11 @@ export async function saveFoliaSiteDefaults(
     });
 }
 
-export async function rollbackFoliaSiteDefaults(): Promise<HaloConfigResponse> {
+export async function rollbackFoliaSiteDefaults(expectedRevision: number): Promise<HaloConfigResponse> {
     const cfg = getHaloRuntimeConfig();
     return haloFetchJson<HaloConfigResponse>(`${cfg.publicApiBase}/config-defaults/folia/rollback`, {
         method: 'POST',
+        headers: { 'X-Music-Expected-Revision': String(expectedRevision) },
     });
 }
 
@@ -180,11 +181,14 @@ export async function saveMyFoliaConfig(
     });
 }
 
-export async function clearMyFoliaConfig(expectedOwner?: string): Promise<void> {
+export async function clearMyFoliaConfig(expectedRevision: number, expectedOwner?: string): Promise<void> {
     const cfg = getHaloRuntimeConfig();
     await haloFetchJson<{ cleared: boolean }>(`${cfg.publicApiBase}/my-configs/folia`, {
         method: 'DELETE',
-        headers: configOwnerHeaders(expectedOwner),
+        headers: {
+            ...configOwnerHeaders(expectedOwner),
+            'X-Music-Expected-Revision': String(expectedRevision),
+        },
     });
 }
 
@@ -217,8 +221,9 @@ let driverUnsub: (() => void) | null = null;
 let onlineListenerInstalled = false;
 let applyingRemote = false;
 let debounceTimer: number | null = null;
-let lastSyncedConfig: Record<string, unknown> = {};
+let lastSyncedConfig: Record<string, unknown> | undefined;
 let configOwnerGen = 0;
+let pushingGeneration: number | undefined;
 const snapListeners = new Set<() => void>();
 
 function isConfigSessionStill(ownerKey: string, gen: number): boolean {
@@ -270,11 +275,19 @@ function readPendingDraft(ownerKey?: string): Record<string, unknown> | null {
     }
 }
 
-function writePendingDraft(cfg: Record<string, unknown> | null, ownerKey?: string): void {
+// A draft that survived a reload must not silently adopt the latest server revision.
+function draftMatches(owner: string, revision: number): boolean {
+    try {
+        const draft = JSON.parse(window.localStorage.getItem(pendingDraftKey(owner)) ?? 'null');
+        return draft?.baseRevision === revision;
+    } catch { return false; }
+}
+
+function writePendingDraft(cfg: Record<string, unknown> | null, ownerKey?: string, baseRevision: number | null = snapshot.personalRevision): void {
     if (typeof window === 'undefined') return;
     try {
         const key = pendingDraftKey(ownerKey);
-        if (cfg) window.localStorage.setItem(key, JSON.stringify(cfg));
+        if (cfg) window.localStorage.setItem(key, JSON.stringify({ ...cfg, baseRevision }));
         else window.localStorage.removeItem(key);
     } catch {
         // ignore
@@ -311,8 +324,20 @@ export function useHaloConfigSync(): HaloConfigSyncSnapshot {
     return useSyncExternalStore(subscribeHaloConfigSync, getHaloConfigSyncSnapshot, getHaloConfigSyncSnapshot);
 }
 
+const CONFLICT_HINT = '云端已更新，本机修改已保留。';
+
+async function showPersonalConflict(owner: string, generation: number) {
+    const latest = await loadMyFoliaConfig(owner);
+    if (!isConfigSessionStill(owner, generation)) return;
+    updateSnapshot(latest ? {
+        status: 'conflict', message: CONFLICT_HINT,
+        personalRevision: latest.revision, hasPersonalCloud: latest.revision > 0,
+    } : { status: 'error', message: '无法核对云端版本，本机修改已保留。' });
+}
+
 async function flushPersonalPush(forceOverwrite = false): Promise<void> {
-    if (!driver || !snapshot.authenticated || !snapshot.syncEnabled) return;
+    if (!driver || !snapshot.authenticated || !snapshot.syncEnabled || pushingGeneration === configOwnerGen) return;
+    if (snapshot.status === 'conflict' && !forceOverwrite) return;
     const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
     const genAtStart = configOwnerGen;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -322,37 +347,38 @@ async function flushPersonalPush(forceOverwrite = false): Promise<void> {
         return;
     }
     const current = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
-    if (!forceOverwrite && shallowConfigEqual(current, lastSyncedConfig) && !readPendingDraft(ownerAtStart)) {
+    if (!forceOverwrite && lastSyncedConfig && shallowConfigEqual(current, lastSyncedConfig) && !readPendingDraft(ownerAtStart)) {
         updateSnapshot({ status: 'saved', message: '已与云端同步。' });
         return;
     }
+    pushingGeneration = genAtStart;
     updateSnapshot({ status: 'saving', message: '正在同步…' });
     try {
-        let rev = snapshot.personalRevision;
-        if (forceOverwrite) {
-            const latest = await loadMyFoliaConfig(ownerAtStart);
-            if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
-            if (latest) rev = latest.revision;
-        }
+        const rev = snapshot.personalRevision;
         const saved = await saveMyFoliaConfig(current, rev, ownerAtStart);
-        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
+        if (!isConfigSessionStill(ownerAtStart, genAtStart) || !snapshot.syncEnabled) return;
         const nextRev = typeof saved.revision === 'number' ? saved.revision : rev + 1;
         lastSyncedConfig = saved.config ? sanitizeLocalFoliaConfig(saved.config, false) : current;
-        writePendingDraft(null, ownerAtStart);
+        // Only this PUT was acknowledged. Rebase any later change, including a return to
+        // the previous volume, on the revision actually returned by this request.
+        const latest = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
+        const pending = !shallowConfigEqual(latest, current) && !shallowConfigEqual(latest, lastSyncedConfig);
+        writePendingDraft(pending ? latest : null, ownerAtStart, nextRev);
         updateSnapshot({
-            status: 'saved',
-            message: '已与云端同步。',
+            status: pending ? 'pending' : 'saved',
+            message: pending ? '已保存在本机，等待同步…' : '已与云端同步。',
             personalRevision: nextRev,
             hasPersonalCloud: nextRev > 0,
         });
+        if (pending) debouncePersonalPush(ownerAtStart, genAtStart);
     } catch (err) {
-        if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
-        writePendingDraft(current, ownerAtStart);
+        if (!isConfigSessionStill(ownerAtStart, genAtStart) || !snapshot.syncEnabled) return;
+        // A lost response may hide a committed PUT. Even a return to the old value is
+        // an edit until we have a confirmed base again.
+        lastSyncedConfig = undefined;
+        writePendingDraft(sanitizeLocalFoliaConfig(driver.readCurrent(), false), ownerAtStart);
         if (err instanceof HaloApiError && err.status === 409) {
-            updateSnapshot({
-                status: 'conflict',
-                message: '云端已有更新版本，本机修改已保留。请选择使用云端或覆盖云端。',
-            });
+            await showPersonalConflict(ownerAtStart, genAtStart);
         } else if (err instanceof HaloApiError && err.status === 401) {
             updateSnapshot({
                 authenticated: false,
@@ -365,6 +391,8 @@ async function flushPersonalPush(forceOverwrite = false): Promise<void> {
                 message: '同步暂不可用，本机修改已保留。',
             });
         }
+    } finally {
+        if (pushingGeneration === genAtStart) pushingGeneration = undefined;
     }
 }
 
@@ -377,12 +405,30 @@ function schedulePersonalPush(): void {
     const ownerAtSchedule = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
     const genAtSchedule = configOwnerGen;
     const cur = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
-    if (shallowConfigEqual(cur, lastSyncedConfig)) {
+    if (snapshot.status === 'conflict') {
+        writePendingDraft(cur, ownerAtSchedule, null);
         updateSnapshot({});
+        return;
+    }
+    if (pushingGeneration === genAtSchedule) {
+        // Persist immediately, but do not start a second PUT against the same revision.
+        writePendingDraft(cur, ownerAtSchedule);
+        updateSnapshot({});
+        return;
+    }
+    if (lastSyncedConfig && shallowConfigEqual(cur, lastSyncedConfig)) {
+        if (snapshot.status === 'pending' || snapshot.status === 'offline') {
+            writePendingDraft(null, ownerAtSchedule);
+            updateSnapshot({ status: 'saved', message: '已与云端同步。' });
+        } else updateSnapshot({});
         return;
     }
     writePendingDraft(cur, ownerAtSchedule);
     updateSnapshot({ status: 'pending', message: '已保存在本机，等待同步…' });
+    debouncePersonalPush(ownerAtSchedule, genAtSchedule);
+}
+
+function debouncePersonalPush(ownerAtSchedule: string, genAtSchedule: number): void {
     if (typeof window !== 'undefined') {
         debounceTimer = window.setTimeout(() => {
             debounceTimer = null;
@@ -396,8 +442,10 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
     defaults: Record<string, unknown>;
     personal: { revision: number; config: Record<string, unknown> } | null;
 }> {
+    cancelPendingDebounce();
     driverUnsub?.();
     driver = hooks;
+    lastSyncedConfig = undefined;
     const genAtStart = ++configOwnerGen;
 
     const rt = getHaloRuntimeConfig();
@@ -427,6 +475,7 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
     }
 
     const pending = readPendingDraft(ownerAtStart);
+    const stale = pending && personalRes && !draftMatches(ownerAtStart, personalRes.revision);
     if (isAuthed && syncEnabled && personalRes) {
         const merged = { ...siteRes.config, ...personalRes.config };
         if (pending) {
@@ -444,12 +493,13 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
         syncEnabled,
         personalRevision: personalRes?.revision ?? 0,
         hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
-        status: isAuthed && syncEnabled ? (pending ? 'pending' : 'saved') : 'local',
+        status: isAuthed && syncEnabled ? (!personalRes ? 'error' : stale ? 'conflict' : pending ? 'pending' : 'saved') : 'local',
         message: !isAuthed
             ? '未登录 Halo，设置保存在当前浏览器。'
             : !syncEnabled
                 ? '云同步已关闭，本机修改不会上传。'
-                : pending
+                : !personalRes ? '无法读取云端配置，本机修改已保留。'
+                : stale ? CONFLICT_HINT : pending
                     ? '检测到未上传的本机修改，正在重试…'
                     : (personalRes?.revision ?? 0) > 0
                         ? '已与云端同步。'
@@ -478,7 +528,7 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
         });
     }
 
-    if (isAuthed && syncEnabled && pending) {
+    if (isAuthed && syncEnabled && personalRes && pending && !stale) {
         void flushPersonalPush(false);
     }
 
@@ -491,7 +541,7 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
  */
 export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Promise<void> {
     cancelPendingDebounce();
-    lastSyncedConfig = {};
+    lastSyncedConfig = undefined;
     const genAtStart = ++configOwnerGen;
     const normalized = normalizeOwnerKey(nextOwnerKey);
     if (normalized === 'guest') {
@@ -542,6 +592,7 @@ export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Pro
 
     const isAuthed = personalRes !== null;
     const pending = readPendingDraft(normalized);
+    const stale = pending && personalRes && !draftMatches(normalized, personalRes.revision);
     if (Object.keys(siteRes.config).length > 0 && (!isAuthed || !syncEnabled || !personalRes || personalRes.revision === 0)) {
         applyWithoutLoop(siteRes.config);
     }
@@ -560,12 +611,13 @@ export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Pro
         syncEnabled,
         personalRevision: personalRes?.revision ?? 0,
         hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
-        status: isAuthed && syncEnabled ? (pending ? 'pending' : 'saved') : 'local',
+        status: isAuthed && syncEnabled ? (!personalRes ? 'error' : stale ? 'conflict' : pending ? 'pending' : 'saved') : 'local',
         message: !isAuthed
             ? '未登录 Halo，设置保存在当前浏览器。'
             : !syncEnabled
                 ? '云同步已关闭，本机修改不会上传。'
-                : pending
+                : !personalRes ? '无法读取云端配置，本机修改已保留。'
+                : stale ? CONFLICT_HINT : pending
                     ? '检测到未上传的本机修改，正在重试…'
                     : (personalRes?.revision ?? 0) > 0
                         ? '已与云端同步。'
@@ -574,7 +626,7 @@ export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Pro
         siteHasPrevious: siteRes.hasPrevious,
         siteDefaults: siteRes.config,
     });
-    if (isAuthed && syncEnabled && pending) {
+    if (isAuthed && syncEnabled && personalRes && pending && !stale) {
         void flushPersonalPush(false);
     }
 }
@@ -596,10 +648,11 @@ export function setHaloConfigSyncEnabled(enabled: boolean): void {
     void pullMyCloudConfig();
 }
 
-export async function pullMyCloudConfig(): Promise<void> {
+export async function pullMyCloudConfig(expectedRevision?: number): Promise<void> {
     if (!driver || !snapshot.authenticated) return;
     const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
     const genAtStart = configOwnerGen;
+    cancelPendingDebounce();
     updateSnapshot({ status: 'loading', message: '正在拉取云端配置…' });
     const [siteRes, personalRes] = await Promise.all([
         loadFoliaSiteDefaultsWithMeta(),
@@ -608,6 +661,11 @@ export async function pullMyCloudConfig(): Promise<void> {
     if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
     if (!personalRes) {
         updateSnapshot({ status: 'error', message: '读取云端配置失败。' });
+        return;
+    }
+    if (expectedRevision !== undefined && expectedRevision !== personalRes.revision) {
+        updateSnapshot({ status: 'conflict', message: CONFLICT_HINT,
+            personalRevision: personalRes.revision, hasPersonalCloud: personalRes.revision > 0 });
         return;
     }
     writePendingDraft(null, ownerAtStart);
@@ -626,16 +684,18 @@ export async function pullMyCloudConfig(): Promise<void> {
 }
 
 export async function pushMyCloudConfigOverwrite(): Promise<void> {
+    cancelPendingDebounce();
     await flushPersonalPush(true);
 }
 
-export async function resetMyCloudConfig(): Promise<void> {
+export async function resetMyCloudConfig(expectedRevision = snapshot.personalRevision): Promise<void> {
     if (!driver || !snapshot.authenticated) return;
     const ownerAtStart = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
     const genAtStart = configOwnerGen;
+    cancelPendingDebounce();
     updateSnapshot({ status: 'saving', message: '正在清除个人云端配置…' });
     try {
-        await clearMyFoliaConfig(ownerAtStart);
+        await clearMyFoliaConfig(expectedRevision, ownerAtStart);
         if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
         writePendingDraft(null, ownerAtStart);
         const siteRes = await loadFoliaSiteDefaultsWithMeta();
@@ -653,9 +713,14 @@ export async function resetMyCloudConfig(): Promise<void> {
             siteHasPrevious: siteRes.hasPrevious,
             siteDefaults: siteRes.config,
         });
-    } catch {
+    } catch (err) {
         if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
-        updateSnapshot({ status: 'error', message: '清除云端配置失败，请稍后重试。' });
+        if (err instanceof HaloApiError && err.status === 409) {
+            writePendingDraft(sanitizeLocalFoliaConfig(driver.readCurrent(), false), ownerAtStart);
+            await showPersonalConflict(ownerAtStart, genAtStart);
+        } else {
+            updateSnapshot({ status: 'error', message: '清除云端配置失败，本机修改已保留。' });
+        }
     }
 }
 
@@ -694,7 +759,7 @@ export async function rollbackPreviousSiteDefaults(): Promise<void> {
     if (!driver || !snapshot.isAdmin) return;
     updateSnapshot({ siteStatus: 'saving', siteMessage: '正在恢复上一版站点默认…' });
     try {
-        const res = await rollbackFoliaSiteDefaults();
+        const res = await rollbackFoliaSiteDefaults(snapshot.siteRevision);
         const nextRev = typeof res.revision === 'number' ? res.revision : snapshot.siteRevision + 1;
         const restored = res.config ? sanitizeLocalFoliaConfig(res.config, true) : {};
         applyWithoutLoop(restored);
@@ -705,7 +770,13 @@ export async function rollbackPreviousSiteDefaults(): Promise<void> {
             siteHasPrevious: res.hasPrevious === true,
             siteDefaults: restored,
         });
-    } catch {
-        updateSnapshot({ siteStatus: 'error', siteMessage: '恢复上一版失败（可能尚无历史版本）。' });
+    } catch (err) {
+        if (err instanceof HaloApiError && err.status === 409) {
+            const latest = await loadFoliaSiteDefaultsWithMeta();
+            updateSnapshot({
+                siteStatus: 'conflict', siteMessage: '站点默认已更新，请重新确认。',
+                siteRevision: latest.revision, siteHasPrevious: latest.hasPrevious, siteDefaults: latest.config,
+            });
+        } else updateSnapshot({ siteStatus: 'error', siteMessage: '恢复失败，请稍后重试。' });
     }
 }

@@ -39,7 +39,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
@@ -73,6 +75,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
     private final MusicProvider.MusicClock clock;
     private final SafeHttpClientImpl safeHttpClient;
     private final MusicSettings settings;
+    private final @Nullable MediaTrafficService traffic;
 
     public MusicConsoleEndpoint(
         ProviderRegistry registry,
@@ -90,7 +93,6 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             new MusicSettings(null));
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public MusicConsoleEndpoint(
         ProviderRegistry registry,
         AccountPoolService poolService,
@@ -120,6 +122,24 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         SafeHttpClientImpl safeHttpClient,
         MusicSettings settings
     ) {
+        this(registry, poolService, secretStore, client, access, preflight, guard, clock,
+            safeHttpClient, settings, null);
+    }
+
+    @Autowired
+    public MusicConsoleEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        PreflightJobService preflight,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        @Nullable SafeHttpClientImpl safeHttpClient,
+        @Nullable MusicSettings settings,
+        MediaTrafficService traffic
+    ) {
         this.registry = registry;
         this.poolService = poolService;
         this.secretStore = secretStore;
@@ -130,6 +150,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         this.clock = clock;
         this.safeHttpClient = safeHttpClient;
         this.settings = settings == null ? new MusicSettings(null) : settings;
+        this.traffic = traffic;
     }
 
     @Override
@@ -233,12 +254,15 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             .GET("/library-sync/status", this::librarySyncStatus, b -> okJson(
                 b.operationId("GetConsoleLibrarySyncStatus").tag(TAG).description("读取个人资料库云端存储配置与全站用量汇总（只读）"),
                 MusicApiDtos.LibrarySyncConsoleStatusResponse.class))
+            .GET("/traffic/summary", this::trafficSummary, b -> okJson(
+                b.operationId("GetConsoleTrafficSummary").tag(TAG).description("读取按音源和媒体类型汇总的转发流量"),
+                MusicApiDtos.TrafficSummary.class))
             .build();
     }
 
     private Mono<ServerResponse> getPolicy(ServerRequest req) {
         String p = req.pathVariable("p");
-        registry.require(p);
+        MusicProvider provider = registry.require(p);
         return guard.requireAuthenticated(req)
             .then(poolService.getOrCreatePool(p))
             .flatMap(pool -> {
@@ -251,6 +275,9 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                 out.put("bindMode", s.getBindMode().name());
                 out.put("bindRoles", s.getBindRoles());
                 out.put("libraryWriteMode", s.getLibraryWriteMode().name());
+                if (MusicProvider.Operation.CLOUD_PLAYBACK.supportedBy(provider)) {
+                    out.put("cloudPlaybackEnabled", s.isCloudPlaybackEnabled());
+                }
                 out.put("policyVersion", s.getPolicyVersion());
                 out.put("poolVersion", pool.getMetadata().getVersion());
                 return HttpSupport.okJson(out, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
@@ -284,10 +311,35 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                             "bindMode cannot be ALL; anonymous guests cannot bind personal accounts"));
                     }
                     var writeMode = parseWriteMode(body.get("libraryWriteMode"), LibraryWriteMode.INHERIT_BIND);
-                    Long expectedVer = body.get("expectedPoolVersion") instanceof Number n ? n.longValue() : null;
+                    Object version = body.get("expectedPoolVersion");
+                    Long expectedVer = version instanceof Number n ? n.longValue() : null;
+                    Boolean cloudPlayback = null;
+                    if (body.containsKey("cloudPlaybackEnabled")) {
+                        if (!MusicProvider.Operation.CLOUD_PLAYBACK.supportedBy(provider)
+                            || !(body.get("cloudPlaybackEnabled") instanceof Boolean value)
+                            || !(version instanceof Integer || version instanceof Long)) {
+                            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                "Cloud playback requires a supported provider, a boolean and an integer expectedPoolVersion");
+                        }
+                        // 单独切换云盘时不以默认值覆盖已有受众、角色和写入策略。
+                        if (body.keySet().equals(Set.of("cloudPlaybackEnabled", "expectedPoolVersion"))) {
+                            return poolService.updateCloudPlayback(p, value, expectedVer);
+                        }
+                        // A mixed update replaces the whole policy. Never fill missing fields with legacy defaults.
+                        if (!(body.get("enabled") instanceof Boolean)
+                            || !(body.get("publicReadMode") instanceof String)
+                            || !(body.get("publicReadRoles") instanceof List<?>)
+                            || !(body.get("bindMode") instanceof String)
+                            || !(body.get("bindRoles") instanceof List<?>)
+                            || !(body.get("libraryWriteMode") instanceof String)) {
+                            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                "Send cloudPlaybackEnabled with expectedPoolVersion alone or with a complete policy");
+                        }
+                        cloudPlayback = value;
+                    }
                     return poolService.updatePolicy(p, new PolicyUpdate(
                         enabled, pubMode, toStringSet(body.get("publicReadRoles")),
-                        bindMode, toStringSet(body.get("bindRoles")), writeMode, expectedVer));
+                        bindMode, toStringSet(body.get("bindRoles")), writeMode, cloudPlayback, expectedVer));
                 })
                 .flatMap(pool -> HttpSupport.okJson(Map.of(
                     "provider", p,
@@ -1040,6 +1092,16 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                 .flatMap(c -> HttpSupport.okJson(Map.of("canceled", preflight.cancel(jobId), "jobId", jobId),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> trafficSummary(ServerRequest req) {
+        // Halo 负责校验 traffic/summary 的 get 权限，兼容聚合角色和单独授权。
+        return guard.requireAuthenticated(req)
+            .flatMap(ignored -> traffic == null
+                ? Mono.error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "Traffic unavailable"))
+                : traffic.snapshot())
+            .flatMap(summary -> HttpSupport.okJson(summary, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
     }
 
     private Mono<ServerResponse> librarySyncStatus(ServerRequest req) {

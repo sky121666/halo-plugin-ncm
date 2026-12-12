@@ -65,7 +65,7 @@ index 39ec48c..8d20608 100644
           由 src/utils/appSplash.ts 在 React 挂载后淡出并移除。 -->
      <style>
 diff --git a/src/App.tsx b/src/App.tsx
-index 8b83d91..1d51d00 100644
+index 8b83d91..e05986e 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
 @@ -82,7 +82,7 @@ import { registerLocalTrackFileReader } from './services/analysis/trackAudio';
@@ -82,7 +82,7 @@ index 8b83d91..1d51d00 100644
  import { useRecentPlaysRecorder } from './components/app/home/explore/useRecentPlaysRecorder';
  import { usePlaybackQueueController } from './components/app/playback/start/usePlaybackQueueController';
 +import { hasHaloRuntimeConfig } from './halo/haloApi';
-+import { useHaloRuntimeBridge } from './halo/haloDirectAndSession';
++import { hasHaloSharedPlaybackSession, useHaloRuntimeBridge } from './halo/haloDirectAndSession';
 +import { useHaloEmbeddedPlayback } from './halo/haloEmbeddedPlayback';
 +import { HaloGuestImportPrompt } from './halo/HaloGuestImportPrompt';
 +import { clampHaloTrialPosition, reachedHaloTrialEnd } from './halo/haloTrialPlayback';
@@ -111,7 +111,21 @@ index 8b83d91..1d51d00 100644
  
      const getCoverUrl = useMemo(
          () => createCoverUrlResolver(cachedCoverUrl, currentSong),
-@@ -1050,6 +1057,14 @@ export default function App() {
+@@ -943,4 +950,5 @@
+     });
+-
++
++    const hasTabHandoff = useMemo(hasHaloSharedPlaybackSession, []);
+     useSessionRestoreController({
+         blobUrlRef,
+@@ -952,5 +960,5 @@
+         loadLocalSongs,
+         loadFoliaPlaylists,
+-        canRestoreSession: windowPlaybackHandoffRestoreStatus === 'none',
++        canRestoreSession: !hasTabHandoff && windowPlaybackHandoffRestoreStatus === 'none',
+         shouldAutoPlayRef: shouldAutoPlay,
+     });
+@@ -1050,6 +1058,14 @@ export default function App() {
          getDisplaySong,
          endHeldTransition,
      });
@@ -126,7 +140,7 @@ index 8b83d91..1d51d00 100644
      const handleSearchResultArtistOpen = useCallback(async (
          track: UnifiedSong,
          artistName: string,
-@@ -1313,8 +1328,9 @@ export default function App() {
+@@ -1313,8 +1329,9 @@ export default function App() {
          // selected, so a deck one tick into loading something new cannot answer with the old
          // track's duration.
          if (!audioSrc || element?.currentSrc !== audioSrc) return;
@@ -138,7 +152,7 @@ index 8b83d91..1d51d00 100644
          }
      }, [audioSrc, audioRef, setDuration]);
  
-@@ -2010,7 +2026,7 @@ export default function App() {
+@@ -2010,7 +2027,7 @@ export default function App() {
          if (seekHifiRoute(time, { resume: true })) return true;
          const tailElement = cancelBlendToDisplayedTrack(true);
          if (!tailElement) return false;
@@ -147,7 +161,7 @@ index 8b83d91..1d51d00 100644
          tailElement.currentTime = seekTarget;
          currentTime.set(seekTarget);
          return true;
-@@ -2052,7 +2068,8 @@ export default function App() {
+@@ -2052,7 +2069,8 @@ export default function App() {
          // (a session restore): a seek starts it at that position, as it resumes a deck on the web route.
          if (seekExternalSongIfNotLoaded(time, latestPlaySongRef.current)) return;
          if (audioRef.current) {
@@ -157,7 +171,7 @@ index 8b83d91..1d51d00 100644
              if (audioRef.current.paused) {
                  void audioRef.current.play();
                  setPlayerState(PlayerState.PLAYING);
-@@ -2092,6 +2109,20 @@ export default function App() {
+@@ -2092,6 +2110,20 @@ export default function App() {
          stageLyricsClockRef,
          syncStageLyricsClock,
      ]);
@@ -178,7 +192,7 @@ index 8b83d91..1d51d00 100644
  
      // Folium services (folium.playback / folium.ui) call through to these App handlers.
      useFoliumHostActions({
-@@ -2443,6 +2474,25 @@ export default function App() {
+@@ -2443,6 +2475,25 @@ export default function App() {
      const libraryBackdropBlur = useLibraryPlayerOcclusionStore(state => selectLibraryPlayerBackdrop(state).blur);
      const blursVisualizerBackdrop = resolveVisualizerBackdropBlur({ shouldRevealHomeSurface, backdropBlur: libraryBackdropBlur });
  
@@ -204,7 +218,7 @@ index 8b83d91..1d51d00 100644
      // The two automix decks are identical and interchangeable. Every handler below ignores the
      // deck that is not currently active, so a track fading out in the background can never drive
      // the progress bar, the duration, the queue, or the player state.
-@@ -2486,6 +2536,9 @@ export default function App() {
+@@ -2486,6 +2537,9 @@ export default function App() {
              onPlay={(e) => {
                  if (isHifiRoute()) return;
                  if (!automix.isActiveDeck(e.currentTarget)) return;
@@ -214,7 +228,7 @@ index 8b83d91..1d51d00 100644
                  shouldAutoPlay.current = false;
                  // The same split onTimeUpdate, onSeeked and onLoadedMetadata all make, and the two
                  // handlers that were missing it: while the picture is held this deck is the track
-@@ -2500,7 +2553,8 @@ export default function App() {
+@@ -2500,7 +2554,8 @@ export default function App() {
                  if (!isShowingTail) currentTime.set(e.currentTarget.currentTime);
                  setupAudioAnalyzer();
                  playbackAutoSkipCountRef.current = 0;
@@ -224,7 +238,7 @@ index 8b83d91..1d51d00 100644
                  lastAudioRecoverySourceRef.current = null;
                  setPlayerState(PlayerState.PLAYING);
                  // A preview clip is told of as it is heard, once per start of the song.
-@@ -2532,6 +2586,25 @@ export default function App() {
+@@ -2532,6 +2587,25 @@ export default function App() {
                  if (isHifiRoute()) return;
                  const audioElement = e.currentTarget;
                  const isActive = automix.isActiveDeck(audioElement);
@@ -250,7 +264,7 @@ index 8b83d91..1d51d00 100644
                  // The clock and the transport are driven by different decks during a transition.
                  // The picture still belongs to the track that is finishing, so the progress bar has
                  // to be driven by ITS deck - the active one is seconds into a song nobody can see
-@@ -2553,7 +2626,8 @@ export default function App() {
+@@ -2553,7 +2627,8 @@ export default function App() {
                      loopPositionRef.current = { src, time: audioElement.currentTime };
                      if (
                          previous?.src === src
@@ -260,7 +274,7 @@ index 8b83d91..1d51d00 100644
                          && audioSrc && !audioSrc.startsWith('blob:') && currentSong && !isStagePlaybackSong(currentSong)
                      ) {
                          cacheSongAssets();
-@@ -2575,6 +2649,13 @@ export default function App() {
+@@ -2575,6 +2650,13 @@ export default function App() {
                  if (!audioElement.ended) setPlayerState(PlayerState.PLAYING);
                  automix.checkTransitionPoint(audioElement.currentTime);
              }}
@@ -274,7 +288,7 @@ index 8b83d91..1d51d00 100644
              onSeeked={(e) => {
                  if (isHifiRoute()) return;
                  // Same split as onTimeUpdate: whichever deck the bar is showing is the one a seek
-@@ -2611,35 +2692,14 @@ export default function App() {
+@@ -2611,35 +2693,14 @@ export default function App() {
              onEnded={(e) => {
                  // mpv's own end advances the queue on the HiFi route (useHifiPlaybackBridge).
                  if (isHifiRoute()) return;
@@ -313,7 +327,7 @@ index 8b83d91..1d51d00 100644
                  // While the picture is held, this deck is the track ARRIVING: its length and its
                  // position belong to a song the listener cannot see yet, and writing either here
                  // would snap the bar to zero mid-blend. `duration` above is still set because the
-@@ -2648,8 +2708,8 @@ export default function App() {
+@@ -2648,8 +2709,8 @@ export default function App() {
  
                  const pendingResumeTime = pendingResumeTimeRef.current;
                  if (pendingResumeTime !== null) {
@@ -324,7 +338,7 @@ index 8b83d91..1d51d00 100644
                          : pendingResumeTime;
                      const nextTime = Math.min(pendingResumeTime, safeDuration);
                      audioElement.currentTime = nextTime;
-@@ -2988,6 +3048,7 @@ export default function App() {
+@@ -2988,6 +3049,7 @@ export default function App() {
              <PlaybackEntryViewPrompt theme={theme} />
              <LocalFolderAccessPrompt theme={theme} />
              <QishuiRetiredPrompt />
@@ -5218,22 +5232,32 @@ diff --git a/src/library/core/collection/resource/onlineCollectionResource.servi
                      || (isShortlyReusable(next) && now() < reusableUntil))
                  && (status === 'ready' || sync.status === 'interrupted');
 diff --git a/src/components/app/playback/restore/createOnlineRecoveryController.ts b/src/components/app/playback/restore/createOnlineRecoveryController.ts
-index 01ad831..17a35fb 100644
 --- a/src/components/app/playback/restore/createOnlineRecoveryController.ts
 +++ b/src/components/app/playback/restore/createOnlineRecoveryController.ts
-@@ -13,7 +13,7 @@ import {
+@@ -5,6 +5,7 @@
+ import {
+     getOnlineProviderIdForSong,
+     getPlaybackSongKey,
++    isHaloQueueSong,
+     isLocalPlaybackSong,
+     isNavidromePlaybackSong,
+     isSamePlaybackSong,
+@@ -13,7 +14,7 @@
  } from '../../../../utils/appPlaybackGuards';
  import { setAudioSrc, setCurrentSong, setPlayQueue, usePlaybackStore } from '../../../../stores/usePlaybackStore';
  import { askedSongKeyRef, startOfAskedSong } from '../currentSong';
 -import { loadOnlineSongAudio } from '../source/songAudioSource';
 +import { loadOnlineSongAudio, onlineAudioAddressExpiresAt } from '../source/songAudioSource';
  import { onlineFailureOf, type OnlineFailure } from '../../../../services/onlineMusic/failure/onlineFailureCase';
- 
+-
++
  // src/components/app/playback/restore/createOnlineRecoveryController.ts
-@@ -35,6 +35,16 @@ export interface OnlineRecoveryOptions {
+@@ -33,6 +34,16 @@
+     force?: boolean;
+     // The media cache's copy is the one that failed to play: the platform is asked, not the cache.
      bypassMediaCache?: boolean;
- }
- 
++}
++
 +// How many automatic address refreshes one play may spend before the failure is left to the
 +// listener: the address keeps coming back, but the media error comes back with it. Counted per
 +// play round (song and `startOfAskedSong`), so a new play or a new song starts its own count.
@@ -5242,12 +5266,11 @@ index 01ad831..17a35fb 100644
 +export interface OnlinePlaybackRecoveryAttempts {
 +    round: string;
 +    count: number;
-+}
+ }
+-
 +
  type RecoveryControllerParams = {
-     audioQuality: AudioQualityPreference;
-     currentSong: SongResult | null;
-@@ -47,6 +57,9 @@ type RecoveryControllerParams = {
+@@ -47,6 +58,9 @@
      // start never answers for another, also when the same song was started again.
      onlinePlaybackRecoveryRef: MutableRefObject<Map<string, Promise<OnlineRecovery>>>;
      lastAudioRecoverySourceRef: MutableRefObject<string | null>;
@@ -5257,10 +5280,12 @@ index 01ad831..17a35fb 100644
      currentOnlineAudioUrlFetchedAtRef: MutableRefObject<number | null>;
      persistLastPlaybackCache: (song: SongResult | null, queue: SongResult[]) => Promise<void>;
      onlineAudioUrlTtlMs: number;
-@@ -80,6 +93,23 @@ export const getOnlineRecoveryKey = (src: string | null | undefined): string | n
+@@ -78,6 +92,23 @@
+     } catch {
+         return src;
      }
- };
- 
++};
++
 +// A build that mounts the controller without the attempts ref (older callers and fixtures) still
 +// gets one bound per recovery map, so the count is shared by every error of the same play.
 +const attemptsByRecoveryMap = new WeakMap<
@@ -5276,12 +5301,11 @@ index 01ad831..17a35fb 100644
 +        attemptsByRecoveryMap.set(map, ref);
 +    }
 +    return ref;
-+};
+ };
+-
 +
  // Creates online-stream refresh and recovery helpers without tying them to a React hook.
- export const createOnlineRecoveryController = ({
-     audioQuality,
-@@ -91,6 +121,7 @@ export const createOnlineRecoveryController = ({
+@@ -91,6 +122,7 @@
      pendingResumeTimeRef,
      onlinePlaybackRecoveryRef,
      lastAudioRecoverySourceRef,
@@ -5289,10 +5313,11 @@ index 01ad831..17a35fb 100644
      currentOnlineAudioUrlFetchedAtRef,
      persistLastPlaybackCache,
      onlineAudioUrlTtlMs,
-@@ -105,7 +136,17 @@ export const createOnlineRecoveryController = ({
+@@ -105,7 +137,17 @@
              return false;
          }
- 
+-
++
 +        // A provider that says when its address ends is believed over the generic TTL: an address
 +        // that is about to be refused is refreshed just before it would, not when the TTL runs out.
 +        // Older answers (and prefetched or cached addresses) carry no expiry and keep the TTL.
@@ -5307,10 +5332,11 @@ index 01ad831..17a35fb 100644
          if (!fetchedAt) {
              return false;
          }
-@@ -130,11 +171,6 @@ export const createOnlineRecoveryController = ({
+@@ -130,11 +172,6 @@
              return { recovered: false };
          }
- 
+-
++
 -        const normalizedFailedSrc = getOnlineRecoveryKey(failedSrc || audioElement.currentSrc || audioSrc || null);
 -        if (!force && normalizedFailedSrc && lastAudioRecoverySourceRef.current === normalizedFailedSrc) {
 -            return { recovered: false };
@@ -5319,10 +5345,11 @@ index 01ad831..17a35fb 100644
          const songKey = getPlaybackSongKey(song);
          const start = startOfAskedSong();
          const recoveryKey = `${songKey}#${start}`;
-@@ -143,6 +179,20 @@ export const createOnlineRecoveryController = ({
+@@ -142,6 +179,20 @@
+         if (pendingRecovery) {
              return pendingRecovery;
          }
- 
++
 +        const normalizedFailedSrc = getOnlineRecoveryKey(failedSrc || audioElement.currentSrc || audioSrc || null);
 +        if (!force && normalizedFailedSrc && lastAudioRecoverySourceRef.current === normalizedFailedSrc) {
 +            return { recovered: false };
@@ -5336,10 +5363,24 @@ index 01ad831..17a35fb 100644
 +            return { recovered: false };
 +        }
 +        attemptsRef.current = { round: recoveryKey, count: force ? 1 : (attempts?.count ?? 0) + 1 };
+-
 +
          const recoveryTask = (async (): Promise<OnlineRecovery> => {
              if (normalizedFailedSrc) {
-                 lastAudioRecoverySourceRef.current = normalizedFailedSrc;
+@@ -190,7 +241,11 @@
+                     );
+                 }
+-
++
+-                pendingResumeTimeRef.current = Math.max(0, resumeAt ?? audioRef.current.currentTime ?? 0);
++                // If the address failed before metadata, the deck still reads zero and the
++                // original Halo seek has not been spent. A real position always takes precedence.
++                const position = resumeAt ?? audioRef.current.currentTime ?? 0;
++                const waiting = position === 0 && audioRef.current.readyState < 1 && isHaloQueueSong(song);
++                pendingResumeTimeRef.current = Math.max(0, waiting ? pendingResumeTimeRef.current ?? 0 : position);
+                 // A fresh address must not undo a pause pressed while it was asked for.
+                 shouldAutoPlayRef.current = autoplay && (shouldAutoplay?.() ?? true);
+                 currentOnlineAudioUrlFetchedAtRef.current = audioResult.fetchedAt;
 diff --git a/src/components/app/playback/source/songAudioSource.ts b/src/components/app/playback/source/songAudioSource.ts
 index 7c5bb87..83b4747 100644
 --- a/src/components/app/playback/source/songAudioSource.ts
@@ -5809,18 +5850,75 @@ diff --git a/src/components/app/playback/restore/useSessionRestoreController.ts 
  import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
  import { getFromCache, getLocalSongs } from '../../../../services/db';
  import { getLocalLibraryCatalogSnapshot } from '../../../../services/localLibraryEntityRepository';
-@@ -169,6 +171,25 @@
+@@ -7,7 +9,10 @@
+ import { reportYieldedQueue, wholeQueueWritesSoFar } from '../../../../services/wholeQueueWrites';
+ import type { ThemeCacheSongKey } from '../../../../services/themeCache';
+ import { restorePlaybackSourceForSong, type RestorePlaybackSourceOutcome } from './restorePlaybackSource';
+-import { getPlaybackSongKey, isStagePlaybackSong, normalizePlaybackSongSource } from '../../../../utils/appPlaybackGuards';
++import {
++    getPlaybackSongKey, haloOccurrence, isHaloQueueSong, isStagePlaybackSong,
++    normalizePlaybackSongSource, playbackQueueIndex, sameQueueResource,
++} from '../../../../utils/appPlaybackGuards';
+ import type { LyricData, SongResult, StatusMessage } from '../../../../types';
+ import type { AudioQualityPreference, MediaId } from '../../../../types/onlineMusic';
+ import { setStatusMessage as setStatusMsg } from '../../../../stores/useStatusMessageStore';
+@@ -112,6 +117,31 @@
+-
++
+                 if (lastSong) lastSong = normalizePlaybackSongSource(lastSong);
+                 if (lastQueue) lastQueue = lastQueue.map(normalizePlaybackSongSource);
++                if (isHaloPrivacyScopeEnabled() && lastSong) {
++                    // This cache belongs to the owner and can survive a provider rebind.
++                    const scope = getActivePrivacyScope();
++                    const boundHere = (song: SongResult) => {
++                        const source = song.sourceRef;
++                        if (source?.kind !== 'online') return true;
++                        const binding = source.providerData?.haloBindingId;
++                        if (binding == null && source.variant !== 'cloud') return true;
++                        const current = scope.providers[source.providerId];
++                        return !!binding && current?.bindingId === binding
++                            && current.serverId === (source.providerData?.serverId ?? null);
++                    };
++                    if (!boundHere(lastSong)) return;
++                    // Capture the selected row before filtering changes its position. Validate the
++                    // saved index against the resource in case the two cache writes were interrupted.
++                    const { haloQueueIndex: saved, ...selected } = lastSong as SongResult & { haloQueueIndex?: number };
++                    const queue = lastQueue ?? [];
++                    const valid = saved !== undefined && Number.isInteger(saved) && queue[saved]
++                        && sameQueueResource(queue[saved], selected);
++                    const index = saved === -1 || valid ? saved : playbackQueueIndex(queue, selected);
++                    const marker = Symbol();
++                    lastQueue = lastQueue?.map((row, i) => isHaloQueueSong(row)
++                        ? { ...row, [haloOccurrence]: i === index ? marker : Symbol() } : row).filter(boundHere) ?? null;
++                    if (isHaloQueueSong(selected)) lastSong = Object.assign(selected, { [haloOccurrence]: marker });
++                }
+-
++
+                 if (isStagePlaybackSong(lastSong) || lastQueue?.some(song => isStagePlaybackSong(song))) {
+                     await clearPersistedStagePlaybackCache();
+@@ -156,8 +186,7 @@
+                     lastQueue = (lastQueue || []).map(rebuild).filter((song): song is SongResult => Boolean(song));
+                     if (!lastSong || signedOut(lastSong)) return;
+                     lastQueue = keepSongsOfProvidersStanding(lastQueue, providerDropsAtStart);
+-                    const lastSongKey = getPlaybackSongKey(lastSong);
+-                    if (!lastQueue.some(song => getPlaybackSongKey(song) === lastSongKey)) {
++                    if (playbackQueueIndex(lastQueue, lastSong) < 0) {
+                         lastQueue.unshift(lastSong);
+                     }
+                     await persistLastPlaybackCache(lastSong, rewritten() ? usePlaybackStore.getState().playQueue : lastQueue);
+@@ -168,6 +197,24 @@
+-
++
                  // A song asked for while the remembered one was being read stands: the restore gives up.
                  if (askedSongKeyRef.current !== null) return;
- 
++
 +                if (isHaloPrivacyScopeEnabled()) {
 +                    const generation = getActivePrivacyScope().generation;
 +                    const restoringSong = lastSong;
 +                    const restoreCancelled = () => askedSongKeyRef.current !== null
 +                        || signedOut(restoringSong) || getActivePrivacyScope().generation !== generation;
-+                    const key = getPlaybackSongKey(restoringSong);
 +                    const queue = lastQueue ?? [];
-+                    const queueIndex = queue.findIndex(song => getPlaybackSongKey(song) === key);
++                    const queueIndex = playbackQueueIndex(queue, restoringSong);
 +                    const hasCurrent = queueIndex >= 0;
 +                    const index = hasCurrent ? queueIndex : queue.length;
 +                    const candidates = queue.slice();
@@ -5831,7 +5929,370 @@ diff --git a/src/components/app/playback/restore/useSessionRestoreController.ts 
 +                    lastSong = display[index];
 +                    if (lastQueue) lastQueue = hasCurrent ? display : display.slice(0, -1);
 +                }
+-
 +
                  // The active platform stays as it was: the song plays through its own platform, and the queue may
                  // hold songs of several.
-                 console.log('[Session] Restoring last song:', lastSong.name);
+diff --git a/src/utils/appPlaybackGuards.ts b/src/utils/appPlaybackGuards.ts
+--- a/src/utils/appPlaybackGuards.ts
++++ b/src/utils/appPlaybackGuards.ts
+@@ -86,7 +86,7 @@
+     return sourceRef.kind === 'online' ? sourceRef.providerId : sourceRef.kind;
+ };
+-
++
+-// Builds a collision-safe identity for queue operations across all playback sources.
++// Shared playback key. Halo queue rows carry additional identity below.
+ export const getPlaybackSongKey = (song: SongResult): string => {
+     const sourceRef = getPlaybackSourceRef(song);
+     if (sourceRef.kind === 'online') {
+@@ -100,19 +100,58 @@
+     second: SongResult | null | undefined,
+ ): boolean => Boolean(first && second && getPlaybackSongKey(first) === getPlaybackSongKey(second));
+-
++
++// A catalog occurrence survives metadata spreads without changing media/cache keys or JSON.
++export const haloOccurrence = Symbol('haloPlaylistOccurrence');
++const occurrence = (row: SongResult) => (row as SongResult & { [haloOccurrence]?: symbol })[haloOccurrence];
++export const haloOccurrenceIndex = (queue: SongResult[], song: SongResult): number => {
++    const wanted = occurrence(song);
++    return wanted === undefined ? -1 : queue.findIndex(row => occurrence(row) === wanted);
++};
++
++export const isHaloQueueSong = (song: SongResult): boolean => {
++    if (occurrence(song) !== undefined) return true;
++    const source = song.sourceRef;
++    if (source?.kind !== 'online') return false;
++    const data = source.providerData;
++    // Older Halo rows may have the server and binding but no encoded ref.
++    return !!(data?.encodedRef || data?.serverId || data?.haloBindingId || source.variant === 'cloud');
++};
++
++// Queue identity only. The public playback key also names a cloud copy and copies on other servers.
++export const sameQueueResource = (one: SongResult, other: SongResult): boolean => {
++    if (getPlaybackSongKey(one) !== getPlaybackSongKey(other)) return false;
++    const a = getPlaybackSourceRef(one);
++    const b = getPlaybackSourceRef(other);
++    if (a.kind !== 'online' || b.kind !== 'online') return true;
++    const left = a.providerData;
++    const right = b.providerData;
++    return (a.variant === 'cloud') === (b.variant === 'cloud')
++        && (left?.serverId ?? null) === (right?.serverId ?? null)
++        && (left?.haloBindingId ?? null) === (right?.haloBindingId ?? null)
++        && (!left?.encodedRef || !right?.encodedRef || left.encodedRef === right.encodedRef);
++};
++
++export const playbackQueueIndex = (queue: SongResult[], song: SongResult): number => {
++    if (occurrence(song) !== undefined) {
++        const index = haloOccurrenceIndex(queue, song);
++        // A different marked copy may still be queued after this row was removed.
++        if (index >= 0) return sameQueueResource(queue[index], song) ? index : -1;
++        return queue.findIndex(row => occurrence(row) === undefined && sameQueueResource(row, song));
++    }
++    if (isHaloQueueSong(song)) {
++        const exact = queue.indexOf(song);
++        if (exact >= 0) return exact;
++        // Metadata-only spreads of an unmarked row retain its source object.
++        const source = queue.findIndex(row => row.sourceRef === song.sourceRef);
++        if (source >= 0) return source;
++    }
++    return queue.findIndex(row => sameQueueResource(row, song));
++};
++
+ export const replacePlaybackSongInQueue = (
+     queue: SongResult[],
+     replacement: SongResult,
+-): SongResult[] => {
+-    const replacementKey = getPlaybackSongKey(replacement);
+-    let replaced = false;
+-    const nextQueue = queue.map(song => {
+-        if (getPlaybackSongKey(song) !== replacementKey) return song;
+-        replaced = true;
+-        return replacement;
+-    });
+-    return replaced ? nextQueue : [replacement, ...nextQueue];
+-};
++): SongResult[] => replacePlaybackSongWhereQueued(queue, replacement) ?? [replacement, ...queue];
+-
++
+ // Like replacePlaybackSongInQueue, but a song the queue does not hold is not put in front of it: null then.
+ // For the writes that only refresh an entry (its replay gain, a reloaded copy), where adding the song back
+@@ -121,10 +160,18 @@
+     queue: SongResult[],
+     replacement: SongResult,
+ ): SongResult[] | null => {
+-    const replacementKey = getPlaybackSongKey(replacement);
++    if (isHaloQueueSong(replacement)) {
++        const index = playbackQueueIndex(queue, replacement);
++        if (index < 0) return null;
++        const next = queue.slice();
++        const marker = occurrence(queue[index]);
++        next[index] = marker && !occurrence(replacement)
++            ? Object.assign({}, replacement, { [haloOccurrence]: marker }) : replacement;
++        return next;
++    }
+     let replaced = false;
+     const nextQueue = queue.map(song => {
+-        if (getPlaybackSongKey(song) !== replacementKey) return song;
++        if (!sameQueueResource(song, replacement)) return song;
+         replaced = true;
+         return replacement;
+     });
+@@ -137,7 +184,7 @@
+     second: readonly SongResult[],
+ ): boolean => first === second || (
+     first.length === second.length
+-    && first.every((song, index) => getPlaybackSongKey(song) === getPlaybackSongKey(second[index]))
++    && first.every((song, index) => sameQueueResource(song, second[index]))
+ );
+-
++
+ export const hasMixedPlaybackSources = (queue: SongResult[]): boolean => (
+diff --git a/src/utils/playbackNeighbors.ts b/src/utils/playbackNeighbors.ts
+--- a/src/utils/playbackNeighbors.ts
++++ b/src/utils/playbackNeighbors.ts
+@@ -1,4 +1,4 @@
+-import { getPlaybackSongKey } from './appPlaybackGuards';
++import { getPlaybackSongKey, playbackQueueIndex } from './appPlaybackGuards';
+ import { resolvePlaybackSongArtist, resolvePlaybackSongCoverUrl } from './playbackSongMeta';
+ import type { SongResult, StageLoopMode } from '../types';
+ // src/utils/playbackNeighbors.ts
+@@ -10,12 +10,12 @@
+-
++
+ /**
+  * 这首歌在队列里的下标，不在则 -1；没有歌（null）也是 -1。
+- * 按 getPlaybackSongKey 比（平台加曲目 id），不按对象比：同一首歌从缓存恢复或换过来源之后是另一个对象。
+- * 同一首歌在队列里排了两次时给的是前面那一个。
+- */
+-export const queueIndexOf = (queue: SongResult[], song: SongResult | null | undefined): number => (
+-    song ? queueIndexOfKey(queue, getPlaybackSongKey(song)) : -1
+-);
++ * Halo 先定位队列条目，再核对资源、服务器和绑定。其他来源仍取播放键首次匹配的位置。
++ */
++export const queueIndexOf = (queue: SongResult[], song: SongResult | null | undefined): number => {
++    if (!song) return -1;
++    return playbackQueueIndex(queue, song);
++};
+-
++
+ /** 同 queueIndexOf，给手里只有 key 的地方用（队列面板的自动滚动只跟着 key 变，不跟着对象变）。 */
+ export const queueIndexOfKey = (queue: SongResult[], songKey: string | null): number => (
+diff --git a/src/types/appPlayback.ts b/src/types/appPlayback.ts
+--- a/src/types/appPlayback.ts
++++ b/src/types/appPlayback.ts
+@@ -15,6 +15,8 @@
+ // Shared playback-specific types extracted from App.tsx.
+ export type PlaybackNavigationOptions = {
+     shouldNavigateToPlayer?: boolean;
++    /** A pending Halo catalog selection may be cancelled before this play lands. */
++    haloCancelled?: () => boolean;
+     /** Manual queue steps show preparation feedback even when their media was prefetched. */
+     manualQueueStep?: boolean;
+     unavailableSkipCount?: number;
+@@ -36,7 +38,7 @@
+      * deck seeks there once its metadata is in, the HiFi route loads mpv there. Set by the HiFi bridge
+      * when it moves the song it was playing to the other engine (a HiFi failure, HiFi switched off, a
+      * replay after the queue ended), so the listener keeps their place. Only onPlayLocalSong and
+-     * onPlayNavidromeSong read it.
++     * onPlayNavidromeSong read it for library songs. Online Halo handoffs use the same deck seek.
+      */
+     startAtSec?: number;
+     /**
+diff --git a/src/components/app/playback/start/usePlaybackQueueController.ts b/src/components/app/playback/start/usePlaybackQueueController.ts
+--- a/src/components/app/playback/start/usePlaybackQueueController.ts
++++ b/src/components/app/playback/start/usePlaybackQueueController.ts
+@@ -26,6 +26,7 @@
+ import {
+     getOnlineProviderIdForSong,
+     getPlaybackSongKey,
++    isHaloQueueSong,
+     isLocalPlaybackSong,
+     isNavidromePlaybackSong,
+     isSamePlaybackSong,
+@@ -573,7 +574,7 @@
+         const allowedSong = !options.isAutomixAdvance && hasBeforePlayHook()
+             ? await runBeforePlayHook(requestedSong)
+             : requestedSong;
+-        if (!allowedSong || playSongCallIdRef.current !== playSongCallId || droppedMeanwhile()) {
++        if (!allowedSong || playSongCallIdRef.current !== playSongCallId || droppedMeanwhile() || options.haloCancelled?.()) {
+             return;
+         }
+         // A music video a list showed as itself (its song was not known in time) plays as its song:
+@@ -964,7 +965,7 @@
+                     },
+                 });
+             }
+-            if (!isLatestPlaybackRequest()) {
++            if (!isLatestPlaybackRequest() || options.haloCancelled?.()) {
+                 cancelStatusLoading(loadingMessage);
+                 giveBackUnusedCopy();
+                 isLatestPlaybackRequest.abandon();
+@@ -978,7 +979,7 @@
+                 return;
+             }
+         } catch (error) {
+-            if (!isLatestPlaybackRequest()) {
++            if (!isLatestPlaybackRequest() || options.haloCancelled?.()) {
+                 cancelStatusLoading(loadingMessage);
+                 isLatestPlaybackRequest.abandon();
+                 return;
+@@ -1001,7 +1002,7 @@
+-
++
+         const onlineLyricsState = await loadOnlineLyricsState(song);
+         // Overtaken during that wait: nothing of this song is shown, and the queue stays as it is.
+-        if (!isLatestPlaybackRequest()) {
++        if (!isLatestPlaybackRequest() || options.haloCancelled?.()) {
+             cancelStatusLoading(loadingMessage);
+             // The play that overtook this one may end without asking for a song of its own.
+             withdrawAsk(song);
+@@ -1019,12 +1020,17 @@
+         // Written only now: a play that gave up above leaves the intent to play, the time to resume
+         // at and the address's fetch time to the song the key went back to.
+         shouldAutoPlayRef.current = true;
+-        pendingResumeTimeRef.current = null;
++        // A paused Halo handoff has no deck yet. Only that same queue row inherits its seek.
++        const held = usePlaybackStore.getState();
++        const resumeHeld = !held.audioSrc && held.currentSong && isHaloQueueSong(song)
++            && queueIndexOf([held.currentSong], song) === 0;
++        const startAt = options.startAtSec ?? (resumeHeld ? pendingResumeTimeRef.current : null);
++        pendingResumeTimeRef.current = startAt && Number.isFinite(startAt) && startAt > 0 ? startAt : null;
+         lastAudioRecoverySourceRef.current = null;
+         currentOnlineAudioUrlFetchedAtRef.current = null;
+         setLyrics(null);
+         setCurrentLineIndex(-1);
+-        currentTime.set(0);
++        currentTime.set(pendingResumeTimeRef.current ?? 0);
+         setDuration(0);
+         showSong({ ...resolvedSong, onlineLyricsState: onlineLyricsState ?? undefined });
+         setCachedCoverUrl(null);
+diff --git a/test/unit/playback/currentSongPlaySong.test.ts b/test/unit/playback/currentSongPlaySong.test.ts
+--- a/test/unit/playback/currentSongPlaySong.test.ts
++++ b/test/unit/playback/currentSongPlaySong.test.ts
+@@ -202,6 +202,38 @@
+ };
+-
++
+ describe('playSong and the current song (online)', () => {
++    it('carries a paused Halo handoff through loading only for the selected occurrence', async () => {
++        const { refs, queue } = mount();
++        const { haloOccurrence } = await import('@/utils/appPlaybackGuards');
++        const first = { ...songA, [haloOccurrence]: Symbol() };
++        const second = { ...songA, [haloOccurrence]: Symbol() };
++        const songs = [first, second];
++        makeSongCurrent(second);
++        usePlaybackStore.setState({ playQueue: songs, audioSrc: null });
++        refs.pendingResumeTimeRef.current = 37;
++        await queue.playSong(second, songs);
++        expect(refs.pendingResumeTimeRef.current).toBe(37);
++        usePlaybackStore.setState({ audioSrc: null });
++        await queue.playSong(first, songs);
++        expect(refs.pendingResumeTimeRef.current).toBeNull();
++        await queue.playSong(second, songs, false, { startAtSec: 24 });
++        expect(refs.pendingResumeTimeRef.current).toBe(24);
++    });
++
++    it('drops a Halo selection cancelled while the stored lyrics were loading', async () => {
++        const { watch, queue } = mount();
++        const gate = deferred<OnlineLyricsState | null>();
++        env.lyricsStateFor.set('1', gate.promise);
++        let cancelled = false;
++        const play = queue.playSong(songA, [songA], false, { haloCancelled: () => cancelled });
++        await vi.waitFor(() => expect(watch.log.at(-1)).toContain('wait lyrics state 1'));
++        cancelled = true;
++        usePlaybackStore.setState({ playQueue: [songB] });
++        gate.resolve(null);
++        await play;
++        expect(usePlaybackStore.getState()).toMatchObject({ currentSong: null, playQueue: [songB] });
++    });
++
+     it('does not request an audio URL or show link loading for prepared external playback, and reuses its prefetched metadata', async () => {
+         env.external = true;
+         env.externalPrepared = true;
+diff --git a/src/components/app/playback/persistPlaybackCache.ts b/src/components/app/playback/persistPlaybackCache.ts
+--- a/src/components/app/playback/persistPlaybackCache.ts
++++ b/src/components/app/playback/persistPlaybackCache.ts
+@@ -1,5 +1,5 @@
+ import { removeFromCache, saveToCache } from '../../../services/db';
+ import type { SongResult, UnifiedSong } from '../../../types';
+-import { isStagePlaybackSong, normalizePlaybackSongSource } from '../../../utils/appPlaybackGuards';
++import { isHaloQueueSong, isStagePlaybackSong, normalizePlaybackSongSource, playbackQueueIndex } from '../../../utils/appPlaybackGuards';
+-
++
+ // src/components/app/playback/persistPlaybackCache.ts
+@@ -23,6 +23,11 @@
+         .filter(queuedSong => !isStagePlaybackSong(queuedSong))
+         .map(sanitizePlaybackSong);
++    // Structured clone drops the in-memory occurrence symbols. Keep the position with the
++    // selected song, in the coordinates of the filtered queue, without changing older rows.
++    const selected = isHaloQueueSong(song)
++        ? { ...sanitizedSong, haloQueueIndex: playbackQueueIndex(sanitizedQueue, song) }
++        : sanitizedSong;
+     await Promise.all([
+-        saveToCache('last_song', sanitizedSong),
++        saveToCache('last_song', selected),
+         saveToCache('last_queue', sanitizedQueue),
+     ]);
+diff --git a/src/components/app/playback/bridges/usePlaybackTransportController.ts b/src/components/app/playback/bridges/usePlaybackTransportController.ts
+--- a/src/components/app/playback/bridges/usePlaybackTransportController.ts
++++ b/src/components/app/playback/bridges/usePlaybackTransportController.ts
+@@ -8,7 +8,7 @@
+ import { omni } from '../../../../services/onlineMusic/omni';
+ import { currentTime } from '../../../../stores/motionSignals';
+ import { markProgrammaticPause, playbackFade, type PlaybackFadeSettleReason } from '../../../../services/playbackFade';
+-import { getPlaybackSongKey, getPlaybackSourceRef } from '../../../../utils/appPlaybackGuards';
++import { getPlaybackSongKey, getPlaybackSourceRef, isHaloQueueSong } from '../../../../utils/appPlaybackGuards';
+ import type { OnlineRecovery, OnlineRecoveryOptions } from '../restore/createOnlineRecoveryController';
+ import type { OnlineFailure } from '../../../../services/onlineMusic/failure/onlineFailureCase';
+ import { onlineFailureToast } from '../source/onlineFailureToast';
+@@ -114,10 +114,11 @@
+             return;
+         }
+-
++
+-        // The song on screen is the external player's but nothing is loaded there yet (a session
+-        // restore leaves it paused): start it through the play path, which knows the queue.
+-        const shownSong = usePlaybackStore.getState().currentSong;
+-        if (shownSong && omni.canPlayExternally(shownSong)) {
++        // Both an external player and a paused Halo handoff may have no source yet. Start
++        // through playSong on the listener's gesture instead of calling play() on an empty deck.
++        const { currentSong: shownSong, audioSrc: shownSrc, playerState } = usePlaybackStore.getState();
++        const unloaded = shownSong && !shownSrc && playerState === PlayerState.PAUSED && isHaloQueueSong(shownSong);
++        if (shownSong && (omni.canPlayExternally(shownSong) || (unloaded && startExternalSong))) {
+             startExternalSong?.();
+             return;
+         }
+diff --git a/src/components/app/playback/start/externalSongStart.ts b/src/components/app/playback/start/externalSongStart.ts
+--- a/src/components/app/playback/start/externalSongStart.ts
++++ b/src/components/app/playback/start/externalSongStart.ts
+@@ -1,4 +1,5 @@
+-import type { SongResult } from '../../../../types';
++import { PlayerState, type SongResult } from '../../../../types';
++import { isHaloQueueSong } from '../../../../utils/appPlaybackGuards';
+ import type { PlaybackNavigationOptions } from '../../../../types/appPlayback';
+ import { omni } from '../../../../services/onlineMusic/omni';
+ import { isExternalRoute } from '../../../../services/onlineMusic/externalPlayback';
+@@ -21,6 +22,11 @@
+ export const startExternalSong = (playSong: PlaySong): void => {
+     const state = usePlaybackStore.getState();
+     if (!state.currentSong) return;
++    if (!state.audioSrc && isHaloQueueSong(state.currentSong)) {
++        // The pending seek belongs to this row even if its duration is still unknown.
++        void playSong(state.currentSong, state.playQueue, state.isFmMode, { shouldNavigateToPlayer: false });
++        return;
++    }
+     const shown = currentTime.get();
+     const startAtSec = shown > 0 && state.duration > 0 && shown < state.duration - 0.25 ? shown : 0;
+     void playSong(state.currentSong, state.playQueue, state.isFmMode, { shouldNavigateToPlayer: false, startAtSec });
+@@ -29,7 +35,9 @@
+ /** A seek on an external song whose player has nothing loaded yet starts it there. True when it did. */
+ export const seekExternalSongIfNotLoaded = (timeSec: number, playSong: PlaySong): boolean => {
+     const state = usePlaybackStore.getState();
+-    if (!state.currentSong || isExternalRoute() || !omni.canPlayExternally(state.currentSong)) return false;
++    if (!state.currentSong || isExternalRoute()) return false;
++    const unloaded = !state.audioSrc && state.playerState === PlayerState.PAUSED && isHaloQueueSong(state.currentSong);
++    if (!unloaded && !omni.canPlayExternally(state.currentSong)) return false;
+     void playSong(state.currentSong, state.playQueue, state.isFmMode, {
+         shouldNavigateToPlayer: false,
+         startAtSec: Math.max(0, timeSec),

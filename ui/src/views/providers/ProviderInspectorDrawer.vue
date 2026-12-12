@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {
-  Dialog,
   Toast,
   VAvatar,
   VButton,
   VDescription,
   VDescriptionItem,
+  VDialog,
   VDropdown,
   VDropdownItem,
   VLoading,
@@ -14,7 +14,7 @@ import {
   VTag,
   vClosePopper,
 } from '@halo-dev/components'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import RiCloseLine from '~icons/ri/close-line'
 import RiMore2Fill from '~icons/ri/more-2-fill'
 import RiRefreshLine from '~icons/ri/refresh-line'
@@ -24,6 +24,7 @@ import {
   MUSIC_WRITE_HEADER,
   musicConsoleApi,
   type MusicAccountBindingAuditView,
+  type MusicAccountsAuditResponse,
   type MusicDenylistEntryView,
   type MusicProviderQuotaView,
   type MusicProviderView,
@@ -36,6 +37,7 @@ import {
   formatCapability,
   formatDateTime,
 } from '../musicLabels'
+import ProviderAudioDelivery from './ProviderAudioDelivery.vue'
 import ProviderPoolActionModal, { type PoolActionTarget } from './ProviderPoolActionModal.vue'
 
 const props = defineProps<{
@@ -56,10 +58,18 @@ const statusFilter = ref('ALL')
 const page = ref(1)
 const size = ref(10)
 
-const bindings = ref<MusicAccountBindingAuditView[]>([])
-const reservations = ref<MusicReservationAuditView[]>([])
-const denylist = ref<MusicDenylistEntryView[]>([])
-const actionTarget = ref<PoolActionTarget | null>(null)
+type Details = MusicAccountsAuditResponse & { denylist: MusicDenylistEntryView[] }
+type DrawerDialog =
+  | { action: PoolActionTarget; unblock?: never }
+  | { action?: never; unblock: { ownerKey: string; confirm: () => Promise<void> } }
+
+let request: AbortController | undefined
+const details = shallowRef<Details>()
+const bindings = computed(() => details.value?.bindings ?? [])
+const reservations = computed(() => details.value?.reservations ?? [])
+const denylist = computed(() => details.value?.denylist ?? [])
+const dialog = shallowRef<DrawerDialog>()
+const dialogKey = ref(0)
 
 const drawerTabs = computed(() => [
   { id: 'accounts', label: `账号 ${bindings.value.length}` },
@@ -145,57 +155,127 @@ function dotClass(status?: string): string {
   return ''
 }
 
+function closeDialog() {
+  if (!dialog.value) return
+  // Halo 的弹窗需先以不可见状态挂载，关闭后换实例，隔离延迟的 close。
+  dialog.value = undefined
+  dialogKey.value++
+}
+
+function clearDetails() {
+  request?.abort()
+  request = undefined
+  loading.value = false
+  details.value = undefined
+  page.value = 1
+  closeDialog()
+}
+
 async function load() {
+  clearDetails()
   const p = props.provider?.id
   if (!p) return
+  // 每次加载独有的控制器也标识请求代次，兼容不响应取消的客户端。
+  const current = new AbortController()
+  request = current
+  const { signal } = current
+  const isCurrent = () => request === current && props.provider?.id === p
   loading.value = true
   try {
     const [accRes, denyRes] = await Promise.all([
-      musicConsoleApi.listConsoleProviderAccounts({ p }),
-      musicConsoleApi.listConsoleDenylist({ p }),
+      musicConsoleApi.listConsoleProviderAccounts({ p }, { signal }),
+      musicConsoleApi.listConsoleDenylist({ p }, { signal }),
     ])
-    bindings.value = accRes.data.bindings ?? []
-    reservations.value = accRes.data.reservations ?? []
-    denylist.value = denyRes.data.items ?? []
+    if (!isCurrent()) return
+    if (accRes.data.provider !== p) throw new Error('音源不匹配')
+    details.value = { ...accRes.data, denylist: denyRes.data.items ?? [] }
   } catch (e) {
+    if (!isCurrent()) return
+    current.abort()
     Toast.error(formatApiError(e, '加载详情失败'))
   } finally {
-    loading.value = false
+    if (isCurrent()) {
+      request = undefined
+      loading.value = false
+    }
   }
 }
 
-async function handleMutated() {
-  await load()
-  if (props.provider) emit('mutated', props.provider.id)
+function handleMutated(source: Details) {
+  if (details.value !== source || source.provider !== props.provider?.id) return
+  void load()
+  emit('mutated', source.provider)
 }
 
-function unblock(ownerKey: string) {
-  if (!props.provider) return
-  const pid = props.provider.id
-  Dialog.info({
-    title: '移出黑名单',
-    description: `恢复 ${ownerKey} 绑定资格？`,
-    confirmText: '移出',
-    cancelText: '取消',
-    onConfirm: async () => {
-      try {
-        await musicConsoleApi.removeConsoleDenylist({
-          ...MUSIC_WRITE_HEADER,
-          p: pid,
-          musicRemoveDenylistRequest: { ownerKey },
-        })
-        Toast.success('已移出')
-        await handleMutated()
-      } catch (e) {
-        Toast.error(formatApiError(e, '操作失败'))
-      }
+function openAction(
+  row: MusicAccountBindingAuditView | MusicReservationAuditView,
+  initialDeny = false,
+) {
+  const source = details.value
+  if (dialog.value || !source || source.provider !== props.provider?.id) return
+  const binding = 'bindingId' in row
+  if (binding ? !bindings.value.includes(row) : !reservations.value.includes(row)) return
+  dialog.value = {
+    action: {
+      providerId: source.provider,
+      mode: binding ? 'revoke' : 'cancel-res',
+      bindingId: binding ? row.bindingId : '',
+      opId: binding ? '' : row.opId,
+      ownerKey: row.ownerKey,
+      label: binding ? row.profile?.nickname || row.accountId : row.ownerKey,
+      initialDeny,
     },
-  })
+  }
+}
+
+const actionEvents = computed(() => {
+  const opened = dialog.value
+  const source = details.value
+  return {
+    done() {
+      if (opened?.action && dialog.value === opened && source) handleMutated(source)
+    },
+    close() {
+      if (opened?.action && dialog.value === opened) closeDialog()
+    },
+  }
+})
+
+function unblock(entry: MusicDenylistEntryView) {
+  const source = details.value
+  if (dialog.value || !source || source.provider !== props.provider?.id) return
+  if (!source.denylist.includes(entry)) return
+  const { ownerKey } = entry
+  const isCurrent = () =>
+    dialog.value?.unblock?.confirm === confirm &&
+    details.value === source &&
+    props.provider?.id === source.provider
+  const confirm = async () => {
+    if (!isCurrent()) return
+    try {
+      await musicConsoleApi.removeConsoleDenylist({
+        ...MUSIC_WRITE_HEADER,
+        p: source.provider,
+        musicRemoveDenylistRequest: { ownerKey },
+      })
+      if (!isCurrent()) return
+      Toast.success('已移出')
+      handleMutated(source)
+    } catch (e) {
+      if (isCurrent()) Toast.error(formatApiError(e, '操作失败'))
+    }
+  }
+  dialog.value = { unblock: { ownerKey, confirm } }
+}
+
+function close() {
+  clearDetails()
+  emit('close')
 }
 
 function onEsc(e: KeyboardEvent) {
-  if (e.key === 'Escape' && props.provider && !actionTarget.value) {
-    emit('close')
+  if (e.key === 'Escape' && props.provider && !dialog.value) {
+    close()
   }
 }
 
@@ -205,18 +285,22 @@ watch([poolSub, query, statusFilter], () => {
 
 watch(
   () => props.provider?.id,
-  (id) => {
+  () => {
     query.value = ''
     statusFilter.value = 'ALL'
     poolSub.value = 'bindings'
     tab.value = 'accounts'
-    if (id) void load()
+    size.value = 10
+    void load()
   },
   { immediate: true },
 )
 
 onMounted(() => window.addEventListener('keydown', onEsc))
-onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
+onBeforeUnmount(() => {
+  clearDetails()
+  window.removeEventListener('keydown', onEsc)
+})
 </script>
 
 <template>
@@ -224,7 +308,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
     <div
       v-if="props.provider"
       class="music-scope wb-drawer-mask"
-      @click.self="emit('close')"
+      @click.self="close"
     >
       <aside class="wb-drawer" role="dialog" :aria-label="props.provider.displayName">
         <header class="wb-drawer-head">
@@ -255,7 +339,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
               class="wb-icon-btn"
               title="关闭"
               aria-label="关闭抽屉"
-              @click="emit('close')"
+              @click="close"
             >
               <RiCloseLine />
             </button>
@@ -272,9 +356,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
         </div>
 
         <div class="wb-drawer-body">
-          <VLoading
-            v-if="loading && bindings.length === 0 && reservations.length === 0 && denylist.length === 0"
-          />
+          <slot name="playback" />
+          <VLoading v-if="loading" />
 
           <!-- Tab 1: 账号池 -->
           <template v-else-if="tab === 'accounts'">
@@ -361,34 +444,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
                       <template #popper>
                         <VDropdownItem
                           v-close-popper
-                          @click="
-                            actionTarget = {
-                              mode: 'revoke',
-                              providerId: props.provider!.id,
-                              bindingId: b.bindingId,
-                              ownerKey: b.ownerKey,
-                              opId: '',
-                              label: b.profile?.nickname || b.accountId,
-                              initialDeny: false,
-                            }
-                          "
+                          @click="openAction(b)"
                         >
                           强制解绑
                         </VDropdownItem>
                         <VDropdownItem
                           v-close-popper
                           type="danger"
-                          @click="
-                            actionTarget = {
-                              mode: 'revoke',
-                              providerId: props.provider!.id,
-                              bindingId: b.bindingId,
-                              ownerKey: b.ownerKey,
-                              opId: '',
-                              label: b.profile?.nickname || b.accountId,
-                              initialDeny: true,
-                            }
-                          "
+                          @click="openAction(b, true)"
                         >
                           强退并拉黑
                         </VDropdownItem>
@@ -407,22 +470,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
                 <div v-for="r in pagedReservations" :key="r.opId" class="wb-list-item" style="padding: 0.55rem 0.625rem">
                   <div class="wb-stack wb-trunc" style="gap: 0.1rem">
                     <span class="wb-trunc" style="font-size: 0.8125rem">{{ r.ownerKey }}</span>
-                    <span class="wb-soft wb-num">{{ r.flowId }} · 截止 {{ formatDateTime(r.slotDeadline) }}</span>
+                    <span class="wb-soft wb-num">截止 {{ formatDateTime(r.slotDeadline) }}</span>
                   </div>
                   <VButton
                     size="xs"
                     type="danger"
-                    @click="
-                      actionTarget = {
-                        mode: 'cancel-res',
-                        providerId: props.provider!.id,
-                        bindingId: '',
-                        ownerKey: r.ownerKey,
-                        opId: r.opId,
-                        label: r.ownerKey,
-                        initialDeny: false,
-                      }
-                    "
+                    @click="openAction(r)"
                   >
                     取消
                   </VButton>
@@ -440,7 +493,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
                     <span class="wb-trunc" style="font-size: 0.8125rem">{{ d.ownerKey }}</span>
                     <span class="wb-soft wb-trunc">{{ d.reason || formatDateTime(d.deniedAt) }}</span>
                   </div>
-                  <VButton size="xs" @click="unblock(d.ownerKey)">移出</VButton>
+                  <VButton size="xs" @click="unblock(d)">移出</VButton>
                 </div>
               </div>
             </template>
@@ -495,9 +548,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
             <VDescription>
               <VDescriptionItem label="能力">
                 <div class="wb-tags">
-                  <VTag v-for="c in props.provider.capabilities" :key="c">
-                    {{ formatCapability(c) }}
-                  </VTag>
+                  <template v-for="c in props.provider.capabilities" :key="c">
+                    <VTag v-if="c !== 'MEDIA_PROXY' || !props.provider.trackDelivery">
+                      {{ formatCapability(c) }}
+                    </VTag>
+                  </template>
+                  <ProviderAudioDelivery :provider="props.provider" />
                 </div>
               </VDescriptionItem>
               <VDescriptionItem label="歌词">
@@ -509,24 +565,34 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc))
               <VDescriptionItem v-if="props.quota" label="名额硬顶">
                 <span class="wb-mono">{{ props.quota.maxAllowedBindings }}</span>
               </VDescriptionItem>
-              <VDescriptionItem v-if="props.quota" label="策略版本">
-                <span class="wb-mono">v{{ props.quota.policyVersion }}</span>
-              </VDescriptionItem>
-              <VDescriptionItem v-if="props.quota" label="授权代次">
-                <span class="wb-mono">{{ props.quota.authzEpoch }}</span>
-              </VDescriptionItem>
-              <VDescriptionItem v-if="props.quota" label="待删密钥">
+              <VDescriptionItem v-if="props.quota?.pendingSecretDeletes" label="待清理的登录信息">
                 <span class="wb-mono">{{ props.quota.pendingSecretDeletes }}</span>
               </VDescriptionItem>
             </VDescription>
+            <details v-if="props.quota" class="wb-soft">
+              <summary>诊断信息</summary>
+              <div class="wb-num">策略版本 {{ props.quota.policyVersion }} · 授权代次 {{ props.quota.authzEpoch }}</div>
+            </details>
           </template>
         </div>
 
         <ProviderPoolActionModal
-          :target="actionTarget"
-          @close="actionTarget = null"
-          @done="handleMutated"
+          :key="dialogKey"
+          :target="dialog?.action ?? null"
+          v-on="actionEvents"
         />
+        <Teleport to="body">
+          <VDialog
+            :key="dialogKey"
+            :visible="!!dialog?.unblock"
+            title="移出黑名单"
+            :description="dialog?.unblock ? `恢复 ${dialog.unblock.ownerKey} 绑定资格？` : ''"
+            confirm-text="移出"
+            cancel-text="取消"
+            :on-confirm="dialog?.unblock?.confirm"
+            @close="closeDialog"
+          />
+        </Teleport>
       </aside>
     </div>
   </Transition>

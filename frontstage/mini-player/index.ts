@@ -43,6 +43,7 @@ export type {
     NcmThemePlayerApi,
     NcmThemeSnapshot,
     NcmThemeTrack,
+    PlaybackResult,
     SharedPlaybackSession,
 } from './foliaPlayer.js';
 
@@ -104,7 +105,7 @@ function initMiniPlayer(): void {
                 try { fn(snap); } catch { /* isolate subscriber */ }
             }
         }
-    }, brandTitle);
+    }, brandTitle, resumeEnabled);
 
     const controls = createThemePlayer(playback, views, showFloating);
     musicPlayer = createMusicPlayer(playback, stateListeners);
@@ -157,7 +158,7 @@ function initMiniPlayer(): void {
                 <button class="reset-position" type="button">恢复默认位置</button>
             </div>
             <span class="status" role="status"></span>
-            <a class="binding" href="/music/library" hidden>绑定音乐账号</a>
+            <a class="binding" href="/uc/music" hidden>绑定音乐账号</a>
         </section>`;
 
     class MiniPlayer extends HTMLElement {
@@ -662,7 +663,7 @@ function initMiniPlayer(): void {
     const startBootstrap = () => {
         if (document.visibilityState !== 'visible') return;
         document.removeEventListener('visibilitychange', startBootstrap);
-        void playback.bootstrap(resumeEnabled, autoPlay);
+        void playback.bootstrap(autoPlay);
     };
     document.addEventListener('visibilitychange', startBootstrap);
     startBootstrap();

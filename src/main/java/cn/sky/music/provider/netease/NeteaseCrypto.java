@@ -2,6 +2,8 @@ package cn.sky.music.provider.netease;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import cn.sky.music.spi.MusicErrorCode;
+import cn.sky.music.spi.MusicException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
@@ -97,16 +99,33 @@ public final class NeteaseCrypto {
         return sb.toString();
     }
 
-    /** 构造 {@code register/anonimous} 的 XOR + MD5 Base64 用户名载荷。 */
-    public static String encodeAnonymousUsername(String deviceId) {
+    /**
+     * 游客注册对内层 Base64 含 '+' 或 '/' 的摘要会返回业务码 400。
+     * 仅在本地生成新游客标识时检查，保留标准编码和填充，个人设备标识不参与。
+     */
+    static String randomGuestDeviceId() {
+        for (int attempt = 0; attempt < 64; attempt++) {
+            String deviceId = randomDeviceIdHex();
+            String digest = anonymousDigest(deviceId);
+            if (digest.indexOf('+') < 0 && digest.indexOf('/') < 0) {
+                return deviceId;
+            }
+        }
+        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "无法生成网易云游客标识");
+    }
+
+    private static String anonymousDigest(String deviceId) {
         byte[] raw = deviceId.getBytes(UTF_8);
         byte[] xored = new byte[raw.length];
         for (int i = 0; i < raw.length; i++) {
             xored[i] = (byte) (raw[i] ^ ANON_XOR_KEY[i % ANON_XOR_KEY.length]);
         }
-        byte[] md5 = md5Bytes(xored);
-        String digestB64 = Base64.getEncoder().encodeToString(md5);
-        return Base64.getEncoder().encodeToString((deviceId + " " + digestB64).getBytes(UTF_8));
+        return Base64.getEncoder().encodeToString(md5Bytes(xored));
+    }
+
+    /** 构造 {@code register/anonimous} 的 XOR + MD5 Base64 用户名载荷。 */
+    public static String encodeAnonymousUsername(String deviceId) {
+        return Base64.getEncoder().encodeToString((deviceId + " " + anonymousDigest(deviceId)).getBytes(UTF_8));
     }
 
     public static Map<String, String> weapi(String json) {

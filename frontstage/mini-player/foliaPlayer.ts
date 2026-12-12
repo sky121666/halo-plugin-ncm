@@ -34,12 +34,19 @@ export interface MiniPlayerState {
     expanded: boolean;
     playingElsewhere: boolean;
     needsUserGesture: boolean;
+    /** Never contains an upstream response or message. Cleared for every command. */
+    failureReason?: PlaybackFailureReason;
 }
 
+// Command completion, independent of the later media 'playing' event.
+export type PlaybackResult = 'success' | 'cancelled' | 'error';
+/** A deliberately small, presentation-safe reason for callers outside Folia. */
+export type PlaybackFailureReason = 'auth-required' | 'unavailable' | 'rate-limited' | 'network' | 'unknown';
+
 export interface MusicPlayerApi {
-    playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<void>;
-    playQueue(items: MiniTrack[], startIndex?: number): Promise<void>;
-    playPlaylist(playlistRef: string, startIndex?: number): Promise<void>;
+    playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<PlaybackResult>;
+    playQueue(items: MiniTrack[], startIndex?: number): Promise<PlaybackResult>;
+    playPlaylist(playlistRef: string, startIndex?: number): Promise<PlaybackResult>;
     toggle(): Promise<void>;
     pause(): void;
     next(): Promise<void>;
@@ -316,6 +323,23 @@ function clamp(v: number, min: number, max: number): number {
     return Math.max(min, Math.min(max, v));
 }
 
+// The iframe may be built separately, so use an intentionally tiny structural contract.
+// Do not inspect error text: it can be localized, provider supplied, or contain a URL.
+function playbackFailureReason(error: unknown): PlaybackFailureReason {
+    if (!error || typeof error !== 'object') return 'unknown';
+    const value = error as { cardFailure?: unknown; status?: unknown; code?: unknown };
+    if (value.cardFailure === 'auth-required' || value.cardFailure === 'unavailable'
+        || value.cardFailure === 'rate-limited' || value.cardFailure === 'network') {
+        return value.cardFailure;
+    }
+    if (value.status === 401 || value.code === 'auth_required' || value.code === 'AUTH_REQUIRED') return 'auth-required';
+    if (value.status === 429 || value.code === 'RATE_LIMITED') return 'rate-limited';
+    if (value.status === 404 || value.status === 410 || value.code === 'NO_AUDIO' || value.code === 'TAKEN_DOWN') {
+        return 'unavailable';
+    }
+    return 'unknown';
+}
+
 function readSavedPreviewFromStorage(): SavedPreview | null {
     try {
         const rawStr = window.sessionStorage.getItem(SHARED_SESSION_KEY);
@@ -323,11 +347,15 @@ function readSavedPreviewFromStorage(): SavedPreview | null {
         const parsed = JSON.parse(rawStr) as Partial<SharedPlaybackSession>;
         if (!Array.isArray(parsed.queue) || parsed.queue.length === 0) return null;
         if (typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt > 3_600_000) return null;
-        const queue = parsed.queue.filter((t): t is MiniTrack => Boolean(t && typeof t.ref === 'string' && typeof t.title === 'string'));
-        if (queue.length === 0) return null;
-        const idx = clamp(typeof parsed.index === 'number' ? parsed.index : 0, 0, queue.length - 1);
+        const queue = parsed.queue;
+        // The frame restores the whole queue. Dropping individual rows would shift its index.
+        if (!queue.every(t => t && typeof t.ref === 'string' && typeof t.title === 'string')) return null;
+        const idx = clamp(Math.trunc(parsed.index ?? 0) || 0, 0, queue.length - 1);
         const cur = queue[idx];
-        const hasPersonal = Boolean(parsed.playlistPersonal) || queue.some(t => Boolean(t.personal));
+        // Legacy cloud snapshots can lack both personal flags. The first two ResourceRef
+        // bytes (version 1, CLOUD_TRACK 8) encode to AQ followed by g, h, i or j in Base64URL.
+        const hasPersonal = Boolean(parsed.playlistPersonal)
+            || queue.some(t => t.personal || 'haloBindingId' in t || /^AQ[g-j]/.test(t.ref));
         const dur = cur?.durationMs && Number.isFinite(cur.durationMs) ? cur.durationMs / 1000 : 0;
         const pos = typeof parsed.positionSec === 'number' && Number.isFinite(parsed.positionSec)
             ? Math.max(0, parsed.positionSec) : 0;
@@ -372,6 +400,7 @@ export class FoliaPlayer {
     private returnTo: string;
     private pendingOp?: AbortController;
     private failure?: string;
+    private failureReason?: PlaybackFailureReason;
     private notice?: 'binding-required' | 'empty';
     private gestureNeeded = false;
     private userActed = false;
@@ -386,13 +415,14 @@ export class FoliaPlayer {
     constructor(
         private readonly publish: () => void,
         private readonly brandTitle = '网抑云',
+        private readonly resumeEnabled = true,
     ) {
         const randId = typeof crypto !== 'undefined' && crypto.randomUUID
             ? crypto.randomUUID()
             : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
         this.documentOwner = `halo-doc:${randId}`;
         this.returnTo = isMusicRoute(location.href) ? '/' : pagePath();
-        this.savedPreview = readSavedPreviewFromStorage();
+        this.savedPreview = resumeEnabled ? readSavedPreviewFromStorage() : null;
         this.lockChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LOCK_CHANNEL) : null;
         this.authChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(AUTH_CHANNEL) : null;
         this.installCrossTabListeners();
@@ -465,6 +495,7 @@ export class FoliaPlayer {
         this.savedPreview = null;
         this.notice = undefined;
         this.failure = reason;
+        this.failureReason = reason ? 'unknown' : undefined;
         this.gestureNeeded = false;
         this.cancelPending();
         try {
@@ -614,6 +645,7 @@ export class FoliaPlayer {
     get playingElsewhere(): boolean { return this.elsewhere; }
     get needsUserGesture(): boolean { return this.gestureNeeded || Boolean(this.engine?.view().needsUserGesture); }
     get bindingRequired(): boolean { return this.notice === 'binding-required' || Boolean(this.engine?.view().bindingRequired); }
+    get latestFailureReason(): PlaybackFailureReason | undefined { return this.failureReason; }
 
     private visibleSavedPreview(): SavedPreview | null {
         const p = this.savedPreview;
@@ -638,7 +670,9 @@ export class FoliaPlayer {
         const live = this.engine?.view();
         const preview = this.visibleSavedPreview();
         const savedTrack = preview?.queue[preview.index];
-        const visible: PlaybackView = live ?? (savedTrack ? {
+        // The frame publishes an empty idle view before its paused restore has landed.
+        const showSaved = savedTrack && (!live || (live.phase === 'idle' && !live.track.id));
+        const visible: PlaybackView = showSaved ? {
             track: {
                 id: savedTrack.ref,
                 title: savedTrack.title,
@@ -654,7 +688,7 @@ export class FoliaPlayer {
             phase: 'paused',
             trial: false,
             note: '',
-        } : {
+        } : live ?? {
             track: { id: '', title: this.brandTitle, artist: '' },
             size: 0,
             index: 0,
@@ -663,7 +697,7 @@ export class FoliaPlayer {
             phase: 'idle',
             trial: false,
             note: '',
-        });
+        };
 
         if (this.elsewhere) {
             return { ...visible, phase: visible.track.id ? 'paused' : 'idle', note: '正在其他页面播放' };
@@ -695,7 +729,7 @@ export class FoliaPlayer {
         const { signal } = controller;
         const promise = this.ready().then(async engine => {
             if (!signal.aborted && !engine.view().track.id) {
-                const restored = await engine.restoreSharedSession(false, signal);
+                const restored = this.resumeEnabled && await engine.restoreSharedSession(false, signal);
                 if (!signal.aborted && !restored && !engine.view().track.id) {
                     const notice = await engine.playEntryPlaylist(false, signal);
                     if (!signal.aborted && (notice === 'binding-required' || notice === 'empty')) {
@@ -716,14 +750,14 @@ export class FoliaPlayer {
         return promise;
     }
 
-    async bootstrap(resumeEnabled: boolean, autoPlay: boolean): Promise<void> {
+    async bootstrap(autoPlay: boolean): Promise<void> {
         await Promise.all([
             this.refreshProvidersAndScope(false),
             new Promise<void>(resolve => window.setTimeout(resolve, 120)),
         ]);
         if (this.elsewhere || this.userActed) return;
         const preview = this.visibleSavedPreview();
-        if (resumeEnabled && preview?.playing) {
+        if (this.resumeEnabled && preview?.playing) {
             await this.runWithEngine(async (engine, signal) => {
                 await engine.restoreSharedSession(true, signal);
             });
@@ -767,7 +801,7 @@ export class FoliaPlayer {
                 await engine.resume();
                 return;
             }
-            const restored = await engine.restoreSharedSession(true, signal);
+            const restored = this.resumeEnabled && await engine.restoreSharedSession(true, signal);
             if (!restored && !signal.aborted) {
                 const notice = await engine.playEntryPlaylist(false, signal);
                 if (!signal.aborted && (notice === 'binding-required' || notice === 'empty')) {
@@ -812,7 +846,7 @@ export class FoliaPlayer {
             return;
         }
         void this.runWithEngine(async (engine, signal) => {
-            await engine.restoreSharedSession(false, signal);
+            if (this.resumeEnabled) await engine.restoreSharedSession(false, signal);
             if (!signal.aborted) engine.step(direction);
         });
     }
@@ -839,22 +873,22 @@ export class FoliaPlayer {
         this.publish();
     }
 
-    async playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<void> {
+    playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<PlaybackResult> {
         this.userActed = true;
         this.attempt?.finish('cancelled');
-        await this.runWithEngine((engine, signal) => engine.playTrack(ref, meta, signal));
+        return this.runWithEngine((engine, signal) => engine.playTrack(ref, meta, signal));
     }
 
-    async playQueue(items: MiniTrack[], startIndex = 0): Promise<void> {
+    playQueue(items: MiniTrack[], startIndex = 0): Promise<PlaybackResult> {
         this.userActed = true;
         this.attempt?.finish('cancelled');
-        await this.runWithEngine((engine, signal) => engine.playQueue(items, startIndex, signal));
+        return this.runWithEngine((engine, signal) => engine.playQueue(items, startIndex, signal));
     }
 
-    async playPlaylist(playlistRef: string, startIndex = 0): Promise<void> {
+    playPlaylist(playlistRef: string, startIndex = 0): Promise<PlaybackResult> {
         this.userActed = true;
         this.attempt?.finish('cancelled');
-        await this.runWithEngine((engine, signal) => engine.playPlaylist(playlistRef, startIndex, signal));
+        return this.runWithEngine((engine, signal) => engine.playPlaylist(playlistRef, startIndex, signal));
     }
 
     playAt(index: number): boolean {
@@ -872,26 +906,31 @@ export class FoliaPlayer {
         this.attempt?.finish('cancelled');
     }
 
-    private async runWithEngine(task: (engine: FoliaPlayback, signal: AbortSignal) => Promise<void> | void): Promise<void> {
-        if (this.elsewhere) return;
+    private async runWithEngine(task: (engine: FoliaPlayback, signal: AbortSignal) => Promise<void> | void): Promise<PlaybackResult> {
+        if (this.elsewhere) return 'cancelled';
         this.preparing?.controller.abort();
         this.pendingOp?.abort();
         const req = this.pendingOp = new AbortController();
         this.failure = undefined;
+        this.failureReason = undefined;
         this.notice = undefined;
         this.gestureNeeded = false;
         this.publish();
         try {
             const engine = await this.ready();
-            if (req.signal.aborted) return;
+            if (req.signal.aborted) return 'cancelled';
             await task(engine, req.signal);
+            return req.signal.aborted ? 'cancelled' : 'success';
         } catch (err) {
-            if (!req.signal.aborted) {
-                this.failure = err instanceof Error ? err.message : '播放器加载失败，点击重试';
-                if (this.pendingOp === req) {
-                    this.attempt?.finish('error');
-                }
+            if (req.signal.aborted || this.pendingOp !== req) return 'cancelled';
+            if (err && typeof err === 'object' && 'name' in err && err.name === 'AbortError') {
+                this.attempt?.finish('cancelled');
+                return 'cancelled';
             }
+            this.failure = '暂时无法播放，请重试';
+            this.failureReason = playbackFailureReason(err);
+            this.attempt?.finish('error');
+            return 'error';
         } finally {
             if (this.pendingOp === req) {
                 this.pendingOp = undefined;
@@ -1131,7 +1170,7 @@ export function createMusicPlayer(
             }))
             : playback.savedMiniQueue.slice();
         const idx = miniQueue.length > 0 ? clamp(view.index, 0, miniQueue.length - 1) : -1;
-        const current = idx >= 0 ? miniQueue[idx] : (view.track.id ? {
+        const current = idx >= 0 ? miniQueue[idx] ?? null : (view.track.id ? {
             ref: view.track.id,
             title: view.track.title,
             artist: view.track.artist,
@@ -1154,6 +1193,7 @@ export function createMusicPlayer(
             expanded: playback.isExpanded(),
             playingElsewhere: playback.playingElsewhere,
             needsUserGesture: Boolean(view.needsUserGesture) || playback.needsUserGesture,
+            failureReason: view.phase === 'error' ? playback.latestFailureReason : undefined,
         };
     };
 

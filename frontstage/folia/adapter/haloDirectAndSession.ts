@@ -12,7 +12,6 @@ import {
 import { queueStartsSoFar } from '../components/app/playback/start/queueStarts';
 import type { OnlineGridViewCollectionDescriptor } from '../library/core/collection/collection.contract';
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
-import { getSongResourceCacheKey } from '../services/onlineMusic/resourceKeys';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
 import { currentTime } from '../stores/motionSignals';
@@ -24,7 +23,7 @@ import {
 import { openSettings } from '../stores/useSettingsModalStore';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 import { PlayerState, type SongResult } from '../types';
-import { getOnlineProviderIdForSong, getPlaybackSongKey } from '../utils/appPlaybackGuards';
+import { getOnlineProviderIdForSong, getPlaybackSongKey, playbackQueueIndex } from '../utils/appPlaybackGuards';
 import { whenHaloFrontstageReady } from './entry';
 import {
     fetchHaloProviders,
@@ -35,7 +34,7 @@ import {
 import { getHaloProviderDescriptor, getHaloProviderDescriptors } from './haloAuthFlows';
 import { omitUnrenewableHaloCover, refreshHaloRestoredCovers } from './haloCoverRefresh';
 import { loadHaloFeaturedPlaylists, noteHaloUserSelectedTab, setHaloFeaturedTabActive } from './haloFeaturedStore';
-import { activeHaloBinding, loadHaloPlaylistSongs } from './haloPlaylistPlayback';
+import { activeHaloBinding, markHaloPlaylistRow, streamHaloPlaylist } from './haloPlaylistPlayback';
 import { buildScopeTag, getActivePrivacyScope } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
 
@@ -151,8 +150,9 @@ function songToSharedTrack(song: SongResult): SharedMiniTrack | null {
     const pd = (song.sourceRef.providerData ?? {}) as Record<string, unknown>;
     const serverId = typeof pd.serverId === 'string' && pd.serverId ? pd.serverId : null;
     const cloud = song.sourceRef.variant === 'cloud';
-    const binding = cloud ? activeHaloBinding(provider, serverId) : undefined;
-    if (cloud && (!binding || pd.haloBindingId !== binding)) return null;
+    const bound = cloud || pd.haloBindingId !== undefined;
+    const binding = bound ? activeHaloBinding(provider, serverId) : undefined;
+    if (bound && (!binding || pd.haloBindingId !== binding)) return null;
     let ref: string;
     try {
         ref = encodeResourceRef({ provider, serverId, kind: cloud ? 'CLOUD_TRACK' : 'TRACK', itemId });
@@ -201,7 +201,7 @@ export function sharedTrackToSongResult(t: SharedMiniTrack): SongResult | null {
     if (!provider || !itemId) return null;
     // A bare cloud ref contains no account identity. Never infer its old owner from a new login.
     let binding: string | undefined;
-    if (cloud && (t.scopeTag !== undefined || t.haloBindingId !== undefined)) {
+    if ((cloud && t.scopeTag !== undefined) || t.haloBindingId !== undefined) {
         binding = activeHaloBinding(provider, serverId);
         if (!binding || t.scopeTag !== buildScopeTag()
             || (t.haloBindingId !== undefined && t.haloBindingId !== binding)) return null;
@@ -246,7 +246,7 @@ function windowQueueAround<T>(items: T[], activeIndex: number, maxLen: number): 
     return { items: items.slice(start, start + maxLen), index: safeIdx - start };
 }
 
-let activeAudioEl: HTMLAudioElement | null = null;
+let activeBridge: React.RefObject<HaloRuntimeBridgeOptions> | null = null;
 let lastPersistedAt = 0;
 
 export function saveHaloSharedPlaybackSnapshot(force = false): void {
@@ -261,12 +261,7 @@ export function saveHaloSharedPlaybackSnapshot(force = false): void {
     if (!cur || cur.sourceRef?.kind !== 'online') return;
 
     const rawQueue = pb.playQueue.length > 0 ? pb.playQueue : [cur];
-    let currentIndex = rawQueue.indexOf(cur);
-    if (currentIndex < 0) {
-        // A refreshed song may be a copy. The ordinary playback key does not include cloud or NAS identity.
-        const key = getSongResourceCacheKey('audio', cur);
-        currentIndex = rawQueue.findIndex(song => getSongResourceCacheKey('audio', song) === key);
-    }
+    const currentIndex = playbackQueueIndex(rawQueue, cur);
     // Bound the work on each periodic save, including for a many-thousand-song queue.
     const windowed = windowQueueAround(rawQueue, currentIndex, MAX_PERSISTED_TRACKS);
     const mapped: SharedMiniTrack[] = [];
@@ -288,10 +283,15 @@ export function saveHaloSharedPlaybackSnapshot(force = false): void {
     }
 
     const audioSettings = useAudioSettingsStore.getState();
-    const audioEl = activeAudioEl ?? document.querySelector('audio');
-    const pos = audioEl && Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+    const audioEl = activeBridge?.current.audioRef.current ?? document.querySelector('audio');
+    const pending = activeBridge?.current.pendingResumeTimeRef.current;
+    // A paused handoff has only the displayed clock. While the new deck loads, its initial
+    // zero is a placeholder. Once the seek is consumed the deck owns even a real zero.
+    const waiting = !pb.audioSrc || !audioEl || (pending != null && audioEl.readyState < 1);
+    const seconds = waiting ? pending ?? currentTime.get() : audioEl.currentTime;
+    const pos = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
     const playing = pb.playerState === PlayerState.PLAYING
-        || Boolean(audioEl && !audioEl.paused && !audioEl.ended && audioEl.currentSrc);
+        || Boolean(pb.audioSrc && audioEl && !audioEl.paused && !audioEl.ended && audioEl.currentSrc);
 
     const payload: SharedPlaybackSession = {
         version: 1,
@@ -386,17 +386,65 @@ export interface HaloRuntimeBridgeOptions {
         song: SongResult,
         queue?: SongResult[],
         isFm?: boolean,
-        options?: { shouldNavigateToPlayer?: boolean },
+        options?: { shouldNavigateToPlayer?: boolean; haloCancelled?: () => boolean; startAtSec?: number },
     ) => Promise<void> | void;
 }
 
-function loadPausedPlayback(song: SongResult, queue: SongResult[], positionSec: number): void {
+function loadPausedPlayback(
+    song: SongResult, queue: SongResult[], positionSec: number,
+    pending = activeBridge?.current.pendingResumeTimeRef,
+): void {
     const playback = usePlaybackStore.getState();
+    // Publishing the song and queue synchronously notifies the snapshot subscription.
+    playback.setAudioSrc(null);
+    if (pending) pending.current = positionSec || null;
+    currentTime.set(positionSec);
     makeSongCurrent(song);
     playback.setPlayQueue(queue);
     playback.setDuration(song.durationMs ? song.durationMs / 1000 : 0);
-    currentTime.set(positionSec);
     playback.setPlayerState(PlayerState.PAUSED);
+}
+
+function readSharedPlaybackSession(removeInvalid: boolean) {
+    if (typeof window === 'undefined' || !hasHaloRuntimeConfig()) return null;
+    const cfg = getHaloRuntimeConfig();
+    if (!cfg.resumeAcrossPages) return null;
+    try {
+        const raw = window.sessionStorage.getItem(SHARED_SESSION_KEY);
+        if (!raw) return null;
+        const saved = JSON.parse(raw) as Partial<SharedPlaybackSession>;
+        if (saved.source !== 'mini-player' && saved.source !== 'folia') return null;
+        const fresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt < 3_600_000;
+        if (!fresh || !Array.isArray(saved.queue) || saved.queue.length === 0) return null;
+        const hasPersonal = Boolean(saved.playlistPersonal) || saved.queue.some(t => t?.personal);
+        const scopeOk = !hasPersonal
+            || (typeof saved.scopeTag === 'string' && saved.scopeTag.length > 0 && saved.scopeTag === buildScopeTag());
+        if (!scopeOk) {
+            if (removeInvalid) window.sessionStorage.removeItem(SHARED_SESSION_KEY);
+            return null;
+        }
+        const restored: SongResult[] = [];
+        for (const track of saved.queue) {
+            // Old mini-player snapshots only carried the scope on the enclosing queue. A cloud
+            // row always requires that scope, even when the old personal flags are absent.
+            const song = !track || (track.scopeTag !== undefined && track.scopeTag !== saved.scopeTag)
+                ? null : sharedTrackToSongResult({ ...track, scopeTag: saved.scopeTag ?? '' });
+            if (!song) {
+                if (removeInvalid) window.sessionStorage.removeItem(SHARED_SESSION_KEY);
+                return null;
+            }
+            restored.push(song);
+        }
+        return { saved, restored };
+    } catch {
+        return null;
+    }
+}
+
+// A valid tab handoff takes precedence over the older IndexedDB session. In particular
+// the latter must not request an audio URL while an embedded, paused queue is opening.
+export function hasHaloSharedPlaybackSession(): boolean {
+    return readSharedPlaybackSession(false) !== null;
 }
 
 export async function restoreHaloSharedPlaybackSession(
@@ -404,38 +452,13 @@ export async function restoreHaloSharedPlaybackSession(
     autoplay: boolean | 'auto' = 'auto',
     options?: { shouldNavigateToPlayer?: boolean; isCancelled?: () => boolean },
 ): Promise<boolean> {
-    if (typeof window === 'undefined' || !hasHaloRuntimeConfig()) return false;
-    const cfg = getHaloRuntimeConfig();
-    if (!cfg.resumeAcrossPages) return false;
+    const session = readSharedPlaybackSession(true);
+    if (!session) return false;
+    const { saved, restored } = session;
     try {
-        const raw = window.sessionStorage.getItem(SHARED_SESSION_KEY);
-        if (!raw) return false;
-        const saved = JSON.parse(raw) as Partial<SharedPlaybackSession>;
-        if (saved.source !== 'mini-player' && saved.source !== 'folia') return false;
-        const fresh = typeof saved.savedAt === 'number' && Date.now() - saved.savedAt < 3_600_000;
-        if (!fresh || !Array.isArray(saved.queue) || saved.queue.length === 0) return false;
-        const hasPersonal = Boolean(saved.playlistPersonal) || saved.queue.some(t => t?.personal);
-        const scopeOk = !hasPersonal
-            || (typeof saved.scopeTag === 'string' && saved.scopeTag.length > 0 && saved.scopeTag === buildScopeTag());
-        if (!scopeOk) {
-            window.sessionStorage.removeItem(SHARED_SESSION_KEY);
-            return false;
-        }
-        const restored: SongResult[] = [];
-        for (const track of saved.queue) {
-            // Old mini-player snapshots only carried the scope on the enclosing queue. A cloud
-            // row always requires that scope, even when the old personal flags are absent.
-            const song = track.scopeTag !== undefined && track.scopeTag !== saved.scopeTag
-                ? null : sharedTrackToSongResult({ ...track, scopeTag: saved.scopeTag ?? '' });
-            if (!song) {
-                window.sessionStorage.removeItem(SHARED_SESSION_KEY);
-                return false;
-            }
-            restored.push(song);
-        }
-        if (restored.length === 0 || options?.isCancelled?.()) return false;
+        if (options?.isCancelled?.()) return false;
 
-        const idx = Math.max(0, Math.min(restored.length - 1, saved.index ?? 0));
+        const idx = Math.max(0, Math.min(restored.length - 1, Math.trunc(saved.index ?? 0) || 0));
         const generation = getActivePrivacyScope().generation;
         const playsAtStart = playsStartedSoFar();
         const restoreCancelled = () => options?.isCancelled?.() === true
@@ -444,7 +467,7 @@ export async function restoreHaloSharedPlaybackSession(
             isCancelled: restoreCancelled,
         });
         if (restoreCancelled()) return false;
-        const displayQueue = songs.map(song => omitUnrenewableHaloCover(song));
+        const displayQueue = songs.map(song => markHaloPlaylistRow(omitUnrenewableHaloCover(song)));
         const patchAudio: Partial<{ volume: number; isMuted: boolean; loopMode: 'off' | 'all' | 'one' }> = {};
         if (typeof saved.volume === 'number' && Number.isFinite(saved.volume)) {
             const clampedVol = Math.max(0, Math.min(1, saved.volume));
@@ -461,11 +484,8 @@ export async function restoreHaloSharedPlaybackSession(
         if (Object.keys(patchAudio).length > 0) {
             useAudioSettingsStore.setState(patchAudio);
         }
-        const resumeSec = typeof saved.positionSec === 'number' && saved.positionSec > 0.5
+        const resumeSec = typeof saved.positionSec === 'number' && Number.isFinite(saved.positionSec) && saved.positionSec > 0
             ? saved.positionSec : 0;
-        if (resumeSec > 0) {
-            opts.pendingResumeTimeRef.current = resumeSec;
-        }
 
         const shouldPlay = autoplay === 'auto' ? Boolean(saved.playing) : autoplay;
         if (shouldPlay) {
@@ -474,24 +494,16 @@ export async function restoreHaloSharedPlaybackSession(
             const drops = playsDroppedSoFar();
             const providerDrops = providerPlaysDroppedSoFar(providerId);
             const isCancelled = () => options?.isCancelled?.() || playsDroppedSoFar() !== drops
-                || providerPlaysDroppedSoFar(providerId) !== providerDrops;
+                || getActivePrivacyScope().generation !== generation || providerPlaysDroppedSoFar(providerId) !== providerDrops;
+            // The active deck consumes this once on loadedmetadata, even if playSong is
+            // still waiting for lyrics. A late callback must never seek the next track.
             await opts.playSong(song, displayQueue, false, {
                 shouldNavigateToPlayer: Boolean(options?.shouldNavigateToPlayer),
+                startAtSec: resumeSec, haloCancelled: isCancelled,
             });
             if (isCancelled()) return false;
-            if (resumeSec > 0 && opts.audioRef.current) {
-                const el = opts.audioRef.current;
-                const applyTime = () => {
-                    if (isCancelled()) return;
-                    if (Number.isFinite(el.duration) && resumeSec < el.duration - 0.8) {
-                        el.currentTime = resumeSec;
-                    }
-                };
-                if (el.readyState >= 1) applyTime();
-                else el.addEventListener('loadedmetadata', applyTime, { once: true });
-            }
         } else {
-            loadPausedPlayback(displayQueue[idx], displayQueue, resumeSec);
+            loadPausedPlayback(displayQueue[idx], displayQueue, resumeSec, opts.pendingResumeTimeRef);
             if (options?.shouldNavigateToPlayer) {
                 opts.navigateToPlaybackView?.();
             }
@@ -594,23 +606,19 @@ export async function playHaloEntryPlaylist(
             const needsBind = !bound && providers.some(p => p.enabled && p.capabilities?.includes('AUTH'));
             return needsBind ? 'binding-required' : 'empty';
         }
-        const songs = await loadHaloPlaylistSongs(targetRef, { personal: isPersonal, isCancelled, signal: options?.signal });
-        if (isCancelled()) return;
-        if (songs.length === 0) return 'empty';
-        rememberHaloPlayedPlaylist(targetRef, isPersonal);
-        if (options?.autoplay !== false) {
-            try {
-                await opts.playSong(songs[0], songs, false, {
-                    shouldNavigateToPlayer: Boolean(options?.shouldNavigateToPlayer),
+        const playlistRef = targetRef;
+        return await streamHaloPlaylist(playlistRef, {
+            personal: isPersonal, isCancelled, isObsolete, signal: options?.signal,
+            start: (song, songs, haloCancelled) => {
+                rememberHaloPlayedPlaylist(playlistRef, isPersonal);
+                if (options?.autoplay === false) return loadPausedPlayback(song, songs, 0);
+                return opts.playSong(song, songs, false, {
+                    shouldNavigateToPlayer: Boolean(options?.shouldNavigateToPlayer), haloCancelled,
                 });
-            } catch {
-                if (!isObsolete()) return 'empty';
-            }
-        } else {
-            loadPausedPlayback(songs[0], songs, 0);
-        }
+            },
+        });
     } catch {
-        if (!isCancelled()) return 'empty';
+        if (!isObsolete()) return 'empty';
     }
 }
 
@@ -731,13 +739,9 @@ export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
         const cfg = getHaloRuntimeConfig();
         if (!cfg.resumeAcrossPages) return;
 
-        activeAudioEl = latestRef.current.audioRef.current;
-        const onFlush = () => {
-            activeAudioEl = latestRef.current.audioRef.current;
-            saveHaloSharedPlaybackSnapshot(true);
-        };
+        activeBridge = latestRef;
+        const onFlush = () => saveHaloSharedPlaybackSnapshot(true);
         const timer = window.setInterval(() => {
-            activeAudioEl = latestRef.current.audioRef.current;
             if (usePlaybackStore.getState().playerState === PlayerState.PLAYING) {
                 saveHaloSharedPlaybackSnapshot(false);
             }
@@ -745,9 +749,8 @@ export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
         const unsub = usePlaybackStore.subscribe((next, prev) => {
             if (next.currentSong?.id !== prev.currentSong?.id
                 || next.playerState !== prev.playerState
-                || next.playQueue.length !== prev.playQueue.length) {
-                activeAudioEl = latestRef.current.audioRef.current;
-                saveHaloSharedPlaybackSnapshot(true);
+                || next.playQueue !== prev.playQueue) {
+                onFlush();
             }
         });
         const onVis = () => { if (document.hidden) onFlush(); };
@@ -755,6 +758,7 @@ export function useHaloRuntimeBridge(opts: HaloRuntimeBridgeOptions): void {
         window.addEventListener('beforeunload', onFlush);
         document.addEventListener('visibilitychange', onVis);
         return () => {
+            if (activeBridge === latestRef) activeBridge = null;
             window.clearInterval(timer);
             unsub();
             window.removeEventListener('pagehide', onFlush);

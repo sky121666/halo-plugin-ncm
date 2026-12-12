@@ -13,6 +13,7 @@ import cn.sky.music.spi.MusicProvider;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,11 +81,14 @@ public class MusicMaintenanceScheduler {
 
     @PostConstruct
     void start() {
-        task = Flux.interval(SWEEP_INTERVAL, SWEEP_INTERVAL)
-            .concatMap(tick -> runOnce().onErrorResume(err -> {
+        // 每轮结束后再计时，慢任务不会积压定时信号或因背压溢出停止调度。
+        task = Flux.defer(this::runOnce)
+            .onErrorResume(err -> {
                 log.warn("[music-v1] Maintenance sweep error ({})", err.getClass().getSimpleName());
                 return Flux.empty();
-            }))
+            })
+            .delaySubscription(SWEEP_INTERVAL)
+            .repeat()
             .subscribe();
     }
 
@@ -153,6 +157,7 @@ public class MusicMaintenanceScheduler {
         if (client == null) {
             return Mono.just(0);
         }
+        var libraryStore = new LibraryShardStore(client);
         record OwnedExt(String ownerKey, Extension ext) {
         }
 
@@ -194,7 +199,7 @@ public class MusicMaintenanceScheduler {
                     .concatMap(entry -> isOrphanOwnerKey(entry.getKey())
                         .flatMap(orphan -> {
                             if (!orphan) {
-                                return Mono.just(0);
+                                return libraryStore.sweepUnreferenced(entry.getKey(), entry.getValue(), Instant.now());
                             }
                             return Flux.fromIterable(entry.getValue())
                                 .concatMap(ext -> client.delete(ext)

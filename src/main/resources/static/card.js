@@ -23,6 +23,7 @@
   var LEGACY_ID_RE = /^\d{1,20}$/
   var REF_RE = /^[A-Za-z0-9_-]{8,683}$/
   var PREVIEW_MAX = 5
+  var playbackId = 0
   var SVG_NS = 'http://www.w3.org/2000/svg'
 
   // 同一次扫描内共享请求，后续文章交给浏览器按响应缓存策略重新取数。
@@ -85,7 +86,7 @@
     if (cover) {
       var img = h('img', 'ncm-card__cover')
       img.setAttribute('src', cover)
-      img.setAttribute('alt', d.title || '')
+      img.setAttribute('alt', '')
       img.setAttribute('loading', 'lazy')
       header.appendChild(img)
     }
@@ -128,14 +129,6 @@
       action.setAttribute('aria-label', (note || '播放') + ' ' + (d.title || ''))
     }
 
-    function canFallback(error) {
-      return el.isConnected && (!error || error.name !== 'AbortError')
-    }
-
-    function openPage(error) {
-      if (canFallback(error)) window.location.href = targetPath
-    }
-
     function trackMeta(t) {
       var item = {
         provider: d.provider,
@@ -154,42 +147,83 @@
       return item
     }
 
-    async function playTrack(t) {
-      var mp = window.MusicPlayer
-      if (!mp || !t.ref) return openPage()
+    var feedback = h('div', 'ncm-card__feedback')
+    feedback.setAttribute('role', 'status')
+
+    function failureReason(player) {
+      var state
       try {
-        if (typeof mp.playTrack === 'function') await mp.playTrack(t.ref, trackMeta(t))
-        else if (typeof mp.playQueue === 'function') await mp.playQueue([queueItem(t)], 0)
-        else openPage()
-      } catch (error) {
-        openPage(error)
+        state = player && typeof player.getState === 'function' ? player.getState() : null
+      } catch {
+        return 'unknown'
       }
+      var reason = state && state.failureReason
+      return reason === 'auth-required' || reason === 'unavailable' || reason === 'rate-limited' || reason === 'network'
+        ? reason : 'unknown'
     }
 
-    // 主题播放器可能晚于卡片注入，点击时重新判断能力。
+    function showFailure(trigger, reason) {
+      var message = '播放失败，请重试'
+      var retryLabel = '重试'
+      var actionLabel = '打开' + kindText
+      var actionPath = targetPath
+      if (reason === 'auth-required') {
+        message = '请登录并连接音源'
+        retryLabel = '登录后重试'
+        actionLabel = '连接音源'
+        actionPath = '/uc/music' + (d.provider ? '?provider=' + encodeURIComponent(d.provider) : '')
+      } else if (reason === 'unavailable') {
+        message = '该内容暂不可播放'
+      } else if (reason === 'rate-limited') {
+        message = '请求过于频繁，请稍后重试'
+      } else if (reason === 'network') {
+        message = '网络异常，请检查连接后重试'
+      }
+      var retry = h('button', 'ncm-card__retry', retryLabel)
+      retry.type = 'button'
+      retry.addEventListener('click', function () {
+        trigger.focus()
+        trigger.click()
+      })
+      var link = h('a', 'ncm-card__open', actionLabel)
+      link.href = actionPath
+      feedback.append(h('span', '', message), retry, link)
+    }
+
+    // 所有卡片共用一个播放器，后一次操作取代前一次。旧主题成功时可返回 void。
+    async function play(trigger, track) {
+      if (!trigger.isConnected) return
+      var id = ++playbackId
+      clear(feedback)
+      var mp = window.MusicPlayer
+      var result
+      try {
+        if (!mp || !(track || d).ref) {
+          window.location.href = targetPath
+          return
+        }
+        if (track && typeof mp.playTrack === 'function') {
+          result = await mp.playTrack(track.ref, trackMeta(track))
+        } else if (!track && canPlayPlaylist(mp)) {
+          updateLabel(false)
+          result = await mp.playPlaylist(d.ref, 0)
+        } else if ((track || tracks.length) && typeof mp.playQueue === 'function') {
+          if (!track) updateLabel(true)
+          result = await mp.playQueue(track ? [queueItem(track)] : tracks.map(queueItem), 0)
+        } else {
+          window.location.href = targetPath
+          return
+        }
+      } catch (error) {
+        if (error && error.name === 'AbortError') return
+        result = 'error'
+      }
+      if (result === 'error' && id === playbackId && trigger.isConnected) showFailure(trigger, failureReason(mp))
+    }
+
     var player = window.MusicPlayer
     updateLabel(player && typeof player.playQueue === 'function' && !canPlayPlaylist(player))
-    action.addEventListener('click', async function () {
-      if (isTrack) return playTrack(d)
-      var mp = window.MusicPlayer
-      if (!mp || !d.ref) return openPage()
-      if (canPlayPlaylist(mp)) {
-        updateLabel(false)
-        try {
-          await mp.playPlaylist(d.ref, 0)
-          return
-        } catch (error) {
-          if (!canFallback(error)) return
-        }
-      }
-      if (!tracks.length || typeof mp.playQueue !== 'function') return openPage()
-      updateLabel(true)
-      try {
-        await mp.playQueue(tracks.map(queueItem), 0)
-      } catch (error) {
-        openPage(error)
-      }
-    })
+    action.addEventListener('click', function () { play(action, isTrack ? d : null) })
     header.appendChild(action)
 
     var list
@@ -197,14 +231,17 @@
       list = h('ol', 'ncm-card__tracks')
       tracks.slice(0, PREVIEW_MAX).forEach(function (t, i) {
         var li = h('li', 'ncm-card__track')
-        li.appendChild(h('span', 'ncm-card__track-idx', String(i + 1)))
-        li.appendChild(h('span', 'ncm-card__track-name', t.title || t.id))
-        var dur = formatDuration(t.durationMs)
-        if (dur) li.appendChild(h('span', 'ncm-card__track-dur', dur))
+        var row = h(t.ref ? 'button' : 'span', 'ncm-card__row')
         if (t.ref) {
-          li.style.cursor = 'pointer'
-          li.addEventListener('click', function () { playTrack(t) })
+          row.type = 'button'
+          row.setAttribute('aria-label', t.title || t.id || t.ref)
+          row.addEventListener('click', function () { play(row, t) })
         }
+        row.appendChild(h('span', 'ncm-card__track-idx', String(i + 1)))
+        row.appendChild(h('span', 'ncm-card__track-name', t.title || t.id || t.ref))
+        var dur = formatDuration(t.durationMs)
+        if (dur) row.appendChild(h('span', 'ncm-card__track-dur', dur))
+        li.appendChild(row)
         list.appendChild(li)
       })
     }
@@ -212,6 +249,7 @@
     // 取数和构建都成功后再替换文章原有链接。
     clear(el)
     el.appendChild(header)
+    el.appendChild(feedback)
     if (list) el.appendChild(list)
     el.classList.remove('is-loading')
     el.classList.add('is-ready', 'ncm-card')
@@ -244,7 +282,7 @@
     el.setAttribute('data-music-card-state', 'loading')
     try {
       renderCard(el, await fetchJson(url, requests), fallback)
-    } catch (_) {
+    } catch {
       el.classList.remove('is-loading')
       el.classList.add('is-error')
       el.setAttribute('data-music-card-state', 'error')

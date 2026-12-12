@@ -30,6 +30,12 @@ export interface MusicLibraryScratchpadPutRequest {
      */
     'entries': Array<MusicLibraryScratchpadEntryView>;
     /**
+     * 首次清空后必须携带 status 返回的 generation
+     * @type {number}
+     * @memberof MusicLibraryScratchpadPutRequest
+     */
+    'expectedGeneration'?: number;
+    /**
      * 
      * @type {number}
      * @memberof MusicLibraryScratchpadPutRequest

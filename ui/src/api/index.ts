@@ -35,21 +35,8 @@ export interface MusicBrandingView {
   showLocalTab: boolean
 }
 
-export interface UcProviderProfileResponse {
-  accountId?: string
-  nickname?: string
-  avatarUrl?: string
-  vip?: boolean
-}
-
 export function getMusicBranding() {
   return axiosInstance.get<MusicBrandingView>('/apis/api.music.5ee.net/v1alpha1/branding')
-}
-
-export function getUcProviderProfile(providerId: string) {
-  return axiosInstance.get<UcProviderProfileResponse>(
-    `/apis/uc.api.music.5ee.net/v1alpha1/providers/${encodeURIComponent(providerId)}/me/profile`,
-  )
 }
 
 export function refreshConsoleFeaturedMetadata(id: string) {

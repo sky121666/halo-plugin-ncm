@@ -9,10 +9,14 @@ import cn.sky.music.core.pool.AccountPoolService.CommitRequest;
 import cn.sky.music.core.pool.AccountPoolService.CompleteRefreshRequest;
 import cn.sky.music.core.pool.AccountPoolService.PolicyUpdate;
 import cn.sky.music.core.pool.AccountPoolService.RecoveryOutcome;
+import cn.sky.music.core.pool.AccountPoolService.RefreshLeaseResult;
 import cn.sky.music.core.pool.AccountPoolService.ReserveRequest;
 import cn.sky.music.core.pool.ProviderAccountPool.Binding;
 import cn.sky.music.core.pool.ProviderAccountPool.BindingStatus;
+import cn.sky.music.core.pool.ProviderAccountPool.DispatchState;
 import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
+import cn.sky.music.core.pool.ProviderAccountPool.RefreshLease;
+import cn.sky.music.core.pool.ProviderAccountPool.TerminalState;
 import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.AudiencePolicy.CallerRoles;
 import cn.sky.music.core.security.AudiencePolicy.Mode;
@@ -32,6 +36,9 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.halo.app.core.extension.User;
 import run.halo.app.extension.Metadata;
 import run.halo.app.extension.Secret;
@@ -132,6 +139,128 @@ class AccountPoolServiceTest {
         var pool = nodeB.getOrCreatePool("qq").block();
         assertThat(pool.getSpec().getBindings().get("alice#t1").getStatus()).isEqualTo(BindingStatus.REBIND_REQUIRED);
         assertThat(pool.getSpec().getPendingSecretDeletes()).containsKey(leaseA.candidateCredSecretName());
+    }
+
+    private CompleteRefreshRequest completion(String provider, String owner, Binding b, RefreshLeaseResult lease) {
+        return new CompleteRefreshRequest(provider, owner, b.getBindingId(), lease.opId(), lease.attemptId(),
+            lease.leaseEpoch(), lease.credentialVersion(), lease.currentSecretName(), "k1");
+    }
+
+    @Test
+    void lateRejectedRefreshRequiresRebindBeforeAnotherNodeCanClaimIt() {
+        Binding b = bindUser(nodeA, "qq", "owner", ADMIN, null, "qq-1");
+        var lease = nodeA.claimRejectedRefresh("qq", "owner", b, ADMIN, ROLES).block();
+        clockRef.set(lease.expiresAt().plusSeconds(1));
+
+        assertThatThrownBy(() -> nodeA.completeRefresh(completion("qq", "owner", b, lease)).block())
+            .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.GONE));
+
+        var spec = nodeB.getOrCreatePool("qq").block().getSpec();
+        var current = spec.getBindings().get("owner");
+        assertThat(current.getStatus()).isEqualTo(BindingStatus.REBIND_REQUIRED);
+        assertThat(current.getRefreshLease()).isNull();
+        assertThat(current.getCredentialVersion()).isEqualTo(b.getCredentialVersion());
+        assertThat(current.getSecretName()).isEqualTo(b.getSecretName());
+        assertThat(current.getLastRefreshOpId()).isNull();
+        assertThat(spec.getTerminalOps().get(lease.opId()).getState()).isEqualTo(TerminalState.EXPIRED);
+        assertThat(spec.getPendingSecretDeletes()).doesNotContainKey(b.getSecretName());
+        assertThat(spec.getPendingSecretDeletes().get(lease.candidateCredSecretName()).getDeleteAfter())
+            .isEqualTo(clockRef.get().plus(AccountPoolService.DEFAULT_DELETE_GRACE));
+        assertThatThrownBy(() -> nodeB.claimRejectedRefresh("qq", "owner", current, ADMIN, ROLES).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.REBIND_REQUIRED));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void recoverableDispatchStaysPendingWhetherCompletionOrTakeoverObservesExpiryFirst(boolean completionFirst) {
+        Binding b = bindUser(nodeA, "test", "owner", ADMIN, null, "account");
+        var lease = nodeA.claimAndDispatchRefresh("test", "owner", b.getBindingId(), null, true, true).block();
+        clockRef.set(lease.expiresAt());
+        if (completionFirst) {
+            assertThatThrownBy(() -> nodeA.completeRefresh(completion("test", "owner", b, lease)).block())
+                .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.GONE));
+        } else {
+            var takeover = nodeB.claimAndDispatchRefresh("test", "owner", b.getBindingId(), null, false, false).block();
+            assertThat(takeover.acquired()).isFalse();
+            assertThat(takeover.requiresRecoveryOrRebind()).isTrue();
+            assertThat(takeover.idempotencyKey()).isEqualTo(lease.idempotencyKey());
+        }
+        var current = nodeB.getOrCreatePool("test").block().getSpec().getBindings().get("owner");
+        assertThat(current.getStatus()).isEqualTo(BindingStatus.PENDING_RECOVERY);
+        assertThat(current.getRefreshLease()).isNull();
+        assertThatThrownBy(() -> nodeB.claimAndDispatchRefresh("test", "owner", b.getBindingId(), null, true, true).block())
+            .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.CONFLICT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lateReusableRefreshAllowsRetryAndCannotRetireItsReplacement(boolean supportsRecovery) {
+        Binding b = bindUser(nodeA, "qq", "owner", ADMIN, null, "qq-1");
+        var lease = nodeA.claimAndDispatchRefresh("qq", "owner", b.getBindingId(), null, false, supportsRecovery).block();
+        clockRef.set(lease.expiresAt());
+        var late = completion("qq", "owner", b, lease);
+        assertThatThrownBy(() -> nodeA.completeRefresh(late).block())
+            .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.GONE));
+        var current = nodeB.getOrCreatePool("qq").block().getSpec().getBindings().get("owner");
+        assertThat(current.getStatus()).isEqualTo(BindingStatus.ACTIVE);
+        assertThat(current.getRefreshLease()).isNull();
+
+        var next = nodeB.claimRejectedRefresh("qq", "owner", current, ADMIN, ROLES).block();
+        assertThat(next.acquired()).isTrue();
+        clockRef.set(next.expiresAt());
+        assertThatThrownBy(() -> nodeA.completeRefresh(late).block())
+            .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.CONFLICT));
+        var spec = nodeB.getOrCreatePool("qq").block().getSpec();
+        assertThat(spec.getBindings().get("owner").getStatus()).isEqualTo(BindingStatus.ACTIVE);
+        assertThat(spec.getBindings().get("owner").getRefreshLease().getOpId()).isEqualTo(next.opId());
+        assertThat(spec.getPendingSecretDeletes()).doesNotContainKey(next.candidateCredSecretName());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "qq, DISPATCHED, REBIND_REQUIRED",
+        "qq, CLAIMED, ACTIVE",
+        "netease, DISPATCHED, ACTIVE"
+    })
+    void legacyLeaseWithoutTokenModeOnlyBlocksDispatchedQqRefresh(
+        String provider, DispatchState state, BindingStatus expected
+    ) {
+        Binding b = bindUser(nodeA, provider, "owner", ADMIN, null, "account");
+        var pool = nodeA.getOrCreatePool(provider).block();
+        var legacy = new RefreshLease();
+        legacy.setOpId("old-op");
+        legacy.setAttemptId("old-attempt");
+        legacy.setLeaseEpoch(1);
+        legacy.setState(state);
+        legacy.setCandidateCredSecretName("old-candidate");
+        legacy.setExpiresAt(clockRef.get());
+        pool.getSpec().getBindings().get("owner").setRefreshLease(legacy);
+        fake.client().update(pool).block();
+
+        var late = new CompleteRefreshRequest(provider, "owner", b.getBindingId(), "old-op", "old-attempt",
+            1, b.getCredentialVersion(), b.getSecretName(), "k1");
+        assertThatThrownBy(() -> nodeA.completeRefresh(late).block())
+            .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.GONE));
+        var current = nodeB.getOrCreatePool(provider).block().getSpec().getBindings().get("owner");
+        assertThat(current.getStatus()).isEqualTo(expected);
+    }
+
+    @Test
+    void legacyDispatchedQqLeaseCannotBeRetriedByAReusableClaimant() {
+        Binding b = bindUser(nodeA, "qq", "owner", ADMIN, null, "qq-1");
+        var first = nodeA.claimRejectedRefresh("qq", "owner", b, ADMIN, ROLES).block();
+        var pool = nodeA.getOrCreatePool("qq").block();
+        pool.getSpec().getBindings().get("owner").getRefreshLease().setOneTimeRefreshToken(null);
+        fake.client().update(pool).block();
+        clockRef.set(first.expiresAt());
+
+        var takeover = nodeB.claimAndDispatchRefresh("qq", "owner", b.getBindingId(), null, false, false).block();
+        assertThat(takeover.acquired()).isFalse();
+        assertThat(takeover.requiresRecoveryOrRebind()).isTrue();
+        var spec = nodeA.getOrCreatePool("qq").block().getSpec();
+        assertThat(spec.getBindings().get("owner").getStatus()).isEqualTo(BindingStatus.REBIND_REQUIRED);
+        assertThat(spec.getTerminalOps().get(first.opId()).getState()).isEqualTo(TerminalState.EXPIRED);
     }
 
     @Test

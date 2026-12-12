@@ -84,6 +84,8 @@ models/music-showcase-disable-response.ts
 models/music-showcase-list-response.ts
 models/music-showcase-save-request.ts
 models/music-showcase-view.ts
+models/music-traffic-row.ts
+models/music-traffic-summary.ts
 models/music-uc-binding-cancel-request.ts
 models/music-uc-binding-confirm-request.ts
 models/music-uc-binding-confirm-view.ts

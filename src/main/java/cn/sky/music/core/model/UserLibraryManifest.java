@@ -73,6 +73,15 @@ public class UserLibraryManifest extends AbstractExtension {
         private long revision;
         /** 本人已清空云端资料，须按当前清单修订显式恢复才能再次写入。 */
         private boolean cleared;
+        /** 单调递增，跨清空和恢复保留。旧客户端在第 0 代可继续写入。 */
+        private long generation;
+        /** 已接受清空，清理过程失败可按同一版本重试。 */
+        private boolean clearing;
+        /** 删除后新建同 ID 分片的修订必须高于已删除版本。 */
+        private long revisionFloor;
+        /** 已提交分片指针。旧版按约定名称定位，在首次写入时建立索引。 */
+        private Map<String, String> shardRefs;
+
         private Long updatedAt;
         private List<PlaylistHeader> playlists = new ArrayList<>();
         private List<TagDef> tags = new ArrayList<>();

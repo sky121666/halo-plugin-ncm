@@ -23,8 +23,10 @@ import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
 import cn.sky.music.spi.model.CallerContext;
 import cn.sky.music.spi.model.MediaModels.IdentityKind;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -62,6 +64,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
 
     private static final String TAG = "api.music.5ee.net/v1alpha1/Music";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectReader CONFIG_READER = MAPPER.reader().with(
+        DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final HexFormat HEX = HexFormat.of();
     private static final int MAX_AI_CACHE_ENTRIES = 256;
     private static final Duration AI_CACHE_TTL = Duration.ofHours(24);
@@ -164,9 +168,9 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     MusicApiDtos.UserConfigUpdateRequest.class, true),
                 MusicApiDtos.ConfigDefaultsView.class))
             .POST("/config-defaults/{client}/rollback", this::rollbackConfigDefaults, b -> okJson(
-                writeHeader(pathParam(b.operationId("RollbackMusicConfigDefaults").tag(TAG)
+                OpenApiSupport.revisionHeaders(pathParam(b.operationId("RollbackMusicConfigDefaults").tag(TAG)
                     .description("管理员将站点默认前端偏好恢复至上一版本。"),
-                    "client", "客户端标识（如 folia）")),
+                    "client", "客户端标识（如 folia）"), "确认时的站点默认配置修订"),
                 MusicApiDtos.ConfigDefaultsView.class))
             .GET("/my-configs/{client}", this::getMyConfig, b -> okJson(
                 pathParam(b.operationId("GetMyMusicConfig").tag(TAG)
@@ -180,9 +184,9 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     MusicApiDtos.UserConfigUpdateRequest.class, true),
                 MusicApiDtos.UserConfigView.class))
             .DELETE("/my-configs/{client}", this::deleteMyConfig, b -> okJson(
-                writeHeader(pathParam(b.operationId("DeleteMyMusicConfig").tag(TAG)
+                OpenApiSupport.revisionHeaders(pathParam(b.operationId("DeleteMyMusicConfig").tag(TAG)
                     .description("清除当前登录用户的云端偏好配置，回退继承站点默认。"),
-                    "client", "客户端标识（如 folia）")),
+                    "client", "客户端标识（如 folia）"), "确认时的个人配置修订"),
                 MusicApiDtos.DeleteConfigResponse.class))
             .POST("/link-resolve", this::resolveLink, b -> okJson(
                 jsonBody(writeHeader(b.operationId("ResolveMusicLink").tag(TAG)
@@ -235,6 +239,11 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             .onErrorResume(HttpSupport::handleError);
     }
 
+    // WebFlux may use another Jackson generation. Send plain values, never a JsonNode bean.
+    private static Map<String, Object> configValues(JsonNode config) {
+        return MAPPER.convertValue(config, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+    }
+
     private Mono<ServerResponse> configDefaults(ServerRequest req) {
         return Mono.defer(() -> {
             String clientId = HttpSupport.singleQueryParam(req, "client");
@@ -248,7 +257,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     body.put("revision", ext.getSpec().getRevision());
                     body.put("hasPrevious", ext.getSpec().getPreviousPayloadJson() != null
                         && !ext.getSpec().getPreviousPayloadJson().isBlank());
-                    body.put("config", policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true));
+                    body.put("config", configValues(policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true)));
                     return body;
                 })
                 .defaultIfEmpty(Map.of(
@@ -256,9 +265,24 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     "schemaVersion", policy.schemaVersion(),
                     "revision", 0L,
                     "hasPrevious", false,
-                    "config", MAPPER.createObjectNode()))
+                    "config", Map.of()))
                 .flatMap(body -> HttpSupport.okJson(body, "public, max-age=0, s-maxage=60"));
         }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private record ConfigUpdate(long expectedRevision, ClientConfigPolicy.SanitizedResult sanitized) {
+    }
+
+    private static Mono<ConfigUpdate> readConfigUpdate(ServerRequest req, ClientConfigPolicy policy, boolean siteDefaults) {
+        return UserLibraryService.readBoundedJsonObject(req, policy.maxBytes() + 1024, CONFIG_READER)
+            .map(body -> {
+                long revision = UserLibraryService.requireExpectedRevision(body);
+                JsonNode config = body.path("config");
+                if (!config.isObject()) {
+                    throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "config must be a JSON object");
+                }
+                return new ConfigUpdate(revision, policy.validateAndFilter(config.toString(), siteDefaults));
+            });
     }
 
     private Mono<ServerResponse> putConfigDefaults(ServerRequest req) {
@@ -267,25 +291,14 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String clientId = req.pathVariable("client");
             ClientConfigPolicy policy = requirePolicy(clientId);
             return guard.requireSuperAdmin(req)
-                .then(req.bodyToMono(String.class).defaultIfEmpty("{}"))
-                .flatMap(raw -> {
-                    if (raw.getBytes(StandardCharsets.UTF_8).length > policy.maxBytes() + 1024) {
-                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Request body too large"));
-                    }
-                    final JsonNode envelope;
-                    try {
-                        envelope = MAPPER.readTree(raw);
-                    } catch (Exception e) {
-                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
-                    }
-                    Long expectedRev = envelope.has("expectedRevision") && envelope.get("expectedRevision").isNumber()
-                        ? envelope.get("expectedRevision").asLong() : null;
-                    String configJson = envelope.has("config") ? envelope.get("config").toString() : raw;
-                    var sanitized = policy.validateAndFilter(configJson, true);
+                .flatMap(caller -> readConfigUpdate(req, policy, true))
+                .flatMap(update -> {
+                    long expectedRev = update.expectedRevision();
+                    var sanitized = update.sanitized();
                     String extName = ClientConfigExtension.siteDefaultsName(clientId);
                     return client.fetch(ClientConfigExtension.class, extName)
                         .flatMap(existing -> {
-                            if (expectedRev != null && existing.getSpec().getRevision() != expectedRev) {
+                            if (existing.getSpec().getRevision() != expectedRev) {
                                 return Mono.error(new MusicException(MusicErrorCode.CONFLICT,
                                     "Site default revision conflict (current=" + existing.getSpec().getRevision() + ")"));
                             }
@@ -297,7 +310,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                             return client.update(existing);
                         })
                         .switchIfEmpty(Mono.defer(() -> {
-                            if (expectedRev != null && expectedRev != 0L) {
+                            if (expectedRev != 0L) {
                                 return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Site default config does not exist yet"));
                             }
                             ClientConfigExtension fresh = ClientConfigExtension.create(extName, clientId, null);
@@ -313,7 +326,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                             "revision", saved.getSpec().getRevision(),
                             "hasPrevious", saved.getSpec().getPreviousPayloadJson() != null
                                 && !saved.getSpec().getPreviousPayloadJson().isBlank(),
-                            "config", sanitized.accepted(),
+                            "config", configValues(sanitized.accepted()),
                             "ignoredUnknownKeys", sanitized.ignoredUnknownKeys()),
                             HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                 });
@@ -330,6 +343,9 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                 .then(client.fetch(ClientConfigExtension.class, extName))
                 .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "No published site defaults to roll back")))
                 .flatMap(existing -> {
+                    if (HttpSupport.expectedRevision(req) != existing.getSpec().getRevision()) {
+                        return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Site default revision conflict"));
+                    }
                     String prev = existing.getSpec().getPreviousPayloadJson();
                     if (prev == null || prev.isBlank()) {
                         return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "No previous site default snapshot available"));
@@ -347,7 +363,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                             "schemaVersion", policy.schemaVersion(),
                             "revision", saved.getSpec().getRevision(),
                             "hasPrevious", true,
-                            "config", restored),
+                            "config", configValues(restored)),
                             HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                 });
         }).onErrorResume(HttpSupport::handleError);
@@ -362,19 +378,20 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             .flatMap(caller -> client.fetch(ClientConfigExtension.class,
                     ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey())))
                 .flatMap(ext -> verifyConfigOwnership(ext, caller.ownerKey()))
+                .filter(ext -> !ext.getSpec().isCleared())
                 .map(ext -> {
                     Map<String, Object> body = new LinkedHashMap<>();
                     body.put("client", clientId);
                     body.put("schemaVersion", policy.schemaVersion());
                     body.put("revision", ext.getSpec().getRevision());
-                    body.put("config", policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), false));
+                    body.put("config", configValues(policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), false)));
                     return body;
                 })
                 .defaultIfEmpty(Map.of(
                     "client", clientId,
                     "schemaVersion", policy.schemaVersion(),
                     "revision", 0L,
-                    "config", MAPPER.createObjectNode())))
+                    "config", Map.of())))
             .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
             .onErrorResume(HttpSupport::handleError);
     }
@@ -387,29 +404,20 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             return guard.requireAuthenticated(req)
                 .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceUserConfigRateLimit(caller, true).thenReturn(caller))
-                .flatMap(caller -> req.bodyToMono(String.class).defaultIfEmpty("{}")
-                    .flatMap(raw -> {
-                        if (raw.getBytes(StandardCharsets.UTF_8).length > policy.maxBytes() + 1024) {
-                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Request body too large"));
-                        }
-                        final JsonNode envelope;
-                        try {
-                            envelope = MAPPER.readTree(raw);
-                        } catch (Exception e) {
-                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
-                        }
-                        Long expectedRev = envelope.has("expectedRevision") && envelope.get("expectedRevision").isNumber()
-                            ? envelope.get("expectedRevision").asLong() : null;
-                        String configJson = envelope.has("config") ? envelope.get("config").toString() : raw;
-                        var sanitized = policy.validateAndFilter(configJson, false);
+                .flatMap(caller -> readConfigUpdate(req, policy, false)
+                    .flatMap(update -> {
+                        long expectedRev = update.expectedRevision();
+                        var sanitized = update.sanitized();
                         String extName = ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey()));
                         return client.fetch(ClientConfigExtension.class, extName)
                             .flatMap(existing -> verifyConfigOwnership(existing, caller.ownerKey()))
                             .flatMap(existing -> {
-                                if (expectedRev != null && existing.getSpec().getRevision() != expectedRev) {
+                                long current = existing.getSpec().isCleared() ? 0 : existing.getSpec().getRevision();
+                                if (current != expectedRev) {
                                     return Mono.error(new MusicException(MusicErrorCode.CONFLICT,
-                                        "Config revision conflict (current=" + existing.getSpec().getRevision() + ")"));
+                                        "Config revision conflict (current=" + current + ")"));
                                 }
+                                existing.getSpec().setCleared(false);
                                 existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
                                 existing.getSpec().setSchemaVersion(policy.schemaVersion());
                                 existing.getSpec().setPayloadJson(sanitized.accepted().toString());
@@ -417,7 +425,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 return client.update(existing);
                             })
                             .switchIfEmpty(Mono.defer(() -> {
-                                if (expectedRev != null && expectedRev != 0L) {
+                                if (expectedRev != 0L) {
                                     return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Config does not exist yet"));
                                 }
                                 ClientConfigExtension fresh = ClientConfigExtension.create(extName, clientId, caller.ownerKey());
@@ -431,7 +439,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 "client", clientId,
                                 "schemaVersion", policy.schemaVersion(),
                                 "revision", saved.getSpec().getRevision(),
-                                "config", sanitized.accepted(),
+                                "config", configValues(sanitized.accepted()),
                                 "ignoredUnknownKeys", sanitized.ignoredUnknownKeys()),
                                 HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                     }));
@@ -447,11 +455,27 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                 .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceUserConfigRateLimit(caller, true).thenReturn(caller))
                 .flatMap(caller -> {
+                    long reviewed = HttpSupport.expectedRevision(req);
                     String extName = ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey()));
                     return client.fetch(ClientConfigExtension.class, extName)
                         .flatMap(existing -> verifyConfigOwnership(existing, caller.ownerKey()))
-                        .flatMap(existing -> client.delete(existing).thenReturn(true))
+                        .filter(existing -> !existing.getSpec().isCleared())
+                        .flatMap(existing -> {
+                            var spec = existing.getSpec();
+                            if (spec.getRevision() != reviewed) {
+                                return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Config revision conflict"));
+                            }
+                            // A versioned update erases both payloads and keeps old confirmations
+                            // from matching the first revision of a later re-created preference.
+                            spec.setCleared(true);
+                            spec.setPayloadJson("{}");
+                            spec.setPreviousPayloadJson(null);
+                            spec.setUpdatedAt(Instant.now());
+                            return client.update(existing).thenReturn(true);
+                        })
                         .defaultIfEmpty(false)
+                        .onErrorMap(UserLibraryService::isConcurrencyConflict,
+                            e -> new MusicException(MusicErrorCode.CONFLICT, "Config revision conflict"))
                         .flatMap(deleted -> HttpSupport.okJson(Map.of(
                             "client", clientId,
                             "cleared", true,

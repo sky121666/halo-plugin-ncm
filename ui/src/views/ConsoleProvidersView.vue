@@ -17,7 +17,7 @@ import {
   VTag,
   vClosePopper,
 } from '@halo-dev/components'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RiAddLine from '~icons/ri/add-line'
 import RiArrowDownSLine from '~icons/ri/arrow-down-s-line'
@@ -48,11 +48,13 @@ import {
   formatWriteMode,
   isLanAccessIncomplete,
 } from './musicLabels'
+import ProviderAudioDelivery from './providers/ProviderAudioDelivery.vue'
 import ProviderInspectorDrawer from './providers/ProviderInspectorDrawer.vue'
 import ProviderServerModals, {
   type EditServerTarget,
   type ShowcaseTarget,
 } from './providers/ProviderServerModals.vue'
+import ProviderTraffic from './providers/ProviderTraffic.vue'
 
 interface RowDraft {
   enabled: boolean
@@ -61,6 +63,7 @@ interface RowDraft {
   bindMode: AudienceMode
   bindRoles: string[]
   libraryWriteMode: LibraryWriteMode
+  cloudPlaybackEnabled?: boolean
   effectiveMaxBindings: number
 }
 
@@ -90,11 +93,15 @@ const route = useRoute()
 const router = useRouter()
 
 const providers = ref<MusicProviderView[]>([])
+const trafficOpen = ref(false)
+const trafficId = useId()
 const policies = reactive<Record<string, MusicProviderPolicyView>>({})
 const quotas = reactive<Record<string, MusicProviderQuotaView>>({})
 const serversByProvider = reactive<Record<string, MusicNasServerView[]>>({})
 const showcasesByProvider = reactive<Record<string, MusicShowcaseView[]>>({})
 const drafts = reactive<Record<string, RowDraft>>({})
+const conflictingFields = new Map<string, Set<keyof RowDraft>>()
+const rowLoads = new Map<string, number>()
 const loading = ref(false)
 const saving = ref(false)
 const loadError = ref('')
@@ -126,6 +133,9 @@ const inspectingProvider = computed(
 )
 const inspectingQuota = computed(() =>
   inspectingId.value ? (quotas[inspectingId.value] ?? null) : null,
+)
+const inspectingDraft = computed(() =>
+  inspectingId.value ? drafts[inspectingId.value] : undefined,
 )
 const managedProviders = computed(() =>
   providers.value.filter((p) => p.serverModel === 'ADMIN_MANAGED_SERVER'),
@@ -186,6 +196,8 @@ function openShowcaseModal(prov: MusicProviderView, serverId: string) {
 }
 
 async function loadProviderState(prov: MusicProviderView) {
+  const generation = (rowLoads.get(prov.id) ?? 0) + 1
+  rowLoads.set(prov.id, generation)
   const isManaged = prov.serverModel === 'ADMIN_MANAGED_SERVER'
   const hasShowcase = prov.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE'
   const [polRes, quoRes, srvRes, scRes] = await Promise.all([
@@ -198,8 +210,13 @@ async function loadProviderState(prov: MusicProviderView) {
       ? musicConsoleApi.getConsoleShowcase({ p: prov.id })
       : Promise.resolve(null),
   ])
+  if (rowLoads.get(prov.id) !== generation) return
+  reconcileDraft(prov, polRes.data, quoRes.data)
   policies[prov.id] = polRes.data
   quotas[prov.id] = quoRes.data
+  if (polRes.data.cloudPlaybackEnabled !== undefined) {
+    prov.cloudPlaybackEnabled = polRes.data.cloudPlaybackEnabled
+  }
   if (srvRes) {
     serversByProvider[prov.id] = srvRes.data.items ?? []
   } else {
@@ -210,9 +227,6 @@ async function loadProviderState(prov: MusicProviderView) {
   } else {
     delete showcasesByProvider[prov.id]
   }
-  if (!isRowDirty(prov.id)) {
-    syncDraft(prov, polRes.data, quoRes.data)
-  }
 }
 
 function sameSet(a: string[], b: Iterable<string> | undefined): boolean {
@@ -221,47 +235,95 @@ function sameSet(a: string[], b: Iterable<string> | undefined): boolean {
   return sa.length === sb.length && sa.every((v, i) => v === sb[i])
 }
 
-function isPolicyChanged(id: string): boolean {
-  const p = policies[id]
-  const d = drafts[id]
-  if (!p || !d) return false
-  const origBind =
-    p.bindMode === MusicProviderPolicyViewBindModeEnum.All
-      ? MusicProviderPolicyViewBindModeEnum.AdminOnly
-      : p.bindMode
-  const accountOnly = providers.value.find((x) => x.id === id)?.accessModel === 'ACCOUNT_ONLY'
-  const origPub = accountOnly ? MusicProviderPolicyViewBindModeEnum.Disabled : p.publicReadMode
-  return (
-    d.enabled !== p.enabled ||
-    d.publicReadMode !== origPub ||
-    d.bindMode !== origBind ||
-    d.libraryWriteMode !== p.libraryWriteMode ||
-    (d.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
-      !sameSet(d.publicReadRoles, p.publicReadRoles)) ||
-    (d.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
-      !sameSet(d.bindRoles, p.bindRoles))
-  )
+// A role allowlist belongs to its audience mode. Refresh both together.
+function changedFields(base: RowDraft, draft: RowDraft): Partial<RowDraft> {
+  const changes: Partial<RowDraft> = {}
+  if (base.enabled !== draft.enabled) changes.enabled = draft.enabled
+  if (base.libraryWriteMode !== draft.libraryWriteMode) {
+    changes.libraryWriteMode = draft.libraryWriteMode
+  }
+  if (
+    draft.cloudPlaybackEnabled !== undefined &&
+    draft.cloudPlaybackEnabled !== base.cloudPlaybackEnabled
+  ) {
+    changes.cloudPlaybackEnabled = draft.cloudPlaybackEnabled
+  }
+  if (Number(draft.effectiveMaxBindings) !== base.effectiveMaxBindings) {
+    changes.effectiveMaxBindings = draft.effectiveMaxBindings
+  }
+  if (
+    draft.publicReadMode !== base.publicReadMode ||
+    (draft.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
+      !sameSet(draft.publicReadRoles, base.publicReadRoles))
+  ) {
+    changes.publicReadMode = draft.publicReadMode
+    changes.publicReadRoles = draft.publicReadRoles
+  }
+  if (
+    draft.bindMode !== base.bindMode ||
+    (draft.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
+      !sameSet(draft.bindRoles, base.bindRoles))
+  ) {
+    changes.bindMode = draft.bindMode
+    changes.bindRoles = draft.bindRoles
+  }
+  return changes
 }
 
-function isQuotaChanged(id: string): boolean {
-  const q = quotas[id]
-  const d = drafts[id]
-  if (!q || !d) return false
-  return Number(d.effectiveMaxBindings) !== q.effectiveMaxBindings
+function rowChanges(id: string): Partial<RowDraft> {
+  const provider = providers.value.find((p) => p.id === id)
+  const policy = policies[id]
+  const quota = quotas[id]
+  const draft = drafts[id]
+  if (!provider || !policy || !quota || !draft) return {}
+  return changedFields(makeDraft(provider, policy, quota), draft)
 }
 
-function isRowDirty(id: string): boolean {
-  return isPolicyChanged(id) || isQuotaChanged(id)
+function reconcileDraft(
+  provider: MusicProviderView,
+  policy: MusicProviderPolicyView,
+  quota: MusicProviderQuotaView,
+) {
+  const id = provider.id
+  const incoming = makeDraft(provider, policy, quota)
+  const oldPolicy = policies[id]
+  const oldQuota = quotas[id]
+  const draft = drafts[id]
+  if (!draft || !oldPolicy || !oldQuota) {
+    drafts[id] = incoming
+    return
+  }
+  // Diff against the previous snapshot before replacing it with the server's new version.
+  const baseline = makeDraft(provider, oldPolicy, oldQuota)
+  const local = changedFields(baseline, draft)
+  const remote = changedFields(baseline, incoming)
+  const merged = { ...incoming, ...local }
+  const pending = changedFields(incoming, merged)
+  const previous = conflictingFields.get(id)
+  const keys = Object.keys(pending) as (keyof RowDraft)[]
+  conflictingFields.set(id, new Set(keys.filter((key) => key in remote || previous?.has(key))))
+  drafts[id] = merged
 }
 
-const dirtyIds = computed(() => providers.value.map((p) => p.id).filter(isRowDirty))
+// A new snapshot is computed for any relevant edit or server refresh. A dialog
+// can only authorize the batch that was displayed when it opened.
+const pendingRows = computed(() =>
+  providers.value
+    .map((provider) => ({ provider, edits: rowChanges(provider.id) }))
+    .filter(({ edits }) => Object.keys(edits).length > 0),
+)
+const dirtyIds = computed(() => pendingRows.value.map(({ provider }) => provider.id))
 const hasDirty = computed(() => dirtyIds.value.length > 0)
 
 useUnsavedChangesWarning(hasDirty)
 
-function syncDraft(provider: MusicProviderView, pol: MusicProviderPolicyView, quo: MusicProviderQuotaView) {
+function makeDraft(
+  provider: MusicProviderView,
+  pol: MusicProviderPolicyView,
+  quo: MusicProviderQuotaView,
+): RowDraft {
   const accountOnly = provider.accessModel === 'ACCOUNT_ONLY'
-  drafts[provider.id] = {
+  return {
     enabled: pol.enabled,
     publicReadMode: accountOnly ? MusicProviderPolicyViewBindModeEnum.Disabled : pol.publicReadMode,
     publicReadRoles: Array.from(pol.publicReadRoles ?? []),
@@ -271,6 +333,7 @@ function syncDraft(provider: MusicProviderView, pol: MusicProviderPolicyView, qu
         : pol.bindMode,
     bindRoles: Array.from(pol.bindRoles ?? []),
     libraryWriteMode: pol.libraryWriteMode,
+    cloudPlaybackEnabled: pol.cloudPlaybackEnabled,
     effectiveMaxBindings: quo.effectiveMaxBindings,
   }
 }
@@ -367,10 +430,11 @@ watch(
 )
 
 function resetDrafts() {
+  conflictingFields.clear()
   for (const prov of providers.value) {
     const pol = policies[prov.id]
     const quo = quotas[prov.id]
-    if (pol && quo) syncDraft(prov, pol, quo)
+    if (pol && quo) drafts[prov.id] = makeDraft(prov, pol, quo)
   }
 }
 
@@ -443,20 +507,63 @@ function cellLabel(mode: AudienceMode, roles: string[]): string {
   return formatAudienceMode(mode)
 }
 
+function requestApply() {
+  if (saving.value || loading.value) return
+  const batch = pendingRows.value
+  const conflicts = batch.filter(({ provider, edits }) =>
+    Array.from(conflictingFields.get(provider.id) ?? []).some((key) => key in edits),
+  )
+  if (!conflicts.length) return applyChanges()
+  Dialog.warning({
+    title: '同一设置已被修改',
+    description:
+      conflicts.map(({ provider }) => provider.displayName).join('、') +
+      ' 的设置有冲突。继续会覆盖冲突项，撤销可恢复站点设置。',
+    confirmType: 'danger',
+    confirmText: '覆盖并应用',
+    cancelText: '取消',
+    onConfirm: () => {
+      if (batch === pendingRows.value) return applyChanges()
+    },
+  })
+}
+
 async function applyChanges() {
-  const targets = [...dirtyIds.value]
+  if (saving.value || loading.value) return
+  const targets = pendingRows.value
   if (targets.length === 0) return
   saving.value = true
   try {
-    for (const id of targets) {
-      const prov = providers.value.find((p) => p.id === id)
+    // Policy and quota share a version but load independently. A successful policy
+    // write must not turn stale quota data into a current-version overwrite.
+    const mixedVersions = targets.some(
+      ({ provider: { id }, edits }) =>
+        'effectiveMaxBindings' in edits &&
+        Object.keys(edits).length > 1 &&
+        policies[id]?.poolVersion !== quotas[id]?.poolVersion,
+    )
+    if (mixedVersions) {
+      Toast.info('站点设置有变化，正在刷新。请核对后重新应用')
+      await loadAll()
+      return
+    }
+    for (const { provider: prov, edits } of targets) {
+      const id = prov.id
       const d = drafts[id]
       const q = quotas[id]
-      if (!prov || !d || !q) continue
+      if (!d || !q) continue
       let version = q.poolVersion
 
-      if (isPolicyChanged(id)) {
+      const accessChanged =
+        'enabled' in edits ||
+        'publicReadMode' in edits ||
+        'bindMode' in edits ||
+        'libraryWriteMode' in edits
+      const cloudChanged = 'cloudPlaybackEnabled' in edits
+      const quotaChanged = 'effectiveMaxBindings' in edits
+      if (accessChanged || cloudChanged) {
         if (
+          accessChanged &&
           d.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
           d.publicReadRoles.length === 0
         ) {
@@ -464,36 +571,41 @@ async function applyChanges() {
           return
         }
         if (
+          accessChanged &&
           d.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
           d.bindRoles.length === 0
         ) {
           Toast.error(`${prov.displayName} 未选绑定角色`)
           return
         }
+        const policy = policies[id]!
         const { data } = await musicConsoleApi.updateConsoleProviderPolicy({
           ...MUSIC_WRITE_HEADER,
           p: id,
           musicProviderPolicyUpdateRequest: {
-            enabled: d.enabled,
-            publicReadMode:
-              prov.accessModel === 'ACCOUNT_ONLY'
-                ? MusicProviderPolicyViewBindModeEnum.Disabled
-                : d.publicReadMode,
-            publicReadRoles:
-              d.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist
-                ? d.publicReadRoles
-                : [],
-            bindMode: d.bindMode,
-            bindRoles:
-              d.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist ? d.bindRoles : [],
-            libraryWriteMode: d.libraryWriteMode,
-            expectedPoolVersion: version,
+            ...(accessChanged ? {
+              enabled: d.enabled,
+              publicReadMode:
+                prov.accessModel === 'ACCOUNT_ONLY'
+                  ? MusicProviderPolicyViewBindModeEnum.Disabled
+                  : d.publicReadMode,
+              publicReadRoles:
+                d.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist
+                  ? d.publicReadRoles
+                  : [],
+              bindMode: d.bindMode,
+              bindRoles:
+                d.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist ? d.bindRoles : [],
+              libraryWriteMode: d.libraryWriteMode,
+            } : {}),
+            ...(cloudChanged ? { cloudPlaybackEnabled: d.cloudPlaybackEnabled } : {}),
+            expectedPoolVersion: policy.poolVersion ?? version,
           },
         })
         version = data.poolVersion
       }
 
-      if (isQuotaChanged(id)) {
+      if (quotaChanged) {
         await musicConsoleApi.updateConsoleProviderQuota({
           ...MUSIC_WRITE_HEADER,
           p: id,
@@ -536,18 +648,33 @@ onMounted(() => {
           音源矩阵
           <span class="wb-soft wb-num">{{ providers.length }}</span>
         </span>
-        <button
-          type="button"
-          class="wb-icon-btn"
-          title="刷新"
-          aria-label="刷新音源矩阵"
-          :disabled="loading"
-          @click="loadAll"
-        >
-          <RiRefreshLine />
-        </button>
+        <div class="wb-row">
+          <button
+            type="button"
+            class="wb-cell-btn"
+            :aria-expanded="trafficOpen"
+            :aria-controls="trafficOpen ? trafficId : undefined"
+            @click="trafficOpen = !trafficOpen"
+          >
+            转发流量
+            <RiArrowDownSLine v-if="trafficOpen" aria-hidden="true" />
+            <RiArrowRightSLine v-else aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="wb-icon-btn"
+            title="刷新"
+            aria-label="刷新音源矩阵"
+            :disabled="loading || saving"
+            @click="loadAll"
+          >
+            <RiRefreshLine />
+          </button>
+        </div>
       </div>
     </template>
+
+    <ProviderTraffic v-if="trafficOpen" :id="trafficId" :providers="providers" />
 
     <VLoading v-if="loading && providers.length === 0" />
 
@@ -572,11 +699,11 @@ onMounted(() => {
             :key="prov.id"
             class="wb-matrix-row"
             :class="{
-              'wb-matrix-row--dirty': isRowDirty(prov.id),
+              'wb-matrix-row--dirty': dirtyIds.includes(prov.id),
               'wb-matrix-row--active': inspectingId === prov.id,
             }"
           >
-            <!-- 音源（托管源仅显示安静标识，操作集中在下方托管服务器卡片） -->
+            <!-- 音频标签只读，点击音源名查看详情 -->
             <td>
               <div class="wb-row">
                 <button
@@ -589,8 +716,9 @@ onMounted(() => {
                   </span>
                   <span>{{ prov.displayName }}</span>
                 </button>
+                <ProviderAudioDelivery v-if="prov.trackDelivery" :provider="prov" />
                 <RiServerLine
-                  v-if="prov.serverModel === 'ADMIN_MANAGED_SERVER'"
+                  v-else-if="prov.serverModel === 'ADMIN_MANAGED_SERVER'"
                   class="wb-soft"
                   title="托管服务器"
                   aria-hidden="true"
@@ -888,7 +1016,7 @@ onMounted(() => {
       <span class="wb-muted wb-num">{{ dirtyIds.length }} 项待应用</span>
       <VSpace spacing="xs">
         <VButton size="xs" :disabled="saving" @click="resetDrafts">撤销</VButton>
-        <VButton size="xs" type="secondary" :loading="saving" @click="applyChanges">应用</VButton>
+        <VButton size="xs" type="secondary" :disabled="loading" :loading="saving" @click="requestApply">应用</VButton>
       </VSpace>
     </div>
   </Transition>
@@ -928,7 +1056,33 @@ onMounted(() => {
     :quota="inspectingQuota"
     @close="inspectingId = null"
     @mutated="refreshSingle"
-  />
+  >
+    <template #playback>
+      <div
+        v-if="inspectingProvider && inspectingDraft?.cloudPlaybackEnabled !== undefined"
+        class="wb-row wb-row--between"
+      >
+        <div class="wb-stack">
+          <span>云盘播放</span>
+          <span class="wb-soft">
+            开启后，云盘音频经站点转发，占用出口带宽。关闭后仍可浏览。
+          </span>
+          <span
+            v-if="inspectingDraft.cloudPlaybackEnabled !== policies[inspectingProvider.id]?.cloudPlaybackEnabled"
+            class="wb-soft"
+            role="status"
+          >
+            关闭详情后点「应用」生效
+          </span>
+        </div>
+        <VSwitch
+          v-model="inspectingDraft.cloudPlaybackEnabled"
+          aria-label="云盘播放"
+          :disabled="saving"
+        />
+      </div>
+    </template>
+  </ProviderInspectorDrawer>
 
   <!-- 顶层常驻服务器管理弹窗（严禁 v-if，保证 VModal 严格从 false->true 触发） -->
   <ProviderServerModals

@@ -1,6 +1,17 @@
 package cn.sky.music.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import cn.sky.music.core.FakeExtensionClient;
 import cn.sky.music.core.ProviderRegistry;
@@ -29,17 +40,31 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.web.reactive.function.server.RequestPredicates;
+import org.springframework.web.reactive.function.server.RouterFunctions;
+import org.springframework.web.server.WebHandler;
 import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.test.StepVerifier;
+import run.halo.app.extension.ConfigMap;
+import run.halo.app.extension.ReactiveExtensionClient;
 
 /**
  * 伪时钟下验证：已接受的音频流跨票据过期继续，新 Range 用过期票据仍 401，
@@ -48,11 +73,13 @@ import reactor.core.publisher.Sinks;
 class MediaStreamTicketTest {
 
     private static final String PLAYLIST_ID = "stream-pl";
-    private static final String TRACK_ID = "stream-track";
+    // NAS 曲目 ID 不透明，即使恰好与云盘媒体 ID 同形也应计入 AUDIO。
+    private static final String TRACK_ID = "cloud:302:standard";
+    private static final Duration POLL = MediaProxyHandler.DEFAULT_REVOCATION_POLL_INTERVAL;
 
     private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-08T12:00:00Z"));
     private final MusicProvider.MusicClock clock = now::get;
-    private FakeExtensionClient fake;
+    private final FakeExtensionClient fake = new FakeExtensionClient();
     private AccountPoolService poolService;
     private V1SecretStore secretStore;
     private MusicAccessService access;
@@ -60,19 +87,23 @@ class MediaStreamTicketTest {
     private ProviderRegistry registry;
     private String serverId;
     private Sinks.Many<byte[]> chunks;
-    private final AtomicReference<Runnable> streamCloser = new AtomicReference<>();
-    private final java.util.concurrent.CountDownLatch streamStarted = new java.util.concurrent.CountDownLatch(1);
+    private SafeHttpClient.StreamResponse streamResponse;
+    private final ReactiveExtensionClient trafficStore = mock(ReactiveExtensionClient.class, delegatesTo(fake.client()));
+    private final MediaTrafficService traffic = spy(new MediaTrafficService(clock, trafficStore));
+    private WebHandler mediaHandler;
     private WebTestClient web;
 
     @BeforeEach
     void setUp() {
-        fake = new FakeExtensionClient();
         byte[] key = new byte[32];
         new SecureRandom().nextBytes(key);
         secretStore = new V1SecretStore(fake.client(), SecretBox.fromMasterKeys("k1", Map.of("k1", key)));
         poolService = new AccountPoolService(fake.client(), secretStore, clock, PoolAdmission.defaults(), "node-1");
 
         chunks = Sinks.many().unicast().onBackpressureBuffer();
+        streamResponse = new SafeHttpClient.StreamResponse(206,
+            Map.of("Content-Type", List.of("audio/mpeg"), "Content-Range", List.of("bytes 0-7/100")),
+            chunks.asFlux());
         SafeHttpClient http = new SafeHttpClient() {
             @Override
             public Mono<Response> execute(Request request) {
@@ -92,55 +123,256 @@ class MediaStreamTicketTest {
 
             @Override
             public <T> Mono<T> executeStream(Request request, Function<StreamResponse, Mono<T>> handler) {
-                streamStarted.countDown();
-                Runnable closer = () -> streamCloser.get().run();
-                streamCloser.set(() -> {});
-                return handler.apply(new StreamResponse(206,
-                    Map.of("Content-Type", List.of("audio/mpeg"), "Content-Range", List.of("bytes 0-7/100")),
-                    chunks.asFlux(), closer));
+                return handler.apply(streamResponse);
             }
         };
 
         registry = new ProviderRegistry(List.of(new SubsonicProvider(http, clock)));
         tickets = new MediaTicketService(MediaTicketService.randomKey(), clock);
-        access = new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock);
+        access = spy(new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock));
         serverId = UUID.randomUUID().toString();
         registerShowcase(serverId);
         publishPlaylist(serverId);
-        web = frontend(access, http, Duration.ofMillis(50), Duration.ofMinutes(30));
+        web = frontend(http);
     }
 
     @Test
-    void acceptedStreamContinuesPastTicketExpiryButNewRangeStillNeedsAFreshTicket() throws Exception {
+    void acceptedStreamContinuesPastTicketExpiryButNewRangeStillNeedsAFreshTicket() {
         String url = playUrl();
-        var body = fetchAsync(url, "bytes=0-3");
-        assertThat(streamStarted.await(5, TimeUnit.SECONDS)).isTrue();
-        emit(1, 2, 3, 4);
-
-        now.set(now.get().plus(Duration.ofMinutes(11)));
-        Thread.sleep(250);
-        emit(5, 6, 7, 8);
-        chunks.tryEmitComplete();
-
-        assertThat(body.get(5, TimeUnit.SECONDS)).containsExactly(1, 2, 3, 4, 5, 6, 7, 8);
+        var exchange = range(url);
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
+            .expectSubscription()
+            .then(() -> emit("1234"))
+            .then(() -> now.set(now.get().plus(Duration.ofMinutes(11))))
+            .expectNoEvent(POLL.multipliedBy(2).plusSeconds(1))
+            .then(() -> emit("5678"))
+            .then(() -> chunks.tryEmitComplete())
+            .expectComplete().verify(Duration.ofSeconds(3));
+        verify(access, times(2)).revalidateMediaStream(any(), any(), any());
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.PARTIAL_CONTENT);
+        assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("12345678");
 
         web.get().uri(url).header(HttpHeaders.RANGE, "bytes=0-3").exchange()
             .expectStatus().isUnauthorized();
+        verify(traffic, times(2)).record("subsonic", "AUDIO", 4);
+        verifyStreamFinished();
     }
 
     @Test
-    void revocationEndsAnAcceptedStreamWithinThePollInterval() throws Exception {
+    void shutdownPersistsBytesDeliveredWhileTheFirstBatchIsBeingSaved() throws Exception {
+        var creating = new CountDownLatch(1);
+        var release = Sinks.<Void>empty();
+        doAnswer(call -> {
+            ConfigMap config = call.getArgument(0);
+            return Mono.defer(() -> {
+                creating.countDown();
+                return release.asMono().then(fake.client().create(config));
+            });
+        }).when(trafficStore).create(any(ConfigMap.class));
+        var exchange = range(playUrl());
+        traffic.start();
+        var written = mediaHandler.handle(exchange).toFuture();
+        emit("123");
+        var stopped = CompletableFuture.runAsync(traffic::stop);
+        try {
+            assertThat(creating.await(2, TimeUnit.SECONDS)).isTrue();
+            emit("45678");
+            assertThat(chunks.tryEmitComplete()).isEqualTo(Sinks.EmitResult.OK);
+            written.get(1, TimeUnit.SECONDS);
+            assertThat(stopped).isNotDone();
+            assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("12345678");
+        } finally {
+            release.tryEmitEmpty();
+            stopped.get(2, TimeUnit.SECONDS);
+        }
+        assertRestoredBytes(8);
+    }
+
+    private enum StopAt { BEFORE_REQUEST, BEFORE_FIRST_CHUNK, MID_STREAM }
+
+    @ParameterizedTest
+    @CsvSource({
+        "MID_STREAM, complete",
+        "BEFORE_FIRST_CHUNK, cancel",
+        "BEFORE_FIRST_CHUNK, error",
+        "BEFORE_REQUEST, complete"
+    })
+    void persistsLateBytesAfterShutdownEvenIfThereWasNoFirstChunk(StopAt stopAt, String terminal) throws Exception {
+        var exchange = range(playUrl());
+        if (stopAt == StopAt.BEFORE_REQUEST) traffic.stop();
+        var written = mediaHandler.handle(exchange).toFuture();
+        boolean started = stopAt == StopAt.MID_STREAM;
+        if (started) emit("123");
+        if (stopAt != StopAt.BEFORE_REQUEST) traffic.stop();
+        var saved = new CountDownLatch(1);
+        var lateWrite = doAnswer(call -> {
+            ConfigMap config = call.getArgument(0);
+            return (started ? fake.client().update(config) : fake.client().create(config))
+                .doOnNext(ignored -> saved.countDown());
+        }).when(trafficStore);
+        if (started) lateWrite.update(any(ConfigMap.class));
+        else lateWrite.create(any(ConfigMap.class));
+        if (stopAt == StopAt.BEFORE_REQUEST) emit("123");
+        emit("45");
+        emit("678");
+        switch (terminal) {
+            case "complete" -> {
+                assertThat(chunks.tryEmitComplete()).isEqualTo(Sinks.EmitResult.OK);
+                written.get(1, TimeUnit.SECONDS);
+                assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("12345678");
+            }
+            case "cancel" -> assertThat(written.cancel(true)).isTrue();
+            case "error" -> {
+                var failure = new IllegalStateException("stream interrupted");
+                assertThat(chunks.tryEmitError(failure)).isEqualTo(Sinks.EmitResult.OK);
+                assertThatThrownBy(written::join).hasCause(failure);
+            }
+            default -> throw new AssertionError(terminal);
+        }
+        assertThat(saved.await(2, TimeUnit.SECONDS)).isTrue();
+        assertRestoredBytes(stopAt == StopAt.BEFORE_FIRST_CHUNK ? 5 : 8);
+    }
+
+    private void assertRestoredBytes(long expected) {
+        var restored = new MediaTrafficService(clock, fake.client()).snapshot().block().items();
+        assertThat(restored).hasSize(1);
+        var row = restored.getFirst();
+        assertThat(row.kind()).isEqualTo("AUDIO");
+        assertThat(row.todayBytes()).isEqualTo(expected);
+        assertThat(row.monthBytes()).isEqualTo(expected);
+    }
+
+    @Test
+    void countsEachNonemptyChunkBeforeTheStreamCompletes() {
+        streamResponse = new SafeHttpClient.StreamResponse(200, Map.of(HttpHeaders.CONTENT_LENGTH, List.of("999")),
+            Flux.concat(Flux.just(new byte[] {1, 2}, new byte[0]), Flux.defer(() -> {
+                verify(traffic).record("subsonic", "AUDIO", 2);
+                return Flux.just(new byte[] {3, 4, 5});
+            })));
+        web.get().uri(playUrl()).exchange().expectStatus().isOk()
+            .expectBody(byte[].class).isEqualTo(new byte[] {1, 2, 3, 4, 5});
+        verify(traffic).record("subsonic", "AUDIO", 3);
+        verifyStreamFinished();
+    }
+
+    @Test
+    void countsOnlyTheRequestedChunkWhenTheResponseWriterCancels() {
+        var cancelled = new AtomicBoolean();
+        var closed = new AtomicInteger();
+        streamResponse = new SafeHttpClient.StreamResponse(200,
+            Map.of(HttpHeaders.CONTENT_LENGTH, List.of("999")),
+            Flux.just(new byte[] {1, 2}, new byte[] {3, 4, 5}).doOnCancel(() -> cancelled.set(true)),
+            closed::incrementAndGet);
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(playUrl()));
+        exchange.getResponse().setWriteHandler(body -> body.take(1).then());
+        mediaHandler.handle(exchange).block(Duration.ofSeconds(3));
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(cancelled).isTrue();
+        assertThat(closed).hasValue(1);
+        verify(traffic).record("subsonic", "AUDIO", 2);
+        verifyStreamFinished();
+    }
+
+    @Test
+    void keepsDeliveredBytesWhenTheNextChunkFails() {
+        var failure = new IllegalStateException("stream interrupted");
+        var closed = new AtomicInteger();
+        streamResponse = new SafeHttpClient.StreamResponse(200, Map.of(),
+            Flux.concat(Flux.just(new byte[] {1, 2, 3}), Flux.error(failure)), closed::incrementAndGet);
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(playUrl()));
+        assertThatThrownBy(() -> mediaHandler.handle(exchange).block(Duration.ofSeconds(3))).isSameAs(failure);
+        assertThat(closed).hasValue(1);
+        verify(traffic).record("subsonic", "AUDIO", 3);
+        verifyStreamFinished();
+    }
+
+    @Test
+    void headConditionalAndUnsatisfiedRangeCloseWithoutCounting() {
         String url = playUrl();
-        var body = fetchAsync(url, "bytes=0-3");
-        assertThat(streamStarted.await(5, TimeUnit.SECONDS)).isTrue();
-        emit(1, 2, 3, 4);
+        var closed = new AtomicInteger();
+        Flux<byte[]> unread = Flux.error(new AssertionError("Unexpected media subscription"));
+        streamResponse = new SafeHttpClient.StreamResponse(200, Map.of(HttpHeaders.ETAG, List.of("\"v1\"")),
+            unread, closed::incrementAndGet);
+        var head = MockServerWebExchange.from(MockServerHttpRequest.head(url));
+        mediaHandler.handle(head).block(Duration.ofSeconds(3));
+        assertThat(head.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
+        var conditional = MockServerWebExchange.from(MockServerHttpRequest.get(url).ifNoneMatch("\"v1\""));
+        mediaHandler.handle(conditional).block(Duration.ofSeconds(3));
+        assertThat(conditional.getResponse().getStatusCode()).isEqualTo(HttpStatus.NOT_MODIFIED);
+        streamResponse = new SafeHttpClient.StreamResponse(416,
+            Map.of(HttpHeaders.CONTENT_RANGE, List.of("bytes */100")), unread, closed::incrementAndGet);
+        web.get().uri(url).header(HttpHeaders.RANGE, "bytes=100-").exchange().expectStatus().isEqualTo(416);
+        assertThat(closed).hasValue(3);
+        verifyNoInteractions(traffic);
+    }
 
-        poolService.disableShowcase("subsonic", serverId).block();
-        access.clearShowcasePublishedItems(serverId);
-
-        assertThat(body.get(2, TimeUnit.SECONDS)).containsExactly(1, 2, 3, 4);
+    @Test
+    void revocationEndsAnAcceptedStreamWithinThePollInterval() {
+        String url = playUrl();
+        var exchange = range(url);
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
+            .expectSubscription()
+            .then(() -> emit("1234"))
+            .then(() -> {
+                poolService.disableShowcase("subsonic", serverId).block();
+                access.clearShowcasePublishedItems(serverId);
+            })
+            .expectNoEvent(POLL.minusSeconds(1))
+            .thenAwait(Duration.ofSeconds(1))
+            .expectComplete().verify(Duration.ofSeconds(3));
+        assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("1234");
         web.get().uri(url).header(HttpHeaders.RANGE, "bytes=0-3").exchange()
             .expectStatus().isForbidden();
+        verify(traffic).record("subsonic", "AUDIO", 4);
+        verifyStreamFinished();
+    }
+
+    @Test
+    void stalledRevalidationTimesOutOnceAndStopsTheStreamWithoutOverflow() {
+        var cancelled = stallRevalidation();
+        var exchange = range(playUrl());
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
+            .expectSubscription()
+            .then(() -> emit("12"))
+            .expectNoEvent(POLL.multipliedBy(2).minusSeconds(1))
+            .then(() -> emit("34"))
+            .thenAwait(Duration.ofSeconds(1))
+            .expectComplete().verify(Duration.ofSeconds(3));
+        verify(access).revalidateMediaStream(any(), any(), any());
+        assertThat(cancelled).isTrue();
+        assertThat(chunks.currentSubscriberCount()).isZero();
+        assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("1234");
+        verify(traffic, times(2)).record("subsonic", "AUDIO", 2);
+        verifyStreamFinished();
+    }
+
+    @Test
+    void clientDisconnectCancelsAnOutstandingRevalidationAndTheUpstream() {
+        var cancelled = stallRevalidation();
+        var exchange = range(playUrl());
+        exchange.getResponse().setWriteHandler(Flux::then);
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
+            .expectSubscription()
+            .then(() -> emit("12"))
+            .expectNoEvent(POLL.plusSeconds(1))
+            .thenCancel().verify(Duration.ofSeconds(3));
+        assertThat(cancelled).isTrue();
+        assertThat(chunks.currentSubscriberCount()).isZero();
+        verify(traffic).record("subsonic", "AUDIO", 2);
+        verifyStreamFinished();
+    }
+
+    private void verifyStreamFinished() {
+        verify(traffic).streamFinished();
+        verifyNoMoreInteractions(traffic);
+    }
+
+    private AtomicBoolean stallRevalidation() {
+        var cancelled = new AtomicBoolean();
+        doReturn(Mono.never().doOnCancel(() -> cancelled.set(true)))
+            .when(access).revalidateMediaStream(any(), any(), any());
+        return cancelled;
     }
 
     @Test
@@ -162,43 +394,18 @@ class MediaStreamTicketTest {
     }
 
     @Test
-    void hardCapEndsTheStreamEvenWithoutAnyAuthorizationChange() throws Exception {
-        web = frontend(access, streamHttpOnly(), Duration.ofMillis(50), Duration.ofMillis(300));
-        String url = playUrl();
-
-        long started = System.nanoTime();
-        var body = fetchAsync(url, "bytes=0-3");
-        assertThat(body.get(2, TimeUnit.SECONDS)).isEmpty();
-        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+    void hardCapEndsTheStreamEvenWithoutAnyAuthorizationChange() {
+        var exchange = range(playUrl());
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
+            .expectSubscription()
+            .expectNoEvent(Duration.ofMinutes(30).minusSeconds(1))
+            .thenAwait(Duration.ofSeconds(1))
+            .expectComplete().verify(Duration.ofSeconds(3));
+        assertThat(chunks.currentSubscriberCount()).isZero();
+        verifyNoInteractions(traffic);
     }
 
-    private SafeHttpClient streamHttpOnly() {
-        return new SafeHttpClient() {
-            @Override
-            public Mono<Response> execute(Request request) {
-                if (request.url().contains("getPlaylist")) {
-                    return Mono.just(playlist(TRACK_ID));
-                }
-                if (request.url().contains("getSong")) {
-                    return Mono.just(jsonResponse("""
-                        {"subsonic-response":{"status":"ok","song":{"id":"stream-track","suffix":"mp3","contentType":"audio/mpeg","bitRate":320}}}
-                        """));
-                }
-                return Mono.just(new Response(404, Map.of(), new byte[0]));
-            }
-
-            @Override
-            public <T> Mono<T> executeStream(Request request, Function<StreamResponse, Mono<T>> handler) {
-                streamStarted.countDown();
-                return handler.apply(new StreamResponse(206,
-                    Map.of("Content-Type", List.of("audio/mpeg"), "Content-Range", List.of("bytes 0-7/100")),
-                    Flux.never(), () -> {}));
-            }
-        };
-    }
-
-    private WebTestClient frontend(MusicAccessService access, SafeHttpClient http,
-        Duration pollInterval, Duration lifetime) {
+    private WebTestClient frontend(SafeHttpClient http) {
         var guard = new RequestGuard(fake.client(), null);
         var settings = new MusicSettings(null) {
             @Override public Mono<Frontstage> frontstage() { return Mono.just(Frontstage.DEFAULT); }
@@ -206,7 +413,9 @@ class MediaStreamTicketTest {
             @Override public Mono<Network> network() { return Mono.just(Network.DEFAULT); }
             @Override public Mono<Ai> ai() { return Mono.just(Ai.DEFAULT); }
         };
-        var proxy = new MediaProxyHandler(access, guard, settings, http, fake.client(), pollInterval, lifetime);
+        var proxy = new MediaProxyHandler(access, guard, settings, http, fake.client(), traffic);
+        mediaHandler = RouterFunctions.toWebHandler(RouterFunctions.route(
+            RequestPredicates.path("/music/v1/media/{ref}"), proxy::handle));
         var front = new MusicFrontstageRouter(registry, poolService, access, proxy, guard, settings,
             new RateLimiter(1024, clock), fake.client());
         var legacy = new LegacyNcmCardAdapter(front);
@@ -214,21 +423,12 @@ class MediaStreamTicketTest {
             front.musicV1Routes().and(legacy.legacyNcmRoutes()).and(front.musicSpaRoutes())).build();
     }
 
-    private void emit(int... bytes) {
-        byte[] chunk = new byte[bytes.length];
-        for (int i = 0; i < bytes.length; i++) {
-            chunk[i] = (byte) bytes[i];
-        }
-        chunks.tryEmitNext(chunk);
+    private void emit(String bytes) {
+        assertThat(chunks.tryEmitNext(bytes.getBytes(StandardCharsets.US_ASCII))).isEqualTo(Sinks.EmitResult.OK);
     }
 
-    private CompletableFuture<byte[]> fetchAsync(String url, String range) {
-        return CompletableFuture.supplyAsync(() -> {
-            var result = web.get().uri(url).header(HttpHeaders.RANGE, range)
-                .exchange().expectBody(byte[].class).returnResult();
-            assertThat(result.getStatus().value()).isEqualTo(206);
-            return result.getResponseBody() == null ? new byte[0] : result.getResponseBody();
-        });
+    private static MockServerWebExchange range(String url) {
+        return MockServerWebExchange.from(MockServerHttpRequest.get(url).header(HttpHeaders.RANGE, "bytes=0-7"));
     }
 
     private String playUrl() {

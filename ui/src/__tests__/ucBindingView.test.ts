@@ -1,0 +1,230 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import type { AxiosRequestConfig } from 'axios'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import UcBindingView from '../views/UcBindingView.vue'
+
+const http = vi.hoisted(() => ({
+  send: vi.fn<(req: AxiosRequestConfig) => Promise<{ data: unknown }>>(),
+  query: {} as Record<string, string>,
+}))
+
+vi.mock('@halo-dev/api-client', () => ({
+  axiosInstance: {
+    defaults: {},
+    request: http.send,
+    get: (url: string) => http.send({ method: 'GET', url }),
+  },
+}))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: http.query }) }))
+vi.mock('../views/uc/UcBindModal.vue', () => ({
+  default: { props: ['provider'], template: '<aside v-if="provider">{{ provider.id }}</aside>' },
+}))
+vi.mock('@halo-dev/components', async () => {
+  const { defineComponent, h } = await import('vue')
+  const block = defineComponent({
+    setup:
+      (_, { slots }) =>
+      () =>
+        h('div', slots.default?.()),
+  })
+  return {
+    VPageHeader: defineComponent({
+      setup:
+        (_, { slots }) =>
+        () =>
+          h('header', slots.actions?.()),
+    }),
+    VButton: defineComponent({
+      setup:
+        (_, { slots }) =>
+        () =>
+          h('button', slots.default?.()),
+    }),
+    VAvatar: { render: () => h('img') },
+    VAlert: block,
+    VLoading: block,
+    VEmpty: block,
+    VSpace: block,
+    VDropdown: block,
+    VDropdownDivider: block,
+    VDropdownItem: block,
+    vClosePopper: {},
+    Toast: {},
+    Dialog: {},
+  }
+})
+
+const source = (id = 'qq', readable = true) => ({
+  id,
+  displayName: id,
+  enabled: true,
+  order: 1,
+  capabilities: ['AUTH', 'LIBRARY_READ'],
+  operations: ['AUTH', 'PROFILE'],
+  authFlows: [{ id: 'qr' }],
+  badge: { glyph: 'Q', color: '#222' },
+  effective: {
+    ownerKey: 'member',
+    bound: true,
+    bindingId: 'first',
+    canBind: true,
+    canReadLibrary: readable,
+    canWrite: readable,
+  },
+})
+const status = (state = 'ACTIVE', nickname = 'Stored') => ({
+  bound: true,
+  denied: false,
+  binding: { status: state, bindingId: 'first', profile: { nickname, avatarUrl: '/avatar.jpg' } },
+})
+const bindingUrl = '/apis/uc.api.music.5ee.net/v1alpha1/providers/qq/binding/status'
+const requests = () => http.send.mock.calls.map(([req]) => req.url)
+let sources: ReturnType<typeof source>[]
+let read: (url: string) => Promise<unknown>
+let view: ReturnType<typeof mount>
+
+async function enter() {
+  view = mount(UcBindingView)
+  await flushPromises()
+}
+
+beforeEach(() => {
+  sources = [source()]
+  read = async () => status()
+  http.send.mockImplementation(async ({ url = '' }) => {
+    if (url.endsWith('/branding')) return { data: { title: 'Music' } }
+    if (url.endsWith('/providers')) return { data: { items: sources } }
+    if (url.includes('/binding/status')) return { data: await read(url) }
+    throw Error('unexpected live profile request')
+  })
+})
+
+afterEach(() => {
+  view?.unmount()
+  delete http.query.provider
+  vi.resetAllMocks()
+})
+
+it('uses the SDK to check a readable binding once on entry and refresh without a second profile GET', async () => {
+  await enter()
+  expect(requests().filter((url) => url?.includes('/providers/'))).toEqual([
+    bindingUrl + '?refreshProfile=true',
+  ])
+  const req = http.send.mock.calls.find(([req]) => req.url?.startsWith(bindingUrl))![0]
+  expect(req.headers).toMatchObject({ 'X-Music-Expected-Owner': 'member' })
+  expect(view.text()).toContain('Stored')
+  expect(view.get('img').attributes('src')).toBe('/avatar.jpg')
+  expect(view.find('.wb-dot--ok').exists()).toBe(true)
+  read = async () => status('ACTIVE', 'Fresh')
+  await view.get('[aria-label="刷新连接状态"]').trigger('click')
+  await flushPromises()
+  expect(view.text()).toContain('Fresh')
+  expect(requests().filter((url) => url?.includes('/providers/'))).toHaveLength(2)
+})
+
+it('offers reconnection in place and keeps account management available without unbinding', async () => {
+  read = async () => status('REBIND_REQUIRED')
+  await enter()
+  expect(view.text()).toContain('登录已失效')
+  expect(view.text()).not.toContain('可写曲库')
+  expect(view.find('.wb-dot--ok').exists()).toBe(false)
+  expect(view.find('[aria-label="账号操作"]').exists()).toBe(true)
+  await view
+    .findAll('button')
+    .find((b) => b.text() === '重新连接')!
+    .trigger('click')
+  expect(view.get('aside').text()).toBe('qq')
+  expect(requests().some((url) => url?.includes('/unbind'))).toBe(false)
+})
+
+it('does not probe profiles without library access, a binding or PROFILE support', async () => {
+  const signedOut = source('netease')
+  signedOut.effective.bound = false
+  const unsupported = source('local')
+  unsupported.operations = ['AUTH']
+  sources = [source('qq', false), signedOut, unsupported]
+  read = async (url) => (url.includes('netease') ? { bound: false, denied: false } : status())
+  await enter()
+  expect(requests().filter((url) => url?.includes('/providers/'))).toHaveLength(3)
+  expect(
+    requests().some((url) => url?.includes('refreshProfile') || url?.includes('/me/profile')),
+  ).toBe(false)
+  expect(view.get('article').text()).toContain('曲库不可用')
+  expect(view.get('article').find('.wb-dot--ok').exists()).toBe(false)
+})
+
+it('retains the nickname on transient errors and does not prompt for a new login', async () => {
+  read = async () => ({ ...status(), profileUnavailable: true })
+  await enter()
+  expect(view.text()).toContain('Stored')
+  expect(view.text()).toContain('资料暂未更新')
+  expect(view.text()).not.toContain('重新连接')
+  expect(view.find('.wb-dot--ok').exists()).toBe(false)
+})
+
+it('forgets an old binding on a failed refresh and never auto-opens a bind dialog on error', async () => {
+  sources = [source(), source('netease')]
+  http.query.provider = 'qq'
+  await enter()
+  read = async (url) => {
+    if (url.startsWith(bindingUrl)) throw Error('temporary')
+    return status('ACTIVE', 'Other')
+  }
+  await view.get('[aria-label="刷新连接状态"]').trigger('click')
+  await flushPromises()
+  expect(view.text()).not.toContain('Stored')
+  expect(view.text()).toContain('Other')
+  expect(view.text()).toContain('状态读取失败')
+  expect(view.find('aside').exists()).toBe(false)
+  expect(view.get('article').find('button').exists()).toBe(false)
+})
+
+it('blocks the reconnect action when the owner has been denied', async () => {
+  read = async () => ({ ...status('REBIND_REQUIRED'), denied: true })
+  http.query.provider = 'qq'
+  await enter()
+  expect(view.text()).toContain('已限制')
+  expect(view.text()).not.toContain('重新连接')
+  expect(view.find('aside').exists()).toBe(false)
+})
+
+it('keeps the five provider cards independent when only one needs reconnection', async () => {
+  const unbound = source('subsonic', false)
+  unbound.effective.bound = false
+  sources = [source('netease'), source('qq'), source('kugou', false), source('fnmusic'), unbound]
+  read = async (url) => {
+    if (url.includes('/kugou/')) return status('REBIND_REQUIRED', 'K')
+    if (url.includes('/fnmusic/')) return { ...status('ACTIVE', 'NAS'), profileUnavailable: true }
+    if (url.includes('/subsonic/')) return { bound: false, denied: false }
+    return status()
+  }
+  await enter()
+  const cards = view.findAll('article')
+  expect(cards).toHaveLength(5)
+  expect(cards[0]!.find('.wb-dot--ok').exists()).toBe(true)
+  expect(cards[1]!.find('.wb-dot--ok').exists()).toBe(true)
+  expect(cards[2]!.text()).toContain('重新连接')
+  expect(cards[3]!.text()).toContain('资料暂未更新')
+  expect(cards[3]!.text()).not.toContain('重新连接')
+  expect(cards[4]!.text()).toContain('未连接')
+  const reads = requests().filter((url) => url?.includes('/providers/'))
+  expect(reads).toHaveLength(5)
+  for (const p of sources) {
+    const query = p.effective.canReadLibrary ? '?refreshProfile=true' : ''
+    expect(reads).toContain(bindingUrl.replace('/qq/', `/${p.id}/`) + query)
+  }
+})
+
+it('hides the music page shortcut while the playback page is disabled', async () => {
+  const { refreshMusicBranding } = await import('../composables/useMusicBranding')
+  await enter()
+  expect(view.text()).toContain('音乐页')
+  http.send.mockResolvedValueOnce({ data: { title: 'Music', pageEnabled: false } })
+  try {
+    await refreshMusicBranding()
+    expect(view.text()).not.toContain('音乐页')
+    expect(view.text()).toContain('Stored')
+  } finally {
+    await refreshMusicBranding()
+  }
+})

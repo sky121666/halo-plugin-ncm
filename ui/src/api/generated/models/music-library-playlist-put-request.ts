@@ -33,6 +33,12 @@ export interface MusicLibraryPlaylistPutRequest {
      */
     'entries': Array<MusicLibraryPlaylistEntryView>;
     /**
+     * 首次清空后必须携带 status 返回的 generation
+     * @type {number}
+     * @memberof MusicLibraryPlaylistPutRequest
+     */
+    'expectedGeneration'?: number;
+    /**
      * 
      * @type {number}
      * @memberof MusicLibraryPlaylistPutRequest

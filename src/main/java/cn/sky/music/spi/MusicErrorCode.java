@@ -10,6 +10,7 @@ public enum MusicErrorCode {
     AUTH_EXPIRED(401, "auth_expired"),
     REBIND_REQUIRED(403, "rebind_required"),
     FORBIDDEN(403, "forbidden"),
+    CLOUD_PLAYBACK_DISABLED(403, "cloud_playback_disabled"),
     NOT_PUBLIC(403, "not_public"),
     NOT_FOUND(404, "not_found"),
     UNSUPPORTED_OPERATION(404, "unsupported_operation"),

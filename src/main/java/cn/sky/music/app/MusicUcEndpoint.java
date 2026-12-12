@@ -118,6 +118,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
     private final RateLimiter limiter;
     private final byte[] riskTokenHmacKey;
     private final UserLibraryService libraryService;
+    private final BindingProfileService profiles;
 
     public MusicUcEndpoint(
         ProviderRegistry registry,
@@ -157,6 +158,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         this.secretStore = secretStore;
         this.client = client;
         this.access = access;
+        this.profiles = new BindingProfileService(poolService, secretStore, access, guard);
         this.guard = guard;
         this.clock = clock;
         this.musicNodeId = musicNodeId;
@@ -180,7 +182,9 @@ public class MusicUcEndpoint implements CustomEndpoint {
                 pathParam(b.operationId("ListUcAvailableServers").tag(TAG).description("列出该托管音源当前可用（未退役）的服务器脱敏摘要"), "p", "音源 ID"),
                 MusicApiDtos.UcNasServerListResponse.class))
             .GET("/providers/{p}/binding/status", this::bindingStatus, b -> okJson(
-                pathParam(b.operationId("GetUcBindingStatus").tag(TAG).description("读取当前用户在该音源的绑定与占位状态"), "p", "音源 ID"),
+                expectedOwnerHeader(queryBooleanParam(pathParam(b.operationId("GetUcBindingStatus").tag(TAG)
+                    .description("读取当前用户在该音源的绑定与占位状态"), "p", "音源 ID"),
+                    "refreshProfile", "仅对当前可读的绑定核对资料，默认只读本地摘要")),
                 MusicApiDtos.UcBindingStatusView.class))
             .POST("/providers/{p}/binding/start", this::bindingStart, b -> okJson(
                 jsonBody(expectedOwnerHeader(writeHeader(pathParam(
@@ -238,7 +242,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     MusicApiDtos.LibraryManifestPutRequest.class, true),
                 MusicApiDtos.LibraryManifestView.class))
             .DELETE("/library/manifest/doc", this::deleteLibraryManifest, b -> okJson(
-                writeHeader(b.operationId("DeleteUcLibraryAll").tag(TAG).description("自助清空当前用户的全部云端资料库分片（即使权限被撤回仍允许）")),
+                OpenApiSupport.libraryDeleteHeaders(b.operationId("DeleteUcLibraryAll").tag(TAG).description("自助清空当前用户的全部云端资料库分片（即使权限被撤回仍允许）")),
                 MusicApiDtos.LibraryDeleteResponse.class))
             .GET("/library/playlists/{id}/doc", this::getLibraryPlaylist, b -> okJson(
                 pathParam(b.operationId("GetUcLibraryPlaylist").tag(TAG).description("读取单个个人歌单分片"), "id", "歌单 ID（favorites 或 [a-zA-Z0-9_-]{1,48}）"),
@@ -248,7 +252,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     MusicApiDtos.LibraryPlaylistPutRequest.class, true),
                 MusicApiDtos.LibraryPlaylistView.class))
             .DELETE("/library/playlists/{id}/doc", this::deleteLibraryPlaylist, b -> okJson(
-                writeHeader(pathParam(b.operationId("DeleteUcLibraryPlaylist").tag(TAG).description("删除单个个人歌单分片（即使权限被撤回仍允许）"), "id", "歌单 ID")),
+                OpenApiSupport.libraryDeleteHeaders(pathParam(b.operationId("DeleteUcLibraryPlaylist").tag(TAG).description("删除单个个人歌单分片（即使权限被撤回仍允许）"), "id", "歌单 ID")),
                 MusicApiDtos.LibraryDeleteResponse.class))
             .GET("/library/scratchpad/doc", this::getLibraryScratchpad, b -> okJson(
                 b.operationId("GetUcLibraryScratchpad").tag(TAG).description("读取个人暂存列表分片"),
@@ -258,7 +262,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     MusicApiDtos.LibraryScratchpadPutRequest.class, true),
                 MusicApiDtos.LibraryScratchpadView.class))
             .DELETE("/library/scratchpad/doc", this::deleteLibraryScratchpad, b -> okJson(
-                writeHeader(b.operationId("DeleteUcLibraryScratchpad").tag(TAG).description("清空个人暂存列表分片（即使权限被撤回仍允许）")),
+                OpenApiSupport.libraryDeleteHeaders(b.operationId("DeleteUcLibraryScratchpad").tag(TAG).description("清空个人暂存列表分片（即使权限被撤回仍允许）")),
                 MusicApiDtos.LibraryDeleteResponse.class))
             .GET("/library/notes/{shard}/doc", this::getLibraryNotes, b -> okJson(
                 pathParam(b.operationId("GetUcLibraryNotes").tag(TAG).description("读取歌曲笔记分片（0..3）"), "shard", "分片编号 0..3"),
@@ -268,7 +272,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     MusicApiDtos.LibraryNotesPutRequest.class, true),
                 MusicApiDtos.LibraryNotesView.class))
             .DELETE("/library/notes/{shard}/doc", this::deleteLibraryNotes, b -> okJson(
-                writeHeader(pathParam(b.operationId("DeleteUcLibraryNotes").tag(TAG).description("删除歌曲笔记分片（即使权限被撤回仍允许）"), "shard", "分片编号 0..3")),
+                OpenApiSupport.libraryDeleteHeaders(pathParam(b.operationId("DeleteUcLibraryNotes").tag(TAG).description("删除歌曲笔记分片（即使权限被撤回仍允许）"), "shard", "分片编号 0..3")),
                 MusicApiDtos.LibraryDeleteResponse.class))
             .build();
     }
@@ -352,38 +356,72 @@ public class MusicUcEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> bindingStatus(ServerRequest req) {
         String p = req.pathVariable("p");
         MusicProvider provider = registry.require(p);
-        return guard.requireAuthenticated(req)
-            .flatMap(caller -> poolService.getOrCreatePool(p).map(pool -> {
+        return guard.requireAuthenticated(req).flatMap(caller -> {
+            guard.assertExpectedOwner(req, caller);
+            boolean refresh = HttpSupport.booleanQueryParam(req, "refreshProfile");
+            if (refresh) guard.assertSameOrigin(req, "profile check");
+            return poolService.getOrCreatePool(p).flatMap(pool -> {
                 var spec = pool.getSpec();
-                Binding b = spec.getBindings().get(caller.ownerKey());
-                Reservation r = spec.getReservations().get(caller.ownerKey());
-                Map<String, Object> out = new LinkedHashMap<>();
-                out.put("provider", p);
-                out.put("bound", b != null);
-                out.put("denied", spec.getDeniedOwners().containsKey(caller.ownerKey()));
-                if (b != null) {
-                    Map<String, Object> bd = new LinkedHashMap<>();
-                    bd.put("bindingId", b.getBindingId());
-                    bd.put("accountId", b.getAccountId());
-                    bd.put("serverId", b.getServerId());
-                    bd.put("status", b.getStatus().name());
-                    bd.put("profile", access.withProxiedProfileAvatar(
-                        provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()));
-                    bd.put("boundAt", b.getBoundAt());
-                    bd.put("refreshedAt", b.getRefreshedAt());
-                    out.put("binding", bd);
+                var binding = spec.getBindings().get(caller.ownerKey());
+                if (!refresh || binding == null || binding.getStatus() != ProviderAccountPool.BindingStatus.ACTIVE
+                    || !Operation.PROFILE.supportedBy(provider)
+                    || !MusicAccessService.canReadLibrary(spec, caller)) {
+                    return Mono.just(bindingSummary(provider, caller, pool, null));
                 }
-                if (r != null && r.activeAt(clock.now())) {
-                    out.put("activeReservation", Map.of(
-                        "opId", r.getOpId(),
-                        "kind", r.getKind().name(),
-                        "flowId", r.getFlowId(),
-                        "slotDeadline", r.expiresAt()));
-                }
-                return out;
-            }))
-            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
-            .onErrorResume(HttpSupport::handleError);
+                // The status still describes a binding if the upstream is unavailable. Never use
+                // saved profile fields to authenticate a personal library read.
+                return enforceUserRateLimit(caller, "me:" + p)
+                    .then(access.resolvePersonal(p, binding.getServerId(), binding.getBindingId(), caller, false))
+                    .onErrorResume(MusicException.class, error -> {
+                        // A missing stored credential fails before the provider can check the profile.
+                        if (error.errorCode() != MusicErrorCode.REBIND_REQUIRED) return Mono.error(error);
+                        return poolService.requireRebindIfCurrent(p, caller.ownerKey(), binding).then(Mono.empty());
+                    })
+                    .flatMap(auth -> profiles.read(req, auth))
+                    .map(profile -> false).defaultIfEmpty(true)
+                    .onErrorReturn(MusicException.class, true)
+                    .flatMap(unavailable -> poolService.getOrCreatePool(p).map(current ->
+                        bindingSummary(provider, caller, current, unavailable ? binding.getBindingId() : null)));
+            });
+        }).flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+    }
+
+    private Map<String, Object> bindingSummary(
+        MusicProvider provider, RequestGuard.ResolvedCaller caller, ProviderAccountPool pool, String unavailableBindingId
+    ) {
+        String p = provider.descriptor().id();
+        var spec = pool.getSpec();
+        Binding b = spec.getBindings().get(caller.ownerKey());
+        Reservation r = spec.getReservations().get(caller.ownerKey());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("provider", p);
+        out.put("bound", b != null);
+        out.put("denied", spec.getDeniedOwners().containsKey(caller.ownerKey()));
+        if (b != null) {
+            Map<String, Object> bd = new LinkedHashMap<>();
+            bd.put("bindingId", b.getBindingId());
+            bd.put("accountId", b.getAccountId());
+            bd.put("serverId", b.getServerId());
+            bd.put("status", b.getStatus().name());
+            bd.put("profile", access.withProxiedProfileAvatar(
+                provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()));
+            bd.put("boundAt", b.getBoundAt());
+            bd.put("refreshedAt", b.getRefreshedAt());
+            out.put("binding", bd);
+        }
+        if (r != null && r.activeAt(clock.now())) {
+            out.put("activeReservation", Map.of(
+                "opId", r.getOpId(),
+                "kind", r.getKind().name(),
+                "flowId", r.getFlowId(),
+                "slotDeadline", r.expiresAt()));
+        }
+        if (b != null && b.getStatus() == ProviderAccountPool.BindingStatus.ACTIVE
+            && unavailableBindingId != null && unavailableBindingId.equals(b.getBindingId())) {
+            out.put("profileUnavailable", true);
+        }
+        return out;
     }
 
     private Mono<ServerResponse> bindingStart(ServerRequest req) {
@@ -757,15 +795,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
         int limit = HttpSupport.intQueryParam(req, "limit", 50, 1, 200);
         boolean paginationRequested = req.queryParams().containsKey("offset") || req.queryParams().containsKey("limit");
         return switch (req.pathVariable("view")) {
-            case "profile" -> auth.operation(Operation.PROFILE, LibraryReadCapability.class).getProfile(ctx)
-                .flatMap(profile -> {
-                    ProfileSummary ps = new ProfileSummary();
-                    ps.setNickname(profile.nickname());
-                    ps.setAvatarUrl(profile.avatarUrl());
-                    return poolService.syncBindingProfile(provider, ctx.ownerKey(), ctx.bindingId(), ps)
-                        .onErrorReturn(false)
-                        .thenReturn(access.withAvatarUrl(auth, profile));
-                });
+            case "profile" -> profiles.read(req, auth);
             case "playlists" -> paginationRequested
                 ? auth.operation(Operation.USER_PLAYLIST_PAGE, LibraryReadCapability.class).getUserPlaylistPage(ctx, offset, limit)
                     .map(page -> pageBody(page.map(playlist -> access.withCoverUrl(auth, playlist))))
@@ -1219,7 +1249,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             return guard.requireAuthenticated(req)
                 .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deleteAll(caller)))
+                    .then(libraryService.deleteAll(caller, HttpSupport.expectedRevision(req))))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
     }
@@ -1255,7 +1285,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             return guard.requireAuthenticated(req)
                 .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deletePlaylist(caller, id)))
+                    .then(libraryService.deletePlaylist(caller, id, HttpSupport.expectedRevision(req))))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
     }
@@ -1287,7 +1317,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             return guard.requireAuthenticated(req)
                 .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deleteScratchpad(caller)))
+                    .then(libraryService.deleteScratchpad(caller, HttpSupport.expectedRevision(req))))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
     }
@@ -1323,7 +1353,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
             return guard.requireAuthenticated(req)
                 .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
                 .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deleteNotes(caller, shard)))
+                    .then(libraryService.deleteNotes(caller, shard, HttpSupport.expectedRevision(req))))
                 .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
     }

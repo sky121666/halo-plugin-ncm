@@ -60,6 +60,7 @@ class NeteaseCloudTrackRouteTest {
 
     private final FakeExtensionClient fake = new FakeExtensionClient();
     private final MusicProvider.MusicClock clock = () -> NOW;
+    private final MediaTrafficService traffic = new MediaTrafficService(clock, fake.client());
     private final V1SecretStore secrets = new V1SecretStore(fake.client(),
         SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32])));
     private final AccountPoolService pools = new AccountPoolService(fake.client(), secrets, clock, PoolAdmission.defaults(), "test-node");
@@ -67,6 +68,9 @@ class NeteaseCloudTrackRouteTest {
     private WebTestClient alice;
     private WebTestClient bob;
     private boolean inlinePlaylist;
+    private int upstreamCalls;
+    private WebTestClient admin;
+    private static final String POLICY = "/providers/netease/policy";
 
     @BeforeEach
     void setUp() {
@@ -82,13 +86,21 @@ class NeteaseCloudTrackRouteTest {
             new MediaTicketService(MediaTicketService.randomKey(), clock), clock);
         var limiter = new RateLimiter(1024, clock);
         var front = new MusicFrontstageRouter(registry, pools, access,
-            new MediaProxyHandler(access, guard, settings, this::upstream), guard, settings, limiter, fake.client());
+            new MediaProxyHandler(access, guard, settings, this::upstream, fake.client(), traffic),
+            guard, settings, limiter, fake.client());
         var uc = new MusicUcEndpoint(registry, pools, secrets, fake.client(), access, guard, clock, "test-node", settings, limiter,
             new byte[32]);
         var router = front.musicV1Routes().and(uc.endpoint());
         guest = WebTestClient.bindToRouterFunction(router).build();
         alice = bind("alice", router);
         bob = bind("bob", router);
+        var console = new MusicConsoleEndpoint(registry, pools, secrets, fake.client(), access, null, guard, clock, null, settings);
+        var auth = new UsernamePasswordAuthenticationToken("alice", "fixture",
+            List.of(new SimpleGrantedAuthority("ROLE_authenticated")));
+        admin = WebTestClient.bindToRouterFunction(console.endpoint())
+            .webFilter((exchange, chain) -> chain.filter(exchange)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth)))
+            .build();
     }
 
     @Test
@@ -154,10 +166,21 @@ class NeteaseCloudTrackRouteTest {
             .expectBody().jsonPath("$.deliveryType").isEqualTo("proxy").jsonPath("$.revocable").isEqualTo(true).returnResult();
         String media = new ObjectMapper().readTree(playback.getResponseBody()).path("url").asText();
         assertThat(media).startsWith("/music/v1/media/");
+        ResourceRef ticketRef = ResourceRefCodec.decode(URI.create(media).getPath().substring("/music/v1/media/".length()));
+        assertThat(ticketRef.kind()).isEqualTo(ResourceKind.MEDIA);
+        assertThat(ticketRef.itemId()).startsWith("cloud:302:");
+        assertThat(traffic.snapshot().block().items()).isEmpty();
         alice.get().uri(media).header(HttpHeaders.RANGE, "bytes=0-3").exchange()
             .expectStatus().isEqualTo(206).expectHeader().valueEquals(HttpHeaders.CONTENT_RANGE, "bytes 0-3/10")
             .expectBody(byte[].class).isEqualTo(new byte[] {1, 2, 3, 4});
         bob.get().uri(media).header(HttpHeaders.RANGE, "bytes=0-3").exchange().expectStatus().isForbidden();
+        assertThat(traffic.snapshot().block().items()).singleElement().satisfies(row -> {
+            assertThat(row.provider()).isEqualTo(PROVIDER);
+            assertThat(row.kind()).isEqualTo("CLOUD");
+            assertThat(row.todayBytes()).isEqualTo(4);
+            assertThat(row.monthBytes()).isEqualTo(4);
+            assertThat(row.recentBytes().getLast()).isEqualTo(4);
+        });
     }
 
     @Test
@@ -183,6 +206,57 @@ class NeteaseCloudTrackRouteTest {
         guest.get().uri(card).exchange().expectStatus().isUnauthorized();
         bob.get().uri(card).exchange().expectStatus().isNotFound();
         bob.get().uri(card + "?" + BINDING).exchange().expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void cloudSwitchStopsNewAndIssuedPlaybackButDoesNotDisableBrowsingOrOrdinaryTracks() throws IOException {
+        String upload = ref(ResourceKind.CLOUD_TRACK, "302");
+        String play = "/music/v1/play/" + upload + "?" + BINDING;
+        admin.get().uri(POLICY).exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.cloudPlaybackEnabled").isEqualTo(true);
+        var bytes = alice.get().uri(play).exchange().expectStatus().isOk().expectBody().returnResult().getResponseBody();
+        String media = new ObjectMapper().readTree(bytes).path("url").asText();
+        var firstVersion = pools.getOrCreatePool(PROVIDER).block().getMetadata().getVersion();
+        updateCloud(false, firstVersion).expectStatus().isOk();
+        updateCloud(true, firstVersion).expectStatus().isEqualTo(409);
+        alice.get().uri("/music/v1/providers").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.items[0].cloudPlaybackEnabled").isEqualTo(false)
+            .jsonPath("$.items[0].cloudTrackDelivery").isEqualTo("PROXY")
+            .jsonPath("$.items[0].trackDelivery").isEqualTo("DIRECT");
+        int before = upstreamCalls;
+        alice.get().uri(play).exchange().expectStatus().isForbidden().expectBody()
+            .jsonPath("$.error").isEqualTo("cloud_playback_disabled");
+        alice.get().uri(media).header(HttpHeaders.RANGE, "bytes=0-3").exchange().expectStatus().isForbidden();
+        assertThat(upstreamCalls).isEqualTo(before);
+        alice.get().uri("/music/v1/catalog/" + upload + "?" + BINDING).exchange().expectStatus().isOk();
+        alice.get().uri("/music/v1/lyrics/" + upload + "?" + BINDING).exchange().expectStatus().isOk();
+        alice.get().uri("/music/v1/play/" + ref(ResourceKind.TRACK, "101") + "?" + BINDING)
+            .exchange().expectStatus().isOk().expectBody().jsonPath("$.deliveryType").isEqualTo("direct");
+        updateCloud(true, pools.getOrCreatePool(PROVIDER).block().getMetadata().getVersion()).expectStatus().isOk();
+        alice.get().uri(media).header(HttpHeaders.RANGE, "bytes=0-3").exchange().expectStatus().isForbidden();
+        alice.get().uri(play).exchange().expectStatus().isOk().expectBody().jsonPath("$.deliveryType").isEqualTo("proxy");
+        assertThat(traffic.snapshot().block().items()).isEmpty();
+    }
+
+    @Test
+    void cloudSwitchRejectsMalformedChangesAndSurvivesOlderPolicyClients() {
+        var version = pools.getOrCreatePool(PROVIDER).block().getMetadata().getVersion();
+        updateCloud("false", version).expectStatus().isBadRequest();
+        admin.put().uri(POLICY).header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("cloudPlaybackEnabled", false)).exchange().expectStatus().isBadRequest();
+        updateCloud(false, version).expectStatus().isOk();
+        admin.put().uri(POLICY).header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("bindMode", "AUTHENTICATED")).exchange().expectStatus().isOk();
+        admin.get().uri(POLICY).exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.cloudPlaybackEnabled").isEqualTo(false);
+    }
+
+    private WebTestClient.ResponseSpec updateCloud(Object value, long version) {
+        return admin.put().uri(POLICY).header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("cloudPlaybackEnabled", value, "expectedPoolVersion", version,
+                "enabled", true, "publicReadMode", "ALL", "publicReadRoles", List.of(),
+                "bindMode", "AUTHENTICATED", "bindRoles", List.of(), "libraryWriteMode", "INHERIT_BIND"))
+            .exchange();
     }
 
     private WebTestClient bind(String username, RouterFunction<ServerResponse> router) {
@@ -214,6 +288,7 @@ class NeteaseCloudTrackRouteTest {
     }
 
     private Mono<SafeHttpClient.Response> upstream(SafeHttpClient.Request request) {
+        upstreamCalls++;
         String endpoint = URI.create(request.url()).getPath();
         boolean owner = request.headers().getOrDefault("Cookie", List.of()).stream()
             .anyMatch(cookie -> cookie.contains("MUSIC_U=fixture-alice"));

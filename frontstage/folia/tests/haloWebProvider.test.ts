@@ -193,14 +193,25 @@ describe('Halo sources in the Folia Web UI', () => {
         expect(requests).toEqual(['recommendations', 'history-entries', 'history-tracks', 'history-tracks']);
     });
 
-    it('reports a denied profile separately from an unbound profile', async () => {
-        const fetcher = vi.fn(async () => response({ error: 'forbidden', message: 'Music account denied' }, 403));
+    it.each(['netease', 'qq', 'kugou', 'fnmusic', 'subsonic'])('distinguishes denied, expired and unbound %s profiles', async id => {
+        const serverId = id === 'fnmusic' || id === 'subsonic' ? 'server-1' : undefined;
+        const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+            const url = requestUrl(input);
+            expect(url.pathname).toBe(`${ucPath}/${id}/me/profile`);
+            expect(url.searchParams.get('serverId')).toBe(serverId ?? null);
+            expect(url.searchParams.get('expectedBindingId')).toBe('binding-1');
+            return response({ error: 'forbidden', message: 'Music account denied' }, 403);
+        });
         vi.stubGlobal('fetch', fetcher);
-        const allowed = descriptor('qq', ['PROFILE']);
-        await expect(createHaloOnlineProvider(allowed).auth!.getLoginStatus()).rejects.toMatchObject({ code: 'unavailable', httpStatus: 403 });
-        const signedOut = descriptor('qq', ['PROFILE'], { bound: false, canReadLibrary: false, bindingId: null });
+        const auth = createHaloOnlineProvider(descriptor(id, ['PROFILE'], { serverId })).auth!;
+        await expect(auth.getLoginStatus()).rejects.toMatchObject({ code: 'unavailable', httpStatus: 403 });
+        fetcher.mockResolvedValueOnce(response({ error: 'rebind_required', message: 'Expired binding' }, 403));
+        await expect(auth.getLoginStatus()).rejects.toMatchObject({ code: 'auth-required', httpStatus: 403 });
+        const expired = descriptor(id, ['PROFILE'], { bound: true, canReadLibrary: false, serverId });
+        await expect(createHaloOnlineProvider(expired).auth!.getLoginStatus()).resolves.toBeNull();
+        const signedOut = descriptor(id, ['PROFILE'], { bound: false, canReadLibrary: false, bindingId: null });
         await expect(createHaloOnlineProvider(signedOut).auth!.getLoginStatus()).resolves.toBeNull();
-        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(fetcher).toHaveBeenCalledTimes(2);
     });
 
     it('uses the owner and continuation on QQ account pages and exposes edits for owned playlists', async () => {
@@ -320,12 +331,53 @@ describe('Halo sources in the Folia Web UI', () => {
         }
     });
 
+    it.each(['netease', 'kugou'])('keeps %s cloud browsing but skips audio requests when the site disables playback', async id => {
+        const provider = createHaloOnlineProvider({
+            ...descriptor(id, ['CLOUD_COLLECTION', 'CLOUD_TRACKS', 'CLOUD_PLAYBACK', 'PLAYBACK', 'TRACK_DETAIL']),
+            cloudPlaybackEnabled: false, cloudTrackDelivery: 'PROXY',
+        });
+        const fetcher = vi.fn(async () => response({ item: { id: 'my-cloud', title: '音乐云盘' } }));
+        vi.stubGlobal('fetch', fetcher);
+        const collection = await provider.library!.getCloudCollection!({ id: 'me', nickname: 'Me' });
+        expect(collection?.description).toContain('仍可浏览');
+        const row = provider.normalizeSong({ ...track(id, '123'), ref: ref(id, 'CLOUD_TRACK', '123') });
+        expect(provider.playback!.getAvailability!(row)).toMatchObject({ state: 'unknown', label: '云盘仅可浏览' });
+        await expect(provider.playback!.getAudioSource(row, 'standard')).rejects.toMatchObject({ httpStatus: 403 });
+        expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops stale cloud requests only after an explicit site denial, until the provider refreshes', async () => {
+        const desc = { ...descriptor('netease', ['PLAYBACK', 'CLOUD_PLAYBACK', 'TRACK_DETAIL', 'CLOUD_COLLECTION', 'CLOUD_TRACKS']),
+            cloudPlaybackEnabled: true, cloudTrackDelivery: 'PROXY' as const };
+        const provider = createHaloOnlineProvider(desc);
+        const song = provider.normalizeSong({ ...track('netease', '123'), ref: ref('netease', 'CLOUD_TRACK', '123') });
+        const fetcher = vi.fn()
+            .mockResolvedValueOnce(response({ error: 'forbidden' }, 403))
+            .mockResolvedValueOnce(response({ error: 'cloud_playback_disabled' }, 403))
+            .mockResolvedValueOnce(response({ item: { id: 'cloud' } }))
+            .mockResolvedValueOnce(response({ status: 'FULL', url: 'https://audio.invalid/song', actualQuality: 'standard' }))
+            .mockResolvedValueOnce(response({ status: 'FULL', url: '/music/v1/media/renewed', actualQuality: 'standard' }));
+        vi.stubGlobal('fetch', fetcher);
+        const play = () => provider.playback!.getAudioSource(song, 'standard');
+        await expect(play()).rejects.toMatchObject({ httpStatus: 403 });
+        await expect(play()).rejects.toMatchObject({ httpStatus: 403 });
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        await expect(play()).rejects.toMatchObject({ httpStatus: 403 });
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(provider.playback!.getAvailability!(song).label).toContain('仅可浏览');
+        expect((await provider.library!.getCloudCollection!({ id: 'me', nickname: 'Me' }))?.description).toContain('仍可浏览');
+        const ordinary = provider.normalizeSong(track('netease', '123'));
+        expect(await provider.playback!.getAudioSource(ordinary, 'standard')).toMatchObject({ url: 'https://audio.invalid/song' });
+        expect(await createHaloOnlineProvider(desc).playback!.getAudioSource(song, 'standard')).toMatchObject({ url: '/music/v1/media/renewed' });
+    });
+
     it('opens NetEase cloud and listening rank rows with the current binding', async () => {
         const netease = descriptor('netease', [
             'PROFILE', 'TRACK_DETAIL', 'PLAYBACK', 'LYRICS', 'CLOUD_TRACK_DETAIL', 'CLOUD_PLAYBACK', 'CLOUD_LYRICS',
             'CLOUD_COLLECTION', 'CLOUD_TRACKS', 'LISTENING_RANK_COLLECTIONS', 'LISTENING_RANK_TRACKS',
             'PERSONAL_FM', 'PERSONAL_FM_MODES', 'PERSONAL_FM_CATALOG',
         ]);
+        netease.cloudTrackDelivery = 'PROXY';
         register(netease);
         const cloudRow = { ...track('netease', 'cloud-song-7'), ref: ref('netease', 'CLOUD_TRACK', 'cloud-song-7') };
         const playRequests: string[] = [];
@@ -364,6 +416,7 @@ describe('Halo sources in the Folia Web UI', () => {
         expect(await omni.readAccount('netease', 'start')).toBe('read');
         const collections = omni.getActiveProviderSummary()?.collections ?? [];
         expect(collections.map(collection => collection.type)).toEqual(['cloud', 'listening_rank']);
+        expect(collections[0]?.description).toContain('由站点转发');
         const cloud = await omni.getCollectionTracks(collections[0]!, { limit: 150, offset: 0 });
         expect(cloud.items[0]?.sourceRef).toMatchObject({ kind: 'online', variant: 'cloud', mediaId: 'cloud-song-7' });
         const serialized = serializeSongToLibraryTrack('online:netease:cloud-song-7', cloud.items[0]!);

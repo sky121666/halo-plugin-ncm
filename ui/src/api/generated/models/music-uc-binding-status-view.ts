@@ -56,5 +56,11 @@ export interface MusicUcBindingStatusView {
      * @memberof MusicUcBindingStatusView
      */
     'provider': string;
+    /**
+     * 音源暂时无法核对资料，仍保留绑定摘要
+     * @type {boolean}
+     * @memberof MusicUcBindingStatusView
+     */
+    'profileUnavailable'?: boolean;
 }
 

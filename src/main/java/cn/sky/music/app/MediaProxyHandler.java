@@ -20,13 +20,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
-import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import org.springframework.web.server.ServerWebExchange;
@@ -57,6 +57,7 @@ public class MediaProxyHandler {
     private final MusicSettings settings;
     private final MusicProvider.SafeHttpClient http;
     private final ReactiveExtensionClient client;
+    private final MediaTrafficService traffic;
     private final Duration maxAudioStreamLifetime;
     private final Duration revocationPollInterval;
     private final AtomicInteger siteInFlight = new AtomicInteger();
@@ -74,7 +75,6 @@ public class MediaProxyHandler {
         this(access, guard, settings, http, null);
     }
 
-    @Autowired
     public MediaProxyHandler(
         MusicAccessService access,
         RequestGuard guard,
@@ -82,7 +82,19 @@ public class MediaProxyHandler {
         MusicProvider.SafeHttpClient http,
         ReactiveExtensionClient client
     ) {
-        this(access, guard, settings, http, client,
+        this(access, guard, settings, http, client, null);
+    }
+
+    @Autowired
+    public MediaProxyHandler(
+        MusicAccessService access,
+        RequestGuard guard,
+        MusicSettings settings,
+        MusicProvider.SafeHttpClient http,
+        ReactiveExtensionClient client,
+        MediaTrafficService traffic
+    ) {
+        this(access, guard, settings, http, client, traffic,
             DEFAULT_REVOCATION_POLL_INTERVAL, DEFAULT_MAX_AUDIO_STREAM_LIFETIME);
     }
 
@@ -92,6 +104,19 @@ public class MediaProxyHandler {
         MusicSettings settings,
         MusicProvider.SafeHttpClient http,
         ReactiveExtensionClient client,
+        Duration revocationPollInterval,
+        Duration maxAudioStreamLifetime
+    ) {
+        this(access, guard, settings, http, client, null, revocationPollInterval, maxAudioStreamLifetime);
+    }
+
+    MediaProxyHandler(
+        MusicAccessService access,
+        RequestGuard guard,
+        MusicSettings settings,
+        MusicProvider.SafeHttpClient http,
+        ReactiveExtensionClient client,
+        MediaTrafficService traffic,
         Duration revocationPollInterval,
         Duration maxAudioStreamLifetime
     ) {
@@ -106,6 +131,7 @@ public class MediaProxyHandler {
         this.settings = settings;
         this.http = http;
         this.client = client;
+        this.traffic = traffic;
         this.revocationPollInterval = revocationPollInterval;
         this.maxAudioStreamLifetime = maxAudioStreamLifetime;
     }
@@ -119,12 +145,14 @@ public class MediaProxyHandler {
             String rangeHeader = MediaProxyValidator.validateClientRangeHeader(req.headers().firstHeader(HttpHeaders.RANGE));
             String ifRange = req.headers().firstHeader(HttpHeaders.IF_RANGE);
 
-            return settings.network().zipWith(resolveMaxServerStreams(ref.serverId())).flatMap(cfg -> {
+            String serverId = ref.serverId();
+            boolean isCover = ref.kind() == ResourceKind.COVER;
+            // 封面使用独立并发池，不读取 NAS 的音频流上限。票据和资源授权仍逐次复核。
+            var streamLimit = isCover ? Mono.just(DEFAULT_MAX_SERVER_STREAMS) : resolveMaxServerStreams(serverId);
+            return settings.network().zipWith(streamLimit).flatMap(cfg -> {
                 var net = cfg.getT1();
                 int maxServer = cfg.getT2();
                 String ip = MusicSettings.resolveClientIp(req, net);
-                String serverId = ref.serverId();
-                boolean isCover = ref.kind() == ResourceKind.COVER;
                 int coverMaxSite = Math.max(64, net.proxyMaxConcurrentSite() * 4);
                 int coverMaxPerIp = Math.max(16, net.proxyMaxConcurrentPerIp() * 8);
                 boolean acquired = isCover
@@ -165,14 +193,19 @@ public class MediaProxyHandler {
                                         up.method(), up.url(), up.headers(), null, serverId, true);
                                     if (up.expectImage()) {
                                         return http.executeStream(httpReq, streamResp ->
-                                            buildBoundedImageResponse(up.maxBytes(), streamResp))
+                                            buildBoundedImageResponse(up.maxBytes(), streamResp, nativeRef.provider()))
                                             .flatMap(response -> auth.revocable()
                                                 ? access.revalidateMediaTicket(ticket, ref, caller).thenReturn(response)
                                                 : Mono.just(response))
                                             .doFinally(sig -> releaseOnce.run());
                                     }
+                                    // 云盘播放票据签发为 MEDIA。NAS 的原生 ID 也可以含 cloud: 前缀。
+                                    boolean cloud = nativeRef.kind() == ResourceKind.MEDIA
+                                        && nativeRef.serverId() == null && nativeRef.itemId().startsWith("cloud:")
+                                        && MusicProvider.Operation.CLOUD_PLAYBACK.supportedBy(auth.provider());
                                     return http.executeStream(httpReq, streamResp ->
-                                        buildStreamingAudioResponse(up.maxBytes(), streamResp, ticket, ref, caller, releaseOnce));
+                                        buildStreamingAudioResponse(up.maxBytes(), streamResp, ticket, nativeRef, caller,
+                                            releaseOnce, cloud ? "CLOUD" : "AUDIO"));
                                 });
                         }))
                     .doOnError(err -> releaseOnce.run())
@@ -225,7 +258,9 @@ public class MediaProxyHandler {
             .onErrorReturn(DEFAULT_MAX_SERVER_STREAMS);
     }
 
-    private Mono<ServerResponse> buildBoundedImageResponse(long maxBytes, MusicProvider.SafeHttpClient.StreamResponse resp) {
+    private Mono<ServerResponse> buildBoundedImageResponse(
+        long maxBytes, MusicProvider.SafeHttpClient.StreamResponse resp, String provider
+    ) {
         int status = resp.status();
         Mono<ServerResponse> err = mapErrorStatus(resp);
         if (err != null) {
@@ -256,14 +291,14 @@ public class MediaProxyHandler {
             .flatMap(buf -> {
                 byte[] body = buf.toByteArray();
                 String safeType = MediaProxyValidator.verifyRasterImage(firstHeader(resp.headerValues(HttpHeaders.CONTENT_TYPE)), body);
-                return ServerResponse.status(status)
+                var out = ServerResponse.status(status)
                     .header(HttpHeaders.CONTENT_TYPE, safeType)
                     .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(body.length))
                     .header(HttpHeaders.CACHE_CONTROL, HierarchicalCache.CACHE_CONTROL_NO_STORE)
                     .header("X-Content-Type-Options", "nosniff")
                     .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
-                    .header("Content-Security-Policy", MediaProxyValidator.COVER_CSP)
-                    .bodyValue(body);
+                    .header("Content-Security-Policy", MediaProxyValidator.COVER_CSP);
+                return mediaResponse(out, Flux.just(DefaultDataBufferFactory.sharedInstance.wrap(body)), provider, "COVER");
             });
     }
 
@@ -273,11 +308,19 @@ public class MediaProxyHandler {
         String ticket,
         ResourceRef ref,
         RequestGuard.ResolvedCaller caller,
-        Runnable releaseOnce
+        Runnable releaseOnce,
+        String kind
     ) {
+        // 正文和 writeTo 均可能收到终止信号，同一条上游流只关闭一次。
+        var closed = new AtomicBoolean();
         Runnable closeAndRelease = () -> {
-            resp.close();
-            releaseOnce.run();
+            if (closed.compareAndSet(false, true)) {
+                try {
+                    resp.close();
+                } finally {
+                    releaseOnce.run();
+                }
+            }
         };
         int status = resp.status();
         Mono<ServerResponse> err = mapErrorStatus(resp);
@@ -299,13 +342,15 @@ public class MediaProxyHandler {
         copyIfPresent(resp.headerValues(HttpHeaders.ETAG), out, HttpHeaders.ETAG);
         copyIfPresent(resp.headerValues(HttpHeaders.LAST_MODIFIED), out, HttpHeaders.LAST_MODIFIED);
 
-        // 已接受的流不再因原票据到期而中断，但撤权 / 换绑 / epoch 推进仍在轮询周期内生效；
-        // 30 分钟硬上限始终兜底，避免无限长连接。
-        Flux<Boolean> revocationWatcher = Flux.interval(revocationPollInterval, revocationPollInterval)
-            .concatMap(tick -> access.revalidateMediaStream(ticket, ref, caller)
-                .thenReturn(false)
-                .onErrorReturn(true))
-            .filter(Boolean::booleanValue);
+        // 已接受的流忽略票据到期。复核完成后再安排下次计时，慢请求不积压；
+        // 单次复核超时、出错或未返回授权均终止正文，独立的硬时限始终生效。
+        Flux<Boolean> revocationWatcher = Mono.delay(revocationPollInterval)
+            .flatMap(tick -> access.revalidateMediaStream(ticket, ref, caller)
+                .timeout(revocationPollInterval))
+            .hasElement()
+            .repeat()
+            .onErrorReturn(false)
+            .filter(authorized -> !authorized);
         Mono<Long> maxLifetime = Mono.delay(maxAudioStreamLifetime);
 
         AtomicLong transferred = new AtomicLong();
@@ -318,11 +363,35 @@ public class MediaProxyHandler {
                 }
                 sink.next(DefaultDataBufferFactory.sharedInstance.wrap(bytes));
             })
-            .doFinally(sig -> closeAndRelease.run());
+            .doFinally(sig -> {
+                try {
+                    closeAndRelease.run();
+                } finally {
+                    if (traffic != null && transferred.get() > 0) traffic.streamFinished();
+                }
+            });
 
         // 包装 writeTo：即便 WebFlux 因条件 304 / HEAD / 早期取消跳过正文订阅，也必定释放上游连接与并发槽位
-        return out.body(BodyInserters.fromDataBuffers(bodyFlux))
+        return mediaResponse(out, bodyFlux, ref.provider(), kind)
             .map(delegate -> new ReleasingServerResponse(delegate, closeAndRelease));
+    }
+
+    // 仅 200/206 进入此处。WebFlux 在条件请求判定后才调用正文写入器，封面此时也已通过最终复核。
+    private Mono<ServerResponse> mediaResponse(
+        ServerResponse.BodyBuilder out, Flux<DataBuffer> body, String provider, String kind
+    ) {
+        return out.build((exchange, context) -> {
+            var response = exchange.getResponse();
+            if (HttpMethod.HEAD.equals(exchange.getRequest().getMethod())) {
+                return response.setComplete();
+            }
+            return response.writeWith(traffic == null ? body : body.doOnNext(buffer -> {
+                int bytes = buffer.readableByteCount();
+                if (bytes > 0) {
+                    traffic.record(provider, kind, bytes);
+                }
+            }));
+        });
     }
 
     private record ReleasingServerResponse(ServerResponse delegate, Runnable onComplete) implements ServerResponse {

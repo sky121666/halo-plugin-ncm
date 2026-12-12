@@ -70,6 +70,8 @@ export * from './music-showcase-disable-response';
 export * from './music-showcase-list-response';
 export * from './music-showcase-save-request';
 export * from './music-showcase-view';
+export * from './music-traffic-row';
+export * from './music-traffic-summary';
 export * from './music-uc-binding-cancel-request';
 export * from './music-uc-binding-confirm-request';
 export * from './music-uc-binding-confirm-view';

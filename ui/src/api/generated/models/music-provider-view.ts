@@ -60,6 +60,18 @@ export interface MusicProviderView {
      */
     'capabilities': Array<string>;
     /**
+     * 是否允许私有云盘播放，仅支持此操作的音源提供
+     * @type {boolean}
+     * @memberof MusicProviderView
+     */
+    'cloudPlaybackEnabled'?: boolean;
+    /**
+     * 私有云盘曲目的音频传输方式，仅支持云盘播放时提供
+     * @type {string}
+     * @memberof MusicProviderView
+     */
+    'cloudTrackDelivery'?: MusicProviderViewCloudTrackDeliveryEnum;
+    /**
      * 
      * @type {string}
      * @memberof MusicProviderView
@@ -138,6 +150,12 @@ export interface MusicProviderView {
      */
     'supportsRelayDiscovery': boolean;
     /**
+     * 普通曲目的音频传输方式，不含封面
+     * @type {string}
+     * @memberof MusicProviderView
+     */
+    'trackDelivery'?: MusicProviderViewTrackDeliveryEnum;
+    /**
      * 
      * @type {number}
      * @memberof MusicProviderView
@@ -152,11 +170,23 @@ export const MusicProviderViewAccessModelEnum = {
 } as const;
 
 export type MusicProviderViewAccessModelEnum = typeof MusicProviderViewAccessModelEnum[keyof typeof MusicProviderViewAccessModelEnum];
+export const MusicProviderViewCloudTrackDeliveryEnum = {
+    Direct: 'DIRECT',
+    Proxy: 'PROXY'
+} as const;
+
+export type MusicProviderViewCloudTrackDeliveryEnum = typeof MusicProviderViewCloudTrackDeliveryEnum[keyof typeof MusicProviderViewCloudTrackDeliveryEnum];
 export const MusicProviderViewServerModelEnum = {
     FixedUpstream: 'FIXED_UPSTREAM',
     AdminManagedServer: 'ADMIN_MANAGED_SERVER'
 } as const;
 
 export type MusicProviderViewServerModelEnum = typeof MusicProviderViewServerModelEnum[keyof typeof MusicProviderViewServerModelEnum];
+export const MusicProviderViewTrackDeliveryEnum = {
+    Direct: 'DIRECT',
+    Proxy: 'PROXY'
+} as const;
+
+export type MusicProviderViewTrackDeliveryEnum = typeof MusicProviderViewTrackDeliveryEnum[keyof typeof MusicProviderViewTrackDeliveryEnum];
 
 

@@ -7,13 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { askedSongKeyRef, askForSong, makeSongCurrent, showSong, startPlay, startRestore } from '../../../src/components/app/playback/currentSong';
 import { clearRevokedPlaybackState } from '../../../src/halo/haloAuthRevocation';
 import { resetHaloCoverRefresh } from '../../../src/halo/haloCoverRefresh';
-import { playHaloEntryPlaylist, useHaloRuntimeBridge, type SharedPlaybackSession } from '../../../src/halo/haloDirectAndSession';
+import { hasHaloSharedPlaybackSession, playHaloEntryPlaylist, saveHaloSharedPlaybackSnapshot, useHaloRuntimeBridge, type SharedPlaybackSession } from '../../../src/halo/haloDirectAndSession';
 import { useHaloEmbeddedPlayback } from '../../../src/halo/haloEmbeddedPlayback';
 import { resetHaloPrivacyScopeForTests, setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
 import { encodeResourceRef } from '../../../src/halo/resourceRef';
 import { registerOnlineMusicProvider, unregisterOnlineMusicProvider } from '../../../src/services/onlineMusic/providerRegistry';
 import { currentTime } from '../../../src/stores/motionSignals';
 import { usePlaybackStore } from '../../../src/stores/usePlaybackStore';
+import { setStatusMessage } from '../../../src/stores/useStatusMessageStore';
+import { replacePlaybackSongInQueue } from '../../../src/utils/appPlaybackGuards';
+import { queueIndexOf } from '../../../src/utils/playbackNeighbors';
 import { PlayerState, type SongResult } from '../../../src/types';
 
 vi.mock('../../../src/halo/entry', () => ({ whenHaloFrontstageReady: () => Promise.resolve(true) }));
@@ -34,7 +37,9 @@ function catalogResponse(trackId: string, ref = playlistRef) {
     catalogResponses.push({ ref, response, onRequest });
     return {
         requested,
-        resolve: () => resolve(Response.json({
+        fail: () => resolve(new Response(null, { status: 429 })),
+        resolve: (nextOffset?: number) => resolve(Response.json({
+            ...(nextOffset === undefined ? {} : { hasMore: true, nextOffset }),
             tracks: [{ ref: { provider, serverId: null, kind: 'TRACK', itemId: trackId }, title: trackId, durationMs: 120000 }],
         })),
     };
@@ -61,10 +66,12 @@ interface FixtureEngine {
         playAt(index: number): boolean;
     };
     subscribe(listener: () => void): () => void;
-    view(): { index: number; size: number };
+    view(): { index: number; size: number; note: string };
     pause(): void;
     clear(): void;
     playEntryPlaylist(autoplay: boolean, signal?: AbortSignal): Promise<void | 'binding-required' | 'empty'>;
+    playTrack(ref: string): Promise<void>;
+    playQueue(items: { ref: string; title: string }[]): Promise<void>;
     playPlaylist(ref: string, startIndex?: number, signal?: AbortSignal): Promise<void>;
     restoreSharedSession(autoplay: boolean): Promise<boolean>;
     resume(): Promise<void>;
@@ -76,6 +83,7 @@ async function withEmbeddedBridge(test: (engine: FixtureEngine) => Promise<void>
     const frameElement = vi.spyOn(window, 'frameElement', 'get').mockReturnValue(frame);
     const root = createRoot(document.createElement('div'));
     function Bridge() {
+        useHaloRuntimeBridge(bridgeActions);
         useHaloEmbeddedPlayback({
             ...bridgeActions,
             resumePlayback: async () => {}, pausePlayback: () => {}, togglePlay: () => {},
@@ -104,6 +112,7 @@ beforeEach(() => {
     bridgeActions.pendingResumeTimeRef.current = null;
     catalogResponses.length = 0;
     playSong.mockClear();
+    setStatusMessage(null);
     history.replaceState(null, '', '/music');
     config.id = 'halo-music-config';
     config.type = 'application/json';
@@ -404,6 +413,13 @@ describe('Halo embedded likes', () => {
 describe('Halo embedded playback ownership', () => {
     it('plays by visible index across server cursors and retains duplicate queue positions', async () => {
         setActivePrivacyScope('owner', { [provider]: { bindingId: 'mine', authzEpoch: 1, serverId: null } });
+        config.textContent = JSON.stringify({ resumeAcrossPages: true });
+        let finish!: () => void;
+        const tail = new Promise<void>(resolve => { finish = resolve; });
+        playSong.mockImplementationOnce((song, queue) => {
+            makeSongCurrent({ ...song });
+            usePlaybackStore.getState().setPlayQueue(replacePlaybackSongInQueue(queue!, { ...song }));
+        });
         const offsets: number[] = [];
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
             const query = new URL(url, location.href).searchParams;
@@ -412,6 +428,7 @@ describe('Halo embedded playback ownership', () => {
             const offset = Number(query.get('offset'));
             offsets.push(offset);
             const first = offset === 0 ? 0 : offset === 110 ? 100 : 200;
+            if (first === 200) await tail;
             const tracks = Array.from({ length: first === 200 ? 30 : 100 }, (_, i) => ({
                 ref: { provider, serverId: null, kind: 'TRACK', itemId: String(first + i === 150 ? 1 : first + i + 1) },
                 title: `Song ${first + i + 1}`,
@@ -421,10 +438,80 @@ describe('Halo embedded playback ownership', () => {
         await withEmbeddedBridge(async engine => {
             await engine.playPlaylist(playlistRef, 150);
             expect(offsets).toEqual([0, 110, 220]);
+            expect(engine.view()).toMatchObject({ index: 150, size: 200 });
+            finish();
+            await vi.waitFor(() => expect(engine.view().size).toBe(230));
+            expect(playSong).toHaveBeenCalledTimes(1);
+            expect(playSong.mock.calls[0][1]).toHaveLength(200);
+            const state = usePlaybackStore.getState();
+            expect(queueIndexOf(state.playQueue, state.currentSong)).toBe(150);
+            expect(state.playQueue[0].name).toBe('Song 1');
+            saveHaloSharedPlaybackSnapshot(true);
+            expect(JSON.parse(sessionStorage.getItem(sharedSessionKey)!)).toMatchObject({ index: 150 });
             expect(engine.view()).toMatchObject({ index: 150, size: 230 });
             expect(usePlaybackStore.getState().currentSong?.name).toBe('Song 151');
             expect(engine.controls.playAt(200)).toBe(true);
             expect(usePlaybackStore.getState().currentSong?.name).toBe('Song 201');
+        });
+    });
+
+    it.each(['pause', 'clear', 'parent', 'scope', 'edit', 'switch'] as const)('discards a late continuation after %s', async action => {
+        await withEmbeddedBridge(async engine => {
+            const head = catalogResponse('start');
+            const tail = catalogResponse('late');
+            const parent = new AbortController();
+            head.resolve(100);
+            await engine.playPlaylist(playlistRef, 0, parent.signal);
+            const signal = await tail.requested;
+            if (action === 'scope') setActivePrivacyScope('other', {});
+            else if (action === 'parent') parent.abort();
+            else if (action === 'edit') usePlaybackStore.getState().setPlayQueue(q => [...q, manualSong]);
+            else if (action === 'switch') {
+                catalogResponse('other', manualPlaylistRef).resolve();
+                await engine.playPlaylist(manualPlaylistRef);
+            } else engine[action]();
+            expect(signal?.aborted).toBe(true);
+            const expected = usePlaybackStore.getState().playQueue;
+            tail.resolve(200);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(usePlaybackStore.getState().playQueue).toBe(expected);
+            expect(engine.view().note).not.toContain('后续加载失败');
+        });
+    });
+
+    it('rejects a failure before the requested index and reports a partial queue after landing', async () => {
+        await withEmbeddedBridge(async engine => {
+            catalogResponse('start').resolve(100);
+            catalogResponse('target').fail();
+            await expect(engine.playPlaylist(playlistRef, 1)).rejects.toMatchObject({ status: 429 });
+            expect(playSong).not.toHaveBeenCalled();
+            catalogResponse('start').resolve(100);
+            const tail = catalogResponse('tail');
+            await engine.playPlaylist(playlistRef);
+            usePlaybackStore.getState().setPlayerState(PlayerState.PLAYING);
+            tail.fail();
+            await vi.waitFor(() => expect(engine.view().note).toContain('歌单后续加载失败，仅加载了 1 首'));
+            expect(engine.view().size).toBe(1);
+            expect(playSong).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it('detects a swallowed failure for a single track and a preview queue even on same-song retries', async () => {
+        const ref = encodeResourceRef({ provider, serverId: null, kind: 'TRACK', itemId: 'preview' });
+        await withEmbeddedBridge(async engine => {
+            await engine.playTrack(ref);
+            playSong.mockImplementationOnce(() => {});
+            await expect(engine.playTrack(ref)).rejects.toThrow('曲目起播失败');
+            playSong.mockImplementationOnce(() => {});
+            await expect(engine.playQueue([{ ref, title: 'Preview' }])).rejects.toThrow('曲目起播失败');
+        });
+    });
+
+    it('rejects when Folia returns without starting the requested track', async () => {
+        await withEmbeddedBridge(async engine => {
+            catalogResponse('unavailable').resolve(100);
+            playSong.mockImplementationOnce(() => {});
+            await expect(engine.playPlaylist(playlistRef)).rejects.toThrow('歌单起播失败');
         });
     });
 
@@ -479,6 +566,78 @@ describe('Halo embedded playback ownership', () => {
             expect(playSong).toHaveBeenCalledWith(playback.currentSong, playback.playQueue, false, {
                 shouldNavigateToPlayer: false,
             });
+        });
+    });
+
+    it('keeps a paused handoff through two page loads and uses the deck after playback starts', async () => {
+        saveSessionFixture();
+        for (let page = 0; page < 2; page++) {
+            makeSongCurrent(null);
+            usePlaybackStore.setState(initialPlayback);
+            currentTime.set(0);
+            bridgeActions.pendingResumeTimeRef.current = null;
+            const audio = playbackAudioFixture();
+            expect(hasHaloSharedPlaybackSession()).toBe(true);
+            await withEmbeddedBridge(async engine => {
+                expect(await engine.restoreSharedSession(false)).toBe(true);
+                expect(currentTime.get()).toBe(37);
+                expect(usePlaybackStore.getState()).toMatchObject({ playerState: PlayerState.PAUSED, audioSrc: null });
+                expect(playSong).not.toHaveBeenCalled();
+                const saved = () => JSON.parse(sessionStorage.getItem(sharedSessionKey)!);
+                expect(saved()).toMatchObject({ index: 1, positionSec: 37, playing: false });
+                window.dispatchEvent(new Event('pagehide'));
+                expect(saved()).toMatchObject({ index: 1, positionSec: 37, playing: false });
+                if (page === 0) return;
+
+                await engine.resume();
+                currentTime.set(0);
+                usePlaybackStore.getState().setAudioSrc('/fixture');
+                window.dispatchEvent(new Event('pagehide'));
+                expect(saved().positionSec).toBe(37);
+
+                // Simulate App's loadedmetadata consuming the pending seek, then a real seek to zero.
+                bridgeActions.pendingResumeTimeRef.current = null;
+                currentTime.set(37);
+                audio.currentTime = 49;
+                usePlaybackStore.getState().setPlayerState(PlayerState.PLAYING);
+                expect(saved()).toMatchObject({ positionSec: 49, playing: true });
+                audio.currentTime = 0;
+                usePlaybackStore.getState().setPlayerState(PlayerState.PAUSED);
+                expect(saved()).toMatchObject({ positionSec: 0, playing: false });
+            });
+        }
+    });
+
+    it('preserves the selected duplicate when a paused queue is saved again', async () => {
+        saveSessionFixture();
+        const session = JSON.parse(sessionStorage.getItem(sharedSessionKey)!) as SharedPlaybackSession;
+        session.queue[1] = { ...session.queue[0], title: 'second copy' };
+        sessionStorage.setItem(sharedSessionKey, JSON.stringify(session));
+        await withEmbeddedBridge(async engine => {
+            expect(await engine.restoreSharedSession(false)).toBe(true);
+            const { playQueue, currentSong } = usePlaybackStore.getState();
+            const refreshed = { ...currentSong!, replayGain: { trackGain: -3 } };
+            makeSongCurrent(refreshed);
+            usePlaybackStore.getState().setPlayQueue(replacePlaybackSongInQueue(playQueue, refreshed));
+            expect(engine.view()).toMatchObject({ index: 1, size: 2 });
+            const saved = JSON.parse(sessionStorage.getItem(sharedSessionKey)!) as SharedPlaybackSession;
+            expect(saved).toMatchObject({ index: 1, positionSec: 37 });
+            expect(saved.queue).toEqual([expect.objectContaining({ title: 'saved-first' }), expect.objectContaining({ title: 'second copy' })]);
+        });
+    });
+
+    it('passes the autoplay seek to the selected play and never re-seeks a later song', async () => {
+        saveSessionFixture();
+        const audio = playbackAudioFixture();
+        vi.spyOn(audio, 'duration', 'get').mockReturnValue(120);
+        await withEmbeddedBridge(async engine => {
+            expect(await engine.restoreSharedSession(true)).toBe(true);
+            expect(playSong).toHaveBeenCalledWith(expect.objectContaining({ id: 'saved-second' }),
+                expect.any(Array), false, expect.objectContaining({ startAtSec: 37 }));
+            playSong(manualSong, [manualSong]);
+            audio.currentTime = 8;
+            audio.dispatchEvent(new Event('loadedmetadata'));
+            expect(audio.currentTime).toBe(8);
         });
     });
 

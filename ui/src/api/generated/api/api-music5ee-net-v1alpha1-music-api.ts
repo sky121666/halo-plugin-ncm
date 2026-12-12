@@ -48,13 +48,16 @@ export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configu
         /**
          * 清除当前登录用户的云端偏好配置，回退继承站点默认。
          * @param {string} client 客户端标识（如 folia）
+         * @param {string} xMusicExpectedRevision 确认时的个人配置修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        deleteMyMusicConfig: async (client: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        deleteMyMusicConfig: async (client: string, xMusicExpectedRevision: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'client' is not null or undefined
             assertParamExists('deleteMyMusicConfig', 'client', client)
+            // verify required parameter 'xMusicExpectedRevision' is not null or undefined
+            assertParamExists('deleteMyMusicConfig', 'xMusicExpectedRevision', xMusicExpectedRevision)
             const localVarPath = `/apis/api.music.5ee.net/v1alpha1/my-configs/{client}`
                 .replace(`{${"client"}}`, encodeURIComponent(String(client)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
@@ -75,6 +78,10 @@ export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configu
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicExpectedRevision != null) {
+                localVarHeaderParameter['X-Music-Expected-Revision'] = String(xMusicExpectedRevision);
+            }
 
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
@@ -391,13 +398,16 @@ export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configu
         /**
          * 管理员将站点默认前端偏好恢复至上一版本。
          * @param {string} client 客户端标识（如 folia）
+         * @param {string} xMusicExpectedRevision 确认时的站点默认配置修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        rollbackMusicConfigDefaults: async (client: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        rollbackMusicConfigDefaults: async (client: string, xMusicExpectedRevision: string, xMusicRequest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'client' is not null or undefined
             assertParamExists('rollbackMusicConfigDefaults', 'client', client)
+            // verify required parameter 'xMusicExpectedRevision' is not null or undefined
+            assertParamExists('rollbackMusicConfigDefaults', 'xMusicExpectedRevision', xMusicExpectedRevision)
             const localVarPath = `/apis/api.music.5ee.net/v1alpha1/config-defaults/{client}/rollback`
                 .replace(`{${"client"}}`, encodeURIComponent(String(client)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
@@ -418,6 +428,10 @@ export const ApiMusic5eeNetV1alpha1MusicApiAxiosParamCreator = function (configu
             // authentication bearerAuth required
             // http bearer authentication required
             await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+            if (xMusicExpectedRevision != null) {
+                localVarHeaderParameter['X-Music-Expected-Revision'] = String(xMusicExpectedRevision);
+            }
 
             if (xMusicRequest != null) {
                 localVarHeaderParameter['X-Music-Request'] = String(xMusicRequest);
@@ -551,12 +565,13 @@ export const ApiMusic5eeNetV1alpha1MusicApiFp = function(configuration?: Configu
         /**
          * 清除当前登录用户的云端偏好配置，回退继承站点默认。
          * @param {string} client 客户端标识（如 folia）
+         * @param {string} xMusicExpectedRevision 确认时的个人配置修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async deleteMyMusicConfig(client: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicDeleteConfigResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteMyMusicConfig(client, xMusicRequest, options);
+        async deleteMyMusicConfig(client: string, xMusicExpectedRevision: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicDeleteConfigResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.deleteMyMusicConfig(client, xMusicExpectedRevision, xMusicRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.deleteMyMusicConfig']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -649,12 +664,13 @@ export const ApiMusic5eeNetV1alpha1MusicApiFp = function(configuration?: Configu
         /**
          * 管理员将站点默认前端偏好恢复至上一版本。
          * @param {string} client 客户端标识（如 folia）
+         * @param {string} xMusicExpectedRevision 确认时的站点默认配置修订
          * @param {string} [xMusicRequest] 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async rollbackMusicConfigDefaults(client: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicConfigDefaultsView>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.rollbackMusicConfigDefaults(client, xMusicRequest, options);
+        async rollbackMusicConfigDefaults(client: string, xMusicExpectedRevision: string, xMusicRequest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicConfigDefaultsView>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.rollbackMusicConfigDefaults(client, xMusicExpectedRevision, xMusicRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ApiMusic5eeNetV1alpha1MusicApi.rollbackMusicConfigDefaults']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -704,7 +720,7 @@ export const ApiMusic5eeNetV1alpha1MusicApiFactory = function (configuration?: C
          * @throws {RequiredError}
          */
         deleteMyMusicConfig(requestParameters: ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicDeleteConfigResponse> {
-            return localVarFp.deleteMyMusicConfig(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.deleteMyMusicConfig(requestParameters.client, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 可选 AI 歌词结构分段（依赖 ai-foundation，未启用或未安装时优雅降级返回 503）。
@@ -774,7 +790,7 @@ export const ApiMusic5eeNetV1alpha1MusicApiFactory = function (configuration?: C
          * @throws {RequiredError}
          */
         rollbackMusicConfigDefaults(requestParameters: ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicConfigDefaultsView> {
-            return localVarFp.rollbackMusicConfigDefaults(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
+            return localVarFp.rollbackMusicConfigDefaults(requestParameters.client, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(axios, basePath));
         },
         /**
          * 管理员发布站点默认前端偏好（仅保留非 personalOnly 字段，支持乐观锁与一键回滚）。
@@ -809,6 +825,13 @@ export interface ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest {
      * @memberof ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfig
      */
     readonly client: string
+
+    /**
+     * 确认时的个人配置修订
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfig
+     */
+    readonly xMusicExpectedRevision: string
 
     /**
      * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
@@ -923,6 +946,13 @@ export interface ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsReques
     readonly client: string
 
     /**
+     * 确认时的站点默认配置修订
+     * @type {string}
+     * @memberof ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaults
+     */
+    readonly xMusicExpectedRevision: string
+
+    /**
      * 同源写操作防 CSRF 标记（浏览器 Cookie 会话必填 \&quot;1\&quot;，PAT Bearer 可省略）
      * @type {string}
      * @memberof ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaults
@@ -1001,7 +1031,7 @@ export class ApiMusic5eeNetV1alpha1MusicApi extends BaseAPI {
      * @memberof ApiMusic5eeNetV1alpha1MusicApi
      */
     public deleteMyMusicConfig(requestParameters: ApiMusic5eeNetV1alpha1MusicApiDeleteMyMusicConfigRequest, options?: RawAxiosRequestConfig) {
-        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).deleteMyMusicConfig(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).deleteMyMusicConfig(requestParameters.client, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -1087,7 +1117,7 @@ export class ApiMusic5eeNetV1alpha1MusicApi extends BaseAPI {
      * @memberof ApiMusic5eeNetV1alpha1MusicApi
      */
     public rollbackMusicConfigDefaults(requestParameters: ApiMusic5eeNetV1alpha1MusicApiRollbackMusicConfigDefaultsRequest, options?: RawAxiosRequestConfig) {
-        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).rollbackMusicConfigDefaults(requestParameters.client, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
+        return ApiMusic5eeNetV1alpha1MusicApiFp(this.configuration).rollbackMusicConfigDefaults(requestParameters.client, requestParameters.xMusicExpectedRevision, requestParameters.xMusicRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

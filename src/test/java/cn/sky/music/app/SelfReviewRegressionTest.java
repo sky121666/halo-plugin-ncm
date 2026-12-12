@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -44,6 +45,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import run.halo.app.core.extension.User;
 import run.halo.app.extension.Metadata;
+import run.halo.app.extension.ReactiveExtensionClient;
 
 /**
  * 针对 v1.0.0 全量自审修复的 P0/P1 回归测试：
@@ -510,7 +512,12 @@ class SelfReviewRegressionTest {
         String trUrl = "/music/v1/media/" + ResourceRefCodec.encode(trRef) + "?ticket=" + access.issueMediaTicket(resTr, trRef);
         String covUrl = "/music/v1/media/" + ResourceRefCodec.encode(covRef) + "?ticket=" + access.issueMediaTicket(resCov, covRef);
 
-        var proxy = new MediaProxyHandler(access, guard, tightSettings, stubHttp, fake.client());
+        // 只统计转发层的并发上限读取，授权仍然使用独立的真实测试存储。
+        var limits = Mockito.mock(ReactiveExtensionClient.class);
+        String serverName = ServerDefinition.extensionName(srvId);
+        Mockito.when(limits.fetch(ServerDefinition.class, serverName))
+            .thenReturn(fake.client().fetch(ServerDefinition.class, serverName));
+        var proxy = new MediaProxyHandler(access, guard, tightSettings, stubHttp, limits);
         var front = new MusicFrontstageRouter(registry, poolService, access, proxy, guard, tightSettings, new RateLimiter(1024, clock), fake.client());
         WebTestClient web = WebTestClient.bindToRouterFunction(front.musicV1Routes()).build();
 
@@ -528,6 +535,7 @@ class SelfReviewRegressionTest {
         chunkSink.tryEmitNext(new byte[] {1, 2, 3, 4, 5, 6});
         chunkSink.tryEmitComplete();
         assertThat(activeAudio.get(3, java.util.concurrent.TimeUnit.SECONDS)).containsExactly(1, 2, 3, 4, 5, 6);
+        Mockito.verify(limits, Mockito.times(2)).fetch(ServerDefinition.class, serverName);
     }
 
     @Test

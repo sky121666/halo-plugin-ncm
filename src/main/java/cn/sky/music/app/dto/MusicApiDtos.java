@@ -77,6 +77,9 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<String> operations,
         Integer trackDetailsPerRequest,
         List<String> audioQualityLevels,
+        @Schema(description = "普通曲目的音频传输方式，不含封面") MusicProvider.AudioDelivery trackDelivery,
+        @Schema(description = "私有云盘曲目的音频传输方式，仅支持云盘播放时提供") MusicProvider.AudioDelivery cloudTrackDelivery,
+        @Schema(description = "是否允许私有云盘播放，仅支持此操作的音源提供") Boolean cloudPlaybackEnabled,
         List<String> recommendationPreferenceEntries,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<AuthFlowView> authFlows,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<String> lyricFormats,
@@ -95,6 +98,27 @@ public final class MusicApiDtos {
         public ProviderListResponse(List<ProviderView> items) {
             this(items, null);
         }
+    }
+
+    @Schema(name = "MusicTrafficSummary")
+    public record TrafficSummary(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String zoneId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "速率计算窗口，固定为 5 秒") int windowSeconds,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<TrafficRow> items
+    ) {
+    }
+
+    @Schema(name = "MusicTrafficRow")
+    public record TrafficRow(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String provider,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
+            description = "AUDIO 常规或 NAS 音频，CLOUD 云盘音频，COVER 封面") String kind,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "最近 5 秒平均速率") long bytesPerSecond,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long todayBytes,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long monthBytes,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
+            description = "逐秒字节数，固定 60 项，按时间升序，末项为当前秒") List<Long> recentBytes
+    ) {
     }
 
     @Schema(name = "MusicConfigDefaultsView")
@@ -167,7 +191,7 @@ public final class MusicApiDtos {
 
     @Schema(name = "MusicUserConfigUpdateRequest")
     public record UserConfigUpdateRequest(
-        Long expectedRevision,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Long expectedRevision,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Object> config
     ) {
     }
@@ -190,6 +214,7 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) AudiencePolicy.Mode bindMode,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Set<String> bindRoles,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) ProviderAccountPool.LibraryWriteMode libraryWriteMode,
+        @Schema(description = "私有云盘播放开关，仅支持的音源返回") Boolean cloudPlaybackEnabled,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long policyVersion,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long poolVersion
     ) {
@@ -203,6 +228,7 @@ public final class MusicApiDtos {
         AudiencePolicy.Mode bindMode,
         List<String> bindRoles,
         ProviderAccountPool.LibraryWriteMode libraryWriteMode,
+        @Schema(description = "允许站点转发云盘音频，省略保持原值，需提供 expectedPoolVersion") Boolean cloudPlaybackEnabled,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedPoolVersion
     ) {
     }
@@ -592,6 +618,7 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean bound,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean denied,
         UcBindingInfo binding,
+        @Schema(description = "音源暂时无法核对资料，仍保留绑定摘要") Boolean profileUnavailable,
         UcReservationInfo activeReservation
     ) {
     }
@@ -756,6 +783,8 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int playlistCount,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long manifestRevision,
         @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED) boolean cleared,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long generation,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean clearing,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long scratchpadRevision,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Long> notesRevisions
     ) {
@@ -787,6 +816,7 @@ public final class MusicApiDtos {
 
     @Schema(name = "MusicLibraryManifestView")
     public record LibraryManifestView(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long generation,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long revision,
         Long updatedAt,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryPlaylistHeaderView> playlists,
@@ -832,6 +862,7 @@ public final class MusicApiDtos {
 
     @Schema(name = "MusicLibraryPlaylistPutRequest")
     public record LibraryPlaylistPutRequest(
+        @Schema(description = "首次清空后必须携带 status 返回的 generation") Long expectedGeneration,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String name,
         @JsonProperty("isFavorite") Boolean isFavorite,
@@ -862,6 +893,7 @@ public final class MusicApiDtos {
 
     @Schema(name = "MusicLibraryScratchpadPutRequest")
     public record LibraryScratchpadPutRequest(
+        @Schema(description = "首次清空后必须携带 status 返回的 generation") Long expectedGeneration,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
         Long updatedAt,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryScratchpadEntryView> entries
@@ -901,6 +933,7 @@ public final class MusicApiDtos {
 
     @Schema(name = "MusicLibraryNotesPutRequest")
     public record LibraryNotesPutRequest(
+        @Schema(description = "首次清空后必须携带 status 返回的 generation") Long expectedGeneration,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
         Long updatedAt,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibrarySongNoteView> songs

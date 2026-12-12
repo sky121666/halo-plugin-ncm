@@ -24,6 +24,12 @@ import type { MusicLibrarySongNoteView } from './music-library-song-note-view';
  */
 export interface MusicLibraryNotesPutRequest {
     /**
+     * 首次清空后必须携带 status 返回的 generation
+     * @type {number}
+     * @memberof MusicLibraryNotesPutRequest
+     */
+    'expectedGeneration'?: number;
+    /**
      * 
      * @type {number}
      * @memberof MusicLibraryNotesPutRequest

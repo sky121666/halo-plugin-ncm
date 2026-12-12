@@ -21,6 +21,41 @@ class RoleTemplatesRbacTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void onlyProviderManagementCanReadTheConsoleTrafficSummary() throws Exception {
+        String group = "console.api.music.5ee.net";
+        String manager = "plugin-music-v1-role-manage-providers";
+        String path = "traffic/summary";
+        Map<String, Object> expected = Map.of("apiGroups", List.of(group), "resources", List.of("traffic"),
+            "resourceNames", List.of("summary"), "verbs", List.of("get"));
+        try (InputStream in = getClass().getResourceAsStream("/extensions/role-templates.yaml")) {
+            assertThat(in).isNotNull();
+            for (Object doc : new Yaml().loadAll(in)) {
+                Map<?, ?> role = (Map<?, ?>) doc;
+                String name = (String) ((Map<?, ?>) role.get("metadata")).get("name");
+                var rules = (List<Map<String, Object>>) role.get("rules");
+                assertThat(haloRuleAllows(rules, group, "get", path)).as(name).isEqualTo(manager.equals(name));
+                for (var rule : rules) {
+                    List<String> groups = (List<String>) rule.get("apiGroups");
+                    List<String> resources = (List<String>) rule.get("resources");
+                    if (resources.contains("traffic")
+                        || (resources.contains("*") && (groups.contains(group) || groups.contains("*")))) {
+                        assertThat(name).isEqualTo(manager);
+                        assertThat(rule).isEqualTo(expected);
+                    }
+                }
+            }
+        }
+        var rules = loadRoleRules(manager);
+        assertThat(rules).containsOnlyOnce(expected);
+        for (String verb : List.of("list", "create", "update", "patch", "delete", "watch")) {
+            assertThat(haloRuleAllows(rules, group, verb, path)).as(verb).isFalse();
+        }
+        assertThat(haloRuleAllows(rules, group, "get", "traffic/detail")).isFalse();
+        assertThat(haloRuleAllows(rules, group, "get", "traffic/summary/detail")).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void enforcesSinglePatternRulesAndNoStatusPollOverlapOrInternalExposure() throws Exception {
         Yaml yaml = new Yaml();
         boolean sawStatus = false;

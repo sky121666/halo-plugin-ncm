@@ -2,6 +2,7 @@ package cn.sky.music.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 
 import cn.sky.music.core.FakeExtensionClient;
 import cn.sky.music.core.ProviderRegistry;
@@ -13,6 +14,11 @@ import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.core.security.SecretBox;
 import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.provider.fnmusic.FnMusicProvider;
+import cn.sky.music.provider.kugou.KugouProvider;
+import cn.sky.music.provider.netease.NeteaseProvider;
+import cn.sky.music.provider.qq.QqProvider;
+import cn.sky.music.provider.subsonic.SubsonicProvider;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
@@ -104,6 +110,68 @@ class WebProviderContractsTest {
     }
 
     @Test
+    void advertisesAudioRoutesWithoutResolvingTracksOrInferringFromCoverProxySupport() {
+        MusicProvider.SafeHttpClient offline = request -> {
+            throw new AssertionError("Provider list must not probe upstream audio");
+        };
+        var registry = new ProviderRegistry(List.of(new NeteaseProvider(offline, clock),
+            new QqProvider(offline, clock), new KugouProvider(offline, clock),
+            new SubsonicProvider(offline, clock), new FnMusicProvider(offline, clock)));
+        var access = new MusicAccessService(registry, pools, secrets, fake.client(),
+            new MediaTicketService(MediaTicketService.randomKey(), clock), clock);
+        var guard = new RequestGuard(fake.client(), null);
+        var settings = new MusicSettings(null);
+        var front = new MusicFrontstageRouter(registry, pools, access, new MediaProxyHandler(access, guard, settings, offline),
+            guard, settings, new RateLimiter(1024, clock), fake.client());
+        WebTestClient.bindToRouterFunction(front.musicV1Routes()).build()
+            .get().uri("/music/v1/providers").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.items[?(@.trackDelivery == 'DIRECT')].id")
+            .value(containsInAnyOrder("netease", "qq", "kugou"))
+            .jsonPath("$.items[?(@.trackDelivery == 'PROXY')].id")
+            .value(containsInAnyOrder("subsonic", "fnmusic"))
+            .jsonPath("$.items[?(@.cloudTrackDelivery == 'PROXY')].id")
+            .value(containsInAnyOrder("netease", "kugou"))
+            .jsonPath("$.items[?(@.cloudPlaybackEnabled == true)].id")
+            .value(containsInAnyOrder("netease", "kugou"))
+            .jsonPath("$.items[?(@.id == 'qq')].cloudTrackDelivery").isEmpty()
+            .jsonPath("$.items[?(@.id == 'qq')].cloudPlaybackEnabled").isEmpty();
+    }
+
+    @Test
+    void togglingKugouCloudLeavesOtherPoliciesAndOrdinaryPlaybackAlone() {
+        MusicProvider.SafeHttpClient offline = request -> Mono.error(new AssertionError("Unexpected upstream request"));
+        var registry = new ProviderRegistry(List.of(new NeteaseProvider(offline, clock),
+            new QqProvider(offline, clock), new KugouProvider(offline, clock)));
+        var guard = new RequestGuard(fake.client(), null);
+        var settings = new MusicSettings(null);
+        var access = new MusicAccessService(registry, pools, secrets, fake.client(),
+            new MediaTicketService(MediaTicketService.randomKey(), clock), clock);
+        var console = new MusicConsoleEndpoint(registry, pools, secrets, fake.client(), access, null, guard, clock, null, settings);
+        var web = createMember("operator", console.endpoint());
+        var pool = pools.getOrCreatePool("kugou").block();
+        pool.getSpec().setBindMode(AudiencePolicy.Mode.AUTHENTICATED);
+        pool.getSpec().setPublicReadMode(AudiencePolicy.Mode.DISABLED);
+        pool.getSpec().setLibraryWriteMode(ProviderAccountPool.LibraryWriteMode.DISABLED);
+        var version = fake.client().update(pool).block().getMetadata().getVersion();
+        // Adding a single policy field must not reset the omitted audience and write modes.
+        web.put().uri("/providers/kugou/policy").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(Map.of("enabled", true, "cloudPlaybackEnabled", false, "expectedPoolVersion", version))
+            .exchange().expectStatus().isBadRequest().expectBody().jsonPath("$.error").isEqualTo("invalid_argument");
+        var change = Map.of("cloudPlaybackEnabled", false, "expectedPoolVersion", version);
+        web.put().uri("/providers/kugou/policy").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(change).exchange().expectStatus().isOk();
+        web.get().uri("/providers/kugou/policy").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.cloudPlaybackEnabled").isEqualTo(false)
+            .jsonPath("$.bindMode").isEqualTo("AUTHENTICATED")
+            .jsonPath("$.publicReadMode").isEqualTo("DISABLED")
+            .jsonPath("$.libraryWriteMode").isEqualTo("DISABLED");
+        web.get().uri("/providers/netease/policy").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.cloudPlaybackEnabled").isEqualTo(true);
+        web.put().uri("/providers/qq/policy").header(RequestGuard.WRITE_HEADER, "1")
+            .bodyValue(change).exchange().expectStatus().isBadRequest();
+    }
+
+    @Test
     void announcesOnlyAvailableOperationsAndReadsCatalogPagesThroughTheirOwnMethods() {
         guest.get().uri("/music/v1/providers").exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.items[0].operations").isArray()
@@ -111,6 +179,8 @@ class WebProviderContractsTest {
             .jsonPath("$.items[0].operations[?(@ == 'SEARCH_PLAYLISTS')]").isEmpty()
             .jsonPath("$.items[0].operations[?(@ == 'ARTIST_ALBUMS')]").isEmpty()
             .jsonPath("$.items[0].trackDetailsPerRequest").isEqualTo(2)
+            .jsonPath("$.items[0].trackDelivery").doesNotHaveJsonPath()
+            .jsonPath("$.items[0].cloudTrackDelivery").isEqualTo("PROXY")
             .jsonPath("$.items[0].effective.canReadLibrary").isEqualTo(false);
 
         guest.get().uri("/music/v1/catalog/" + ref(ResourceKind.ALBUM, "album") + "/tracks?offset=3&limit=2")

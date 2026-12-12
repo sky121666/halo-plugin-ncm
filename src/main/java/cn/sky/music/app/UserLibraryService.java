@@ -23,6 +23,7 @@ import cn.sky.music.spi.model.MediaModels.IdentityKind;
 import cn.sky.music.spi.model.MusicModels.Track;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -38,8 +39,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -51,7 +51,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
-import reactor.util.retry.Retry;
 import run.halo.app.extension.Extension;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ReactiveExtensionClient;
@@ -86,10 +85,9 @@ public class UserLibraryService {
     private static final int MAX_OPAQUE_IDS = 8;
     private static final int MAX_OPAQUE_KEY_LEN = 32;
     private static final int MAX_OPAQUE_VAL_LEN = 128;
-    private static final int MAX_MANIFEST_SYNC_RETRIES = 3;
+
 
     private static final String FORBIDDEN_MSG = "当前账号未开通资料库存储";
-    private static final String OWNERSHIP_MISMATCH_MSG = "Library resource ownership mismatch";
     private static final String CONFLICT_MSG = "Revision conflict";
 
     private static final Pattern PLAYLIST_ID_PATTERN = Pattern.compile("^(favorites|[a-zA-Z0-9_-]{1,48})$");
@@ -106,6 +104,7 @@ public class UserLibraryService {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ReactiveExtensionClient client;
+    private final LibraryShardStore store;
     private final ProviderRegistry registry;
     private final MusicAccessService access;
     private final MusicSettings settings;
@@ -120,6 +119,7 @@ public class UserLibraryService {
         MusicProvider.MusicClock clock
     ) {
         this.client = Objects.requireNonNull(client, "client must not be null");
+        this.store = new LibraryShardStore(client);
         this.registry = Objects.requireNonNull(registry, "registry must not be null");
         this.access = access;
         this.settings = settings == null ? new MusicSettings(null) : settings;
@@ -150,6 +150,10 @@ public class UserLibraryService {
 
     /** 先按字节上限流式读取原始请求体，再解析为 JSON 对象，防止 OOM 及触发 WebFlux 默认 256 KiB 异常。 */
     public static Mono<JsonNode> readBoundedJsonObject(ServerRequest req, int maxBytes) {
+        return readBoundedJsonObject(req, maxBytes, MAPPER.reader());
+    }
+
+    static Mono<JsonNode> readBoundedJsonObject(ServerRequest req, int maxBytes, ObjectReader reader) {
         long declaredLen = req.headers().contentLength().orElse(-1L);
         if (declaredLen > maxBytes) {
             return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
@@ -165,7 +169,7 @@ public class UserLibraryService {
                 }
                 final JsonNode root;
                 try {
-                    root = MAPPER.readTree(bytes);
+                    root = reader.readTree(bytes);
                 } catch (Exception e) {
                     throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON body", e);
                 }
@@ -191,10 +195,9 @@ public class UserLibraryService {
 
     public Mono<MusicApiDtos.LibraryStatusResponse> getStatus(RequestGuard.ResolvedCaller caller) {
         String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
         return settings.librarySync().flatMap(cfg -> {
             boolean allowed = isAllowed(cfg, caller);
-            return fetchOwnedManifest(ownerKey, ownerHash)
+            return store.raw(ownerKey)
                 .map(ext -> {
                     var s = ext.getSpec();
                     int playlistCount = s.getPlaylists() == null ? 0 : s.getPlaylists().size();
@@ -209,22 +212,11 @@ public class UserLibraryService {
                         playlistCount,
                         s.getRevision(),
                         s.isCleared(),
+                        s.getGeneration(),
+                        s.isClearing(),
                         s.getScratchpadRevision(),
                         normalizeNotesRevisions(s.getNotesRevisions()));
-                })
-                .defaultIfEmpty(new MusicApiDtos.LibraryStatusResponse(
-                    cfg.enabled(),
-                    allowed,
-                    cfg.audience(),
-                    cfg.maxPlaylistsPerUser(),
-                    cfg.maxTracksPerPlaylist(),
-                    cfg.maxBytes(),
-                    0L,
-                    0,
-                    0L,
-                    false,
-                    0L,
-                    UserLibraryData.emptyNotesRevisions()));
+                });
         });
     }
 
@@ -258,23 +250,13 @@ public class UserLibraryService {
 
     public Mono<MusicApiDtos.LibraryManifestView> getManifest(RequestGuard.ResolvedCaller caller) {
         String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
         return requireAllowed(caller)
-            .then(fetchOwnedManifest(ownerKey, ownerHash))
-            .map(ext -> toManifestView(ext.getSpec()))
-            .defaultIfEmpty(new MusicApiDtos.LibraryManifestView(
-                0L,
-                null,
-                List.of(),
-                List.of(),
-                0L,
-                UserLibraryData.emptyNotesRevisions(),
-                0L));
+            .then(store.read(ownerKey))
+            .map(ext -> toManifestView(ext.getSpec()));
     }
 
     public Mono<MusicApiDtos.LibraryManifestView> putManifest(RequestGuard.ResolvedCaller caller, JsonNode body) {
         String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
         long expectedRevision = requireExpectedRevision(body);
         return serializeForOwner(ownerKey, () -> requireAllowed(caller).flatMap(cfg -> {
             boolean resume = body.has("resumeAfterClear")
@@ -286,19 +268,10 @@ public class UserLibraryService {
             }
             List<UserLibraryManifest.PlaylistHeader> incomingPlaylists = parseManifestPlaylists(body, cfg.maxPlaylistsPerUser());
             List<UserLibraryManifest.TagDef> incomingTags = parseManifestTags(body);
-            return Mono.zip(
-                fetchOwnedManifest(ownerKey, ownerHash).map(Optional::of).defaultIfEmpty(Optional.empty()),
-                scanOwnedShards(ownerKey, ownerHash)
-            ).flatMap(tuple -> {
-                Optional<UserLibraryManifest> existingOpt = tuple.getT1();
-                OwnedShardStats shardStats = tuple.getT2();
-
-                UserLibraryManifest target = existingOpt
-                    .orElseGet(() -> UserLibraryManifest.create(ownerKey, ownerHash));
+            return store.read(ownerKey).flatMap(target -> {
                 UserLibraryManifest.Spec spec = target.getSpec();
                 long currentRev = spec.getRevision();
-                if (expectedRevision != currentRev || resume != spec.isCleared()
-                    || (resume && !shardStats.shardBytes.isEmpty())) {
+                if (expectedRevision != currentRev || resume != spec.isCleared()) {
                     return Mono.error(new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG));
                 }
 
@@ -315,17 +288,12 @@ public class UserLibraryService {
                     }
                 }
 
-                // 结合真实已存储歌单分片，防止通过清空清单绕过歌单数量上限或篡改 revision/trackCount
-                allPlaylistIds.addAll(shardStats.playlists.keySet());
-                for (UserLibraryManifest.PlaylistHeader h : incomingPlaylists) {
-                    UserLibraryPlaylist.Spec stored = shardStats.playlists.get(h.getId());
-                    if (stored != null) {
-                        h.setRevision(stored.getRevision());
-                        h.setTrackCount(stored.getEntries() == null ? 0 : stored.getEntries().size());
-                    } else {
-                        h.setRevision(0L);
-                        h.setTrackCount(0);
-                    }
+                var byId = new LinkedHashMap<String, UserLibraryManifest.PlaylistHeader>();
+                for (var stored : spec.getPlaylists()) byId.put(stored.getId(), stored);
+                for (var header : incomingPlaylists) {
+                    var stored = byId.get(header.getId());
+                    header.setRevision(stored == null ? 0 : stored.getRevision());
+                    header.setTrackCount(stored == null ? 0 : stored.getTrackCount());
                 }
                 if (allPlaylistIds.size() > cfg.maxPlaylistsPerUser()) {
                     return Mono.error(new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
@@ -339,89 +307,68 @@ public class UserLibraryService {
                 spec.setUpdatedAt(clock.now().toEpochMilli());
                 spec.setPlaylists(incomingPlaylists);
                 spec.setTags(incomingTags);
-                spec.setScratchpadRevision(shardStats.scratchpadRevision);
-                spec.setNotesRevisions(shardStats.notesRevisions);
-                spec.setShardBytes(shardStats.shardBytes);
                 long usedBytes = computeAndApplyUsedBytes(spec);
                 if (usedBytes > cfg.maxBytes()) {
                     return Mono.error(new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
                         "个人资料库容量超过上限（最多 " + cfg.maxLibraryKiBPerUser() + " KiB）"));
                 }
 
-                Mono<UserLibraryManifest> persist = existingOpt.isPresent()
-                    ? client.update(target)
-                    : client.create(target);
-                return persist
-                    .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                        e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-                    .map(saved -> toManifestView(saved.getSpec()));
+                return store.commit(target).map(saved -> toManifestView(saved.getSpec()));
             });
         }));
     }
 
-    /** 始终允许已认证本人自助清空全量资料库（即使 {@code allowed == false}）；任一分片删除失败立即中止并保留 Manifest 供重试。 */
-    public Mono<MusicApiDtos.LibraryDeleteResponse> deleteAll(RequestGuard.ResolvedCaller caller) {
-        String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return serializeForOwner(ownerKey, () -> {
-            Mono<Void> deletePlaylists = client.listAll(UserLibraryPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
-                .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-                .concatMap(ext -> client.delete(ext).then())
-                .then();
-
-            Mono<Void> deleteNotes = client.listAll(UserLibraryNotes.class, ListOptions.builder().build(), Sort.unsorted())
-                .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-                .concatMap(ext -> client.delete(ext).then())
-                .then();
-
-            Mono<Void> deleteScratchpad = fetchOwnedScratchpad(ownerKey, ownerHash)
-                .flatMap(ext -> client.delete(ext).then())
-                .then();
-
-            // 先核验归属并固定 CAS 版本。分片全部删除后才用全新的空 Spec 替换个人内容。
-            return fetchOwnedManifest(ownerKey, ownerHash).map(Optional::of).defaultIfEmpty(Optional.empty())
-                .flatMap(existing -> deletePlaylists.then(deleteNotes).then(deleteScratchpad)
-                    .then(Mono.defer(() -> markCleared(ownerKey, ownerHash, existing))))
-                .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                    e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-                .map(revision -> new MusicApiDtos.LibraryDeleteResponse(true, revision));
-        });
-    }
-
-    private Mono<Long> markCleared(String ownerKey, String ownerHash, Optional<UserLibraryManifest> existing) {
-        var marker = UserLibraryManifest.create(ownerKey, ownerHash);
-        if (existing.isPresent()) {
-            var previous = existing.get();
-            if (previous.getSpec().isCleared()) {
-                return Mono.just(previous.getSpec().getRevision());
-            }
-            marker.setMetadata(previous.getMetadata());
-        }
-        marker.getSpec().setRevision(existing.map(m -> m.getSpec().getRevision()).orElse(0L) + 1);
-        marker.getSpec().setCleared(true);
-        return (existing.isPresent() ? client.update(marker) : client.create(marker))
-            .map(saved -> saved.getSpec().getRevision());
+    /** Reserve this exact revision before erasing shards. Retrying the same clear is safe. */
+    public Mono<MusicApiDtos.LibraryDeleteResponse> deleteAll(RequestGuard.ResolvedCaller caller, long expectedRevision) {
+        String owner = caller.ownerKey();
+        return serializeForOwner(owner, () -> store.raw(owner).flatMap(head -> {
+            var spec = head.getSpec();
+            if (spec.isCleared()) return deleted(spec.getRevision());
+            if (expectedRevision != spec.getRevision()) return Mono.error(LibraryShardStore.conflict());
+            boolean retry = spec.isClearing();
+            spec.setClearing(true);
+            return (retry ? Mono.just(head) : store.commit(head)).flatMap(reserved ->
+                store.owned(owner).collectList().flatMap(rows -> store.raw(owner).flatMap(check -> {
+                    if (!check.getSpec().isClearing() || check.getSpec().getRevision() != expectedRevision) {
+                        return Mono.error(LibraryShardStore.conflict());
+                    }
+                    var marker = UserLibraryManifest.create(owner, UserLibraryData.ownerHash(owner));
+                    marker.setMetadata(reserved.getMetadata());
+                    var empty = marker.getSpec();
+                    empty.setRevision(expectedRevision + 1);
+                    empty.setGeneration(spec.getGeneration() + 1);
+                    empty.setRevisionFloor(Math.max(spec.getRevisionFloor(), expectedRevision + 1));
+                    empty.setCleared(true);
+                    empty.setShardRefs(new LinkedHashMap<>());
+                    return Flux.fromIterable(rows).concatMap(ext -> client.delete(ext).then())
+                        .then(Mono.defer(() -> store.commit(marker)))
+                        .flatMap(done -> deleted(done.getSpec().getRevision()));
+                })));
+        }));
     }
 
     // ---------- 4) Playlists ----------
 
+    private static Optional<UserLibraryManifest.PlaylistHeader> playlistHeader(
+        UserLibraryManifest.Spec index, String playlistId
+    ) {
+        if (index.getPlaylists() == null) return Optional.empty();
+        return index.getPlaylists().stream().filter(h -> h != null && playlistId.equals(h.getId())).findFirst();
+    }
+
     public Mono<MusicApiDtos.LibraryPlaylistView> getPlaylist(RequestGuard.ResolvedCaller caller, String playlistId) {
         validatePlaylistId(playlistId);
         String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return requireAllowed(caller)
-            .then(fetchOwnedPlaylist(ownerKey, ownerHash, playlistId))
-            .flatMap(ext -> toPlaylistView(ext.getSpec(), null, caller, true))
-            .switchIfEmpty(Mono.fromSupplier(() -> new MusicApiDtos.LibraryPlaylistView(
-                playlistId,
-                0L,
-                "",
-                "favorites".equals(playlistId),
-                1024,
-                0L,
-                null,
-                List.of(),
-                null)));
+        return requireAllowed(caller).then(store.readable(ownerKey)).flatMap(head -> {
+            var index = head.getSpec();
+            // 清单可独立重排。只有尚未登记的旧版分片才回退到分片内的顺序。
+            var rank = playlistHeader(index, playlistId).map(UserLibraryManifest.PlaylistHeader::getRank);
+            return store.playlist(index, playlistId)
+                .flatMap(ext -> toPlaylistView(ext.getSpec(), rank.orElse(ext.getSpec().getRank()), null, caller, true))
+                .switchIfEmpty(Mono.fromSupplier(() -> new MusicApiDtos.LibraryPlaylistView(
+                    playlistId, 0L, "", "favorites".equals(playlistId), rank.orElse(1024.0),
+                    0L, null, List.of(), null)));
+        });
     }
 
     public Mono<MusicApiDtos.LibraryPlaylistView> putPlaylist(
@@ -444,7 +391,7 @@ public class UserLibraryService {
                     "Only playlist id 'favorites' may set isFavorite=true"));
             }
             boolean favorite = isFavoritesId;
-            double rank = readFiniteDouble(body.get("rank"), 1024.0, "rank");
+            double initialRank = readFiniteDouble(body.get("rank"), 1024.0, "rank");
             long nowMs = clock.now().toEpochMilli();
             long updatedAt = readNonNegativeLong(body.get("updatedAt"), nowMs, "updatedAt");
             Long optionalCreatedAt = (body.has("createdAt") && !body.get("createdAt").isNull())
@@ -455,40 +402,19 @@ public class UserLibraryService {
             UserLibraryData.PlaylistOrigin origin = sanitizePlaylistOrigin(body.get("origin"));
             List<UserLibraryPlaylist.Entry> entries = parsePlaylistEntries(body.get("entries"), cfg.maxTracksPerPlaylist());
 
-            return Mono.zip(
-                fetchOwnedPlaylist(ownerKey, ownerHash, playlistId).map(Optional::of).defaultIfEmpty(Optional.empty()),
-                fetchWritableManifest(ownerKey, ownerHash).map(Optional::of).defaultIfEmpty(Optional.empty()),
-                listOwnedPlaylistIds(ownerKey)
-            ).flatMap(tuple -> {
-                Optional<UserLibraryPlaylist> existingOpt = tuple.getT1();
-                Optional<UserLibraryManifest> manifestOpt = tuple.getT2();
-                Set<String> storedPlaylistIds = tuple.getT3();
-
-                long currentRev = existingOpt.map(e -> e.getSpec().getRevision()).orElse(0L);
-                if (expectedRevision != currentRev) {
-                    return Mono.error(new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG));
+            return writable(ownerKey, body).flatMap(head -> {
+                var index = head.getSpec();
+                var header = playlistHeader(index, playlistId);
+                if (header.isEmpty() && index.getPlaylists().size() >= cfg.maxPlaylistsPerUser()) {
+                    throw new MusicException(MusicErrorCode.QUOTA_EXCEEDED, "歌单数量超过上限");
                 }
-
-                // 仅当新增歌单时拦截超出 maxPlaylistsPerUser（防止调低上限后锁死已有歌单编辑）
-                Set<String> knownIds = new LinkedHashSet<>(storedPlaylistIds);
-                manifestOpt.ifPresent(m -> {
-                    if (m.getSpec().getPlaylists() != null) {
-                        for (UserLibraryManifest.PlaylistHeader h : m.getSpec().getPlaylists()) {
-                            if (h != null && h.getId() != null) knownIds.add(h.getId());
-                        }
-                    }
-                });
-                if (!knownIds.contains(playlistId) && knownIds.size() + 1 > cfg.maxPlaylistsPerUser()) {
-                    return Mono.error(new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
-                        "歌单数量超过上限（最多 " + cfg.maxPlaylistsPerUser() + " 个）"));
-                }
-
-                UserLibraryPlaylist target = existingOpt
-                    .orElseGet(() -> UserLibraryPlaylist.create(ownerKey, ownerHash, playlistId));
+                double rank = header.map(UserLibraryManifest.PlaylistHeader::getRank).orElse(initialRank);
+                UserLibraryPlaylist target = UserLibraryPlaylist.create(ownerKey, ownerHash, playlistId);
                 UserLibraryPlaylist.Spec spec = target.getSpec();
+                long currentRev = header.map(UserLibraryManifest.PlaylistHeader::getRevision).orElse(0L);
+                spec.setRevision(nextRevision(index, currentRev, expectedRevision));
                 spec.setOwnerKey(ownerKey);
                 spec.setId(playlistId);
-                spec.setRevision(currentRev + 1);
                 spec.setName(name);
                 spec.setFavorite(favorite);
                 spec.setRank(rank);
@@ -499,60 +425,33 @@ public class UserLibraryService {
                 long shardSize = measureJsonBytes(spec);
                 String shardKey = "pl:" + playlistId;
                 String fallbackCover = entries.isEmpty() ? null : entries.get(0).getTrack().getCoverUrl();
-                Consumer<UserLibraryManifest.Spec> applyHeader = mSpec -> {
-                    if (upsertPlaylistHeader(mSpec, playlistId, name, favorite, rank,
-                        entries.size(), spec.getRevision(), optionalCreatedAt, updatedAt,
-                        hasBodyCover, bodyCoverUrl, fallbackCover, origin)) {
-                        mSpec.getShardBytes().put(shardKey, shardSize);
-                    }
-                };
-
-                long projectedBytes = estimateTotalBytesAfterManifestMutation(
-                    ownerKey, manifestOpt.map(UserLibraryManifest::getSpec).orElse(null), applyHeader);
-                if (projectedBytes > cfg.maxBytes()) {
-                    return Mono.error(new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
-                        "个人资料库容量超过上限（最多 " + cfg.maxLibraryKiBPerUser() + " KiB）"));
-                }
-
-                Mono<UserLibraryPlaylist> persist = existingOpt.isPresent()
-                    ? client.update(target)
-                    : client.create(target);
-                return persist
-                    .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                        e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-                    .flatMap(saved -> syncManifestWithRetry(ownerKey, ownerHash, saved, applyHeader)
-                        .flatMap(manifestRev -> toPlaylistView(saved.getSpec(), manifestRev, caller, false)));
+                upsertPlaylistHeader(index, playlistId, name, favorite, rank, entries.size(), spec.getRevision(),
+                    optionalCreatedAt, updatedAt, hasBodyCover, bodyCoverUrl, fallbackCover, origin);
+                return publish(head, shardKey, target, shardSize, cfg.maxBytes(), store.playlist(index, playlistId))
+                    .flatMap(rev -> toPlaylistView(spec, rank, rev, caller, false));
             });
         }));
     }
 
-    /** 始终允许已认证本人自助删除单个歌单分片。 */
     public Mono<MusicApiDtos.LibraryDeleteResponse> deletePlaylist(
-        RequestGuard.ResolvedCaller caller,
-        String playlistId
+        RequestGuard.ResolvedCaller caller, String playlistId, long expectedRevision
     ) {
         validatePlaylistId(playlistId);
-        String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return serializeForOwner(ownerKey, () -> fetchOwnedPlaylist(ownerKey, ownerHash, playlistId)
-            .flatMap(ext -> client.delete(ext).thenReturn(true))
-            .defaultIfEmpty(false)
-            .flatMap(deletedShard -> syncManifestIfChangedWithRetry(ownerKey, ownerHash, mSpec -> {
-                boolean removedHeader = mSpec.getPlaylists() != null
-                    && mSpec.getPlaylists().removeIf(h -> h != null && playlistId.equals(h.getId()));
-                boolean removedBytes = mSpec.getShardBytes().remove("pl:" + playlistId) != null;
-                return deletedShard || removedHeader || removedBytes;
-            }))
-            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev)));
+        return remove(caller, "pl:" + playlistId, expectedRevision, index -> {
+            var header = playlistHeader(index, playlistId);
+            if (header.isEmpty()) return Mono.empty();
+            if (header.get().getRevision() != expectedRevision) throw LibraryShardStore.conflict();
+            index.getPlaylists().remove(header.get());
+            return store.playlist(index, playlistId);
+        });
     }
 
     // ---------- 5) Scratchpad ----------
 
     public Mono<MusicApiDtos.LibraryScratchpadView> getScratchpad(RequestGuard.ResolvedCaller caller) {
         String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
         return requireAllowed(caller)
-            .then(fetchOwnedScratchpad(ownerKey, ownerHash))
+            .then(store.readable(ownerKey)).flatMap(head -> store.scratchpad(head.getSpec()))
             .flatMap(ext -> toScratchpadView(ext.getSpec(), null, caller, true))
             .switchIfEmpty(Mono.fromSupplier(() -> new MusicApiDtos.LibraryScratchpadView(0L, 0L, List.of(), null)));
     }
@@ -568,67 +467,29 @@ public class UserLibraryService {
             long updatedAt = readNonNegativeLong(body.get("updatedAt"), clock.now().toEpochMilli(), "updatedAt");
             List<UserLibraryScratchpad.Entry> entries = parseScratchpadEntries(body.get("entries"));
 
-            return Mono.zip(
-                fetchOwnedScratchpad(ownerKey, ownerHash).map(Optional::of).defaultIfEmpty(Optional.empty()),
-                fetchWritableManifest(ownerKey, ownerHash).map(Optional::of).defaultIfEmpty(Optional.empty())
-            ).flatMap(tuple -> {
-                Optional<UserLibraryScratchpad> existingOpt = tuple.getT1();
-                Optional<UserLibraryManifest> manifestOpt = tuple.getT2();
-
-                long currentRev = existingOpt.map(e -> e.getSpec().getRevision()).orElse(0L);
-                if (expectedRevision != currentRev) {
-                    return Mono.error(new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG));
-                }
-
-                UserLibraryScratchpad target = existingOpt
-                    .orElseGet(() -> UserLibraryScratchpad.create(ownerKey, ownerHash));
-                UserLibraryScratchpad.Spec spec = target.getSpec();
-                spec.setOwnerKey(ownerKey);
-                spec.setRevision(currentRev + 1);
+            return writable(ownerKey, body).flatMap(head -> {
+                var index = head.getSpec();
+                var target = UserLibraryScratchpad.create(ownerKey, ownerHash);
+                var spec = target.getSpec();
+                spec.setRevision(nextRevision(index, index.getScratchpadRevision(), expectedRevision));
                 spec.setUpdatedAt(updatedAt);
                 spec.setEntries(entries);
-
-                long shardSize = measureJsonBytes(spec);
-                Consumer<UserLibraryManifest.Spec> applySync = mSpec -> {
-                    if (spec.getRevision() < mSpec.getScratchpadRevision()) {
-                        return;
-                    }
-                    mSpec.setScratchpadRevision(spec.getRevision());
-                    mSpec.getShardBytes().put("scratchpad", shardSize);
-                };
-                long projected = estimateTotalBytesAfterManifestMutation(
-                    ownerKey, manifestOpt.map(UserLibraryManifest::getSpec).orElse(null), applySync);
-                if (projected > cfg.maxBytes()) {
-                    return Mono.error(new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
-                        "个人资料库容量超过上限（最多 " + cfg.maxLibraryKiBPerUser() + " KiB）"));
-                }
-
-                Mono<UserLibraryScratchpad> persist = existingOpt.isPresent()
-                    ? client.update(target)
-                    : client.create(target);
-                return persist
-                    .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                        e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-                    .flatMap(saved -> syncManifestWithRetry(ownerKey, ownerHash, saved, applySync)
-                        .flatMap(manifestRev -> toScratchpadView(saved.getSpec(), manifestRev, caller, false)));
+                index.setScratchpadRevision(spec.getRevision());
+                return publish(head, "scratchpad", target, measureJsonBytes(spec), cfg.maxBytes(),
+                    store.scratchpad(index)).flatMap(rev -> toScratchpadView(spec, rev, caller, false));
             });
         }));
     }
 
-    /** 始终允许已认证本人自助清空暂存列表。 */
-    public Mono<MusicApiDtos.LibraryDeleteResponse> deleteScratchpad(RequestGuard.ResolvedCaller caller) {
-        String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        return serializeForOwner(ownerKey, () -> fetchOwnedScratchpad(ownerKey, ownerHash)
-            .flatMap(ext -> client.delete(ext).thenReturn(true))
-            .defaultIfEmpty(false)
-            .flatMap(deletedShard -> syncManifestIfChangedWithRetry(ownerKey, ownerHash, mSpec -> {
-                boolean hadRev = mSpec.getScratchpadRevision() != 0L;
-                mSpec.setScratchpadRevision(0L);
-                boolean hadBytes = mSpec.getShardBytes().remove("scratchpad") != null;
-                return deletedShard || hadRev || hadBytes;
-            }))
-            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev)));
+    public Mono<MusicApiDtos.LibraryDeleteResponse> deleteScratchpad(
+        RequestGuard.ResolvedCaller caller, long expectedRevision
+    ) {
+        return remove(caller, "scratchpad", expectedRevision, index -> {
+            if (index.getScratchpadRevision() == 0 && !index.getShardRefs().containsKey("scratchpad")) return Mono.empty();
+            if (index.getScratchpadRevision() != expectedRevision) throw LibraryShardStore.conflict();
+            index.setScratchpadRevision(0);
+            return store.scratchpad(index);
+        });
     }
 
     // ---------- 6) Song Notes Shards (0..3) ----------
@@ -636,9 +497,8 @@ public class UserLibraryService {
     public Mono<MusicApiDtos.LibraryNotesView> getNotes(RequestGuard.ResolvedCaller caller, String rawShard) {
         int shard = parseShard(rawShard);
         String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
         return requireAllowed(caller)
-            .then(fetchOwnedNotes(ownerKey, ownerHash, shard))
+            .then(store.readable(ownerKey)).flatMap(head -> store.notes(head.getSpec(), shard))
             .flatMap(ext -> toNotesView(ext.getSpec(), null, caller, true))
             .switchIfEmpty(Mono.fromSupplier(() -> new MusicApiDtos.LibraryNotesView(shard, 0L, 0L, List.of(), null)));
     }
@@ -656,78 +516,33 @@ public class UserLibraryService {
             long updatedAt = readNonNegativeLong(body.get("updatedAt"), clock.now().toEpochMilli(), "updatedAt");
             List<UserLibraryNotes.SongNote> songs = parseSongNotes(body.get("songs"), shard);
 
-            return Mono.zip(
-                fetchOwnedNotes(ownerKey, ownerHash, shard).map(Optional::of).defaultIfEmpty(Optional.empty()),
-                fetchWritableManifest(ownerKey, ownerHash).map(Optional::of).defaultIfEmpty(Optional.empty())
-            ).flatMap(tuple -> {
-                Optional<UserLibraryNotes> existingOpt = tuple.getT1();
-                Optional<UserLibraryManifest> manifestOpt = tuple.getT2();
-
-                long currentRev = existingOpt.map(e -> e.getSpec().getRevision()).orElse(0L);
-                if (expectedRevision != currentRev) {
-                    return Mono.error(new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG));
-                }
-
-                UserLibraryNotes target = existingOpt
-                    .orElseGet(() -> UserLibraryNotes.create(ownerKey, ownerHash, shard));
-                UserLibraryNotes.Spec spec = target.getSpec();
-                spec.setOwnerKey(ownerKey);
-                spec.setShard(shard);
-                spec.setRevision(currentRev + 1);
+            return writable(ownerKey, body).flatMap(head -> {
+                var index = head.getSpec();
+                String id = Integer.toString(shard);
+                var target = UserLibraryNotes.create(ownerKey, ownerHash, shard);
+                var spec = target.getSpec();
+                spec.setRevision(nextRevision(index, index.getNotesRevisions().getOrDefault(id, 0L), expectedRevision));
                 spec.setUpdatedAt(updatedAt);
                 spec.setSongs(songs);
-
-                long shardSize = measureJsonBytes(spec);
-                String shardStr = String.valueOf(shard);
-                Consumer<UserLibraryManifest.Spec> applySync = mSpec -> {
-                    Map<String, Long> revs = normalizeNotesRevisions(mSpec.getNotesRevisions());
-                    if (spec.getRevision() < revs.getOrDefault(shardStr, 0L)) {
-                        return;
-                    }
-                    revs.put(shardStr, spec.getRevision());
-                    mSpec.setNotesRevisions(revs);
-                    mSpec.getShardBytes().put("notes:" + shardStr, shardSize);
-                };
-                long projected = estimateTotalBytesAfterManifestMutation(
-                    ownerKey, manifestOpt.map(UserLibraryManifest::getSpec).orElse(null), applySync);
-                if (projected > cfg.maxBytes()) {
-                    return Mono.error(new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
-                        "个人资料库容量超过上限（最多 " + cfg.maxLibraryKiBPerUser() + " KiB）"));
-                }
-
-                Mono<UserLibraryNotes> persist = existingOpt.isPresent()
-                    ? client.update(target)
-                    : client.create(target);
-                return persist
-                    .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                        e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-                    .flatMap(saved -> syncManifestWithRetry(ownerKey, ownerHash, saved, applySync)
-                        .flatMap(manifestRev -> toNotesView(saved.getSpec(), manifestRev, caller, false)));
+                index.getNotesRevisions().put(id, spec.getRevision());
+                return publish(head, "notes:" + id, target, measureJsonBytes(spec), cfg.maxBytes(),
+                    store.notes(index, shard)).flatMap(rev -> toNotesView(spec, rev, caller, false));
             });
         }));
     }
 
-    /** 始终允许已认证本人自助删除单个笔记分片。 */
     public Mono<MusicApiDtos.LibraryDeleteResponse> deleteNotes(
-        RequestGuard.ResolvedCaller caller,
-        String rawShard
+        RequestGuard.ResolvedCaller caller, String rawShard, long expectedRevision
     ) {
         int shard = parseShard(rawShard);
-        String ownerKey = caller.ownerKey();
-        String ownerHash = UserLibraryData.ownerHash(ownerKey);
-        String shardStr = String.valueOf(shard);
-        return serializeForOwner(ownerKey, () -> fetchOwnedNotes(ownerKey, ownerHash, shard)
-            .flatMap(ext -> client.delete(ext).thenReturn(true))
-            .defaultIfEmpty(false)
-            .flatMap(deletedShard -> syncManifestIfChangedWithRetry(ownerKey, ownerHash, mSpec -> {
-                Map<String, Long> revs = normalizeNotesRevisions(mSpec.getNotesRevisions());
-                boolean hadRev = revs.getOrDefault(shardStr, 0L) != 0L;
-                revs.put(shardStr, 0L);
-                mSpec.setNotesRevisions(revs);
-                boolean hadBytes = mSpec.getShardBytes().remove("notes:" + shardStr) != null;
-                return deletedShard || hadRev || hadBytes;
-            }))
-            .map(manifestRev -> new MusicApiDtos.LibraryDeleteResponse(true, manifestRev)));
+        String key = "notes:" + rawShard;
+        return remove(caller, key, expectedRevision, index -> {
+            long current = index.getNotesRevisions().getOrDefault(rawShard, 0L);
+            if (current == 0 && !index.getShardRefs().containsKey(key)) return Mono.empty();
+            if (current != expectedRevision) throw LibraryShardStore.conflict();
+            index.getNotesRevisions().put(rawShard, 0L);
+            return store.notes(index, shard);
+        });
     }
 
     // ---------- Internal Storage & CAS Helpers ----------
@@ -762,216 +577,65 @@ public class UserLibraryService {
             : Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, FORBIDDEN_MSG)));
     }
 
-    private Mono<UserLibraryManifest> fetchOwnedManifest(String ownerKey, String ownerHash) {
-        return client.fetch(UserLibraryManifest.class, UserLibraryManifest.extensionName(ownerHash))
-            .filter(ext -> ext.getMetadata() == null || ext.getMetadata().getDeletionTimestamp() == null)
-            .flatMap(ext -> verifyOwnership(ext, ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey));
-    }
-
-    private Mono<UserLibraryManifest> fetchWritableManifest(String ownerKey, String ownerHash) {
-        return fetchOwnedManifest(ownerKey, ownerHash).flatMap(manifest -> manifest.getSpec().isCleared()
-            ? Mono.error(new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-            : Mono.just(manifest));
-    }
-
-    private Mono<UserLibraryPlaylist> fetchOwnedPlaylist(String ownerKey, String ownerHash, String playlistId) {
-        return client.fetch(UserLibraryPlaylist.class, UserLibraryPlaylist.extensionName(ownerHash, playlistId))
-            .filter(ext -> ext.getMetadata() == null || ext.getMetadata().getDeletionTimestamp() == null)
-            .flatMap(ext -> verifyOwnership(ext, ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-            .flatMap(ext -> {
-                if (!playlistId.equals(ext.getSpec().getId())) {
-                    return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Playlist id mismatch"));
-                }
-                return Mono.just(ext);
-            });
-    }
-
-    private Mono<UserLibraryScratchpad> fetchOwnedScratchpad(String ownerKey, String ownerHash) {
-        return client.fetch(UserLibraryScratchpad.class, UserLibraryScratchpad.extensionName(ownerHash))
-            .filter(ext -> ext.getMetadata() == null || ext.getMetadata().getDeletionTimestamp() == null)
-            .flatMap(ext -> verifyOwnership(ext, ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey));
-    }
-
-    private Mono<UserLibraryNotes> fetchOwnedNotes(String ownerKey, String ownerHash, int shard) {
-        return client.fetch(UserLibraryNotes.class, UserLibraryNotes.extensionName(ownerHash, shard))
-            .filter(ext -> ext.getMetadata() == null || ext.getMetadata().getDeletionTimestamp() == null)
-            .flatMap(ext -> verifyOwnership(ext, ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey));
-    }
-
-    private static <T> Mono<T> verifyOwnership(T ext, String storedOwnerKey, String callerOwnerKey) {
-        if (storedOwnerKey == null || !storedOwnerKey.equals(callerOwnerKey)) {
-            return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, OWNERSHIP_MISMATCH_MSG));
-        }
-        return Mono.just(ext);
-    }
-
-    private static boolean isActiveOwnedV1(
-        run.halo.app.extension.MetadataOperator md,
-        String storedOwnerKey,
-        String callerOwnerKey
-    ) {
-        return md != null
-            && md.getDeletionTimestamp() == null
-            && GenerationLabels.isOwnedV1(md.getLabels())
-            && callerOwnerKey.equals(storedOwnerKey);
-    }
-
-    private Mono<Set<String>> listOwnedPlaylistIds(String ownerKey) {
-        return client.listAll(UserLibraryPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
-            .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-            .mapNotNull(ext -> ext.getSpec().getId())
-            .collect(LinkedHashSet::new, Set::add);
-    }
-
-    private record OwnedShardStats(
-        Map<String, UserLibraryPlaylist.Spec> playlists,
-        long scratchpadRevision,
-        Map<String, Long> notesRevisions,
-        Map<String, Long> shardBytes
-    ) {
-    }
-
-    private Mono<OwnedShardStats> scanOwnedShards(String ownerKey, String ownerHash) {
-        Mono<List<UserLibraryPlaylist>> playlistsMono = client
-            .listAll(UserLibraryPlaylist.class, ListOptions.builder().build(), Sort.unsorted())
-            .filter(ext -> isActiveOwnedV1(ext.getMetadata(), ext.getSpec() == null ? null : ext.getSpec().getOwnerKey(), ownerKey))
-            .collectList();
-        Mono<Optional<UserLibraryScratchpad>> padMono = fetchOwnedScratchpad(ownerKey, ownerHash)
-            .map(Optional::of)
-            .defaultIfEmpty(Optional.empty());
-        Mono<List<UserLibraryNotes>> notesMono = Flux.range(0, NOTE_SHARD_COUNT)
-            .concatMap(shard -> fetchOwnedNotes(ownerKey, ownerHash, shard))
-            .collectList();
-
-        return Mono.zip(playlistsMono, padMono, notesMono).map(t -> {
-            Map<String, UserLibraryPlaylist.Spec> plMap = new LinkedHashMap<>();
-            Map<String, Long> shardBytes = new LinkedHashMap<>();
-            for (UserLibraryPlaylist pl : t.getT1()) {
-                UserLibraryPlaylist.Spec s = pl.getSpec();
-                if (s != null && s.getId() != null) {
-                    plMap.put(s.getId(), s);
-                    shardBytes.put("pl:" + s.getId(), measureJsonBytes(s));
-                }
-            }
-            long padRev = 0L;
-            if (t.getT2().isPresent() && t.getT2().get().getSpec() != null) {
-                UserLibraryScratchpad.Spec ps = t.getT2().get().getSpec();
-                padRev = ps.getRevision();
-                shardBytes.put("scratchpad", measureJsonBytes(ps));
-            }
-            Map<String, Long> notesRevs = UserLibraryData.emptyNotesRevisions();
-            for (UserLibraryNotes n : t.getT3()) {
-                UserLibraryNotes.Spec ns = n.getSpec();
-                if (ns != null && ns.getShard() >= 0 && ns.getShard() < NOTE_SHARD_COUNT) {
-                    String key = String.valueOf(ns.getShard());
-                    notesRevs.put(key, ns.getRevision());
-                    shardBytes.put("notes:" + key, measureJsonBytes(ns));
-                }
-            }
-            return new OwnedShardStats(plMap, padRev, notesRevs, shardBytes);
+    private Mono<UserLibraryManifest> writable(String owner, JsonNode body) {
+        long generation = body.has("expectedGeneration")
+            ? readNonNegativeLong(body.get("expectedGeneration"), -1, "expectedGeneration") : 0;
+        return store.read(owner).map(head -> {
+            var spec = head.getSpec();
+            if (spec.isCleared() || spec.getGeneration() != generation) throw LibraryShardStore.conflict();
+            return head;
         });
     }
 
-    private Mono<Long> syncManifestIfChangedWithRetry(
-        String ownerKey,
-        String ownerHash,
-        Predicate<UserLibraryManifest.Spec> mutatorReturnsChanged
-    ) {
-        return Mono.defer(() -> fetchOwnedManifest(ownerKey, ownerHash)
-            .flatMap(existing -> {
-                UserLibraryManifest.Spec spec = existing.getSpec();
-                if (spec.isCleared()) {
-                    return Mono.just(spec.getRevision());
-                }
-                ensureManifestCollections(spec);
-                if (!mutatorReturnsChanged.test(spec)) {
-                    return Mono.just(spec.getRevision());
-                }
-                spec.setRevision(spec.getRevision() + 1);
-                spec.setUpdatedAt(clock.now().toEpochMilli());
-                computeAndApplyUsedBytes(spec);
-                return client.update(existing).map(saved -> saved.getSpec().getRevision());
-            })
-            .defaultIfEmpty(0L))
-            .retryWhen(Retry.max(MAX_MANIFEST_SYNC_RETRIES).filter(UserLibraryService::isConcurrencyConflict))
-            .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG));
+    private static long nextRevision(UserLibraryManifest.Spec spec, long current, long expected) {
+        if (current != expected) throw LibraryShardStore.conflict();
+        return current == 0 ? spec.getRevisionFloor() + 1 : current + 1;
     }
 
-    private Mono<Long> syncManifestWithRetry(
-        String ownerKey,
-        String ownerHash,
-        Extension savedShard,
-        Consumer<UserLibraryManifest.Spec> mutator
-    ) {
-        return Mono.defer(() -> fetchOwnedManifest(ownerKey, ownerHash)
-            .flatMap(existing -> {
-                UserLibraryManifest.Spec spec = existing.getSpec();
-                if (spec.isCleared()) {
-                    // 另一实例在预检后清空了备份。只撤销本次迟到的写入，不能删除后续版本。
-                    var metadata = savedShard.getMetadata();
-                    return client.fetch(savedShard.getClass(), metadata.getName())
-                        .filter(current -> current.getMetadata().getDeletionTimestamp() == null
-                            && Objects.equals(current.getMetadata().getCreationTimestamp(), metadata.getCreationTimestamp())
-                            && Objects.equals(current.getMetadata().getVersion(), metadata.getVersion()))
-                        .flatMap(current -> client.delete(savedShard))
-                        .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                            e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG))
-                        .then(Mono.<Long>error(new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG)));
-                }
-                ensureManifestCollections(spec);
-                mutator.accept(spec);
-                spec.setRevision(spec.getRevision() + 1);
-                spec.setUpdatedAt(clock.now().toEpochMilli());
-                computeAndApplyUsedBytes(spec);
-                return client.update(existing).map(saved -> saved.getSpec().getRevision());
-            })
-            .switchIfEmpty(Mono.defer(() -> {
-                UserLibraryManifest fresh = UserLibraryManifest.create(ownerKey, ownerHash);
-                UserLibraryManifest.Spec spec = fresh.getSpec();
-                ensureManifestCollections(spec);
-                mutator.accept(spec);
-                spec.setRevision(1L);
-                spec.setUpdatedAt(clock.now().toEpochMilli());
-                computeAndApplyUsedBytes(spec);
-                return client.create(fresh).map(saved -> saved.getSpec().getRevision());
-            })))
-            .retryWhen(Retry.max(MAX_MANIFEST_SYNC_RETRIES).filter(UserLibraryService::isConcurrencyConflict))
-            .onErrorMap(UserLibraryService::isConcurrencyConflict,
-                e -> new MusicException(MusicErrorCode.CONFLICT, CONFLICT_MSG));
+    private void advance(UserLibraryManifest.Spec spec) {
+        spec.setRevision(spec.getRevision() + 1);
+        spec.setUpdatedAt(clock.now().toEpochMilli());
+        computeAndApplyUsedBytes(spec);
     }
 
-    private long estimateTotalBytesAfterManifestMutation(
-        String ownerKey,
-        UserLibraryManifest.Spec existing,
-        Consumer<UserLibraryManifest.Spec> mutator
-    ) {
-        UserLibraryManifest.Spec copy;
-        if (existing == null) {
-            copy = new UserLibraryManifest.Spec();
-            copy.setOwnerKey(ownerKey);
-            copy.setSchemaVersion(1);
-            copy.setRevision(1L);
-            copy.setUpdatedAt(clock.now().toEpochMilli());
-            ensureManifestCollections(copy);
-        } else {
-            copy = deepCopy(existing, UserLibraryManifest.Spec.class);
-            ensureManifestCollections(copy);
-            copy.setRevision(copy.getRevision() + 1);
-            copy.setUpdatedAt(clock.now().toEpochMilli());
+    private <T extends Extension> Mono<Long> publish(UserLibraryManifest head, String key,
+        T target, long bytes, long limit, Mono<T> previous) {
+        var spec = head.getSpec();
+        LibraryShardStore.pointTo(spec, key, target);
+        spec.getShardBytes().put(key, bytes);
+        advance(spec);
+        if (spec.getUsedBytes() > limit) {
+            throw new MusicException(MusicErrorCode.QUOTA_EXCEEDED, "个人资料库容量超过上限");
         }
-        mutator.accept(copy);
-        return computeAndApplyUsedBytes(copy);
+        return previous.map(Optional::of).defaultIfEmpty(Optional.empty())
+            .flatMap(old -> store.publish(head, target, old.orElse(null)));
     }
 
-    private static void ensureManifestCollections(UserLibraryManifest.Spec spec) {
-        if (spec.getPlaylists() == null) spec.setPlaylists(new ArrayList<>());
-        if (spec.getTags() == null) spec.setTags(new ArrayList<>());
-        spec.setNotesRevisions(normalizeNotesRevisions(spec.getNotesRevisions()));
-        if (spec.getShardBytes() == null) spec.setShardBytes(new LinkedHashMap<>());
+    private static Mono<MusicApiDtos.LibraryDeleteResponse> deleted(long revision) {
+        return Mono.just(new MusicApiDtos.LibraryDeleteResponse(true, revision));
     }
 
-    private static boolean upsertPlaylistHeader(
+    private Mono<MusicApiDtos.LibraryDeleteResponse> remove(RequestGuard.ResolvedCaller caller,
+        String key, long expected, Function<UserLibraryManifest.Spec, Mono<? extends Extension>> change) {
+        String owner = caller.ownerKey();
+        return serializeForOwner(owner, () -> store.read(owner).flatMap(head -> {
+            var index = head.getSpec();
+            int count = index.getPlaylists().size();
+            var previous = change.apply(index);
+            if (!index.getShardRefs().containsKey(key) && count == index.getPlaylists().size()) {
+                return deleted(index.getRevision());
+            }
+            index.getShardRefs().remove(key);
+            index.getShardBytes().remove(key);
+            index.setRevisionFloor(Math.max(index.getRevisionFloor(), expected));
+            advance(index);
+            return previous.map(ext -> (Extension) ext).map(Optional::of).defaultIfEmpty(Optional.empty())
+                .flatMap(old -> store.commit(head).flatMap(saved -> store.retire(old.orElse(null))
+                    .then(deleted(saved.getSpec().getRevision()))));
+        }));
+    }
+
+    private static void upsertPlaylistHeader(
         UserLibraryManifest.Spec mSpec,
         String playlistId,
         String name,
@@ -994,12 +658,10 @@ public class UserLibraryService {
                 break;
             }
         }
-        if (target != null && target.getRevision() > revision) {
-            return false;
-        }
         if (target == null) {
             target = new UserLibraryManifest.PlaylistHeader();
             target.setId(playlistId);
+            target.setRank(rank);
             target.setCreatedAt(optionalCreatedAt != null ? optionalCreatedAt : updatedAt);
             target.setCoverUrl(hasBodyCover ? bodyCoverUrl : fallbackCover);
             headers.add(target);
@@ -1015,15 +677,13 @@ public class UserLibraryService {
         }
         target.setName(name);
         target.setFavorite(favorite);
-        target.setRank(rank);
         target.setTrackCount(trackCount);
         target.setRevision(revision);
         target.setUpdatedAt(updatedAt);
         target.setOrigin(origin);
-        return true;
     }
 
-    private static long computeAndApplyUsedBytes(UserLibraryManifest.Spec spec) {
+    static long computeAndApplyUsedBytes(UserLibraryManifest.Spec spec) {
         spec.setUsedBytes(0L);
         long manifestBytes = measureJsonBytes(spec);
         long shardsSum = 0L;
@@ -1042,14 +702,6 @@ public class UserLibraryService {
             return MAPPER.writeValueAsBytes(obj).length;
         } catch (Exception e) {
             throw new IllegalStateException("Failed to serialize library document", e);
-        }
-    }
-
-    private static <T> T deepCopy(T obj, Class<T> type) {
-        try {
-            return MAPPER.readValue(MAPPER.writeValueAsBytes(obj), type);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to copy library spec", e);
         }
     }
 
@@ -1075,7 +727,7 @@ public class UserLibraryService {
         };
     }
 
-    private static long requireExpectedRevision(JsonNode body) {
+    static long requireExpectedRevision(JsonNode body) {
         if (body == null || !body.has("expectedRevision")) {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "expectedRevision is required");
         }
@@ -1768,6 +1420,7 @@ public class UserLibraryService {
             }
         }
         return new MusicApiDtos.LibraryManifestView(
+            spec.getGeneration(),
             spec.getRevision(),
             spec.getUpdatedAt(),
             playlists,
@@ -1779,6 +1432,7 @@ public class UserLibraryService {
 
     private Mono<MusicApiDtos.LibraryPlaylistView> toPlaylistView(
         UserLibraryPlaylist.Spec spec,
+        double rank,
         Long manifestRevision,
         RequestGuard.ResolvedCaller caller,
         boolean hydrateCovers
@@ -1795,7 +1449,7 @@ public class UserLibraryService {
                 spec.getRevision(),
                 spec.getName() == null ? "" : spec.getName(),
                 "favorites".equals(spec.getId()) || spec.isFavorite(),
-                spec.getRank(),
+                rank,
                 spec.getUpdatedAt(),
                 toOriginDto(spec.getOrigin()),
                 entries,

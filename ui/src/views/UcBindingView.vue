@@ -15,7 +15,7 @@ import {
   VSpace,
   vClosePopper,
 } from '@halo-dev/components'
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiLockLine from '~icons/ri/lock-line'
@@ -24,7 +24,6 @@ import RiMusic2Line from '~icons/ri/music-2-line'
 import RiRefreshLine from '~icons/ri/refresh-line'
 import {
   formatApiError,
-  getUcProviderProfile,
   MUSIC_WRITE_HEADER,
   musicPublicApi,
   musicUcApi,
@@ -39,7 +38,8 @@ const route = useRoute()
 const { branding, hasCustomIcon } = useMusicBranding()
 const iconFailed = ref(false)
 const providers = ref<MusicProviderView[]>([])
-const statuses = reactive<Record<string, MusicUcBindingStatusView>>({})
+const statuses = ref<Record<string, MusicUcBindingStatusView | null>>({})
+let currentLoad: AbortController | undefined
 const loading = ref(false)
 const loadError = ref('')
 const activeProvider = ref<MusicProviderView | null>(null)
@@ -62,53 +62,73 @@ function broadcastAuthChange(providerId: string, action: 'bound' | 'unbound') {
   }
 }
 
+function canConnect(p: MusicProviderView) {
+  const status = statuses.value[p.id]
+  return (
+    status && !status.denied && p.effective.canBind &&
+    (!status.bound || status.binding?.status === 'REBIND_REQUIRED')
+  )
+}
+
+function bindingWarning(p: MusicProviderView) {
+  const status = statuses.value[p.id]
+  if (status?.denied) return '已限制'
+  if (status?.binding?.status === 'REBIND_REQUIRED') return '登录已失效'
+  if (status?.binding?.status !== 'ACTIVE') return formatBindingStatus(status?.binding?.status)
+  if (status.profileUnavailable) return '资料暂未更新'
+  if (!p.effective.canReadLibrary) return '曲库不可用'
+  return ''
+}
+
 async function loadAll() {
+  currentLoad?.abort()
+  currentLoad = new AbortController()
+  const { signal } = currentLoad
   loading.value = true
   loadError.value = ''
+  statuses.value = {}
   try {
-    const { data } = await musicPublicApi.listMusicProviders()
+    const { data } = await musicPublicApi.listMusicProviders({ signal })
+    if (signal.aborted) return
     const list = (data.items ?? [])
       .filter((p) => p.enabled && p.authFlows.length > 0)
       .sort((a, b) => a.order - b.order)
     providers.value = list
     await Promise.all(
       list.map(async (p) => {
+        const checkProfile =
+          p.effective.bound && p.effective.canReadLibrary && p.operations?.includes('PROFILE')
         try {
-          const res = await musicUcApi.getUcBindingStatus({ p: p.id })
-          const status = res.data
-          if (status.bound && status.binding && p.capabilities.includes('LIBRARY_READ')) {
-            try {
-              const profRes = await getUcProviderProfile(p.id)
-              const liveProf = profRes.data
-              if (liveProf) {
-                const cur = status.binding.profile ?? {}
-                status.binding.profile = {
-                  ...cur,
-                  nickname: liveProf.nickname?.trim() || cur.nickname,
-                  avatarUrl: liveProf.avatarUrl?.trim() || cur.avatarUrl,
-                }
-              }
-            } catch {
-              // ignore live profile fetch fallback
-            }
-          }
-          statuses[p.id] = status
+          const response = await musicUcApi.getUcBindingStatus(
+            {
+              p: p.id,
+              xMusicExpectedOwner: p.effective.ownerKey,
+              refreshProfile: checkProfile || undefined,
+            },
+            { signal },
+          )
+          if (!signal.aborted) statuses.value[p.id] = response.data
         } catch {
-          // ignore per-provider read error
+          if (!signal.aborted) statuses.value[p.id] = null
         }
       }),
     )
+    if (signal.aborted) return
     const q = typeof route.query.provider === 'string' ? route.query.provider : ''
     if (q) {
-      const target = list.find((p) => p.id === q && p.effective.canBind && !statuses[p.id]?.bound)
+      const target = list.find((p) => p.id === q && canConnect(p))
       if (target) activeProvider.value = target
     }
   } catch (e) {
+    if (signal.aborted) return
+    providers.value = []
     loadError.value = formatApiError(e, '加载失败')
   } finally {
-    loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
+
+onBeforeUnmount(() => currentLoad?.abort())
 
 async function handleBound(providerId: string) {
   broadcastAuthChange(providerId, 'bound')
@@ -116,25 +136,34 @@ async function handleBound(providerId: string) {
 }
 
 async function releaseReservation(providerId: string, opId: string) {
-  try {
-    await musicUcApi.cancelUcBinding({
-      ...MUSIC_WRITE_HEADER,
-      p: providerId,
-      musicUcBindingCancelRequest: { opId },
-    })
-    Toast.success('已释放占位')
-    await loadAll()
-  } catch (e) {
-    Toast.error(formatApiError(e, '释放失败'))
-  }
+  Dialog.warning({
+    title: '释放连接占位',
+    description: '这次连接将结束。需要连接时请重新开始。',
+    confirmType: 'danger',
+    confirmText: '释放',
+    cancelText: '取消',
+    onConfirm: async () => {
+      try {
+        await musicUcApi.cancelUcBinding({
+          ...MUSIC_WRITE_HEADER,
+          p: providerId,
+          musicUcBindingCancelRequest: { opId },
+        })
+        Toast.success('已释放连接占位')
+        await loadAll()
+      } catch (e) {
+        Toast.error(formatApiError(e, '释放失败，请重试'))
+      }
+    },
+  })
 }
 
 function unbind(p: MusicProviderView) {
-  const bindingId = statuses[p.id]?.binding?.bindingId
+  const bindingId = statuses.value[p.id]?.binding?.bindingId
   if (!bindingId) return
   Dialog.warning({
     title: `解绑 ${p.displayName}`,
-    description: '将立即销毁加密凭据并终止个人曲库播放。',
+    description: '将删除此音源保存的登录信息。重新连接后才能播放个人曲库。',
     confirmType: 'danger',
     confirmText: '解绑',
     cancelText: '取消',
@@ -161,7 +190,7 @@ function unbind(p: MusicProviderView) {
 function resetDevice(p: MusicProviderView) {
   Dialog.warning({
     title: '重置设备标识',
-    description: `清除 ${p.displayName} 保留的独立设备指纹？`,
+    description: `会清除 ${p.displayName} 的设备标识。下次连接可能需要再次验证。`,
     confirmType: 'danger',
     confirmText: '重置',
     cancelText: '取消',
@@ -207,7 +236,7 @@ onMounted(() => void loadAll())
         >
           <RiRefreshLine />
         </button>
-        <VButton size="sm" @click="openMusicPage">
+        <VButton v-if="branding.pageEnabled" size="sm" @click="openMusicPage">
           <template #icon><RiExternalLinkLine /></template>
           音乐页
         </VButton>
@@ -254,8 +283,9 @@ onMounted(() => void loadAll())
                 <strong class="wb-trunc" style="font-size: 0.875rem">{{ p.displayName }}</strong>
                 <span
                   v-if="statuses[p.id]?.bound"
-                  class="wb-dot wb-dot--ok"
-                  :title="formatBindingStatus(statuses[p.id]?.binding?.status)"
+                  class="wb-dot"
+                  :class="bindingWarning(p) ? 'wb-dot--warn' : 'wb-dot--ok'"
+                  :title="bindingWarning(p) || formatBindingStatus(statuses[p.id]?.binding?.status)"
                 />
                 <span
                   v-else-if="statuses[p.id]?.activeReservation"
@@ -263,7 +293,9 @@ onMounted(() => void loadAll())
                   title="进行中占位"
                 />
               </div>
-              <span v-if="statuses[p.id]?.bound && statuses[p.id]?.binding" class="wb-soft wb-trunc">
+              <span v-if="statuses[p.id] === null" class="wb-soft" role="status">状态读取失败</span>
+              <span v-else-if="!statuses[p.id]" class="wb-soft">读取中…</span>
+              <span v-else-if="statuses[p.id]?.bound && statuses[p.id]?.binding" class="wb-soft wb-trunc">
                 {{ statuses[p.id]!.binding!.profile?.nickname || statuses[p.id]!.binding!.accountId }}
               </span>
               <span v-else-if="statuses[p.id]?.denied" class="wb-soft">已限制</span>
@@ -285,7 +317,7 @@ onMounted(() => void loadAll())
           </VDropdown>
 
           <VButton
-            v-else-if="p.effective.canBind && !statuses[p.id]?.denied"
+            v-else-if="canConnect(p)"
             size="xs"
             type="secondary"
             @click="activeProvider = p"
@@ -294,7 +326,7 @@ onMounted(() => void loadAll())
           </VButton>
 
           <RiLockLine
-            v-else
+            v-else-if="statuses[p.id]"
             class="wb-soft"
             :title="statuses[p.id]?.denied ? '已被管理员限制' : '当前角色未开放绑定'"
           />
@@ -305,8 +337,12 @@ onMounted(() => void loadAll())
           v-if="statuses[p.id]?.bound && statuses[p.id]?.binding"
           class="wb-row wb-row--between wb-soft wb-num"
         >
-          <span>{{ formatDateTime(statuses[p.id]!.binding!.boundAt) }}</span>
-          <span>{{ p.effective.canWrite ? '可写曲库' : '只读' }}</span>
+          <span v-if="bindingWarning(p)" role="status">{{ bindingWarning(p) }}</span>
+          <span v-else>{{ formatDateTime(statuses[p.id]!.binding!.boundAt) }}</span>
+          <VButton v-if="canConnect(p)" size="xs" type="secondary" @click="activeProvider = p">
+            重新连接
+          </VButton>
+          <span v-else-if="!bindingWarning(p)">{{ p.effective.canWrite ? '可写曲库' : '只读' }}</span>
         </div>
 
         <div

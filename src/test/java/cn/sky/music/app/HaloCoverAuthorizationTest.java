@@ -1,6 +1,10 @@
 package cn.sky.music.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.springframework.web.reactive.function.server.RouterFunctions.route;
 
 import cn.sky.music.core.FakeExtensionClient;
@@ -69,6 +73,7 @@ class HaloCoverAuthorizationTest {
         QQ_SMALL, 300, QQ_LARGE, 1200, QQ_ORIGINAL, 1480, KG_SMALL, 256, N_SMALL, 256, N_LARGE, 1024, N_ORIGINAL, 1560);
 
     private final AtomicReference<Instant> now = new AtomicReference<>(NOW);
+    private final MediaTrafficService traffic = mock(MediaTrafficService.class);
     private final List<SafeHttpClient.Request> cdnRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Sinks.One<SafeHttpClient.Response>> deferredImage = new AtomicReference<>();
     private final CountDownLatch upstreamStarted = new CountDownLatch(1);
@@ -111,7 +116,7 @@ class HaloCoverAuthorizationTest {
     }
 
     private RouterFunction<ServerResponse> mediaRouter(SafeHttpClient cdn) {
-        var handler = new MediaProxyHandler(access, guard, settings, cdn);
+        var handler = new MediaProxyHandler(access, guard, settings, cdn, fake.client(), traffic);
         return route().GET("/music/v1/media/{ref}", handler::handle).build();
     }
 
@@ -280,6 +285,7 @@ class HaloCoverAuthorizationTest {
         var guest = guestAccess("netease", new ResourceRef("netease", null, ResourceKind.ALBUM, "123"));
         assertThat(access.resolveCoverUrl(guest, N_ORIGINAL, null)).isEqualTo(N_ORIGINAL);
         assertThat(cdnRequests).isEmpty();
+        verifyNoInteractions(traffic);
     }
 
     @Test
@@ -294,12 +300,15 @@ class HaloCoverAuthorizationTest {
         ResourceRef coverRef = rawCover("kugou", KG_SMALL);
         String cover = access.resolveCoverUrl(personal("kugou", alice), KG_SMALL, coverRef);
         web.get().uri(request(cover, "256")).exchange().expectStatus().isOk()
-            .expectHeader().valueEquals(HttpHeaders.CONTENT_TYPE, "image/jpeg");
+            .expectHeader().valueEquals(HttpHeaders.CONTENT_TYPE, "image/jpeg")
+            .expectBody(byte[].class).isEqualTo(body.get());
+        verify(traffic).record("kugou", "COVER", 4);
 
         body.set("<html><script>alert(1)</script></html>".getBytes(StandardCharsets.UTF_8));
         web.get().uri(request(cover, "256")).exchange().expectStatus().isEqualTo(415);
         body.set(new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
         web.get().uri(request(cover, "256")).exchange().expectStatus().isEqualTo(415);
+        verifyNoMoreInteractions(traffic);
     }
 
     @Test
@@ -319,6 +328,7 @@ class HaloCoverAuthorizationTest {
         }
         pendingRequest.get(5, TimeUnit.SECONDS);
         assertThat(cdnRequests).extracting(SafeHttpClient.Request::url).containsExactly(KG_SMALL);
+        verifyNoInteractions(traffic);
     }
 
     @Test
@@ -361,6 +371,7 @@ class HaloCoverAuthorizationTest {
                 + URI.create(first).getRawQuery() + "&renewCover=2")
             .exchange().expectStatus().isBadRequest();
         assertThat(cdnRequests).isEmpty();
+        verifyNoInteractions(traffic);
     }
 
     private static String renewRequest(String coverUrl) {

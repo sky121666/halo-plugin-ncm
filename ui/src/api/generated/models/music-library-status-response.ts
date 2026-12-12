@@ -39,11 +39,23 @@ export interface MusicLibraryStatusResponse {
      */
     'cleared'?: boolean;
     /**
+     *
+     * @type {boolean}
+     * @memberof MusicLibraryStatusResponse
+     */
+    'clearing': boolean;
+    /**
      * 
      * @type {boolean}
      * @memberof MusicLibraryStatusResponse
      */
     'enabled': boolean;
+    /**
+     *
+     * @type {number}
+     * @memberof MusicLibraryStatusResponse
+     */
+    'generation': number;
     /**
      * 
      * @type {number}

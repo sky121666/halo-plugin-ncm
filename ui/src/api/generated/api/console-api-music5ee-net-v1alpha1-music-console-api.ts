@@ -83,6 +83,8 @@ import type { MusicShowcaseListResponse } from '../models';
 import type { MusicShowcaseSaveRequest } from '../models';
 // @ts-ignore
 import type { MusicShowcaseView } from '../models';
+// @ts-ignore
+import type { MusicTrafficSummary } from '../models';
 /**
  * ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi - axios parameter creator
  * @export
@@ -578,6 +580,43 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiAxiosParamCreator = fun
 
 
     
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * 读取按音源和媒体类型汇总的转发流量
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getConsoleTrafficSummary: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            const localVarPath = `/apis/console.api.music.5ee.net/v1alpha1/traffic/summary`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication basicAuth required
+            // http basic authentication required
+            setBasicAuthToObject(localVarRequestOptions, configuration)
+
+            // authentication bearerAuth required
+            // http bearer authentication required
+            await setBearerAuthToObject(localVarHeaderParameter, configuration)
+
+
+
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
@@ -1455,6 +1494,17 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp = function(configura
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
+         * 读取按音源和媒体类型汇总的转发流量
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getConsoleTrafficSummary(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<MusicTrafficSummary>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getConsoleTrafficSummary(options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi.getConsoleTrafficSummary']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
          * 列出音源绑定黑名单
          * @param {string} p 音源 ID
          * @param {*} [options] Override http request option.
@@ -1760,6 +1810,14 @@ export const ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFactory = function (con
          */
         getConsoleShowcase(requestParameters: ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiGetConsoleShowcaseRequest, options?: RawAxiosRequestConfig): AxiosPromise<MusicShowcaseListResponse> {
             return localVarFp.getConsoleShowcase(requestParameters.p, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * 读取按音源和媒体类型汇总的转发流量
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getConsoleTrafficSummary(options?: RawAxiosRequestConfig): AxiosPromise<MusicTrafficSummary> {
+            return localVarFp.getConsoleTrafficSummary(options).then((request) => request(axios, basePath));
         },
         /**
          * 列出音源绑定黑名单
@@ -2554,6 +2612,16 @@ export class ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi extends BaseAPI {
      */
     public getConsoleShowcase(requestParameters: ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiGetConsoleShowcaseRequest, options?: RawAxiosRequestConfig) {
         return ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp(this.configuration).getConsoleShowcase(requestParameters.p, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * 读取按音源和媒体类型汇总的转发流量
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi
+     */
+    public getConsoleTrafficSummary(options?: RawAxiosRequestConfig) {
+        return ConsoleApiMusic5eeNetV1alpha1MusicConsoleApiFp(this.configuration).getConsoleTrafficSummary(options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

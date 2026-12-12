@@ -63,6 +63,7 @@ public class ClientConfigExtension extends AbstractExtension {
         private String ownerKey; // null for site defaults
         private int schemaVersion = 1;
         private long revision = 1L;
+        private boolean cleared; // Keep the revision floor after erasing the payload.
         private String payloadJson = "{}";
         private String previousPayloadJson;
         private Instant updatedAt;

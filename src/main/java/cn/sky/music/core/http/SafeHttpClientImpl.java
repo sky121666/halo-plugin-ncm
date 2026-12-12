@@ -5,6 +5,7 @@ import cn.sky.music.core.security.SafeNetworkGuard.ServerTrustPolicy;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.MusicProvider.Operation;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -20,6 +21,7 @@ import jakarta.annotation.PreDestroy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.net.SocketException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -29,14 +31,19 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.netty.ByteBufFlux;
+import reactor.netty.channel.AbortedException;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.client.PrematureCloseException;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.transport.ProxyProvider;
 
@@ -56,6 +63,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
     public static final int MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB (JSON / cover)
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(18);
     public static final Duration STREAM_RESPONSE_TIMEOUT = Duration.ofSeconds(30);
+    private static final Logger LOG = LoggerFactory.getLogger(SafeHttpClientImpl.class);
     private static final int MAX_REDIRECT_HOPS = 1;
     private static final int MAX_CACHED_SERVER_CLIENTS = 128;
     private static final String CONNECT_GUARD_HANDLER = "halo-ssrf-connect-guard";
@@ -248,7 +256,39 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         return new CachedPublicClient(proxySpec, pool, buildClient(pool, PUBLIC_ONLY, proxySpec));
     }
 
-    private Mono<Response> executeWithClient(
+    @Override
+    public Mono<Response> executeRead(Request request, Operation operation) {
+        if (request.serverId() != null || operation == null) return execute(request);
+        URI uri = SafeNetworkGuard.validateBaseUri(request.url());
+        SafeNetworkGuard.assertHostLiteralAllowed(uri, PUBLIC_ONLY);
+        return resolvePublicClient().flatMap(client -> readWithRecovery(client, request, uri, operation));
+    }
+
+    private static boolean connectionInterrupted(Throwable failure) {
+        return failure instanceof PrematureCloseException || AbortedException.isConnectionReset(failure)
+            || (failure instanceof SocketException && "Connection reset".equals(failure.getMessage()));
+    }
+
+    // 只补偿响应头到达前的断连。两次共享原超时预算，关闭 Netty 隐式重试，避免重试叠加。
+    static Mono<Response> readWithRecovery(HttpClient client, Request request, URI uri, Operation operation) {
+        return Mono.defer(() -> {
+            var received = new AtomicBoolean();
+            var transport = client.disableRetry(true).doOnResponse((response, connection) -> received.set(true));
+            return executeWithClient(transport, request, uri, null, 0)
+                .onErrorResume(SafeHttpClientImpl::connectionInterrupted, failure -> {
+                    if (received.get()) return Mono.error(failure);
+                    LOG.debug("[music-v1] Retrying interrupted read before response ({})", operation);
+                    return executeWithClient(transport, request, uri, null, 0);
+                })
+                .onErrorMap(SafeHttpClientImpl::connectionInterrupted, failure -> {
+                    LOG.warn("[music-v1] Upstream closed connection (operation={}, responseStarted={})",
+                        operation, received.get());
+                    return new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "音源连接中断，请稍后再试", failure);
+                });
+        }).timeout(DEFAULT_TIMEOUT, Mono.error(new MusicException(MusicErrorCode.TIMEOUT, "Upstream HTTP request timed out")));
+    }
+
+    private static Mono<Response> executeWithClient(
         HttpClient client,
         Request request,
         URI currentUri,

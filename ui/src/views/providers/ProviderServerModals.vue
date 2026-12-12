@@ -42,6 +42,7 @@ const emit = defineEmits<{
 
 const busy = ref(false)
 const advancedOpen = ref(false)
+const editAdvancedOpen = ref(false)
 const selectedProviderId = ref('')
 const autoFilledLanCidr = ref<string | null>(null)
 const userTouchedAllowLan = ref(false)
@@ -188,6 +189,7 @@ watch(
 watch(
   () => props.editTarget,
   (target) => {
+    editAdvancedOpen.value = false
     if (target) {
       editForm.value = {
         displayName: target.server.displayName,
@@ -448,7 +450,7 @@ async function submitShowcase() {
               v-model="createForm.maxConcurrentStreams"
               type="number"
               name="maxConcurrentStreams"
-              label="最大并发流"
+              label="音频转发并发上限"
               min="1"
               max="64"
               validation="required|number|min:1|max:64"
@@ -482,11 +484,8 @@ async function submitShowcase() {
   >
     <div v-if="props.editTarget" class="music-scope wb-modal-body">
       <VDescription>
-        <VDescriptionItem label="地址">
+        <VDescriptionItem label="连接地址">
           <span class="wb-mono">{{ props.editTarget.server.baseUrl }}</span>
-        </VDescriptionItem>
-        <VDescriptionItem label="ID">
-          <span class="wb-mono">{{ props.editTarget.server.serverId }}</span>
         </VDescriptionItem>
       </VDescription>
       <FormKit
@@ -508,7 +507,7 @@ async function submitShowcase() {
             v-model="editForm.maxConcurrentStreams"
             type="number"
             name="maxConcurrentStreams"
-            label="最大并发流"
+            label="音频转发并发上限"
             min="1"
             max="64"
             validation="required|number|min:1|max:64"
@@ -523,7 +522,25 @@ async function submitShowcase() {
           required
           :disabled="busy"
         />
-        <DualPinEditor v-model="editForm.spkiPins" :disabled="busy" />
+        <div class="wb-advanced-box">
+          <button
+            type="button"
+            class="wb-advanced-btn"
+            :aria-expanded="editAdvancedOpen"
+            @click="editAdvancedOpen = !editAdvancedOpen"
+          >
+            <span>高级连接设置</span>
+            <RiArrowDownSLine
+              class="wb-advanced-chevron"
+              :class="{ 'wb-advanced-chevron--open': editAdvancedOpen }"
+              aria-hidden="true"
+            />
+          </button>
+          <div v-show="editAdvancedOpen" class="wb-advanced-body">
+            <p class="wb-soft">服务器 ID {{ props.editTarget.server.serverId }}</p>
+            <DualPinEditor v-model="editForm.spkiPins" :disabled="busy" />
+          </div>
+        </div>
       </FormKit>
     </div>
     <template #footer>
