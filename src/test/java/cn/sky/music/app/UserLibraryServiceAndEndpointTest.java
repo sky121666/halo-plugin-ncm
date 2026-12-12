@@ -208,6 +208,8 @@ class UserLibraryServiceAndEndpointTest {
             .expectBody()
             .jsonPath("$.enabled").isEqualTo(true)
             .jsonPath("$.allowed").isEqualTo(true)
+            .jsonPath("$.cleared").isEqualTo(false)
+            .jsonPath("$.manifestRevision").isEqualTo(0)
             .jsonPath("$.audience").isEqualTo("ADMIN_ONLY")
             .jsonPath("$.maxPlaylists").isEqualTo(50)
             .jsonPath("$.maxTracksPerPlaylist").isEqualTo(500)
@@ -289,7 +291,8 @@ class UserLibraryServiceAndEndpointTest {
             .expectBody()
             .jsonPath("$.usedBytes").isEqualTo(0)
             .jsonPath("$.playlistCount").isEqualTo(0)
-            .jsonPath("$.manifestRevision").isEqualTo(0);
+            .jsonPath("$.cleared").isEqualTo(true)
+            .jsonPath("$.manifestRevision").isEqualTo(2);
 
         // enabled=false 时即使 super-role 也返回 allowed=false
         librarySyncRef.set(new MusicSettings.LibrarySync(
@@ -300,6 +303,79 @@ class UserLibraryServiceAndEndpointTest {
             .expectBody()
             .jsonPath("$.enabled").isEqualTo(false)
             .jsonPath("$.allowed").isEqualTo(false);
+
+        adminWeb.delete().uri("/library/manifest/doc")
+            .header(RequestGuard.WRITE_HEADER, "1")
+            .exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.manifestRevision").isEqualTo(1);
+        adminWeb.get().uri("/library/status/me")
+            .exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.cleared").isEqualTo(true);
+        adminWeb.put().uri("/library/manifest/doc")
+            .header(RequestGuard.WRITE_HEADER, "1").contentType(MediaType.APPLICATION_JSON)
+            .bodyValue(Map.of("expectedRevision", 1, "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))
+            .exchange().expectStatus().isForbidden();
+    }
+
+    @Test
+    void staleManifestWithLatestShardWriteRevisionPreservesOtherDevicePlaylist() {
+        var caller = libraryCaller();
+        var favorites = Map.of("id", "favorites", "isFavorite", true, "name", "Favorites", "rank", 0);
+        libraryService.putPlaylist(caller, "favorites", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "name", "Favorites", "entries", List.of()))).block();
+        var first = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of(
+            "expectedRevision", 1, "playlists", List.of(favorites), "tags", List.of()))).block();
+        assertThat(first.revision()).isEqualTo(2L);
+
+        libraryService.putPlaylist(caller, "extra", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "name", "Extra", "rank", 42, "entries", List.of(
+                playlistEntry("online:alpha:30", trackMap("alpha", null, "30", "Third", null, null)))))).block();
+        var edit = libraryService.putPlaylist(caller, "favorites", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 1, "name", "Favorites", "entries", List.of(
+                playlistEntry("online:alpha:20", trackMap("alpha", null, "20", "Second", null, null)))))).block();
+        assertThat(edit.manifestRevision()).isEqualTo(4L);
+        var saved = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of(
+            "expectedRevision", edit.manifestRevision(), "playlists", List.of(favorites), "tags", List.of()))).block();
+        assertThat(saved.revision()).isEqualTo(5L);
+        var reloaded = libraryService.getManifest(caller).block();
+        assertThat(reloaded.playlists()).isEqualTo(saved.playlists());
+        assertThat(reloaded.playlists()).extracting(h -> h.id()).containsExactly("favorites", "extra");
+        var extra = reloaded.playlists().get(1);
+        assertThat(extra.name()).isEqualTo("Extra");
+        assertThat(extra.rank()).isEqualTo(42);
+        assertThat(extra.revision()).isEqualTo(1L);
+        assertThat(extra.trackCount()).isEqualTo(1);
+        assertThat(libraryService.getPlaylist(caller, extra.id()).block().entries()).hasSize(1);
+
+        libraryService.deletePlaylist(caller, extra.id()).block();
+        assertThat(libraryService.getManifest(caller).block().playlists()).extracting(h -> h.id())
+            .containsExactly("favorites");
+    }
+
+    @Test
+    void omittedHeaderWithoutShardStillCountsTowardsQuotaUntilExplicitDelete() {
+        var caller = libraryCaller();
+        librarySyncRef.set(new MusicSettings.LibrarySync(
+            true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 1, 500, 1024));
+        libraryService.putManifest(caller, MAPPER.valueToTree(Map.of("expectedRevision", 0,
+            "playlists", List.of(Map.of("id", "empty")), "tags", List.of()))).block();
+        var result = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of("expectedRevision", 1,
+            "playlists", List.of(Map.of("id", "second")), "tags", List.of()))).materialize().block();
+        assertThat(result.getThrowable()).isInstanceOfSatisfying(MusicException.class,
+            ex -> assertThat(ex.errorCode()).isEqualTo(MusicErrorCode.QUOTA_EXCEEDED));
+        var preserved = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of(
+            "expectedRevision", 1, "playlists", List.of(), "tags", List.of()))).block();
+        assertThat(preserved.playlists()).extracting(h -> h.id()).containsExactly("empty");
+        libraryService.deletePlaylist(caller, "empty").block();
+        assertThat(libraryService.getManifest(caller).block().playlists()).isEmpty();
+    }
+
+    private RequestGuard.ResolvedCaller libraryCaller() {
+        var user = createUser("test-sync", NOW, List.of("authenticated"));
+        librarySyncRef.set(new MusicSettings.LibrarySync(
+            true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 50, 500, 1024));
+        return new RequestGuard.ResolvedCaller(true, "test-sync", AccountPoolService.deriveOwnerKey(user),
+            AudiencePolicy.CallerRoles.session(Set.of("authenticated")));
     }
 
     @Test
@@ -999,6 +1075,96 @@ class UserLibraryServiceAndEndpointTest {
     }
 
     @Test
+    void clearRemovesPersonalDataAndBlocksWritesUntilExplicitCurrentRevisionResume() {
+        var caller = libraryCaller();
+        var web = ucClientFor("test-sync", List.of("authenticated"));
+        String hash = UserLibraryData.ownerHash(caller.ownerKey());
+        seedAllUserExtensions(caller.ownerKey());
+        libraryService.putManifest(caller, MAPPER.valueToTree(Map.of("expectedRevision", 0,
+            "playlists", List.of(Map.of("id", "favorites", "name", "Private")),
+            "tags", List.of(Map.of("key", "private"))))).block();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            web.delete().uri("/library/manifest/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.manifestRevision").isEqualTo(2);
+        }
+        assertThat(fake.existsRaw(UserLibraryPlaylist.class, UserLibraryPlaylist.extensionName(hash, "favorites"))).isFalse();
+        assertThat(fake.existsRaw(UserLibraryScratchpad.class, UserLibraryScratchpad.extensionName(hash))).isFalse();
+        assertThat(fake.existsRaw(UserLibraryNotes.class, UserLibraryNotes.extensionName(hash, 0))).isFalse();
+        var marker = fake.client().fetch(UserLibraryManifest.class, UserLibraryManifest.extensionName(hash))
+            .block().getSpec();
+        assertThat(marker.isCleared()).isTrue();
+        assertThat(marker.getPlaylists()).isEmpty();
+        assertThat(marker.getTags()).isEmpty();
+        assertThat(marker.getShardBytes()).isEmpty();
+        assertThat(marker.getUsedBytes()).isZero();
+        assertThat(marker.getNotesRevisions()).isEqualTo(UserLibraryData.emptyNotesRevisions());
+        assertThat(marker.getScratchpadRevision()).isZero();
+        assertThat(libraryService.getConsoleStatus().block().activeUsers()).isZero();
+
+        // 即使旧设备重读最新修订或按空库从零开始上传，也不能静默恢复。
+        for (String path : List.of("playlists/favorites", "scratchpad", "notes/0")) {
+            web.put().uri("/library/" + path + "/doc").header(RequestGuard.WRITE_HEADER, "1")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("expectedRevision", 0, "entries", List.of(), "songs", List.of()))
+                .exchange().expectStatus().isEqualTo(409);
+        }
+        putManifest(web, Map.of("expectedRevision", 2, "playlists", List.of(), "tags", List.of()))
+            .expectStatus().isEqualTo(409);
+        putManifest(web, Map.of("expectedRevision", 1, "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))
+            .expectStatus().isEqualTo(409);
+        putManifest(web, Map.of("expectedRevision", 2, "resumeAfterClear", "true", "playlists", List.of(), "tags", List.of()))
+            .expectStatus().isBadRequest();
+        putManifest(web, Map.of("expectedRevision", 2, "resumeAfterClear", true,
+            "playlists", List.of(Map.of("id", "old")), "tags", List.of())).expectStatus().isBadRequest();
+        web.get().uri("/library/status/me").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.cleared").isEqualTo(true).jsonPath("$.manifestRevision").isEqualTo(2);
+
+        putManifest(web, Map.of("expectedRevision", 2, "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))
+            .expectStatus().isOk().expectBody().jsonPath("$.revision").isEqualTo(3)
+            .jsonPath("$.playlists").isEmpty().jsonPath("$.tags").isEmpty();
+        web.get().uri("/library/status/me").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.cleared").isEqualTo(false).jsonPath("$.manifestRevision").isEqualTo(3);
+        putManifest(web, Map.of("expectedRevision", 3, "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))
+            .expectStatus().isEqualTo(409);
+        var body = MAPPER.valueToTree(Map.of("expectedRevision", 0, "entries", List.of(), "songs", List.of()));
+        assertThat(libraryService.putPlaylist(caller, "favorites", body).block().manifestRevision()).isEqualTo(4L);
+        assertThat(libraryService.putScratchpad(caller, body).block().manifestRevision()).isEqualTo(5L);
+        assertThat(libraryService.putNotes(caller, "0", body).block().manifestRevision()).isEqualTo(6L);
+    }
+
+    private WebTestClient.ResponseSpec putManifest(WebTestClient web, Map<String, Object> body) {
+        return web.put().uri("/library/manifest/doc").header(RequestGuard.WRITE_HEADER, "1")
+            .contentType(MediaType.APPLICATION_JSON).bodyValue(body).exchange();
+    }
+
+    @Test
+    void shardArrivingAfterAnotherInstanceClearsIsRemovedAndDoesNotBlockResume() {
+        var caller = libraryCaller();
+        ReactiveExtensionClient racingClient = (ReactiveExtensionClient) Proxy.newProxyInstance(
+            ReactiveExtensionClient.class.getClassLoader(), new Class<?>[] { ReactiveExtensionClient.class },
+            (proxy, method, args) -> {
+                if ("create".equals(method.getName()) && args[0] instanceof UserLibraryPlaylist playlist) {
+                    // 分片已通过旧实例的写入检查，在真正落库前让另一实例完成清空。
+                    return libraryService.deleteAll(caller).then(fake.client().create(playlist));
+                }
+                return method.invoke(fake.client(), args);
+            });
+        var staleService = new UserLibraryService(racingClient, registry, access, settings, clock);
+        var result = staleService.putPlaylist(caller, "late", MAPPER.valueToTree(Map.of(
+            "expectedRevision", 0, "entries", List.of()))).materialize().block();
+        assertThat(result.getThrowable()).isInstanceOfSatisfying(MusicException.class,
+            ex -> assertThat(ex.errorCode()).isEqualTo(MusicErrorCode.CONFLICT));
+        assertThat(fake.existsRaw(UserLibraryPlaylist.class,
+            UserLibraryPlaylist.extensionName(UserLibraryData.ownerHash(caller.ownerKey()), "late"))).isFalse();
+        assertThat(libraryService.getStatus(caller).block().cleared()).isTrue();
+        var resumed = libraryService.putManifest(caller, MAPPER.valueToTree(Map.of("expectedRevision", 1,
+            "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))).block();
+        assertThat(resumed.revision()).isEqualTo(2L);
+        assertThat(resumed.playlists()).isEmpty();
+    }
+
+    @Test
     void deleteAllPropagatesShardFailureAndPreservesManifestForRetry() {
         User alice = createUser("alice", NOW, List.of("authenticated"));
         String aliceKey = AccountPoolService.deriveOwnerKey(alice);
@@ -1025,6 +1191,9 @@ class UserLibraryServiceAndEndpointTest {
 
         // Manifest must NOT be deleted when a child shard deletion failed
         assertThat(fake.existsRaw(UserLibraryManifest.class, UserLibraryManifest.extensionName(ownerHash))).isTrue();
+        assertThat(libraryService.getStatus(caller).block().cleared()).isFalse();
+        assertThat(libraryService.deleteAll(caller).block().manifestRevision()).isEqualTo(1L);
+        assertThat(libraryService.getStatus(caller).block().cleared()).isTrue();
     }
 
     @Test

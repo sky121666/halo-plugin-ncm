@@ -33,6 +33,12 @@ export interface MusicLibraryStatusResponse {
      */
     'audience': MusicLibraryStatusResponseAudienceEnum;
     /**
+     *
+     * @type {boolean}
+     * @memberof MusicLibraryStatusResponse
+     */
+    'cleared'?: boolean;
+    /**
      * 
      * @type {boolean}
      * @memberof MusicLibraryStatusResponse

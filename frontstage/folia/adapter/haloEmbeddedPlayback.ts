@@ -2,7 +2,8 @@
 
 import { useEffect, useRef } from 'react';
 import type React from 'react';
-import { dropPlaysInFlight, makeSongCurrent, playsDroppedSoFar, providerPlaysDroppedSoFar } from '../components/app/playback/currentSong';
+import { dropPlaysInFlight, makeSongCurrent, playsDroppedSoFar, playsStartedSoFar, providerPlaysDroppedSoFar, startRestore } from '../components/app/playback/currentSong';
+import { queueStartsSoFar } from '../components/app/playback/start/queueStarts';
 import type { OnlineGridViewCollectionDescriptor } from '../library/core/collection/collection.contract';
 import { omni } from '../services/onlineMusic/omni';
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
@@ -20,11 +21,11 @@ import { setStatusMessage, useStatusMessageStore } from '../stores/useStatusMess
 import { PlayerState, type SongResult } from '../types';
 import { shownLoopMode } from '../utils/loopMode';
 import { whenHaloFrontstageReady } from './entry';
-import { getHaloRuntimeConfig, haloFetchJson } from './haloApi';
+import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
 import {
     handleHaloDirectRoute,
     invalidateHaloEntryPlaylist,
-    mapRawCatalogTracks,
+    loadHaloPlaylistSongs,
     owningFoliaFrame,
     playHaloEntryPlaylist,
     rememberHaloPlayedPlaylist,
@@ -32,7 +33,7 @@ import {
     sharedTrackToSongResult,
     type SharedMiniTrack,
 } from './haloDirectAndSession';
-import { buildScopeTag } from './haloPrivacyScope';
+import { buildProviderScopeTag, getActivePrivacyScope, subscribePrivacyScope } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef } from './resourceRef';
 
 type MiniPlayerPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
@@ -87,11 +88,11 @@ interface FoliaPlayback {
     step(direction: -1 | 1): void;
     seek(seconds: number): void;
     clear(): void;
-    playTrack(ref: string, meta?: Partial<Omit<SharedMiniTrack, 'ref'>>): Promise<void>;
-    playQueue(items: SharedMiniTrack[], startIndex?: number): Promise<void>;
-    playPlaylist(playlistRef: string, startIndex?: number): Promise<void>;
+    playTrack(ref: string, meta?: Partial<Omit<SharedMiniTrack, 'ref'>>, signal?: AbortSignal): Promise<void>;
+    playQueue(items: SharedMiniTrack[], startIndex?: number, signal?: AbortSignal): Promise<void>;
+    playPlaylist(playlistRef: string, startIndex?: number, signal?: AbortSignal): Promise<void>;
     playEntryPlaylist(fromEntry?: boolean, signal?: AbortSignal): Promise<void | 'binding-required' | 'empty'>;
-    restoreSharedSession(autoplay: boolean): Promise<boolean>;
+    restoreSharedSession(autoplay: boolean, signal?: AbortSignal): Promise<boolean>;
     openLyrics(): void;
     navigateToRoute(pathname: string): void;
     subscribe(change: () => void): () => void;
@@ -126,17 +127,25 @@ export interface HaloEmbeddedActions {
     }) => void;
 }
 
-interface CatalogPlaylistResp {
-    summary?: { coverUrl?: string | null };
-    total?: number;
-    hasMore?: boolean;
-    tracks?: Array<{
-        ref?: { provider: string; serverId: string | null; kind: 'TRACK' | 'ALBUM' | 'ARTIST' | 'PLAYLIST' | 'COVER'; itemId: string };
-        title?: string;
-        artists?: Array<{ ref?: { provider: string; serverId: string | null; kind: 'TRACK' | 'ALBUM' | 'ARTIST' | 'PLAYLIST' | 'COVER'; itemId: string }; name?: string }>;
-        album?: { ref?: { provider: string; serverId: string | null; kind: 'TRACK' | 'ALBUM' | 'ARTIST' | 'PLAYLIST' | 'COVER'; itemId: string }; title?: string; coverUrl?: string | null } | null;
-        durationMs?: number;
-    }>;
+interface LikeState {
+    scope: string;
+    pending?: AbortController;
+    retryAt: number;
+    result?: { ids: Set<string>; whole: boolean };
+    writes: Map<string, boolean>;
+}
+
+function likeRequest(pid: string, operation: 'likes' | 'like', init: RequestInit): Promise<{ ids?: unknown; whole?: boolean }> {
+    const { ownerKey, providers } = getActivePrivacyScope();
+    const binding = providers[pid];
+    const query = new URLSearchParams();
+    if (binding?.bindingId) query.set('expectedBindingId', binding.bindingId);
+    if (binding?.serverId) query.set('serverId', binding.serverId);
+    const base = `${getHaloRuntimeConfig().ucBase}/providers/${encodeURIComponent(pid)}/me/${operation}`;
+    return haloFetchJson(query.size ? `${base}?${query}` : base, {
+        ...init, cache: 'no-store', redirect: 'manual',
+        headers: ownerKey !== 'guest' ? { 'X-Music-Expected-Owner': ownerKey } : undefined,
+    });
 }
 
 function songEncodedRef(song: SongResult): string {
@@ -211,12 +220,34 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
         if (!frame) return;
 
         let disposed = false;
+        let selection = new AbortController();
+        const cancelSelection = () => {
+            selection.abort();
+            selection = new AbortController();
+            invalidateHaloEntryPlaylist();
+        };
+        const linkSelection = (signal?: AbortSignal) => {
+            const request = selection;
+            const abort = () => request.abort();
+            signal?.addEventListener('abort', abort, { once: true });
+            return { signal: request.signal, abort, unlink: () => signal?.removeEventListener('abort', abort) };
+        };
         // A selection may be invalidated while it waits for boot or a catalog response.
-        const watchPlaybackCancellation = (providerId?: string) => {
+        const watchPlaybackCancellation = (providerId?: string, signal?: AbortSignal) => {
+            const current = selection;
             const drops = playsDroppedSoFar();
             const providerDrops = providerPlaysDroppedSoFar(providerId);
-            return () => disposed || playsDroppedSoFar() !== drops
+            return () => disposed || current !== selection || signal?.aborted === true || playsDroppedSoFar() !== drops
                 || providerPlaysDroppedSoFar(providerId) !== providerDrops;
+        };
+        const beginManualSelection = (signal?: AbortSignal, providerId?: string) => {
+            cancelSelection();
+            const cancelled = watchPlaybackCancellation(providerId, signal);
+            const stillSelected = startRestore();
+            const plays = playsStartedSoFar();
+            const queues = queueStartsSoFar();
+            return () => cancelled() || selection.signal.aborted || !stillSelected()
+                || playsStartedSoFar() !== plays || queueStartsSoFar() !== queues;
         };
         const listeners = new Set<() => void>();
         const changed = () => {
@@ -225,51 +256,63 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
             }
         };
 
-        let cachedScopeTag = '';
-        const likedCache = new Map<string, Set<string>>();
-        const likedInFlight = new Map<string, Promise<Set<string> | null>>();
-
-        const ensureLikeScope = () => {
-            const scope = buildScopeTag();
-            if (scope !== cachedScopeTag) {
-                cachedScopeTag = scope;
-                likedCache.clear();
-                likedInFlight.clear();
-            }
-        };
-
-        const fetchLikesIfNeeded = (pid: string): Set<string> | null => {
-            ensureLikeScope();
-            const existing = likedCache.get(pid);
-            if (existing) return existing;
-            if (!likedInFlight.has(pid)) {
-                const cfg = getHaloRuntimeConfig();
-                const req = haloFetchJson<{ ids?: Array<string | number> }>(
-                    `${cfg.ucBase}/providers/${encodeURIComponent(pid)}/me/likes`,
-                    { cache: 'no-store' },
-                )
-                    .then(res => {
-                        const set = new Set((res.ids ?? []).map(x => String(x)));
-                        if (cachedScopeTag === buildScopeTag()) {
-                            likedCache.set(pid, set);
-                        }
-                        return set;
-                    })
-                    .catch(() => null)
-                    .finally(() => {
-                        likedInFlight.delete(pid);
-                        if (!disposed) changed();
-                    });
-                likedInFlight.set(pid, req);
-            }
-            return null;
-        };
-
         const canLikeSong = (song: SongResult | null): song is SongResult => {
             if (!song || song.sourceRef?.kind !== 'online') return false;
             const pid = String(song.sourceRef.providerId);
+            const bindingId = song.sourceRef.providerData?.haloBindingId;
+            if (bindingId && bindingId !== getActivePrivacyScope().providers[pid]?.bindingId) return false;
             return Boolean(getOnlineMusicProvider(pid)?.capabilities?.likes);
         };
+
+        const likes = new Map<string, LikeState>();
+        const likeState = (pid: string): LikeState => {
+            let state = likes.get(pid);
+            if (!state) {
+                state = { scope: buildProviderScopeTag(pid), retryAt: 0, writes: new Map() };
+                likes.set(pid, state);
+            }
+            return state;
+        };
+
+        // Only subscriptions and playback changes initiate reads. Rendering a snapshot never retries.
+        const loadCurrentLikes = async () => {
+            if (disposed || listeners.size === 0) return;
+            const song = selectDisplaySong(usePlaybackStore.getState());
+            if (!canLikeSong(song) || song.sourceRef?.kind !== 'online') return;
+            const pid = String(song.sourceRef.providerId);
+            const state = likeState(pid);
+            if (state.pending || state.result || Date.now() < state.retryAt) return;
+            const request = state.pending = new AbortController();
+            try {
+                const response = await likeRequest(pid, 'likes', { signal: request.signal });
+                if (disposed || likes.get(pid) !== state) return;
+                if (!Array.isArray(response?.ids) || response.ids.some(id => typeof id !== 'string' && typeof id !== 'number')) {
+                    throw new Error('无效的红心列表');
+                }
+                state.result = { ids: new Set(response.ids.map(String)), whole: response.whole === true };
+                changed();
+            } catch (error) {
+                const delay = error instanceof HaloApiError ? error.retryAfterMs : undefined;
+                state.retryAt = Date.now() + (delay ?? 30_000);
+            } finally {
+                state.pending = undefined;
+            }
+        };
+
+        const stopScope = subscribePrivacyScope(next => {
+            for (const [pid, state] of likes) {
+                if (state.scope !== buildProviderScopeTag(pid, next)) {
+                    likes.delete(pid);
+                    state.pending?.abort();
+                }
+            }
+            // Provider registration and revoked-song cleanup finish after the scope notification.
+            queueMicrotask(() => {
+                if (disposed) return;
+                void loadCurrentLikes();
+                changed();
+            });
+        });
 
         const checkBlockedNotice = () => {
             const pb = usePlaybackStore.getState();
@@ -289,15 +332,20 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
         const readQueue = () => {
             const state = usePlaybackStore.getState();
             const song = selectDisplaySong(state);
-            if (state.playQueue !== lastSource) {
+            const queueChanged = state.playQueue !== lastSource;
+            if (queueChanged) {
                 lastSource = state.playQueue;
                 cachedQueue = Object.freeze(state.playQueue.map(toQueueTrack));
             }
             if (state.playQueue.length === 0) {
                 lastIndex = 0;
-            } else if (song !== lastSong || lastIndex >= state.playQueue.length) {
+            } else if (queueChanged || song !== lastSong || lastIndex >= state.playQueue.length) {
                 lastSong = song;
-                const found = song ? state.playQueue.findIndex(s => s.id === song.id && songProviderId(s) === songProviderId(song)) : -1;
+                let found = song ? state.playQueue.indexOf(song) : -1;
+                if (song && found < 0) {
+                    const id = songEncodedRef(song);
+                    found = cachedQueue.findIndex(track => track.id === id);
+                }
                 lastIndex = found >= 0 ? found : 0;
             }
             return { state, song };
@@ -317,9 +365,10 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                     let liked: boolean | null = null;
                     if (canLike && song?.sourceRef?.kind === 'online') {
                         const pid = String(song.sourceRef.providerId);
-                        const likes = fetchLikesIfNeeded(pid);
-                        if (likes) {
-                            liked = likes.has(String(song.sourceRef.mediaId ?? song.id));
+                        const cache = likes.get(pid);
+                        if (cache && cache.scope === buildProviderScopeTag(pid)) {
+                            const id = String(song.sourceRef.mediaId ?? song.id);
+                            liked = cache.writes.get(id) ?? (cache.result?.ids.has(id) ? true : cache.result?.whole ? false : null);
                         }
                     }
                     return {
@@ -352,29 +401,25 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                     }
                     const pid = String(song.sourceRef.providerId);
                     const mediaId = String(song.sourceRef.mediaId ?? song.id);
+                    const cache = likeState(pid);
                     const prov = getOnlineMusicProvider(pid);
                     if (prov?.mutations?.likeSong) {
                         await prov.mutations.likeSong(song, value);
                     } else {
-                        const cfg = getHaloRuntimeConfig();
-                        await haloFetchJson(`${cfg.ucBase}/providers/${encodeURIComponent(pid)}/me/like`, {
+                        await likeRequest(pid, 'like', {
                             method: value ? 'POST' : 'DELETE',
                             body: JSON.stringify({ trackId: mediaId }),
                         });
                     }
-                    ensureLikeScope();
-                    let set = likedCache.get(pid);
-                    if (!set) {
-                        set = new Set<string>();
-                        likedCache.set(pid, set);
-                    }
-                    if (value) set.add(mediaId);
-                    else set.delete(mediaId);
+                    if (disposed || likes.get(pid) !== cache) return;
+                    // An older in-flight list cannot undo a successful write or imply unrelated negatives.
+                    cache.writes.set(mediaId, value);
                     changed();
                 },
                 playAt: (targetIndex: number) => {
                     const { playQueue, isFmMode } = usePlaybackStore.getState();
-                    if (isFmMode || !Number.isInteger(targetIndex) || !playQueue[targetIndex]) return false;
+                    if (disposed || isFmMode || !Number.isInteger(targetIndex) || !playQueue[targetIndex]) return false;
+                    cancelSelection();
                     void actionsRef.current.playSong(playQueue[targetIndex], playQueue, false, {
                         shouldNavigateToPlayer: false,
                     });
@@ -434,6 +479,8 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 };
             },
             resume: async () => {
+                if (disposed) return;
+                cancelSelection();
                 const state = usePlaybackStore.getState();
                 try {
                     if (!state.audioSrc && state.currentSong) {
@@ -456,13 +503,18 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 }
             },
             toggle: () => {
+                if (disposed) return;
+                cancelSelection();
                 actionsRef.current.togglePlay();
             },
             pause: () => {
-                if (!disposed) invalidateHaloEntryPlaylist();
+                if (disposed) return;
+                cancelSelection();
                 actionsRef.current.pausePlayback();
             },
             step: (direction: -1 | 1) => {
+                if (disposed) return;
+                cancelSelection();
                 if (direction < 0) actionsRef.current.handlePrevTrack();
                 else void actionsRef.current.handleNextTrack();
             },
@@ -473,7 +525,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
             },
             clear: () => {
                 if (disposed) return;
-                invalidateHaloEntryPlaylist();
+                cancelSelection();
                 dropPlaysInFlight();
                 const actions = actionsRef.current;
                 actions.pausePlayback();
@@ -493,10 +545,9 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 currentTime.set(0);
                 setStatusMessage(null);
             },
-            playTrack: async (ref, meta) => {
-                if (disposed) return;
-                const isCancelled = watchPlaybackCancellation();
-                invalidateHaloEntryPlaylist();
+            playTrack: async (ref, meta, signal) => {
+                if (disposed || signal?.aborted) return;
+                const isCancelled = beginManualSelection(signal, meta?.provider);
                 await whenHaloFrontstageReady();
                 if (isCancelled()) return;
                 const song = sharedTrackToSongResult({
@@ -514,47 +565,48 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 if (!song) throw new Error('无效的曲目引用');
                 await actionsRef.current.playSong(song, [song], false, { shouldNavigateToPlayer: false });
             },
-            playQueue: async (items, startIndex = 0) => {
-                if (disposed || !Array.isArray(items) || items.length === 0) return;
-                const isCancelled = watchPlaybackCancellation();
-                invalidateHaloEntryPlaylist();
+            playQueue: async (items, startIndex = 0, signal) => {
+                if (disposed || signal?.aborted || !Array.isArray(items) || items.length === 0) return;
+                const isCancelled = beginManualSelection(signal);
                 await whenHaloFrontstageReady();
                 if (isCancelled()) return;
                 const songs = items
                     .map(sharedTrackToSongResult)
                     .filter((s): s is SongResult => s !== null);
                 if (songs.length === 0) return;
-                const idx = Math.max(0, Math.min(songs.length - 1, startIndex));
+                const idx = Math.max(0, Math.min(songs.length - 1, Math.trunc(startIndex) || 0));
                 await actionsRef.current.playSong(songs[idx], songs, false, { shouldNavigateToPlayer: false });
             },
-            playPlaylist: async (playlistRef, startIndex = 0) => {
-                if (disposed) return;
+            playPlaylist: async (playlistRef, startIndex = 0, signal) => {
+                if (disposed || signal?.aborted) return;
                 let providerId: string | undefined;
                 try { providerId = decodeResourceRef(playlistRef).provider; } catch { /* catalog handles invalid refs */ }
-                const isCancelled = watchPlaybackCancellation(providerId);
-                invalidateHaloEntryPlaylist();
+                const isCancelled = beginManualSelection(signal, providerId);
                 await whenHaloFrontstageReady();
                 if (isCancelled()) return;
-                const cfg = getHaloRuntimeConfig();
-                let page: CatalogPlaylistResp;
+                const request = linkSelection(signal);
+                const stopWatching = subscribePrivacyScope(request.abort);
+                let songs: SongResult[];
                 try {
-                    page = await haloFetchJson<CatalogPlaylistResp>(
-                        `${cfg.apiBase}/catalog/${encodeURIComponent(playlistRef)}?offset=0&limit=100`,
-                    );
+                    songs = await loadHaloPlaylistSongs(playlistRef, { signal: request.signal, isCancelled });
                 } catch (error) {
                     if (isCancelled()) return;
                     throw error;
+                } finally {
+                    stopWatching();
+                    request.unlink();
                 }
                 if (isCancelled()) return;
-                const songs = mapRawCatalogTracks(page.tracks ?? [], page.summary?.coverUrl);
                 if (songs.length === 0) throw new Error('歌单为空');
-                const isPersonal = Boolean(providerId && getOnlineMusicProvider(providerId)?.capabilities?.userLibrary);
-                rememberHaloPlayedPlaylist(playlistRef, isPersonal);
-                const idx = Math.max(0, Math.min(songs.length - 1, startIndex));
+                rememberHaloPlayedPlaylist(playlistRef, false);
+                const idx = Math.max(0, Math.min(songs.length - 1, Math.trunc(startIndex) || 0));
                 await actionsRef.current.playSong(songs[idx], songs, false, { shouldNavigateToPlayer: false });
             },
-            playEntryPlaylist: (fromEntry = true, signal) => {
-                const isCancelled = () => disposed || signal?.aborted === true;
+            playEntryPlaylist: async (fromEntry = true, signal) => {
+                if (disposed || signal?.aborted) return;
+                cancelSelection();
+                const request = linkSelection(signal);
+                const isCancelled = () => disposed || request.signal.aborted;
                 return playHaloEntryPlaylist({
                     playSong: async (...args) => {
                         await actionsRef.current.playSong(...args);
@@ -564,10 +616,11 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                     autoplay: fromEntry === true,
                     shouldNavigateToPlayer: false,
                     isCancelled,
-                });
+                    signal: request.signal,
+                }).finally(request.unlink);
             },
-            restoreSharedSession: async (autoplay: boolean) => {
-                const isCancelled = watchPlaybackCancellation();
+            restoreSharedSession: async (autoplay, signal) => {
+                const isCancelled = watchPlaybackCancellation(undefined, signal);
                 await whenHaloFrontstageReady();
                 if (isCancelled()) return false;
                 const restored = await restoreHaloSharedPlaybackSession(actionsRef.current, autoplay, {
@@ -601,7 +654,10 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 });
             },
             subscribe: (change: () => void) => {
-                const stopPlayback = usePlaybackStore.subscribe(change);
+                const stopPlayback = usePlaybackStore.subscribe(() => {
+                    void loadCurrentLikes();
+                    change();
+                });
                 const stopStatus = useStatusMessageStore.subscribe(change);
                 const stopAudio = useAudioSettingsStore.subscribe((next, prev) => {
                     if (next.volume !== prev.volume || next.isMuted !== prev.isMuted || next.loopMode !== prev.loopMode) {
@@ -609,6 +665,7 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                     }
                 });
                 listeners.add(change);
+                void loadCurrentLikes();
                 const events = ['timeupdate', 'loadedmetadata', 'seeked', 'play', 'pause', 'error'] as const;
                 events.forEach(type => document.addEventListener(type, change, true));
                 return () => {
@@ -626,6 +683,10 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
 
         return () => {
             disposed = true;
+            selection.abort();
+            stopScope();
+            for (const state of likes.values()) state.pending?.abort();
+            likes.clear();
             const cur = frame as unknown as { ncmPlayback?: FoliaPlayback };
             if (cur.ncmPlayback === engine) {
                 delete cur.ncmPlayback;

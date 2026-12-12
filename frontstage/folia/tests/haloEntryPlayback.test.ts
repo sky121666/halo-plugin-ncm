@@ -24,13 +24,13 @@ const manualPlaylistRef = encodeResourceRef({ provider, serverId: null, kind: 'P
 const sharedSessionKey = 'halo_music_shared_playback_v1';
 const initialPlayback = usePlaybackStore.getState();
 const config = document.createElement('script');
-const catalogResponses: { ref: string; response: Promise<Response>; onRequest: () => void }[] = [];
+const catalogResponses: { ref: string; response: Promise<Response>; onRequest: (signal?: AbortSignal | null) => void }[] = [];
 
 function catalogResponse(trackId: string, ref = playlistRef) {
     let resolve!: (response: Response) => void;
-    let onRequest!: () => void;
+    let onRequest!: (signal?: AbortSignal | null) => void;
     const response = new Promise<Response>(done => { resolve = done; });
-    const requested = new Promise<void>(done => { onRequest = done; });
+    const requested = new Promise<AbortSignal | null | undefined>(done => { onRequest = done; });
     catalogResponses.push({ ref, response, onRequest });
     return {
         requested,
@@ -55,9 +55,17 @@ const bridgeActions = {
 };
 
 interface FixtureEngine {
+    controls: {
+        getSettings(): { liked: boolean | null };
+        setLiked(value: boolean): Promise<void>;
+        playAt(index: number): boolean;
+    };
+    subscribe(listener: () => void): () => void;
+    view(): { index: number; size: number };
+    pause(): void;
     clear(): void;
     playEntryPlaylist(autoplay: boolean, signal?: AbortSignal): Promise<void | 'binding-required' | 'empty'>;
-    playPlaylist(ref: string): Promise<void>;
+    playPlaylist(ref: string, startIndex?: number, signal?: AbortSignal): Promise<void>;
     restoreSharedSession(autoplay: boolean): Promise<boolean>;
     resume(): Promise<void>;
 }
@@ -102,7 +110,7 @@ beforeEach(() => {
     config.textContent = JSON.stringify({ autoPlayOnEnter: true, resumeAcrossPages: false });
     document.head.append(config);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         if (input === '/music/v1/providers') return Response.json({ items: [] });
         if (input === '/music/v1/featured') return Response.json({ items: [{ encodedRef: playlistRef, guestDefaultPlayer: true }] });
         if (typeof input === 'string' && input.startsWith('/music/v1/catalog/')) {
@@ -110,7 +118,7 @@ beforeEach(() => {
             if (!catalog || !input.startsWith(`/music/v1/catalog/${catalog.ref}?`)) {
                 throw new Error(`Unexpected catalog fixture request: ${input}`);
             }
-            catalog.onRequest();
+            catalog.onRequest(init?.signal);
             return catalog.response;
         }
         throw new Error(`Unexpected fixture request: ${String(input)}`);
@@ -305,7 +313,154 @@ function playbackAudioFixture(): HTMLAudioElement {
     return audio;
 }
 
+describe('Halo embedded likes', () => {
+    const select = (id: string) => {
+        const song: SongResult = {
+            ...manualSong, id, sourceRef: { kind: 'online', providerId: provider, mediaId: id },
+        };
+        playSong(song, [song]);
+    };
+
+    beforeEach(() => {
+        registerOnlineMusicProvider({
+            id: provider, displayName: 'Fixture', capabilities: { likes: true },
+            normalizeSong: (raw: unknown) => raw as SongResult,
+        } as never);
+        select('123');
+    });
+
+    it('keeps snapshots pure and honors Retry-After across renders and song changes', async () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+        const fetchLikes = vi.fn()
+            .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'Retry-After': '60' } }))
+            .mockResolvedValueOnce(Response.json({ ids: ['123'], whole: true }));
+        vi.stubGlobal('fetch', fetchLikes);
+        await withEmbeddedBridge(async engine => {
+            const render = () => engine.controls.getSettings().liked;
+            expect(render()).toBeNull();
+            expect(fetchLikes).not.toHaveBeenCalled();
+            const stop = engine.subscribe(render);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            now.mockReturnValue(159_999);
+            for (let i = 0; i < 100; i++) expect(render()).toBeNull();
+            select('456');
+            expect(fetchLikes).toHaveBeenCalledTimes(1);
+            now.mockReturnValue(160_000);
+            expect(render()).toBeNull();
+            expect(fetchLikes).toHaveBeenCalledTimes(1);
+            select('456');
+            await vi.waitFor(() => expect(render()).toBe(false));
+            select('123');
+            expect(render()).toBe(true);
+            expect(fetchLikes).toHaveBeenCalledTimes(2);
+            stop();
+        });
+    });
+
+    it('keeps missing ids unknown on partial reads and preserves writes made during the read', async () => {
+        let complete!: (response: Response) => void;
+        const pending = new Promise<Response>(resolve => { complete = resolve; });
+        const fetchLikes = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(Response.json({}));
+        vi.stubGlobal('fetch', fetchLikes);
+        await withEmbeddedBridge(async engine => {
+            const stop = engine.subscribe(() => {});
+            await engine.controls.setLiked(false);
+            complete(Response.json({ ids: [123, 456], whole: false }));
+            select('456');
+            await vi.waitFor(() => expect(engine.controls.getSettings().liked).toBe(true));
+            select('789');
+            expect(engine.controls.getSettings().liked).toBeNull();
+            select('123');
+            expect(engine.controls.getSettings().liked).toBe(false);
+            stop();
+        });
+    });
+
+    it('discards stale reads even when a binding changes back while both requests are pending', async () => {
+        const bind = (bindingId: string) => setActivePrivacyScope('owner', {
+            [provider]: { bindingId, authzEpoch: 1, serverId: null },
+        });
+        bind('first');
+        let finish!: (value: Response) => void;
+        const pending = new Promise<Response>(resolve => { finish = resolve; });
+        const fetchLikes = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(Response.json({ ids: [], whole: true }));
+        vi.stubGlobal('fetch', fetchLikes);
+        await withEmbeddedBridge(async engine => {
+            const stop = engine.subscribe(() => {});
+            expect(fetchLikes.mock.calls[0][0]).toContain('expectedBindingId=first');
+            bind('second');
+            bind('first');
+            expect(fetchLikes.mock.calls[0][1].signal.aborted).toBe(true);
+            await vi.waitFor(() => expect(engine.controls.getSettings().liked).toBe(false));
+            finish(Response.json({ ids: ['123'], whole: true }));
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(engine.controls.getSettings().liked).toBe(false);
+            expect(fetchLikes).toHaveBeenCalledTimes(2);
+            stop();
+        });
+    });
+});
+
 describe('Halo embedded playback ownership', () => {
+    it('plays by visible index across server cursors and retains duplicate queue positions', async () => {
+        setActivePrivacyScope('owner', { [provider]: { bindingId: 'mine', authzEpoch: 1, serverId: null } });
+        const offsets: number[] = [];
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+            const query = new URL(url, location.href).searchParams;
+            expect(query.has('expectedBindingId')).toBe(false);
+            expect(new Headers(init.headers).has('X-Music-Expected-Owner')).toBe(false);
+            const offset = Number(query.get('offset'));
+            offsets.push(offset);
+            const first = offset === 0 ? 0 : offset === 110 ? 100 : 200;
+            const tracks = Array.from({ length: first === 200 ? 30 : 100 }, (_, i) => ({
+                ref: { provider, serverId: null, kind: 'TRACK', itemId: String(first + i === 150 ? 1 : first + i + 1) },
+                title: `Song ${first + i + 1}`,
+            }));
+            return Response.json({ tracks, hasMore: first < 200, nextOffset: offset + tracks.length + 10 });
+        });
+        await withEmbeddedBridge(async engine => {
+            await engine.playPlaylist(playlistRef, 150);
+            expect(offsets).toEqual([0, 110, 220]);
+            expect(engine.view()).toMatchObject({ index: 150, size: 230 });
+            expect(usePlaybackStore.getState().currentSong?.name).toBe('Song 151');
+            expect(engine.controls.playAt(200)).toBe(true);
+            expect(usePlaybackStore.getState().currentSong?.name).toBe('Song 201');
+        });
+    });
+
+    it('aborts a superseded manual request and ignores its response even when fetch ignores abort', async () => {
+        await withEmbeddedBridge(async engine => {
+            const a = catalogResponse('A');
+            const b = catalogResponse('B', manualPlaylistRef);
+            const old = engine.playPlaylist(playlistRef);
+            const signal = await a.requested;
+            const current = engine.playPlaylist(manualPlaylistRef);
+            expect(signal?.aborted).toBe(true);
+            await b.requested;
+            b.resolve();
+            await current;
+            a.resolve();
+            await old;
+            expect(playSong.mock.calls.map(([song]) => song.name)).toEqual(['B']);
+        });
+    });
+
+    it.each(['pause', 'clear', 'parent', 'scope'] as const)('cancels manual catalog playback on %s', async action => {
+        await withEmbeddedBridge(async engine => {
+            const catalog = catalogResponse('late');
+            const parent = new AbortController();
+            const pending = engine.playPlaylist(playlistRef, 0, parent.signal);
+            const signal = await catalog.requested;
+            if (action === 'parent') parent.abort();
+            else if (action === 'scope') setActivePrivacyScope('other', {});
+            else engine[action]();
+            expect(signal?.aborted).toBe(true);
+            catalog.resolve();
+            await pending;
+            expect(playSong).not.toHaveBeenCalled();
+        });
+    });
+
     it('restores a paused session with the selected track, queue and resume position', async () => {
         saveSessionFixture();
         await withEmbeddedBridge(async engine => {

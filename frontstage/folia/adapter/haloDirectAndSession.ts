@@ -12,6 +12,7 @@ import {
 import { queueStartsSoFar } from '../components/app/playback/start/queueStarts';
 import type { OnlineGridViewCollectionDescriptor } from '../library/core/collection/collection.contract';
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
+import { getSongResourceCacheKey } from '../services/onlineMusic/resourceKeys';
 import { useAudioSettingsStore } from '../stores/useAudioSettingsStore';
 import { usePlaybackStore } from '../stores/usePlaybackStore';
 import { currentTime } from '../stores/motionSignals';
@@ -34,8 +35,11 @@ import {
 import { getHaloProviderDescriptor, getHaloProviderDescriptors } from './haloAuthFlows';
 import { omitUnrenewableHaloCover, refreshHaloRestoredCovers } from './haloCoverRefresh';
 import { loadHaloFeaturedPlaylists, noteHaloUserSelectedTab, setHaloFeaturedTabActive } from './haloFeaturedStore';
-import { buildProviderScopeTag, buildScopeTag, getActivePrivacyScope } from './haloPrivacyScope';
+import { activeHaloBinding, loadHaloPlaylistSongs } from './haloPlaylistPlayback';
+import { buildScopeTag, getActivePrivacyScope } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
+
+export { loadHaloPlaylistSongs, mapRawCatalogTracks } from './haloPlaylistPlayback';
 
 export interface FoliaFrameLike extends HTMLIFrameElement {
     ncmPlayback?: unknown;
@@ -73,6 +77,8 @@ export interface SharedMiniTrack {
     durationMs?: number;
     pagePath?: string;
     personal?: boolean;
+    haloBindingId?: string;
+    scopeTag?: string;
 }
 
 export interface SharedPlaybackSession {
@@ -144,15 +150,17 @@ function songToSharedTrack(song: SongResult): SharedMiniTrack | null {
     const itemId = String(song.sourceRef.mediaId ?? song.id);
     const pd = (song.sourceRef.providerData ?? {}) as Record<string, unknown>;
     const serverId = typeof pd.serverId === 'string' && pd.serverId ? pd.serverId : null;
-    let ref = typeof pd.encodedRef === 'string' && pd.encodedRef ? pd.encodedRef : '';
     const cloud = song.sourceRef.variant === 'cloud';
-    if (!ref) {
-        try {
-            ref = encodeResourceRef({ provider, serverId, kind: cloud ? 'CLOUD_TRACK' : 'TRACK', itemId });
-        } catch {
-            return null;
-        }
+    const binding = cloud ? activeHaloBinding(provider, serverId) : undefined;
+    if (cloud && (!binding || pd.haloBindingId !== binding)) return null;
+    let ref: string;
+    try {
+        ref = encodeResourceRef({ provider, serverId, kind: cloud ? 'CLOUD_TRACK' : 'TRACK', itemId });
+    } catch {
+        return null;
     }
+    // Older entry queues could carry a cloud ref on an otherwise public song, with no binding.
+    if (pd.encodedRef && pd.encodedRef !== ref) return null;
     const artist = Array.isArray(song.artists)
         ? song.artists.map(a => a?.name || '').filter(Boolean).join(' / ')
         : '';
@@ -169,6 +177,7 @@ function songToSharedTrack(song: SongResult): SharedMiniTrack | null {
         durationMs: typeof song.durationMs === 'number' ? song.durationMs : undefined,
         pagePath: !serverId && !cloud ? `/music/${provider}/track/${encodeURIComponent(itemId)}` : `/music/r/${encodeURIComponent(ref)}`,
         personal: isPersonal,
+        ...(binding ? { haloBindingId: binding } : {}),
     };
 }
 
@@ -180,15 +189,23 @@ export function sharedTrackToSongResult(t: SharedMiniTrack): SongResult | null {
     if (t.ref) {
         try {
             const dec = decodeResourceRef(t.ref);
+            if (dec.kind !== 'TRACK' && dec.kind !== 'CLOUD_TRACK') return null;
+            if ((provider && provider !== dec.provider) || (itemId && itemId !== dec.itemId)
+                || (serverId && serverId !== dec.serverId)) return null;
             cloud = dec.kind === 'CLOUD_TRACK';
-            provider = provider || dec.provider;
-            itemId = itemId || dec.itemId;
-            serverId = serverId ?? dec.serverId;
+            ({ provider, itemId, serverId } = dec);
         } catch {
-            if (!provider || !itemId) return null;
+            return null;
         }
     }
     if (!provider || !itemId) return null;
+    // A bare cloud ref contains no account identity. Never infer its old owner from a new login.
+    let binding: string | undefined;
+    if (cloud && (t.scopeTag !== undefined || t.haloBindingId !== undefined)) {
+        binding = activeHaloBinding(provider, serverId);
+        if (!binding || t.scopeTag !== buildScopeTag()
+            || (t.haloBindingId !== undefined && t.haloBindingId !== binding)) return null;
+    }
     const encodedRef = t.ref || encodeResourceRef({ provider, serverId, kind: 'TRACK', itemId });
     const artistNames = (t.artist || '')
         .split(/\s*\/\s*/)
@@ -214,6 +231,7 @@ export function sharedTrackToSongResult(t: SharedMiniTrack): SongResult | null {
             providerData: {
                 encodedRef,
                 serverId,
+                ...(binding ? { haloBindingId: binding } : {}),
             },
         },
         ...(cloud ? { itemKind: 'cloud' } : {}),
@@ -243,27 +261,32 @@ export function saveHaloSharedPlaybackSnapshot(force = false): void {
     if (!cur || cur.sourceRef?.kind !== 'online') return;
 
     const rawQueue = pb.playQueue.length > 0 ? pb.playQueue : [cur];
+    let currentIndex = rawQueue.indexOf(cur);
+    if (currentIndex < 0) {
+        // A refreshed song may be a copy. The ordinary playback key does not include cloud or NAS identity.
+        const key = getSongResourceCacheKey('audio', cur);
+        currentIndex = rawQueue.findIndex(song => getSongResourceCacheKey('audio', song) === key);
+    }
+    // Bound the work on each periodic save, including for a many-thousand-song queue.
+    const windowed = windowQueueAround(rawQueue, currentIndex, MAX_PERSISTED_TRACKS);
     const mapped: SharedMiniTrack[] = [];
     let mappedIndex = -1;
-    for (const s of rawQueue) {
-        const mt = songToSharedTrack(s);
+    for (const [index, song] of windowed.items.entries()) {
+        const current = currentIndex >= 0 && index === windowed.index;
+        const mt = songToSharedTrack(current ? cur : song);
+        if (current && !mt) return;
         if (!mt) continue;
-        if (mappedIndex < 0 && String(s.id) === String(cur.id)
-            && s.sourceRef?.kind === 'online'
-            && s.sourceRef.providerId === cur.sourceRef.providerId) {
-            mappedIndex = mapped.length;
-        }
+        if (current) mappedIndex = mapped.length;
         mapped.push(mt);
     }
-    if (mapped.length === 0) return;
     if (mappedIndex < 0) {
         const curMapped = songToSharedTrack(cur);
         if (!curMapped) return;
         mapped.unshift(curMapped);
+        if (mapped.length > MAX_PERSISTED_TRACKS) mapped.pop();
         mappedIndex = 0;
     }
 
-    const windowed = windowQueueAround(mapped, mappedIndex, MAX_PERSISTED_TRACKS);
     const audioSettings = useAudioSettingsStore.getState();
     const audioEl = activeAudioEl ?? document.querySelector('audio');
     const pos = audioEl && Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
@@ -275,11 +298,11 @@ export function saveHaloSharedPlaybackSnapshot(force = false): void {
         source: 'folia',
         scopeTag: buildScopeTag(),
         playlistRef: null,
-        playlistPersonal: windowed.items.some(t => t.personal),
-        playlistTotal: windowed.items.length,
-        playlistNextOffset: windowed.items.length,
-        queue: windowed.items,
-        index: windowed.index,
+        playlistPersonal: mapped.some(t => t.personal),
+        playlistTotal: mapped.length,
+        playlistNextOffset: mapped.length,
+        queue: mapped,
+        index: mappedIndex,
         positionSec: pos,
         volume: audioSettings.volume,
         loopMode: audioSettings.loopMode,
@@ -333,14 +356,6 @@ export function buildOnlineCollectionDescriptor(
 interface CatalogPlaylistResp {
     summary?: { title?: string; name?: string; coverUrl?: string | null; avatarUrl?: string | null; description?: string; trackCount?: number };
     total?: number;
-    hasMore?: boolean;
-    tracks?: Array<{
-        ref?: HaloResourceRef;
-        title?: string;
-        artists?: Array<{ ref?: HaloResourceRef; name?: string }>;
-        album?: { ref?: HaloResourceRef; title?: string; coverUrl?: string | null } | null;
-        durationMs?: number;
-    }>;
 }
 
 interface CardResp {
@@ -354,37 +369,6 @@ interface CardResp {
     coverUrl?: string | null;
     durationMs?: number;
     trackCount?: number;
-}
-
-export function mapRawCatalogTracks(tracks: NonNullable<CatalogPlaylistResp['tracks']>, fallbackCover?: string | null): SongResult[] {
-    const out: SongResult[] = [];
-    for (const raw of tracks) {
-        if (!raw.ref?.provider || !raw.ref?.itemId) continue;
-        const encodedRef = encodeResourceRef(raw.ref);
-        out.push({
-            id: raw.ref.itemId,
-            name: raw.title || '未命名曲目',
-            artists: Array.isArray(raw.artists) && raw.artists.length > 0
-                ? raw.artists.map(a => ({ id: a.ref?.itemId || a.name || 'unknown', name: a.name || '未知歌手' }))
-                : [{ id: 'unknown', name: '未知歌手' }],
-            album: {
-                id: raw.album?.ref?.itemId || 'unknown',
-                name: raw.album?.title || '',
-                coverUrl: raw.album?.coverUrl || fallbackCover || '',
-            },
-            durationMs: typeof raw.durationMs === 'number' ? raw.durationMs : 0,
-            sourceRef: {
-                kind: 'online',
-                providerId: raw.ref.provider,
-                mediaId: raw.ref.itemId,
-                providerData: {
-                    encodedRef,
-                    serverId: raw.ref.serverId ?? null,
-                },
-            },
-        });
-    }
-    return out;
 }
 
 export interface HaloRuntimeBridgeOptions {
@@ -437,9 +421,18 @@ export async function restoreHaloSharedPlaybackSession(
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
             return false;
         }
-        const restored = saved.queue
-            .map(sharedTrackToSongResult)
-            .filter((s): s is SongResult => s !== null);
+        const restored: SongResult[] = [];
+        for (const track of saved.queue) {
+            // Old mini-player snapshots only carried the scope on the enclosing queue. A cloud
+            // row always requires that scope, even when the old personal flags are absent.
+            const song = track.scopeTag !== undefined && track.scopeTag !== saved.scopeTag
+                ? null : sharedTrackToSongResult({ ...track, scopeTag: saved.scopeTag ?? '' });
+            if (!song) {
+                window.sessionStorage.removeItem(SHARED_SESSION_KEY);
+                return false;
+            }
+            restored.push(song);
+        }
         if (restored.length === 0 || options?.isCancelled?.()) return false;
 
         const idx = Math.max(0, Math.min(restored.length - 1, saved.index ?? 0));
@@ -515,9 +508,9 @@ export function invalidateHaloEntryPlaylist(): void {
 
 export async function playHaloEntryPlaylist(
     opts: Pick<HaloRuntimeBridgeOptions, 'playSong'>,
-    options?: { autoplay?: boolean; shouldNavigateToPlayer?: boolean; isCancelled?: () => boolean },
+    options?: { autoplay?: boolean; shouldNavigateToPlayer?: boolean; isCancelled?: () => boolean; signal?: AbortSignal },
 ): Promise<void | 'binding-required' | 'empty'> {
-    if (options?.isCancelled?.()) return;
+    if (options?.signal?.aborted || options?.isCancelled?.()) return;
     if (!hasHaloRuntimeConfig()) return 'empty';
     const request = ++entryPlaylistRequest;
     const plays = playsStartedSoFar();
@@ -528,7 +521,7 @@ export async function playHaloEntryPlaylist(
     const shownKey = shownSong ? getPlaybackSongKey(shownSong) : null;
     // Paused startup seeding also yields to a play that asked for its song before this request.
     if (options?.autoplay === false && askedSongKeyRef.current !== shownKey) return;
-    const hasNewerRequest = () => options?.isCancelled?.() || request !== entryPlaylistRequest;
+    const hasNewerRequest = () => options?.signal?.aborted || options?.isCancelled?.() || request !== entryPlaylistRequest;
     const hasNewerPlayback = () => {
         const playback = usePlaybackStore.getState();
         return !isSongSelectionCurrent()
@@ -575,7 +568,9 @@ export async function playHaloEntryPlaylist(
                 const headers = bound.effective.ownerKey ? { 'X-Music-Expected-Owner': bound.effective.ownerKey } : undefined;
                 const pls = await haloFetchJson<{
                     items?: Array<{ ref?: HaloResourceRef; trackCount?: number }>;
-                }>(`${cfg.ucBase}/providers/${encodeURIComponent(bound.id)}/me/playlists${search}`, { cache: 'no-store', headers, redirect: 'manual' }).catch(() => null);
+                }>(`${cfg.ucBase}/providers/${encodeURIComponent(bound.id)}/me/playlists${search}`, {
+                    cache: 'no-store', headers, redirect: 'manual', signal: options?.signal,
+                }).catch(() => null);
                 if (isCancelled()) return;
                 const picked = (pls?.items ?? []).find(x => (x.trackCount ?? 1) > 0 && x.ref)
                     ?? (pls?.items ?? []).find(x => x.ref);
@@ -599,16 +594,8 @@ export async function playHaloEntryPlaylist(
             const needsBind = !bound && providers.some(p => p.enabled && p.capabilities?.includes('AUTH'));
             return needsBind ? 'binding-required' : 'empty';
         }
-        const query = new URLSearchParams({ offset: '0', limit: String(PAGE_SIZE) });
-        const targetProvider = isPersonal ? decodeResourceRef(targetRef).provider : undefined;
-        const target = providers.find(p => p.id === targetProvider);
-        const binding = target?.effective?.bindingId;
-        if (binding) query.set('expectedBindingId', binding);
-        const headers = target?.effective?.ownerKey ? { 'X-Music-Expected-Owner': target.effective.ownerKey } : undefined;
-        const page = await haloFetchJson<CatalogPlaylistResp>(`${cfg.apiBase}/catalog/${encodeURIComponent(targetRef)}?${query}`,
-            binding ? { cache: 'no-store', headers, redirect: 'manual' } : undefined);
+        const songs = await loadHaloPlaylistSongs(targetRef, { personal: isPersonal, isCancelled, signal: options?.signal });
         if (isCancelled()) return;
-        const songs = mapRawCatalogTracks(page.tracks ?? [], page.summary?.coverUrl);
         if (songs.length === 0) return 'empty';
         rememberHaloPlayedPlaylist(targetRef, isPersonal);
         if (options?.autoplay !== false) {
@@ -659,24 +646,28 @@ export async function handleHaloDirectRoute(
             // Article cards use publication scope. The dedicated player can also use a matching NAS binding.
             const nasSource = ref.kind === 'TRACK' && ref.serverId ? getHaloProviderDescriptor(ref.provider) : null;
             const access = nasSource?.effective;
-            const bindingId = nasSource?.enabled && nasSource.serverModel === 'ADMIN_MANAGED_SERVER'
+            const cloud = ref.kind === 'CLOUD_TRACK';
+            const nasBinding = nasSource?.enabled && nasSource.serverModel === 'ADMIN_MANAGED_SERVER'
                 && access?.bound && (access.canReadLibrary ?? access.canBind) && access.serverId === ref.serverId
                 ? access.bindingId : null;
-            if (ref.kind === 'CLOUD_TRACK' || bindingId) {
-                const scope = bindingId ? buildProviderScopeTag(ref.provider) : null;
+            if (cloud || nasBinding) {
+                const bindingId = activeHaloBinding(ref.provider, ref.serverId);
+                if (!bindingId || (nasBinding && nasBinding !== bindingId)) throw new Error('Track binding mismatch');
+                const generation = getActivePrivacyScope().generation;
                 let song = await getOnlineMusicProvider(ref.provider)?.playback?.getSongDetail(encodedRef);
+                if (isCancelled?.() || generation !== getActivePrivacyScope().generation) return true;
                 if (!song) throw new Error('Track unavailable');
-                if (isCancelled?.() || (scope && scope !== buildProviderScopeTag(ref.provider))) return true;
-                if (bindingId) {
-                    const source = song.sourceRef;
-                    if (source?.kind !== 'online' || source.providerData?.encodedRef !== encodedRef) {
-                        throw new Error('Track reference mismatch');
-                    }
-                    song = {
-                        ...song,
-                        sourceRef: { ...source, providerData: { ...source.providerData, haloBindingId: bindingId } },
-                    };
+                const source = song.sourceRef;
+                if (source?.kind !== 'online' || source.providerData?.encodedRef !== encodedRef
+                    || source.providerId !== ref.provider || source.mediaId !== ref.itemId
+                    || (source.variant === 'cloud') !== cloud
+                    || (source.providerData.haloBindingId != null && source.providerData.haloBindingId !== bindingId)) {
+                    throw new Error('Track reference mismatch');
                 }
+                song = {
+                    ...song,
+                    sourceRef: { ...source, providerData: { ...source.providerData, haloBindingId: bindingId } },
+                };
                 await opts.playSong(song, [song], false, { shouldNavigateToPlayer: true });
                 return true;
             }

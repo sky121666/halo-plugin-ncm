@@ -14,7 +14,7 @@ import { optimizeFoliaAssets } from './optimizeAssets.mjs';
  *
  * 用法：
  *   node build.mjs                         完整构建并输出 static/folia + 轻量 AGPL 源码归档
- *   node build.mjs --check                 仅运行上游 typecheck 与 Halo 适配层单测
+ *   node build.mjs --check                 运行类型检查、Halo 适配层及上游补丁相关测试
  *   node build.mjs --archive               仅生成并校验 AGPL 源码归档（不跑 vite build）
  *   node build.mjs --archive --include-upstream --out <dir> --archive-name <file>
  */
@@ -239,7 +239,11 @@ try {
         }
         run('npm', ['run', 'typecheck'], project);
         if (existsSync(testsDir)) {
-            run('npm', ['test', '--', 'test/unit/halo'], project);
+            run('npm', [
+                'test', '--', 'test/unit/halo',
+                'test/unit/onlinePlayback.test.ts',
+                'test/unit/library/inactiveSurfaceFocus.test.ts',
+            ], project);
         }
         console.log(`folia-major check passed at ${revision.slice(0, 12)}`);
     } else {

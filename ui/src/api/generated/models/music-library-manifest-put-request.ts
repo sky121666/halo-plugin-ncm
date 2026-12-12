@@ -39,6 +39,12 @@ export interface MusicLibraryManifestPutRequest {
      */
     'playlists': Array<MusicLibraryPlaylistHeaderView>;
     /**
+     *
+     * @type {boolean}
+     * @memberof MusicLibraryManifestPutRequest
+     */
+    'resumeAfterClear'?: boolean;
+    /**
      * 
      * @type {Array<MusicLibraryTagDef>}
      * @memberof MusicLibraryManifestPutRequest

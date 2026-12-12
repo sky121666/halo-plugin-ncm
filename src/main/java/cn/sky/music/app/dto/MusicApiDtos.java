@@ -755,6 +755,7 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long usedBytes,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) int playlistCount,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long manifestRevision,
+        @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED) boolean cleared,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long scratchpadRevision,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) Map<String, Long> notesRevisions
     ) {
@@ -799,6 +800,7 @@ public final class MusicApiDtos {
     @Schema(name = "MusicLibraryManifestPutRequest")
     public record LibraryManifestPutRequest(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long expectedRevision,
+        Boolean resumeAfterClear,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryPlaylistHeaderView> playlists,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<LibraryTagDef> tags
     ) {

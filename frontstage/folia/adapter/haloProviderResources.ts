@@ -249,15 +249,21 @@ function collectionMetadata(meta?: BackendCollectionMetadata | null): Partial<Pr
     };
 }
 
-export function mapTrack(providerId: string, raw: BackendTrackDto, bindingId?: string): UnifiedSong {
+// Catalog previews can omit nested artist and album identifiers.
+export type CatalogTrack = Omit<BackendTrackDto, 'artists' | 'album'> & {
+    artists?: Partial<BackendArtistSummaryDto>[];
+    album?: Partial<BackendAlbumSummaryDto> | null;
+};
+
+export function mapTrack(providerId: string, raw: CatalogTrack, bindingId?: string): UnifiedSong {
     if (!raw?.ref?.itemId) throw invalidHaloResponse(providerId, 'track.ref');
     const { itemId, serverId } = raw.ref;
     const sourceId = raw.ref.provider;
     const cloud = raw.ref.kind === 'CLOUD_TRACK';
     const coverUrl = raw.coverUrl ?? raw.album?.coverUrl ?? undefined;
     const artists = (raw.artists ?? []).map(artist => ({
-        id: artist.ref?.itemId ?? artist.name,
-        name: artist.name ?? '',
+        id: artist.ref?.itemId ?? artist.name ?? 'unknown',
+        name: artist.name ?? '未知歌手',
         catalogRef: !cloud && artist.ref?.itemId
             ? { providerId: sourceId, kind: 'artist' as const, id: scopedCatalogId(artist.ref) }
             : undefined,
@@ -269,6 +275,9 @@ export function mapTrack(providerId: string, raw: BackendTrackDto, bindingId?: s
     const fee = getHaloSourcePolicy(sourceId)?.feeFromTrack?.(raw.opaqueIds);
     const listenCount = raw.metadata?.listenCount ?? raw.listenCount;
     const encodedRef = encodeResourceRef(raw.ref);
+    // Only the caller's verified context can supply a Halo binding.
+    const opaqueIds = { ...raw.opaqueIds };
+    delete opaqueIds.haloBindingId;
     return {
         id: cloud ? encodedRef : itemId,
         name: raw.title ?? '',
@@ -286,7 +295,7 @@ export function mapTrack(providerId: string, raw: BackendTrackDto, bindingId?: s
             kind: 'online', providerId: sourceId, mediaId: itemId,
             ...(cloud ? { variant: 'cloud' } : {}),
             providerData: {
-                ...(raw.opaqueIds ?? {}),
+                ...opaqueIds,
                 encodedRef,
                 serverId,
                 ...(raw.coverProxyRef ? { coverRef: encodeResourceRef(raw.coverProxyRef) } : {}),

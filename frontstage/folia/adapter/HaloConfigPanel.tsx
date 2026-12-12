@@ -13,6 +13,8 @@ import {
 } from './haloConfigSync';
 import {
     clearHaloCloudLibrary,
+    resolveHaloLibraryConflict,
+    resumeHaloLibraryBackup,
     setHaloLibrarySyncEnabled,
     triggerHaloLibrarySyncNow,
     useHaloLibrarySync,
@@ -122,10 +124,10 @@ export const HaloConfigPanel: React.FC = () => {
                 <Row
                     label="自动保存歌单与笔记到站点"
                     hint="仅同步在线曲目（本机磁盘文件留在当前设备），换设备登录 Halo 自动恢复。"
-                    disabled={!lib.authenticated || !lib.allowed}
+                    disabled={!lib.authenticated || !lib.allowed || libBusy || lib.status === 'cleared'}
                 >
                     <Toggle
-                        checked={lib.authenticated && lib.allowed && lib.syncEnabled}
+                        checked={lib.authenticated && lib.allowed && lib.syncEnabled && lib.status !== 'cleared'}
                         onChange={setHaloLibrarySyncEnabled}
                     />
                 </Row>
@@ -135,6 +137,8 @@ export const HaloConfigPanel: React.FC = () => {
                             ? '仅本机'
                             : !lib.allowed
                                 ? '未开通'
+                                : lib.status === 'cleared' ? '已暂停'
+                                : lib.status === 'conflict' ? '待合并'
                                 : !lib.syncEnabled
                                     ? '仅本机'
                                     : lib.status === 'synced'
@@ -145,24 +149,28 @@ export const HaloConfigPanel: React.FC = () => {
                                                 ? '待同步'
                                                 : lib.status === 'offline'
                                                     ? '离线'
-                                                    : lib.status === 'cleared'
-                                                        ? '已清空'
-                                                        : '异常'}
+                                                    : '异常'}
                     </Status>
                 </Row>
                 {lib.authenticated && (
                     <Row
                         label="存储操作"
-                        hint="清空站点备份不会删除当前浏览器中已保存的歌单与笔记。"
+                        hint="清空后暂停上传，保留本机歌单、笔记和速记簿。恢复备份时会上传本机资料。"
                     >
                         <span className="flex flex-wrap items-center gap-2">
-                            {lib.allowed && (
+                            {lib.allowed && lib.status === 'cleared' && (
+                                <Button onClick={() => void resumeHaloLibraryBackup()}>恢复备份</Button>
+                            )}
+                            {lib.allowed && lib.status === 'conflict' && (
+                                <Button onClick={() => void resolveHaloLibraryConflict()}>合并并同步</Button>
+                            )}
+                            {lib.allowed && lib.syncEnabled && lib.status !== 'cleared' && lib.status !== 'conflict' && (
                                 <Button disabled={libBusy} onClick={() => void triggerHaloLibrarySyncNow()}>
                                     立即同步
                                 </Button>
                             )}
-                            <Button variant="quiet" disabled={libBusy} onClick={() => void clearHaloCloudLibrary()}>
-                                清空站点备份
+                            <Button variant="quiet" disabled={libBusy || lib.status === 'cleared'} onClick={() => void clearHaloCloudLibrary()}>
+                                清空并暂停备份
                             </Button>
                         </span>
                     </Row>

@@ -11,8 +11,10 @@
  */
 ;(function () {
   'use strict'
-  if (window.__haloMusicCard) return
-  window.__haloMusicCard = true
+  if (typeof window.__haloMusicCard === 'function') {
+    window.__haloMusicCard()
+    return
+  }
 
   var me = document.currentScript || document.querySelector('script[data-music-card-api]')
   var NEW_API = (me && me.getAttribute('data-music-card-api')) || '/music/v1/cards/'
@@ -22,27 +24,22 @@
   var REF_RE = /^[A-Za-z0-9_-]{8,683}$/
   var PREVIEW_MAX = 5
   var SVG_NS = 'http://www.w3.org/2000/svg'
-  var cache = {}
 
-  function fetchJson(url) {
-    if (!cache[url]) {
-      var p = fetch(url, {
+  // 同一次扫描内共享请求，后续文章交给浏览器按响应缓存策略重新取数。
+  function fetchJson(url, requests) {
+    if (!requests.has(url)) {
+      var request = fetch(url, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
-      }).then(function (r) {
-        return r.json().catch(function () { return null }).then(function (body) {
-          if (r.ok && body && (body.id || body.ref)) return body
-          var err = new Error('card ' + r.status)
-          err.status = r.status
-          throw err
-        })
+      }).then(async function (response) {
+        if (!response.ok) throw new Error('card ' + response.status)
+        var body = await response.json()
+        if (!body || (!body.id && !body.ref)) throw new Error('Invalid card')
+        return body
       })
-      cache[url] = p
-      p.catch(function (e) {
-        if (!e || e.status !== 404) delete cache[url]
-      })
+      requests.set(url, request)
     }
-    return cache[url]
+    return requests.get(url)
   }
 
   function h(tag, cls, text) {
@@ -83,11 +80,6 @@
   }
 
   function renderCard(el, d, fallback) {
-    clear(el)
-    el.classList.remove('is-loading')
-    el.classList.add('is-ready', 'ncm-card')
-    el.setAttribute('data-music-card-state', 'ready')
-
     var header = h('div', 'ncm-card__head')
     var cover = safeHttpUrl(d.coverUrl)
     if (cover) {
@@ -105,7 +97,7 @@
     badgeRow.appendChild(h('span', 'ncm-card__badge', providerText + ' · ' + kindText))
     meta.appendChild(badgeRow)
 
-    var targetPath = safePagePath(d.path) || safeHttpUrl(fallback.href) || '/music'
+    var targetPath = safePagePath(d.path) || safePagePath(fallback.href) || safeHttpUrl(fallback.href) || '/music'
     var titleLink = h('a', 'ncm-card__title', d.title || fallback.label || d.id)
     titleLink.setAttribute('href', targetPath)
     meta.appendChild(titleLink)
@@ -114,51 +106,96 @@
     if (Array.isArray(d.artists) && d.artists.length > 0) subParts.push(d.artists.join(' / '))
     if (typeof d.trackCount === 'number' && d.trackCount > 0) subParts.push(d.trackCount + ' 首')
     if (typeof d.durationMs === 'number' && d.durationMs > 0) subParts.push(formatDuration(d.durationMs))
-    if (subParts.length > 0) {
-      meta.appendChild(h('div', 'ncm-card__sub', subParts.join(' · ')))
-    }
+    var sub = h('div', 'ncm-card__sub')
+    meta.appendChild(sub)
     header.appendChild(meta)
 
+    var tracks = Array.isArray(d.tracks) ? d.tracks : []
+    var isTrack = d.type === 'track' || d.type === 'song'
     var action = h('button', 'ncm-card__play')
     action.setAttribute('type', 'button')
-    action.setAttribute('aria-label', '播放 ' + (d.title || ''))
     action.appendChild(playIcon())
-    action.addEventListener('click', function () {
+
+    function canPlayPlaylist(mp) {
+      return d.type === 'playlist' && d.ref && mp && typeof mp.playPlaylist === 'function'
+    }
+
+    function updateLabel(queueOnly) {
+      var preview = queueOnly && !isTrack && tracks.length && (!d.trackCount || d.trackCount > tracks.length)
+      var note = preview ? '仅播放预览 ' + tracks.length + ' 首' : ''
+      sub.textContent = (note ? subParts.concat(note) : subParts).join(' · ')
+      sub.hidden = !sub.textContent
+      action.setAttribute('aria-label', (note || '播放') + ' ' + (d.title || ''))
+    }
+
+    function canFallback(error) {
+      return el.isConnected && (!error || error.name !== 'AbortError')
+    }
+
+    function openPage(error) {
+      if (canFallback(error)) window.location.href = targetPath
+    }
+
+    function trackMeta(t) {
+      var item = {
+        provider: d.provider,
+        title: t.title,
+        coverUrl: cover,
+        durationMs: t.durationMs,
+        pagePath: targetPath,
+      }
+      if (t === d) item.artist = Array.isArray(d.artists) ? d.artists.join(' / ') : ''
+      return item
+    }
+
+    function queueItem(t) {
+      var item = trackMeta(t)
+      item.ref = t.ref
+      return item
+    }
+
+    async function playTrack(t) {
       var mp = window.MusicPlayer
-      if (mp && d.ref) {
-        if (d.type === 'track' || d.type === 'song') {
-          mp.playTrack(d.ref, {
-            provider: d.provider,
-            title: d.title,
-            artist: Array.isArray(d.artists) ? d.artists.join(' / ') : '',
-            coverUrl: cover,
-            durationMs: d.durationMs,
-            pagePath: targetPath,
-          })
+      if (!mp || !t.ref) return openPage()
+      try {
+        if (typeof mp.playTrack === 'function') await mp.playTrack(t.ref, trackMeta(t))
+        else if (typeof mp.playQueue === 'function') await mp.playQueue([queueItem(t)], 0)
+        else openPage()
+      } catch (error) {
+        openPage(error)
+      }
+    }
+
+    // 主题播放器可能晚于卡片注入，点击时重新判断能力。
+    var player = window.MusicPlayer
+    updateLabel(player && typeof player.playQueue === 'function' && !canPlayPlaylist(player))
+    action.addEventListener('click', async function () {
+      if (isTrack) return playTrack(d)
+      var mp = window.MusicPlayer
+      if (!mp || !d.ref) return openPage()
+      if (canPlayPlaylist(mp)) {
+        updateLabel(false)
+        try {
+          await mp.playPlaylist(d.ref, 0)
           return
-        }
-        if (Array.isArray(d.tracks) && d.tracks.length > 0) {
-          mp.playQueue(d.tracks.map(function (t) {
-            return {
-              ref: t.ref,
-              provider: d.provider,
-              title: t.title,
-              coverUrl: cover,
-              durationMs: t.durationMs,
-              pagePath: targetPath,
-            }
-          }), 0)
-          return
+        } catch (error) {
+          if (!canFallback(error)) return
         }
       }
-      window.location.href = targetPath
+      if (!tracks.length || typeof mp.playQueue !== 'function') return openPage()
+      updateLabel(true)
+      try {
+        await mp.playQueue(tracks.map(queueItem), 0)
+      } catch (error) {
+        openPage(error)
+      }
     })
     header.appendChild(action)
-    el.appendChild(header)
 
-    if (Array.isArray(d.tracks) && d.tracks.length > 0) {
-      var list = h('ol', 'ncm-card__tracks')
-      d.tracks.slice(0, PREVIEW_MAX).forEach(function (t, i) {
+    var list
+    if (tracks.length > 0) {
+      list = h('ol', 'ncm-card__tracks')
+      tracks.slice(0, PREVIEW_MAX).forEach(function (t, i) {
         var li = h('li', 'ncm-card__track')
         li.appendChild(h('span', 'ncm-card__track-idx', String(i + 1)))
         li.appendChild(h('span', 'ncm-card__track-name', t.title || t.id))
@@ -166,36 +203,22 @@
         if (dur) li.appendChild(h('span', 'ncm-card__track-dur', dur))
         if (t.ref) {
           li.style.cursor = 'pointer'
-          li.addEventListener('click', function () {
-            if (window.MusicPlayer) {
-              window.MusicPlayer.playTrack(t.ref, {
-                provider: d.provider,
-                title: t.title,
-                coverUrl: cover,
-                durationMs: t.durationMs,
-                pagePath: targetPath,
-              })
-            } else {
-              window.location.href = targetPath
-            }
-          })
+          li.addEventListener('click', function () { playTrack(t) })
         }
         list.appendChild(li)
       })
-      el.appendChild(list)
     }
-  }
 
-  function restoreFallback(el, fallback) {
+    // 取数和构建都成功后再替换文章原有链接。
+    clear(el)
+    el.appendChild(header)
+    if (list) el.appendChild(list)
     el.classList.remove('is-loading')
-    el.classList.add('is-error')
-    el.setAttribute('data-music-card-state', 'error')
-    if (el.childNodes.length === 0 && fallback.nodes.length > 0) {
-      fallback.nodes.forEach(function (n) { el.appendChild(n) })
-    }
+    el.classList.add('is-ready', 'ncm-card')
+    el.setAttribute('data-music-card-state', 'ready')
   }
 
-  function processElement(el) {
+  async function processElement(el, requests) {
     if (el.__haloMusicCardInit) return
     var isNew = el.hasAttribute('data-music-card')
     var url = ''
@@ -215,27 +238,32 @@
     var fallback = {
       href: anchor ? anchor.getAttribute('href') : '',
       label: anchor ? (anchor.textContent || '').trim() : '',
-      nodes: Array.prototype.slice.call(el.childNodes),
     }
     el.__haloMusicCardInit = true
     el.classList.add('is-loading')
     el.setAttribute('data-music-card-state', 'loading')
-    fetchJson(url).then(
-      function (data) { renderCard(el, data, fallback) },
-      function () { restoreFallback(el, fallback) },
-    )
-  }
-
-  function scan(root) {
-    var nodes = (root || document).querySelectorAll('[data-music-card], [data-ncm-card]')
-    for (var i = 0; i < nodes.length; i += 1) {
-      processElement(nodes[i])
+    try {
+      renderCard(el, await fetchJson(url, requests), fallback)
+    } catch (_) {
+      el.classList.remove('is-loading')
+      el.classList.add('is-error')
+      el.setAttribute('data-music-card-state', 'error')
     }
   }
 
+  function scan() {
+    var requests = new Map()
+    var nodes = document.querySelectorAll('[data-music-card], [data-ncm-card]')
+    for (var i = 0; i < nodes.length; i += 1) {
+      processElement(nodes[i], requests)
+    }
+  }
+
+  window.__haloMusicCard = scan
+  document.addEventListener('swup:page:view', scan)
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () { scan(document) }, { once: true })
+    document.addEventListener('DOMContentLoaded', scan, { once: true })
   } else {
-    scan(document)
+    scan()
   }
 })()

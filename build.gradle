@@ -77,7 +77,8 @@ if (!skipFolia) {
         description = 'Build the pinned folia-major Web client for /music using frontstage/build-manifest.json'
         group = 'build'
         inputs.file(frontstageManifestFile)
-        inputs.files(foliaSources.asFileTree.matching { exclude 'tests/**' })
+        // writeSourceBundle also packages the adapter tests for offline verification.
+        inputs.dir(foliaSources)
         frontstageManifest.inputs.sharedMiniPlayerFiles.each { path ->
             def f = file(path)
             if (f.exists()) inputs.file(f)

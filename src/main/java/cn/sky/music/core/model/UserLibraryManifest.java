@@ -71,6 +71,8 @@ public class UserLibraryManifest extends AbstractExtension {
         private String ownerKey;
         private int schemaVersion = 1;
         private long revision;
+        /** 本人已清空云端资料，须按当前清单修订显式恢复才能再次写入。 */
+        private boolean cleared;
         private Long updatedAt;
         private List<PlaylistHeader> playlists = new ArrayList<>();
         private List<TagDef> tags = new ArrayList<>();

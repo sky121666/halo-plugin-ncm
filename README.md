@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.2-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.3-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -24,9 +24,15 @@
 | 🟣 **OpenSubsonic / Navidrome** (`subsonic`) | 🛡️ 需展柜 | 🛡️ 开启 Showcase 展柜可播 | 手动选源 / ID | ✅ 支持 | 账号密码 · API Key（NAS） | `LRC` · 纯文本 |
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
-`v1.0.2` 补齐多音源目录分页、云盘和个人曲库能力，改善试听、播放恢复与旧封面加载。OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。 [版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.2) · [Folia Web 适配与验收](docs/Folia-Web-适配验收.md)
+OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
 
-本版修复了酷狗歌单与探索加载异常、播放失败误提示登录失效，以及 QQ 音乐「喜欢」歌单的读取。 [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/main/docs/站点管理.md#歌单加载与播放排障)
+### v1.0.3 更新与升级
+
+- **多设备同步**　其他设备新增的歌单会保留。两端同时编辑同一歌单时，可点「合并并同步」。刷新页面或网络恢复后可继续上传，超出配额会提示处理。清空站点备份后保留本机资料，点「恢复备份」才会重新上传。
+- **长歌单与文章卡片**　默认播放、小播放器和文章歌单卡片支持分页加载整单。快速切歌时以最后一次选择为准。使用 Swup 换页后，新文章中的卡片也会自动加载。
+- **从 v1.0.x 升级**　需要 Halo 2.27.0 或更高版本。安装新版 JAR 后，请刷新各设备上已打开的音乐页和文章页。遇到「待合并」时，合并会追加另一端独有的曲目，之前删除的曲目可能重新出现。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.3) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.3/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.3/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.3/docs/Folia-Web-适配验收.md)
 
 ### 📀 歌单可用范围速览
 
@@ -95,7 +101,7 @@
 | 能力 | 接入方式 |
 | :--- | :--- |
 | **Thymeleaf Finder** | `${musicFinder.featuredPlaylists()}`（只读、6s 超时优雅降级） |
-| **全站悬浮播放器** | 开启「主题播放器」后通过 `window.MusicPlayer.playPlaylist(ref)` / `playTrack(ref)` / `toggle()` / `getState()` 控制 |
+| **全站悬浮播放器** | 开启「主题播放器」后通过 `window.MusicPlayer.playPlaylist(ref, startIndex)` / `playTrack(ref)` / `toggle()` / `getState()` 控制 |
 | **前台统一 API** | `GET /music/v1/providers` · `featured` · `explore/{p}` · `search/{p}` · `catalog/{ref}` · `play/{ref}` · `lyrics/{ref}` |
 
 ---
@@ -106,7 +112,7 @@
 
 ```bash
 # 全量测试、资源瘦身与单 JAR 打包（产出 build/libs/plugin-ncm-<version>.jar，约 11 MB）
-./gradlew check jar --console=plain
+./gradlew check jar :ui:check --console=plain
 ```
 
 - **MIT**：Java 后端（含 5 大音源实现）、Console / UC / 编辑器 Vue UI、`mini-player` 与 `card.js`（见 [LICENSE](LICENSE) 与 [licenses/](licenses/)）。

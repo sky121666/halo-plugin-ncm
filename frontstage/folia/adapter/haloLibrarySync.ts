@@ -31,7 +31,6 @@ import {
     readEntryRows,
     readPlaylistRow,
     readPlaylistRows,
-    replaceEntryRows,
     subscribeFoliaPlaylists,
     toEntryRow,
     withFreshCover,
@@ -50,16 +49,18 @@ import type { FoliaPlaylistEntry, FoliaPlaylistOrigin } from '../types/foliaPlay
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
 import { refreshHaloSongCovers } from './haloCoverRefresh';
 import {
-    encodeOwnerKey,
     getActivePrivacyScope,
     getScopedDatabaseName,
     getScopedLocalStorageKey,
     normalizeOwnerKey,
 } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef } from './resourceRef';
+import {
+    checkCount, emptyRevisions, LibraryConflict, LibraryJournal, LibrarySyncError, requestJson,
+    type LibraryWork,
+} from './haloLibraryJournal';
 
 export const LIBRARY_SYNC_ENABLED_KEY = 'halo_music_library_sync_enabled';
-const LIBRARY_REVS_PREFIX = 'halo_music_lib_revs_v1::';
 const SYNC_DEBOUNCE_MS = 1200;
 export const FAVORITES_CLOUD_ID = 'favorites';
 const ALL_NOTE_SHARDS: readonly (0 | 1 | 2 | 3)[] = [0, 1, 2, 3];
@@ -109,6 +110,7 @@ export interface LibraryTagDto {
 }
 
 export interface HaloLibraryStatusDto {
+    cleared?: boolean;
     enabled: boolean;
     allowed: boolean;
     audience: string;
@@ -214,14 +216,6 @@ export interface HaloLibrarySyncSnapshot {
     usedBytes: number;
     playlistCount: number;
     manifestRevision: number;
-}
-
-interface CachedLibraryRevisions {
-    hydrated: boolean;
-    manifestRevision: number;
-    playlistRevisions: Record<string, number>;
-    scratchpadRevision: number;
-    notesRevisions: Record<string, number>;
 }
 
 // ---------- Deterministic FNV-1a 32-bit shard mapping (matches Java noteShardForKey byte-for-byte) ----------
@@ -477,10 +471,8 @@ export function serializePlaylistEntriesForCloud(
             ...(row.fromOrigin === true ? { fromOrigin: true } : {}),
             track,
         });
-        if (typeof maxTracks === 'number' && maxTracks > 0 && out.length >= maxTracks) {
-            break;
-        }
     }
+    checkCount('歌单可同步曲目', out.length, maxTracks ?? 0);
     return out;
 }
 
@@ -566,14 +558,13 @@ export function mergeRemoteScratchpadWithLocal(
             addedAt: typeof re.addedAt === 'number' ? re.addedAt : 0,
             ...(typeof re.originLabel === 'string' && re.originLabel ? { origin: { label: re.originLabel } } : {}),
         });
-        if (out.length >= SCRATCHPAD_CAPACITY) break;
     }
     for (const entry of existing) {
         if (!isLocalEntryKey(entry.key) || seen.has(entry.key)) continue;
-        if (out.length >= SCRATCHPAD_CAPACITY) break;
         seen.add(entry.key);
         out.push(entry);
     }
+    checkCount('本机速记簿', out.length, SCRATCHPAD_CAPACITY);
     return out;
 }
 
@@ -619,54 +610,6 @@ export function serializeNotesShardForCloud(
 
 // ---------- Local preference & revision cache ----------
 
-function emptyRevisions(): CachedLibraryRevisions {
-    return {
-        hydrated: false,
-        manifestRevision: 0,
-        playlistRevisions: {},
-        scratchpadRevision: 0,
-        notesRevisions: { '0': 0, '1': 0, '2': 0, '3': 0 },
-    };
-}
-
-function revStorageKey(ownerKey: string): string {
-    return `${LIBRARY_REVS_PREFIX}${encodeOwnerKey(ownerKey)}`;
-}
-
-function readCachedRevisions(ownerKey: string): CachedLibraryRevisions {
-    if (typeof window === 'undefined') return emptyRevisions();
-    try {
-        const raw = window.localStorage.getItem(revStorageKey(ownerKey));
-        if (!raw) return emptyRevisions();
-        const parsed = JSON.parse(raw) as Partial<CachedLibraryRevisions>;
-        return {
-            hydrated: parsed.hydrated === true,
-            manifestRevision: typeof parsed.manifestRevision === 'number' ? parsed.manifestRevision : 0,
-            playlistRevisions: parsed.playlistRevisions && typeof parsed.playlistRevisions === 'object'
-                ? { ...parsed.playlistRevisions }
-                : {},
-            scratchpadRevision: typeof parsed.scratchpadRevision === 'number' ? parsed.scratchpadRevision : 0,
-            notesRevisions: {
-                '0': typeof parsed.notesRevisions?.['0'] === 'number' ? parsed.notesRevisions['0'] : 0,
-                '1': typeof parsed.notesRevisions?.['1'] === 'number' ? parsed.notesRevisions['1'] : 0,
-                '2': typeof parsed.notesRevisions?.['2'] === 'number' ? parsed.notesRevisions['2'] : 0,
-                '3': typeof parsed.notesRevisions?.['3'] === 'number' ? parsed.notesRevisions['3'] : 0,
-            },
-        };
-    } catch {
-        return emptyRevisions();
-    }
-}
-
-function writeCachedRevisions(ownerKey: string, revs: CachedLibraryRevisions): void {
-    if (typeof window === 'undefined') return;
-    try {
-        window.localStorage.setItem(revStorageKey(ownerKey), JSON.stringify(revs));
-    } catch {
-        // ignore quota errors
-    }
-}
-
 function readLibrarySyncEnabled(): boolean {
     if (typeof window === 'undefined') return true;
     try {
@@ -704,6 +647,7 @@ export async function fetchHaloLibraryManifest(expectedOwner?: string): Promise<
 export async function putHaloLibraryManifest(
     body: {
         expectedRevision: number;
+        resumeAfterClear?: true;
         playlists: LibraryManifestPlaylistDto[];
         tags: LibraryTagDto[];
     },
@@ -712,12 +656,12 @@ export async function putHaloLibraryManifest(
     return haloFetchJson<LibraryManifestDocDto>(`${libraryBase()}/manifest/doc`, {
         method: 'PUT',
         headers: libraryOwnerHeaders(expectedOwner),
-        body: JSON.stringify(body),
+        body: requestJson(body),
     });
 }
 
-export async function deleteHaloLibraryManifest(expectedOwner?: string): Promise<{ deleted: boolean }> {
-    return haloFetchJson<{ deleted: boolean }>(`${libraryBase()}/manifest/doc`, {
+export async function deleteHaloLibraryManifest(expectedOwner?: string): Promise<{ deleted: boolean; manifestRevision?: number | null }> {
+    return haloFetchJson<{ deleted: boolean; manifestRevision?: number | null }>(`${libraryBase()}/manifest/doc`, {
         method: 'DELETE',
         headers: libraryOwnerHeaders(expectedOwner),
     });
@@ -737,6 +681,8 @@ export async function putHaloLibraryPlaylist(
         name: string;
         isFavorite: boolean;
         rank: number;
+        createdAt?: number;
+        coverUrl?: string | null;
         updatedAt: number;
         origin: LibraryPlaylistOriginDto | null;
         entries: LibraryPlaylistEntryDto[];
@@ -745,7 +691,7 @@ export async function putHaloLibraryPlaylist(
 ): Promise<LibraryPlaylistDocDto> {
     return haloFetchJson<LibraryPlaylistDocDto>(
         `${libraryBase()}/playlists/${encodeURIComponent(cloudId)}/doc`,
-        { method: 'PUT', headers: libraryOwnerHeaders(expectedOwner), body: JSON.stringify(body) },
+        { method: 'PUT', headers: libraryOwnerHeaders(expectedOwner), body: requestJson(body) },
     );
 }
 
@@ -777,7 +723,7 @@ export async function putHaloLibraryScratchpad(
     return haloFetchJson<LibraryScratchpadDocDto>(`${libraryBase()}/scratchpad/doc`, {
         method: 'PUT',
         headers: libraryOwnerHeaders(expectedOwner),
-        body: JSON.stringify(body),
+        body: requestJson(body),
     });
 }
 
@@ -800,23 +746,20 @@ export async function putHaloLibraryNotesShard(
     return haloFetchJson<LibraryNotesShardDocDto>(`${libraryBase()}/notes/${shard}/doc`, {
         method: 'PUT',
         headers: libraryOwnerHeaders(expectedOwner),
-        body: JSON.stringify(body),
+        body: requestJson(body),
     });
 }
 
 // ---------- Reactive singleton state ----------
 
 let watchersInstalled = false;
-let applyingRemote = false;
+let journal: LibraryJournal | undefined;
+let applyingNotes = false;
+let applyingScratchpad = false;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let activeSyncPromise: Promise<void> | null = null;
 let ownerGeneration = 0;
 
-const dirtyPlaylistIds = new Set<string>();
-let dirtyManifest = false;
-let dirtyScratchpad = false;
-const dirtyNoteShards = new Set<0 | 1 | 2 | 3>();
-const lastPushedFingerprints = new Map<string, string>();
 const snapListeners = new Set<() => void>();
 
 let snapshot: HaloLibrarySyncSnapshot = {
@@ -854,26 +797,11 @@ export function useHaloLibrarySync(): HaloLibrarySyncSnapshot {
     return useSyncExternalStore(subscribeHaloLibrarySync, getHaloLibrarySyncSnapshot, getHaloLibrarySyncSnapshot);
 }
 
-function clearDirtyState(): void {
-    dirtyPlaylistIds.clear();
-    dirtyManifest = false;
-    dirtyScratchpad = false;
-    dirtyNoteShards.clear();
-}
-
 function cancelDebounce(): void {
     if (debounceTimer !== null) {
         globalThis.clearTimeout(debounceTimer);
         debounceTimer = null;
     }
-}
-
-function hasDirtyWork(): boolean {
-    return dirtyPlaylistIds.size > 0 || dirtyManifest || dirtyScratchpad || dirtyNoteShards.size > 0;
-}
-
-function isSyncActive(): boolean {
-    return snapshot.authenticated && snapshot.enabledOnSite && snapshot.allowed && snapshot.syncEnabled;
 }
 
 function isOwnerStill(ownerKey: string): boolean {
@@ -902,80 +830,96 @@ function isRevisionConflictError(err: unknown): boolean {
 
 // ---------- Applying remote documents locally (with echo suppression & local:* preservation) ----------
 
-async function withApplyingRemote<T>(fn: () => Promise<T>): Promise<T> {
-    applyingRemote = true;
+function notifyRemoteNotes(): void {
+    applyingNotes = true;
     try {
-        return await fn();
+        emitSongNotesChange('all');
     } finally {
-        applyingRemote = false;
+        applyingNotes = false;
     }
+}
+
+// This per-transaction flag suppresses only this tab's sync listener. A global flag
+// spanning an IndexedDB await would also hide unrelated edits.
+const writeRemotePlaylists = (operation: Parameters<typeof writeFoliaPlaylists>[0]) =>
+    writeFoliaPlaylists(operation, { coverOnly: true });
+
+function shouldMerge(key: LibraryWork, resolve: boolean): boolean {
+    if (!journal?.pending.has(key) && !(key.startsWith('playlist:') && journal?.pending.has('all'))) return false;
+    if (!resolve) throw new LibraryConflict();
+    return true;
 }
 
 async function applyRemotePlaylistDoc(
     ownerKey: string,
     gen: number,
     doc: LibraryPlaylistDocDto,
+    resolve: boolean,
     manifestMeta?: LibraryManifestPlaylistDto,
 ): Promise<void> {
     if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
     await ensureFoliaPlaylistStorage();
     if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
     const expectedDbName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME, ownerKey);
-    await withApplyingRemote(async () => {
-        await writeFoliaPlaylists(async write => {
-            const plDb = foliaPlaylistsDatabase;
-            if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedDbName) return;
-            const rows = await readPlaylistRows();
-            const isFav = doc.isFavorite === true || doc.id === FAVORITES_CLOUD_ID;
-            const existing = isFav
-                ? rows.find(r => r.isFavorite === true)
-                : rows.find(r => r.id === doc.id);
-            const localId = existing?.id ?? (isFav ? rows.find(r => r.isFavorite)?.id ?? FAVORITES_CLOUD_ID : doc.id);
-            const existingEntries = existing ? await readEntryRows(localId) : [];
-            const merged = mergeRemotePlaylistEntriesWithLocal(existingEntries, doc.entries ?? []);
-            const positions = renumberedPositions(merged.length);
+    await writeRemotePlaylists(async write => {
+        const plDb = foliaPlaylistsDatabase;
+        if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedDbName) return;
+        const rows = await readPlaylistRows();
+        const isFav = doc.isFavorite === true || doc.id === FAVORITES_CLOUD_ID;
+        const existing = isFav
+            ? rows.find(r => r.isFavorite === true)
+            : rows.find(r => r.id === doc.id);
+        const localId = existing?.id ?? (isFav ? rows.find(r => r.isFavorite)?.id ?? FAVORITES_CLOUD_ID : doc.id);
+        const existingEntries = existing ? await readEntryRows(localId) : [];
+        const combine = shouldMerge(`playlist:${localId}`, resolve);
+        const remote = mergeRemotePlaylistEntriesWithLocal(combine ? [] : existingEntries, doc.entries ?? []);
+        const seen = new Set(existingEntries.map(e => e.key));
+        const merged = combine
+            ? [...existingEntries.map(row => fromEntryRow(row)), ...remote.filter(e => !seen.has(e.key))]
+            : remote;
+        const positions = renumberedPositions(merged.length);
 
-            await plDb.entries
-                .where('[playlistId+key]')
-                .between([localId, Dexie.minKey], [localId, Dexie.maxKey])
-                .delete();
-            if (merged.length > 0) {
-                await plDb.entries.bulkPut(
-                    merged.map((entry, idx) => toEntryRow(localId, entry, positions[idx]!)),
-                );
-            }
+        await plDb.entries
+            .where('[playlistId+key]')
+            .between([localId, Dexie.minKey], [localId, Dexie.maxKey])
+            .delete();
+        if (merged.length > 0) {
+            await plDb.entries.bulkPut(
+                merged.map((entry, idx) => toEntryRow(localId, entry, positions[idx]!)),
+            );
+        }
 
-            const now = Date.now();
-            const updatedAt = typeof doc.updatedAt === 'number' && doc.updatedAt > 0
-                ? doc.updatedAt
-                : (manifestMeta?.updatedAt ?? existing?.updatedAt ?? now);
-            const createdAt = existing?.createdAt ?? manifestMeta?.createdAt ?? updatedAt;
-            const rank = typeof doc.rank === 'number'
-                ? doc.rank
-                : (typeof manifestMeta?.rank === 'number'
-                    ? manifestMeta.rank
-                    : (existing?.rank ?? rows.reduce((m, r) => Math.max(m, r.rank), -1) + 1));
-            const origin = mergeOriginFromCloud(doc.origin ?? manifestMeta?.origin, existing?.origin, createdAt);
-            const baseRow: FoliaPlaylistRow = {
-                id: localId,
-                name: isFav
-                    ? (existing?.name || FAVORITE_PLAYLIST_NAME)
-                    : (doc.name || manifestMeta?.name || existing?.name || 'Untitled Playlist'),
-                createdAt,
-                updatedAt,
-                ...(isFav ? { isFavorite: true } : {}),
-                ...(origin ? { origin } : {}),
-                rank,
-                entryCount: merged.length,
-            };
-            const withCover = await withFreshCover(baseRow);
-            if (!isSessionStill(ownerKey, gen) || foliaPlaylistsDatabase !== plDb) return;
-            await plDb.playlists.put(withCover);
-            write.touched.add(localId);
-            if (!existing || existing.name !== withCover.name || existing.rank !== withCover.rank) {
-                write.list = true;
-            }
-        });
+        const now = Date.now();
+        const updatedAt = typeof doc.updatedAt === 'number' && doc.updatedAt > 0
+            ? doc.updatedAt
+            : (manifestMeta?.updatedAt ?? existing?.updatedAt ?? now);
+        const createdAt = existing?.createdAt ?? manifestMeta?.createdAt ?? updatedAt;
+        const rank = typeof doc.rank === 'number'
+            ? doc.rank
+            : (typeof manifestMeta?.rank === 'number'
+                ? manifestMeta.rank
+                : (existing?.rank ?? rows.reduce((m, r) => Math.max(m, r.rank), -1) + 1));
+        const origin = mergeOriginFromCloud(doc.origin ?? manifestMeta?.origin, existing?.origin, createdAt);
+        const baseRow: FoliaPlaylistRow = {
+            id: localId,
+            name: isFav
+                ? (existing?.name || FAVORITE_PLAYLIST_NAME)
+                : (doc.name || manifestMeta?.name || existing?.name || 'Untitled Playlist'),
+            createdAt,
+            updatedAt,
+            ...(isFav ? { isFavorite: true } : {}),
+            ...(origin ? { origin } : {}),
+            rank: existing && journal?.pending.has('order') ? existing.rank : rank,
+            ...(combine && existing ? { name: existing.name, origin: existing.origin } : {}),
+            entryCount: merged.length,
+        };
+        const withCover = await withFreshCover(baseRow);
+        if (!isSessionStill(ownerKey, gen) || foliaPlaylistsDatabase !== plDb) return;
+        await plDb.playlists.put(withCover);
+        write.touched.add(localId);
+        if (!existing || existing.name !== withCover.name || existing.rank !== withCover.rank) {
+            write.list = true;
+        }
     });
 }
 
@@ -984,6 +928,7 @@ async function reconcileDeletedRemotePlaylists(
     gen: number,
     remoteIds: ReadonlySet<string>,
     previouslySyncedIds: readonly string[],
+    resolve: boolean,
 ): Promise<void> {
     const removedCloudIds = previouslySyncedIds.filter(
         id => id !== FAVORITES_CLOUD_ID && !remoteIds.has(id),
@@ -993,35 +938,33 @@ async function reconcileDeletedRemotePlaylists(
     await ensureFoliaPlaylistStorage();
     if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
     const expectedDbName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME, ownerKey);
-    await withApplyingRemote(async () => {
-        await writeFoliaPlaylists(async write => {
-            const plDb = foliaPlaylistsDatabase;
-            if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedDbName) return;
-            for (const cloudId of removedCloudIds) {
-                const existing = await readPlaylistRow(cloudId);
-                if (!existing || existing.isFavorite) continue;
-                const entries = await readEntryRows(existing.id);
-                const localOnly = entries.filter(row => isLocalEntryKey(row.key, row.localSongId));
-                if (localOnly.length === 0) {
-                    await plDb.entries
-                        .where('[playlistId+key]')
-                        .between([existing.id, Dexie.minKey], [existing.id, Dexie.maxKey])
-                        .delete();
-                    await plDb.playlists.delete(existing.id);
-                    write.touched.add(existing.id);
-                    write.list = true;
-                } else if (localOnly.length < entries.length) {
-                    const dropKeys = entries
-                        .filter(row => !isLocalEntryKey(row.key, row.localSongId))
-                        .map((row): [string, string] => [existing.id, row.key]);
-                    await plDb.entries.bulkDelete(dropKeys);
-                    const nextRow = await withFreshCover({ ...existing, entryCount: localOnly.length });
-                    if (!isSessionStill(ownerKey, gen) || foliaPlaylistsDatabase !== plDb) return;
-                    await plDb.playlists.put(nextRow);
-                    write.touched.add(existing.id);
-                }
+    await writeRemotePlaylists(async write => {
+        const plDb = foliaPlaylistsDatabase;
+        if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedDbName) return;
+        for (const cloudId of removedCloudIds) {
+            const existing = await readPlaylistRow(cloudId);
+            if (!existing || existing.isFavorite || shouldMerge(`playlist:${existing.id}`, resolve)) continue;
+            const entries = await readEntryRows(existing.id);
+            const localOnly = entries.filter(row => isLocalEntryKey(row.key, row.localSongId));
+            if (localOnly.length === 0) {
+                await plDb.entries
+                    .where('[playlistId+key]')
+                    .between([existing.id, Dexie.minKey], [existing.id, Dexie.maxKey])
+                    .delete();
+                await plDb.playlists.delete(existing.id);
+                write.touched.add(existing.id);
+                write.list = true;
+            } else if (localOnly.length < entries.length) {
+                const dropKeys = entries
+                    .filter(row => !isLocalEntryKey(row.key, row.localSongId))
+                    .map((row): [string, string] => [existing.id, row.key]);
+                await plDb.entries.bulkDelete(dropKeys);
+                const nextRow = await withFreshCover({ ...existing, entryCount: localOnly.length });
+                if (!isSessionStill(ownerKey, gen) || foliaPlaylistsDatabase !== plDb) return;
+                await plDb.playlists.put(nextRow);
+                write.touched.add(existing.id);
             }
-        });
+        }
     });
 }
 
@@ -1035,97 +978,108 @@ async function applyRemoteManifestMetadata(
     if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
     const expectedPlDbName = getScopedDatabaseName(FOLIA_PLAYLISTS_DATABASE_NAME, ownerKey);
     const expectedNotesDbName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey);
-    await withApplyingRemote(async () => {
-        // 1. Update local playlist ranks/names/origins when manifest updated without full entry fetch
-        await writeFoliaPlaylists(async write => {
-            const plDb = foliaPlaylistsDatabase;
-            if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedPlDbName) return;
-            const rows = await readPlaylistRows();
-            const byCloudId = new Map<string, FoliaPlaylistRow>();
-            for (const row of rows) {
-                byCloudId.set(canonicalCloudPlaylistId(row), row);
-            }
-            for (const meta of manifest.playlists ?? []) {
-                const local = byCloudId.get(meta.isFavorite ? FAVORITES_CLOUD_ID : meta.id);
-                if (!local) continue;
-                const nextName = local.isFavorite ? local.name : (meta.name || local.name);
-                const nextRank = typeof meta.rank === 'number' ? meta.rank : local.rank;
-                if (nextName !== local.name || nextRank !== local.rank) {
-                    await plDb.playlists.put({
-                        ...local,
-                        name: nextName,
-                        rank: nextRank,
-                    });
-                    write.touched.add(local.id);
-                    write.list = true;
-                }
-            }
-        });
-
-        // 2. Sync song-note tag table while preserving tags still used by local:* songs on this device
-        if (!isSessionStill(ownerKey, gen)) return;
-        const notesDb = songNotesDatabase();
-        if (notesDb.name !== expectedNotesDbName) return;
-        await notesDb.transaction('rw', notesDb.songs, notesDb.tags, async () => {
-            if (!isSessionStill(ownerKey, gen)) return;
-            const [allSongs, existingTags] = await Promise.all([
-                notesDb.songs.toArray(),
-                notesDb.tags.toArray(),
-            ]);
-            const localTagKeys = new Set<string>();
-            for (const row of allSongs) {
-                if (isLocalEntryKey(row.key)) {
-                    for (const tk of row.tags) localTagKeys.add(tk);
-                }
-            }
-            const nextTags = new Map<string, SongNoteTag>();
-            for (const tag of manifest.tags ?? []) {
-                if (!tag?.key || !tag.name) continue;
-                nextTags.set(tag.key, {
-                    key: tag.key,
-                    name: tag.name,
-                    order: typeof tag.order === 'number' ? tag.order : nextTags.size + 1,
-                    createdAt: typeof tag.createdAt === 'number' ? tag.createdAt : 0,
+    // 1. Update local playlist ranks/names/origins when manifest updated without full entry fetch
+    await writeRemotePlaylists(async write => {
+        const plDb = foliaPlaylistsDatabase;
+        if (!isSessionStill(ownerKey, gen) || plDb.name !== expectedPlDbName) return;
+        const rows = await readPlaylistRows();
+        const byCloudId = new Map<string, FoliaPlaylistRow>();
+        for (const row of rows) {
+            byCloudId.set(canonicalCloudPlaylistId(row), row);
+        }
+        for (const meta of manifest.playlists ?? []) {
+            const local = byCloudId.get(meta.isFavorite ? FAVORITES_CLOUD_ID : meta.id);
+            if (!local) continue;
+            const edited = journal?.pending.has(`playlist:${local.id}`);
+            const nextName = local.isFavorite || edited ? local.name : (meta.name || local.name);
+            const nextRank = typeof meta.rank === 'number' && !journal?.pending.has('order') ? meta.rank : local.rank;
+            if (nextName !== local.name || nextRank !== local.rank) {
+                await plDb.playlists.put({
+                    ...local,
+                    name: nextName,
+                    rank: nextRank,
                 });
+                write.touched.add(local.id);
+                write.list = true;
             }
-            for (const oldTag of existingTags) {
-                if (localTagKeys.has(oldTag.key) && !nextTags.has(oldTag.key)) {
-                    nextTags.set(oldTag.key, oldTag);
-                }
-            }
-            await notesDb.tags.clear();
-            if (nextTags.size > 0) {
-                await notesDb.tags.bulkPut(Array.from(nextTags.values()));
-            }
-        });
-        if (isSessionStill(ownerKey, gen)) {
-            emitSongNotesChange('all');
         }
     });
+
+    // 2. Sync song-note tag table while preserving tags still used by local:* songs on this device
+    if (!isSessionStill(ownerKey, gen)) return;
+    const notesDb = songNotesDatabase();
+    if (notesDb.name !== expectedNotesDbName) return;
+    await notesDb.transaction('rw', notesDb.songs, notesDb.tags, async () => {
+        if (!isSessionStill(ownerKey, gen)) return;
+        const [allSongs, existingTags] = await Promise.all([
+            notesDb.songs.toArray(),
+            notesDb.tags.toArray(),
+        ]);
+        const localTagKeys = new Set<string>();
+        for (const row of allSongs) {
+            if (isLocalEntryKey(row.key)) {
+                for (const tk of row.tags) localTagKeys.add(tk);
+            }
+        }
+        const nextTags = new Map<string, SongNoteTag>();
+        for (const tag of manifest.tags ?? []) {
+            if (!tag?.key || !tag.name) continue;
+            nextTags.set(tag.key, {
+                key: tag.key,
+                name: tag.name,
+                order: typeof tag.order === 'number' ? tag.order : nextTags.size + 1,
+                createdAt: typeof tag.createdAt === 'number' ? tag.createdAt : 0,
+            });
+        }
+        if (journal?.pending.has('tags')) {
+            // Preserve unsent definitions and explicit deletions. Import only unknown remote keys.
+            for (const key of journal.tagKeys) nextTags.delete(key);
+        }
+        for (const oldTag of existingTags) {
+            if (journal?.pending.has('tags') || (localTagKeys.has(oldTag.key) && !nextTags.has(oldTag.key))) {
+                nextTags.set(oldTag.key, oldTag);
+            }
+        }
+        await notesDb.tags.clear();
+        if (nextTags.size > 0) {
+            await notesDb.tags.bulkPut(Array.from(nextTags.values()));
+        }
+    });
+    if (isSessionStill(ownerKey, gen)) {
+        notifyRemoteNotes();
+    }
 }
 
 async function applyRemoteScratchpadDoc(
     ownerKey: string,
     gen: number,
     doc: LibraryScratchpadDocDto,
+    resolve: boolean,
 ): Promise<void> {
     if (!isSessionStill(ownerKey, gen)) return;
-    await withApplyingRemote(async () => {
-        if (!isSessionStill(ownerKey, gen)) return;
-        const current = useScratchpadStore.getState().entries;
-        const merged = mergeRemoteScratchpadWithLocal(current, doc.entries ?? []);
-        useScratchpadStore.setState({ entries: merged });
-        try {
-            const scopedKey = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, ownerKey);
-            if (typeof window !== 'undefined' && window.localStorage) {
-                window.localStorage.setItem(scopedKey, JSON.stringify({ version: 1, entries: merged }));
-            } else {
-                setStoredString(SCRATCHPAD_STORAGE_KEY, JSON.stringify({ version: 1, entries: merged }));
-            }
-        } catch {
-            // ignore quota failure
+    const current = useScratchpadStore.getState().entries;
+    const combine = shouldMerge('scratchpad', resolve);
+    const seen = new Set(current.map(e => e.key));
+    const merged = combine
+        ? [...current, ...mergeRemoteScratchpadWithLocal([], doc.entries ?? []).filter(e => !seen.has(e.key))]
+        : mergeRemoteScratchpadWithLocal(current, doc.entries ?? []);
+    checkCount('本机速记簿', merged.length, SCRATCHPAD_CAPACITY);
+    try {
+        const scopedKey = getScopedLocalStorageKey(SCRATCHPAD_STORAGE_KEY, ownerKey);
+        if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(scopedKey, JSON.stringify({ version: 1, entries: merged }));
+        } else {
+            setStoredString(SCRATCHPAD_STORAGE_KEY, JSON.stringify({ version: 1, entries: merged }));
         }
-    });
+    } catch {
+        throw new LibrarySyncError('无法在本机保存速记簿，请释放浏览器存储空间后重试。');
+    }
+    applyingScratchpad = true;
+    try {
+        useScratchpadStore.setState({ entries: merged });
+    } finally {
+        applyingScratchpad = false;
+    }
 }
 
 async function applyRemoteNotesShardDoc(
@@ -1133,832 +1087,454 @@ async function applyRemoteNotesShardDoc(
     gen: number,
     shard: 0 | 1 | 2 | 3,
     doc: LibraryNotesShardDocDto,
+    resolve: boolean,
 ): Promise<void> {
     if (!isSessionStill(ownerKey, gen) || !isNotesDbPinned(ownerKey)) return;
     const expectedNotesDbName = getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey);
-    await withApplyingRemote(async () => {
+    const notesDb = songNotesDatabase();
+    if (notesDb.name !== expectedNotesDbName) return;
+    await notesDb.transaction('rw', notesDb.songs, notesDb.comments, notesDb.tags, async () => {
         if (!isSessionStill(ownerKey, gen)) return;
-        const notesDb = songNotesDatabase();
-        if (notesDb.name !== expectedNotesDbName) return;
-        await notesDb.transaction('rw', notesDb.songs, notesDb.comments, notesDb.tags, async () => {
-            if (!isSessionStill(ownerKey, gen)) return;
-            const existingRows = await notesDb.songs.toArray();
-            const dropKeys: string[] = [];
-            for (const row of existingRows) {
-                if (!isLocalEntryKey(row.key) && noteShardForKey(row.key) === shard) {
-                    dropKeys.push(row.key);
-                }
-            }
-            if (dropKeys.length > 0) {
-                await notesDb.songs.bulkDelete(dropKeys);
-                await notesDb.comments.where('songKey').anyOf(dropKeys).delete();
-            }
-
-            const nextRows: SongNoteRow[] = [];
-            const nextComments: SongNoteComment[] = [];
-            for (const s of doc.songs ?? []) {
-                if (!s?.key || isLocalEntryKey(s.key) || !s.track?.provider || !s.track?.mediaId) continue;
-                const comments: SongNoteComment[] = (Array.isArray(s.comments) ? s.comments : []).map(c => ({
-                    id: c.id,
-                    songKey: s.key,
-                    text: String(c.text ?? ''),
-                    ...(typeof c.at === 'number' && Number.isFinite(c.at) ? { at: c.at } : {}),
-                    createdAt: typeof c.createdAt === 'number' ? c.createdAt : 0,
-                    ...(typeof c.editedAt === 'number' && Number.isFinite(c.editedAt) ? { editedAt: c.editedAt } : {}),
-                }));
-                nextComments.push(...comments);
-                nextRows.push({
-                    key: s.key,
-                    song: deserializeLibraryTrackToSong(s.track),
-                    tags: Array.isArray(s.tags) ? s.tags.filter((tk): tk is string => typeof tk === 'string') : [],
-                    tagAddedAt: s.tagAddedAt && typeof s.tagAddedAt === 'object' ? { ...s.tagAddedAt } : {},
-                    ...summarizeComments(comments),
-                    updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : 0,
-                });
-            }
-            if (nextRows.length > 0) await notesDb.songs.bulkPut(nextRows);
-            if (nextComments.length > 0) await notesDb.comments.bulkPut(nextComments);
-        });
-        if (isSessionStill(ownerKey, gen)) {
-            emitSongNotesChange('all');
-        }
-    });
-}
-
-// ---------- Push / Pull routines ----------
-
-async function buildLocalManifestPayload(
-    ownerKey: string,
-    gen: number,
-    revs: CachedLibraryRevisions,
-    maxPlaylists: number,
-    maxTracks: number,
-): Promise<{ playlists: LibraryManifestPlaylistDto[]; tags: LibraryTagDto[] } | null> {
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey) || !isNotesDbPinned(ownerKey)) {
-        return null;
-    }
-    await ensureFoliaPlaylistStorage();
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return null;
-    const rows = await readPlaylistRows();
-    const notesDb = songNotesDatabase();
-    if (!isSessionStill(ownerKey, gen) || notesDb.name !== getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey)) {
-        return null;
-    }
-    const [allTags, allNoteRows] = await Promise.all([
-        notesDb.tags.orderBy('order').toArray(),
-        notesDb.songs.toArray(),
-    ]);
-    if (!isSessionStill(ownerKey, gen)) return null;
-
-    const playlists: LibraryManifestPlaylistDto[] = [];
-    for (const row of rows) {
-        const cloudId = canonicalCloudPlaylistId(row);
-        const entryRows = await readEntryRows(row.id);
-        if (!isSessionStill(ownerKey, gen)) return null;
-        const onlineEntries = serializePlaylistEntriesForCloud(entryRows, maxTracks || undefined);
-        playlists.push({
-            id: cloudId,
-            name: row.isFavorite ? FAVORITE_PLAYLIST_NAME : row.name,
-            isFavorite: row.isFavorite === true,
-            rank: row.rank,
-            trackCount: onlineEntries.length,
-            revision: revs.playlistRevisions[cloudId] ?? 0,
-            createdAt: row.createdAt,
-            updatedAt: row.updatedAt,
-            coverUrl: sanitizeCoverUrlForCloud(row.coverUrl),
-            origin: serializeOriginForCloud(row.origin),
-        });
-        if (maxPlaylists > 0 && playlists.length >= maxPlaylists) break;
-    }
-
-    const onlineTagKeys = new Set<string>();
-    for (const row of allNoteRows) {
-        if (!isLocalEntryKey(row.key)) {
-            for (const tk of row.tags) onlineTagKeys.add(tk);
-        }
-    }
-    const tags: LibraryTagDto[] = allTags
-        .filter(tag => onlineTagKeys.has(tag.key))
-        .map(tag => ({
-            key: tag.key,
-            name: tag.name,
-            order: tag.order,
-            createdAt: tag.createdAt,
-        }));
-
-    return { playlists, tags };
-}
-
-async function pushOnePlaylist(
-    ownerKey: string,
-    gen: number,
-    localId: string,
-    revs: CachedLibraryRevisions,
-    maxTracks: number,
-): Promise<{ conflict: boolean }> {
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return { conflict: false };
-    await ensureFoliaPlaylistStorage();
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return { conflict: false };
-    const row = await readPlaylistRow(localId);
-    if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-    if (!row) {
-        // Playlist was deleted locally — remove from cloud if previously synced
-        if (localId !== FAVORITES_CLOUD_ID && revs.playlistRevisions[localId] !== undefined) {
-            try {
-                const res = await deleteHaloLibraryPlaylist(localId, ownerKey);
-                if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-                delete revs.playlistRevisions[localId];
-                lastPushedFingerprints.delete(`pl:${ownerKey}:${localId}`);
-                if (typeof res.manifestRevision === 'number') {
-                    revs.manifestRevision = res.manifestRevision;
-                }
-            } catch (err) {
-                if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-                if (err instanceof HaloApiError && err.status === 404) {
-                    delete revs.playlistRevisions[localId];
-                } else {
-                    throw err;
-                }
+        const existingRows = await notesDb.songs.toArray();
+        const combine = shouldMerge(`notes:${shard}`, resolve);
+        const byKey = new Map(existingRows.map(row => [row.key, row]));
+        const dropKeys: string[] = [];
+        for (const row of existingRows) {
+            if (!isLocalEntryKey(row.key) && noteShardForKey(row.key) === shard) {
+                dropKeys.push(row.key);
             }
         }
-        return { conflict: false };
-    }
-
-    const cloudId = canonicalCloudPlaylistId(row);
-    const entryRows = await readEntryRows(row.id);
-    if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-    const entries = serializePlaylistEntriesForCloud(entryRows, maxTracks || undefined);
-    const body = {
-        name: row.isFavorite ? FAVORITE_PLAYLIST_NAME : row.name,
-        isFavorite: row.isFavorite === true,
-        rank: row.rank,
-        updatedAt: row.updatedAt,
-        origin: serializeOriginForCloud(row.origin),
-        entries,
-    };
-    const fpKey = `pl:${ownerKey}:${cloudId}`;
-    const fp = JSON.stringify({ ...body, updatedAt: 0 });
-    if (lastPushedFingerprints.get(fpKey) === fp && revs.playlistRevisions[cloudId] !== undefined) {
-        return { conflict: false };
-    }
-
-    try {
-        const saved = await putHaloLibraryPlaylist(
-            cloudId,
-            { expectedRevision: revs.playlistRevisions[cloudId] ?? 0, ...body },
-            ownerKey,
-        );
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        revs.playlistRevisions[cloudId] = saved.revision;
-        if (typeof saved.manifestRevision === 'number') {
-            revs.manifestRevision = saved.manifestRevision;
+        if (!combine && dropKeys.length > 0) {
+            await notesDb.songs.bulkDelete(dropKeys);
+            await notesDb.comments.where('songKey').anyOf(dropKeys).delete();
         }
-        lastPushedFingerprints.set(fpKey, fp);
-        return { conflict: false };
-    } catch (err) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        if (isRevisionConflictError(err)) {
-            const latest = await fetchHaloLibraryPlaylist(cloudId, ownerKey);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            await applyRemotePlaylistDoc(ownerKey, gen, latest);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            revs.playlistRevisions[cloudId] = latest.revision;
-            if (typeof latest.manifestRevision === 'number') {
-                revs.manifestRevision = latest.manifestRevision;
-            }
-            lastPushedFingerprints.delete(fpKey);
-            return { conflict: true };
-        }
-        throw err;
-    }
-}
 
-async function pushManifestDoc(
-    ownerKey: string,
-    gen: number,
-    revs: CachedLibraryRevisions,
-    maxPlaylists: number,
-    maxTracks: number,
-): Promise<{ conflict: boolean }> {
-    const payload = await buildLocalManifestPayload(ownerKey, gen, revs, maxPlaylists, maxTracks);
-    if (!payload || !isSessionStill(ownerKey, gen)) return { conflict: false };
-    const fpKey = `manifest:${ownerKey}`;
-    const fp = JSON.stringify(payload);
-    if (lastPushedFingerprints.get(fpKey) === fp && revs.manifestRevision > 0) {
-        return { conflict: false };
-    }
-    try {
-        const saved = await putHaloLibraryManifest(
-            { expectedRevision: revs.manifestRevision, ...payload },
-            ownerKey,
-        );
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        revs.manifestRevision = saved.revision;
-        for (const p of saved.playlists ?? []) {
-            revs.playlistRevisions[p.isFavorite ? FAVORITES_CLOUD_ID : p.id] = p.revision;
-        }
-        lastPushedFingerprints.set(fpKey, fp);
-        updateSnapshot({
-            usedBytes: typeof saved.usedBytes === 'number' ? saved.usedBytes : snapshot.usedBytes,
-            playlistCount: (saved.playlists ?? []).length,
-            manifestRevision: saved.revision,
-        });
-        return { conflict: false };
-    } catch (err) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        if (isRevisionConflictError(err)) {
-            const latest = await fetchHaloLibraryManifest(ownerKey);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            await pullChangedFromManifest(ownerKey, gen, latest, revs);
-            lastPushedFingerprints.delete(fpKey);
-            return { conflict: true };
-        }
-        throw err;
-    }
-}
-
-async function pushScratchpadDoc(
-    ownerKey: string,
-    gen: number,
-    revs: CachedLibraryRevisions,
-): Promise<{ conflict: boolean }> {
-    if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-    const entries = serializeScratchpadEntriesForCloud(useScratchpadStore.getState().entries);
-    const fpKey = `scratch:${ownerKey}`;
-    const fp = JSON.stringify(entries);
-    if (lastPushedFingerprints.get(fpKey) === fp && revs.scratchpadRevision > 0) {
-        return { conflict: false };
-    }
-    try {
-        const saved = await putHaloLibraryScratchpad(
-            { expectedRevision: revs.scratchpadRevision, updatedAt: Date.now(), entries },
-            ownerKey,
-        );
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        revs.scratchpadRevision = saved.revision;
-        lastPushedFingerprints.set(fpKey, fp);
-        return { conflict: false };
-    } catch (err) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        if (isRevisionConflictError(err)) {
-            const latest = await fetchHaloLibraryScratchpad(ownerKey);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            await applyRemoteScratchpadDoc(ownerKey, gen, latest);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            revs.scratchpadRevision = latest.revision;
-            lastPushedFingerprints.delete(fpKey);
-            return { conflict: true };
-        }
-        throw err;
-    }
-}
-
-async function pushNotesShardDoc(
-    ownerKey: string,
-    gen: number,
-    shard: 0 | 1 | 2 | 3,
-    revs: CachedLibraryRevisions,
-): Promise<{ conflict: boolean }> {
-    if (!isSessionStill(ownerKey, gen) || !isNotesDbPinned(ownerKey)) return { conflict: false };
-    const notesDb = songNotesDatabase();
-    if (notesDb.name !== getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey)) return { conflict: false };
-    const [rows, comments] = await Promise.all([
-        notesDb.songs.toArray(),
-        notesDb.comments.toArray(),
-    ]);
-    if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-    const songs = serializeNotesShardForCloud(shard, rows, comments);
-    const shardKey = String(shard);
-    const fpKey = `notes:${ownerKey}:${shardKey}`;
-    const fp = JSON.stringify(songs);
-    if (lastPushedFingerprints.get(fpKey) === fp && (revs.notesRevisions[shardKey] ?? 0) > 0) {
-        return { conflict: false };
-    }
-    try {
-        const saved = await putHaloLibraryNotesShard(
-            shard,
-            { expectedRevision: revs.notesRevisions[shardKey] ?? 0, updatedAt: Date.now(), songs },
-            ownerKey,
-        );
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        revs.notesRevisions[shardKey] = saved.revision;
-        lastPushedFingerprints.set(fpKey, fp);
-        return { conflict: false };
-    } catch (err) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict: false };
-        if (isRevisionConflictError(err)) {
-            const latest = await fetchHaloLibraryNotesShard(shard, ownerKey);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            await applyRemoteNotesShardDoc(ownerKey, gen, shard, latest);
-            if (!isSessionStill(ownerKey, gen)) return { conflict: true };
-            revs.notesRevisions[shardKey] = latest.revision;
-            lastPushedFingerprints.delete(fpKey);
-            return { conflict: true };
-        }
-        throw err;
-    }
-}
-
-async function pullChangedFromManifest(
-    ownerKey: string,
-    gen: number,
-    manifest: LibraryManifestDocDto,
-    revs: CachedLibraryRevisions,
-): Promise<void> {
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
-    await ensureFoliaPlaylistStorage();
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
-    const prevSyncedIds = Object.keys(revs.playlistRevisions);
-    const localRows = await readPlaylistRows();
-    if (!isSessionStill(ownerKey, gen)) return;
-    const localCloudIds = new Set(localRows.map(canonicalCloudPlaylistId));
-    const remoteIds = new Set<string>();
-    const nextPlaylistRevs: Record<string, number> = {};
-
-    for (const meta of manifest.playlists ?? []) {
-        const cloudId = meta.isFavorite ? FAVORITES_CLOUD_ID : meta.id;
-        remoteIds.add(cloudId);
-        const needFetch = !revs.hydrated
-            || revs.playlistRevisions[cloudId] !== meta.revision
-            || !localCloudIds.has(cloudId);
-        if (needFetch) {
-            const doc = await fetchHaloLibraryPlaylist(cloudId, ownerKey);
-            if (!isSessionStill(ownerKey, gen)) return;
-            await applyRemotePlaylistDoc(ownerKey, gen, doc, meta);
-            if (!isSessionStill(ownerKey, gen)) return;
-            nextPlaylistRevs[cloudId] = doc.revision;
-        } else {
-            nextPlaylistRevs[cloudId] = meta.revision;
-        }
-    }
-
-    await reconcileDeletedRemotePlaylists(ownerKey, gen, remoteIds, prevSyncedIds);
-    await applyRemoteManifestMetadata(ownerKey, gen, manifest);
-    if (!isSessionStill(ownerKey, gen)) return;
-
-    revs.manifestRevision = manifest.revision;
-    revs.playlistRevisions = nextPlaylistRevs;
-    updateSnapshot({
-        usedBytes: typeof manifest.usedBytes === 'number' ? manifest.usedBytes : snapshot.usedBytes,
-        playlistCount: (manifest.playlists ?? []).length,
-        manifestRevision: manifest.revision,
-    });
-}
-
-async function hasAnyLocalOnlineLibraryData(ownerKey: string, gen: number): Promise<{
-    hasPlaylists: boolean;
-    hasScratchpad: boolean;
-    nonEmptyShards: Array<0 | 1 | 2 | 3>;
-    hasTags: boolean;
-    playlistRows: FoliaPlaylistRow[];
-}> {
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey) || !isNotesDbPinned(ownerKey)) {
-        return { hasPlaylists: false, hasScratchpad: false, nonEmptyShards: [], hasTags: false, playlistRows: [] };
-    }
-    await ensureFoliaPlaylistStorage();
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) {
-        return { hasPlaylists: false, hasScratchpad: false, nonEmptyShards: [], hasTags: false, playlistRows: [] };
-    }
-    const playlistRows = await readPlaylistRows();
-    let hasPlaylists = false;
-    for (const row of playlistRows) {
-        if (!row.isFavorite) {
-            hasPlaylists = true;
-            break;
-        }
-        const entries = await readEntryRows(row.id);
-        if (entries.some(e => !isLocalEntryKey(e.key, e.localSongId) && isOnlineLibrarySong(e.song, e.key))) {
-            hasPlaylists = true;
-            break;
-        }
-    }
-    const scratchOnline = serializeScratchpadEntriesForCloud(useScratchpadStore.getState().entries);
-    const notesDb = songNotesDatabase();
-    if (!isSessionStill(ownerKey, gen) || notesDb.name !== getScopedDatabaseName(SONG_NOTES_DATABASE_NAME, ownerKey)) {
-        return { hasPlaylists: false, hasScratchpad: false, nonEmptyShards: [], hasTags: false, playlistRows: [] };
-    }
-    const [noteRows, tags] = await Promise.all([
-        notesDb.songs.toArray(),
-        notesDb.tags.toArray(),
-    ]);
-    const shardSet = new Set<0 | 1 | 2 | 3>();
-    for (const row of noteRows) {
-        if (!isLocalEntryKey(row.key) && isOnlineLibrarySong(row.song, row.key)) {
-            shardSet.add(noteShardForKey(row.key));
-        }
-    }
-    return {
-        hasPlaylists,
-        hasScratchpad: scratchOnline.length > 0,
-        nonEmptyShards: Array.from(shardSet).sort(),
-        hasTags: tags.length > 0 && shardSet.size > 0,
-        playlistRows,
-    };
-}
-
-function isCloudCompletelyEmpty(st: HaloLibraryStatusDto): boolean {
-    const anyNotes = ALL_NOTE_SHARDS.some(s => (st.notesRevisions?.[String(s)] ?? 0) > 0);
-    return (st.manifestRevision ?? 0) === 0 && (st.scratchpadRevision ?? 0) === 0 && !anyNotes;
-}
-
-async function runFullSync(ownerKey: string, gen: number = ownerGeneration): Promise<void> {
-    if (!isSessionStill(ownerKey, gen)) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        updateSnapshot({ status: 'offline', message: '离线状态，联网后将自动同步。' });
-        return;
-    }
-
-    updateSnapshot({ status: 'syncing', message: '正在同步资料库…' });
-    let status: HaloLibraryStatusDto;
-    try {
-        status = await fetchHaloLibraryStatus(ownerKey);
-    } catch (err) {
-        if (!isSessionStill(ownerKey, gen)) return;
-        if (err instanceof HaloApiError && err.status === 401) {
-            updateSnapshot({
-                authenticated: false,
-                allowed: false,
-                status: 'local',
-                message: '登录状态已失效，资料库仅保存在当前浏览器。',
-            });
-            return;
-        }
-        if (err instanceof HaloApiError && (err.status === 403 || err.status === 404)) {
-            updateSnapshot({
-                enabledOnSite: false,
-                allowed: false,
-                status: 'disabled',
-                message: '站点暂未启用或未对当前账号开通云端资料库。',
-            });
-            return;
-        }
-        updateSnapshot({
-            status: 'offline',
-            message: '暂无法连接站点备份服务，本机数据不受影响。',
-        });
-        return;
-    }
-    if (!isSessionStill(ownerKey, gen)) return;
-
-    updateSnapshot({
-        authenticated: true,
-        enabledOnSite: status.enabled === true,
-        allowed: status.allowed === true,
-        maxPlaylists: status.maxPlaylists ?? 0,
-        maxTracksPerPlaylist: status.maxTracksPerPlaylist ?? 0,
-        maxBytes: status.maxBytes ?? 0,
-        usedBytes: status.usedBytes ?? 0,
-        playlistCount: status.playlistCount ?? 0,
-        manifestRevision: status.manifestRevision ?? 0,
-    });
-
-    if (!status.enabled || !status.allowed) {
-        updateSnapshot({
-            status: 'disabled',
-            message: !status.enabled ? '管理员未开启站点资料库存储。' : '当前账号无站点资料库存储权限。',
-        });
-        return;
-    }
-    if (!snapshot.syncEnabled) {
-        updateSnapshot({
-            status: 'local',
-            message: '自动保存已关闭，歌单与笔记仅保存在当前浏览器。',
-        });
-        return;
-    }
-
-    const revs = readCachedRevisions(ownerKey);
-    let hadConflict = false;
-    // Only a write moves the quota counters; a pull-only sync is already told by the status above.
-    let didWrite = false;
-
-    try {
-        if (isCloudCompletelyEmpty(status)) {
-            const local = await hasAnyLocalOnlineLibraryData(ownerKey, gen);
-            if (!isSessionStill(ownerKey, gen)) return;
-            if (local.hasPlaylists) {
-                const limit = status.maxPlaylists > 0 ? status.maxPlaylists : local.playlistRows.length;
-                for (const row of local.playlistRows.slice(0, limit)) {
-                    try {
-                        const r = await pushOnePlaylist(ownerKey, gen, row.id, revs, status.maxTracksPerPlaylist);
-                        if (!isSessionStill(ownerKey, gen)) return;
-                        if (r.conflict) hadConflict = true;
-                        didWrite = true;
-                        dirtyPlaylistIds.delete(row.id);
-                    } catch (err) {
-                        if (isSessionStill(ownerKey, gen)) dirtyPlaylistIds.add(row.id);
-                        throw err;
+        const nextRows: SongNoteRow[] = [];
+        const nextComments: SongNoteComment[] = [];
+        for (const s of doc.songs ?? []) {
+            if (!s?.key || isLocalEntryKey(s.key) || !s.track?.provider || !s.track?.mediaId) continue;
+            const comments: SongNoteComment[] = (Array.isArray(s.comments) ? s.comments : []).map(c => ({
+                id: c.id,
+                songKey: s.key,
+                text: String(c.text ?? ''),
+                ...(typeof c.at === 'number' && Number.isFinite(c.at) ? { at: c.at } : {}),
+                createdAt: typeof c.createdAt === 'number' ? c.createdAt : 0,
+                ...(typeof c.editedAt === 'number' && Number.isFinite(c.editedAt) ? { editedAt: c.editedAt } : {}),
+            }));
+            const existing = combine ? byKey.get(s.key) : undefined;
+            if (existing) {
+                const local = await notesDb.comments.where('songKey').equals(s.key).toArray();
+                const ids = new Map(local.map(c => [c.id, c]));
+                for (const comment of comments) {
+                    let id = comment.id;
+                    for (let n = 1; ids.has(id); n++) {
+                        const other = ids.get(id)!;
+                        if (comment.text === other.text && comment.at === other.at) break;
+                        id = `${comment.id.slice(0, 52)}-copy-${n}`;
                     }
+                    if (!ids.has(id)) ids.set(id, { ...comment, id });
                 }
+                comments.splice(0, comments.length, ...ids.values());
             }
-            if (local.hasPlaylists || local.hasTags) {
-                try {
-                    const r = await pushManifestDoc(ownerKey, gen, revs, status.maxPlaylists, status.maxTracksPerPlaylist);
-                    if (!isSessionStill(ownerKey, gen)) return;
-                    if (r.conflict) hadConflict = true;
-                    didWrite = true;
-                    dirtyManifest = false;
-                } catch (err) {
-                    if (isSessionStill(ownerKey, gen)) dirtyManifest = true;
-                    throw err;
-                }
-            }
-            if (local.hasScratchpad) {
-                try {
-                    const r = await pushScratchpadDoc(ownerKey, gen, revs);
-                    if (!isSessionStill(ownerKey, gen)) return;
-                    if (r.conflict) hadConflict = true;
-                    didWrite = true;
-                    dirtyScratchpad = false;
-                } catch (err) {
-                    if (isSessionStill(ownerKey, gen)) dirtyScratchpad = true;
-                    throw err;
-                }
-            }
-            for (const shard of local.nonEmptyShards) {
-                try {
-                    const r = await pushNotesShardDoc(ownerKey, gen, shard, revs);
-                    if (!isSessionStill(ownerKey, gen)) return;
-                    if (r.conflict) hadConflict = true;
-                    didWrite = true;
-                    dirtyNoteShards.delete(shard);
-                } catch (err) {
-                    if (isSessionStill(ownerKey, gen)) dirtyNoteShards.add(shard);
-                    throw err;
-                }
-            }
-            clearDirtyState();
-        } else {
-            // Pull changed remote shards first
-            if (!revs.hydrated || status.manifestRevision !== revs.manifestRevision) {
-                const manifest = await fetchHaloLibraryManifest(ownerKey);
-                if (!isSessionStill(ownerKey, gen)) return;
-                await pullChangedFromManifest(ownerKey, gen, manifest, revs);
-                if (!isSessionStill(ownerKey, gen)) return;
-            }
-            if ((!revs.hydrated && status.scratchpadRevision > 0) || status.scratchpadRevision !== revs.scratchpadRevision) {
-                const scratch = await fetchHaloLibraryScratchpad(ownerKey);
-                if (!isSessionStill(ownerKey, gen)) return;
-                await applyRemoteScratchpadDoc(ownerKey, gen, scratch);
-                if (!isSessionStill(ownerKey, gen)) return;
-                revs.scratchpadRevision = scratch.revision;
-            }
-            for (const shard of ALL_NOTE_SHARDS) {
-                const sk = String(shard);
-                const remoteRev = status.notesRevisions?.[sk] ?? 0;
-                const localRev = revs.notesRevisions[sk] ?? 0;
-                if ((!revs.hydrated && remoteRev > 0) || remoteRev !== localRev) {
-                    const doc = await fetchHaloLibraryNotesShard(shard, ownerKey);
-                    if (!isSessionStill(ownerKey, gen)) return;
-                    await applyRemoteNotesShardDoc(ownerKey, gen, shard, doc);
-                    if (!isSessionStill(ownerKey, gen)) return;
-                    revs.notesRevisions[sk] = doc.revision;
-                }
-            }
-            // Push any pending local dirty mutations accumulated on this tab
-            if (hasDirtyWork()) {
-                const res = await flushDirtyInternal(ownerKey, gen, revs, status.maxPlaylists, status.maxTracksPerPlaylist);
-                if (!isSessionStill(ownerKey, gen)) return;
-                if (res.conflict) hadConflict = true;
-                didWrite = true;
+            nextComments.push(...comments);
+            nextRows.push({
+                key: s.key,
+                song: deserializeLibraryTrackToSong(s.track),
+                tags: [...new Set([...(existing?.tags ?? []), ...(s.tags ?? [])])],
+                tagAddedAt: { ...s.tagAddedAt, ...existing?.tagAddedAt },
+                ...summarizeComments(comments),
+                updatedAt: typeof s.updatedAt === 'number' ? s.updatedAt : 0,
+            });
+        }
+        if (nextRows.length > 0) await notesDb.songs.bulkPut(nextRows);
+        if (nextComments.length > 0) await notesDb.comments.bulkPut(nextComments);
+    });
+    if (isSessionStill(ownerKey, gen)) {
+        notifyRemoteNotes();
+    }
+}
+
+// ---------- Pull first, then preflight and commit a snapshot of the outbox ----------
+
+type SyncAction = 'sync' | 'resolve' | 'resume';
+
+function isEmpty(status: HaloLibraryStatusDto): boolean {
+    return !status.manifestRevision && !status.playlistCount && !status.scratchpadRevision
+        && !ALL_NOTE_SHARDS.some(s => status.notesRevisions?.[s]);
+}
+
+function hasBeenCleared(status: HaloLibraryStatusDto, state: LibraryJournal): boolean {
+    return status.cleared ?? (isEmpty(status) && state.hasBackup);
+}
+
+function requireCurrent(state: LibraryJournal): void {
+    if (journal !== state || !isOwnerStill(state.owner) || !isPlaylistsDbPinned(state.owner)
+        || !isNotesDbPinned(state.owner) || !snapshot.syncEnabled) throw new Error('Library session changed');
+}
+
+async function enqueueInitialBackup(state: LibraryJournal): Promise<void> {
+    const rows = await readPlaylistRows();
+    const work: LibraryWork[] = [];
+    for (const row of rows) {
+        if (!row.isFavorite || serializePlaylistEntriesForCloud(await readEntryRows(row.id)).length) {
+            work.push(`playlist:${row.id}`);
+        }
+    }
+    if (serializeScratchpadEntriesForCloud(useScratchpadStore.getState().entries).length) work.push('scratchpad');
+    requireCurrent(state);
+    const notes = await songNotesDatabase().songs.toArray();
+    requireCurrent(state);
+    const shards = new Set(notes.filter(n => !isLocalEntryKey(n.key) && isOnlineLibrarySong(n.song, n.key))
+        .map(n => noteShardForKey(n.key)));
+    if (shards.size) work.push('tags');
+    for (const shard of shards) work.push(`notes:${shard}`);
+    state.mark(work);
+}
+
+async function pullChanges(state: LibraryJournal, status: HaloLibraryStatusDto, resolve: boolean) {
+    const { owner, revisions: base, pending } = state;
+    const gen = ownerGeneration;
+    let manifest: LibraryManifestDocDto | undefined;
+    if (!base.hydrated || resolve || base.manifestRevision !== status.manifestRevision
+        || pending.has('order') || pending.has('tags') || pending.has('all')) {
+        manifest = await fetchHaloLibraryManifest(owner);
+        requireCurrent(state);
+        // A deletion between status and manifest must never look like individual playlist removals.
+        if (manifest.revision !== status.manifestRevision && !manifest.playlists.length) throw new LibraryConflict();
+        const local = await readPlaylistRows();
+        requireCurrent(state);
+        const localIds = new Set(local.map(canonicalCloudPlaylistId));
+        const remoteIds = new Set<string>();
+        const previous = Object.keys(base.playlistRevisions);
+        for (const meta of manifest.playlists) {
+            const id = meta.isFavorite ? FAVORITES_CLOUD_ID : meta.id;
+            remoteIds.add(id);
+            // A missing local row may be an explicit pending deletion.
+            if (base.playlistRevisions[id] === meta.revision && (localIds.has(id) || pending.has(`playlist:${id}`))) continue;
+            const doc = await fetchHaloLibraryPlaylist(id, owner);
+            requireCurrent(state);
+            if (doc.revision < meta.revision) throw new LibraryConflict();
+            await applyRemotePlaylistDoc(owner, gen, doc, resolve, meta);
+            requireCurrent(state);
+            base.playlistRevisions[id] = doc.revision;
+            state.save();
+        }
+        await reconcileDeletedRemotePlaylists(owner, gen, remoteIds, previous, resolve);
+        requireCurrent(state);
+        for (const id of previous) if (!remoteIds.has(id)) delete base.playlistRevisions[id];
+        await applyRemoteManifestMetadata(owner, gen, manifest);
+        requireCurrent(state);
+        base.manifestRevision = manifest.revision;
+        if (!pending.has('tags')) state.tagKeys = manifest.tags.map(t => t.key);
+        state.save();
+    }
+    if (status.scratchpadRevision !== base.scratchpadRevision) {
+        const doc = await fetchHaloLibraryScratchpad(owner);
+        requireCurrent(state);
+        if (doc.revision < status.scratchpadRevision) throw new LibraryConflict();
+        await applyRemoteScratchpadDoc(owner, gen, doc, resolve);
+        requireCurrent(state);
+        base.scratchpadRevision = doc.revision;
+        state.save();
+    }
+    for (const shard of ALL_NOTE_SHARDS) {
+        if ((status.notesRevisions?.[shard] ?? 0) === (base.notesRevisions[shard] ?? 0)) continue;
+        const doc = await fetchHaloLibraryNotesShard(shard, owner);
+        requireCurrent(state);
+        if (doc.revision < (status.notesRevisions?.[shard] ?? 0)) throw new LibraryConflict();
+        await applyRemoteNotesShardDoc(owner, gen, shard, doc, resolve);
+        requireCurrent(state);
+        base.notesRevisions[shard] = doc.revision;
+        state.save();
+    }
+    base.hydrated = true;
+    state.save();
+    return manifest;
+}
+
+async function prepareUploads(state: LibraryJournal, status: HaloLibraryStatusDto, manifest?: LibraryManifestDocDto) {
+    const { owner, revisions: base } = state;
+    const batch = new Map(state.pending);
+    const writes: Array<() => Promise<void>> = [];
+    if (!batch.size) return writes;
+    const rows = await readPlaylistRows();
+    requireCurrent(state);
+    const local = new Map(rows.map(row => [row.id, row]));
+    const projected = new Set(Object.keys(base.playlistRevisions));
+    const noteDb = songNotesDatabase();
+    const needNotes = batch.has('tags') || ALL_NOTE_SHARDS.some(s => batch.has(`notes:${s}`));
+    const [notes, comments, tags] = needNotes ? await Promise.all([
+        noteDb.songs.toArray(), noteDb.comments.toArray(), noteDb.tags.orderBy('order').toArray(),
+    ]) : [[], [], []];
+    requireCurrent(state);
+
+    // Never construct a replacement manifest out of local rows. Only patch the fields
+    // touched by the user, on top of a real GET with its own optimistic lock.
+    if (batch.has('order') || batch.has('tags')) {
+        // Metadata may have been edited while a different document was being pulled.
+        // Defer to a pass with a fresh manifest instead of assuming an empty one.
+        if (!manifest && !isEmpty(status) && !status.cleared) return writes;
+        const latest = manifest ?? { revision: 0, playlists: [], tags: [] };
+        const ranks = new Map(rows.map(row => [canonicalCloudPlaylistId(row), row.rank]));
+        const playlists = batch.has('order') ? latest.playlists.map(p => ({ ...p, rank: ranks.get(p.id) ?? p.rank })) : latest.playlists;
+        const tagMap = new Map(latest.tags.map(t => [t.key, t]));
+        if (batch.has('tags')) {
+            const used = new Set(notes.filter(n => !isLocalEntryKey(n.key)).flatMap(n => n.tags));
+            const known = new Set(state.tagKeys);
+            for (const key of known) if (!used.has(key) && !tags.some(t => t.key === key)) tagMap.delete(key);
+            for (const tag of tags) if (used.has(tag.key) && (known.has(tag.key) || !tagMap.has(tag.key))) {
+                tagMap.set(tag.key, { key: tag.key, name: tag.name, order: tag.order, createdAt: tag.createdAt });
             }
         }
+        const nextTags = [...tagMap.values()];
+        const changed = playlists.some((p, i) => p.rank !== latest.playlists[i].rank)
+            || JSON.stringify(nextTags) !== JSON.stringify(latest.tags);
+        const expectedRevision = status.cleared ? status.manifestRevision + 1 : latest.revision;
+        const body = { expectedRevision, playlists, tags: nextTags };
+        if (changed) {
+            checkCount('歌单', playlists.length, status.maxPlaylists);
+            checkCount('标签', nextTags.length, 200);
+            requestJson(body);
+        }
+        writes.push(async () => {
+            if (changed) {
+                // A successful resume returns the actual revision of the newly empty manifest.
+                if (status.cleared) body.expectedRevision = base.manifestRevision;
+                const saved = await putHaloLibraryManifest(body, owner);
+                requireCurrent(state);
+                base.manifestRevision = saved.revision;
+            }
+            state.tagKeys = nextTags.map(t => t.key);
+            state.acknowledge(batch, 'order', 'tags');
+        });
+    }
 
-        if (!isSessionStill(ownerKey, gen)) return;
-        revs.hydrated = true;
-        writeCachedRevisions(ownerKey, revs);
+    for (const key of batch.keys()) {
+        if (!key.startsWith('playlist:')) continue;
+        const localId = key.slice('playlist:'.length);
+        const row = local.get(localId);
+        if (!row) {
+            projected.delete(localId);
+            writes.push(async () => {
+                if (localId !== FAVORITES_CLOUD_ID && base.playlistRevisions[localId] !== undefined) {
+                    try {
+                        await deleteHaloLibraryPlaylist(localId, owner);
+                    } catch (err) {
+                        if (!(err instanceof HaloApiError && err.status === 404)) throw err;
+                    }
+                    requireCurrent(state);
+                    delete base.playlistRevisions[localId];
+                }
+                state.acknowledge(batch, key);
+            });
+            continue;
+        }
+        const id = canonicalCloudPlaylistId(row);
+        projected.add(id);
+        const entries = serializePlaylistEntriesForCloud(await readEntryRows(row.id), status.maxTracksPerPlaylist);
+        requireCurrent(state);
+        const body = {
+            expectedRevision: base.playlistRevisions[id] ?? 0,
+            name: row.isFavorite ? FAVORITE_PLAYLIST_NAME : row.name,
+            isFavorite: row.isFavorite === true, rank: row.rank, createdAt: row.createdAt, updatedAt: row.updatedAt,
+            coverUrl: sanitizeCoverUrlForCloud(row.coverUrl), origin: serializeOriginForCloud(row.origin), entries,
+        };
+        requestJson(body);
+        writes.push(async () => {
+            const saved = await putHaloLibraryPlaylist(id, body, owner);
+            requireCurrent(state);
+            // A document PUT tells us nothing about other headers, tags or their revisions.
+            base.playlistRevisions[id] = saved.revision;
+            state.acknowledge(batch, key);
+        });
+    }
+    checkCount('歌单', projected.size, status.maxPlaylists);
+    if (batch.has('scratchpad')) {
+        const entries = serializeScratchpadEntriesForCloud(useScratchpadStore.getState().entries);
+        checkCount('速记簿', entries.length, 500);
+        const body = { expectedRevision: base.scratchpadRevision, updatedAt: Date.now(), entries };
+        requestJson(body);
+        writes.push(async () => {
+            const saved = await putHaloLibraryScratchpad(body, owner);
+            requireCurrent(state);
+            base.scratchpadRevision = saved.revision;
+            state.acknowledge(batch, 'scratchpad');
+        });
+    }
+    for (const shard of ALL_NOTE_SHARDS) {
+        const key = `notes:${shard}` as const;
+        if (!batch.has(key)) continue;
+        const songs = serializeNotesShardForCloud(shard, notes, comments);
+        checkCount('笔记分片', songs.length, 250);
+        for (const song of songs) {
+            checkCount('单曲标签', song.tags.length, 32);
+            checkCount('单曲评论', song.comments.length, 50);
+        }
+        const body = { expectedRevision: base.notesRevisions[shard] ?? 0, updatedAt: Date.now(), songs };
+        requestJson(body);
+        writes.push(async () => {
+            const saved = await putHaloLibraryNotesShard(shard, body, owner);
+            requireCurrent(state);
+            base.notesRevisions[shard] = saved.revision;
+            state.acknowledge(batch, key);
+        });
+    }
+    return writes;
+}
 
-        // Read the quota back only where this sync wrote: the status read at the start is already
-        // this account's, and a pull-only pass has not changed what it counts.
-        const latestStatus = didWrite ? await fetchHaloLibraryStatus(ownerKey).catch(() => null) : null;
-        if (!isSessionStill(ownerKey, gen)) return;
+function pauseBackup(state: LibraryJournal, status?: HaloLibraryStatusDto): void {
+    cancelDebounce();
+    state.paused = true;
+    state.save();
+    updateSnapshot({
+        status: 'cleared',
+        ...(status && { usedBytes: status.usedBytes, playlistCount: status.playlistCount, manifestRevision: status.manifestRevision }),
+        message: status && !hasBeenCleared(status, state)
+            ? '本机仍暂停上传。站点已有备份，点击「恢复备份」将合并两端资料，可能恢复已删除的条目。'
+            : '站点备份已清空，自动上传已暂停。本机数据已保留，点击「恢复备份」后再上传。',
+    });
+}
+
+async function runSync(state: LibraryJournal, action: SyncAction): Promise<void> {
+    const { owner } = state;
+    let checking = true;
+    try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('Offline');
+        updateSnapshot({ status: 'syncing', message: '正在同步资料库…' });
+        const status = await fetchHaloLibraryStatus(owner);
+        if (journal !== state || !isOwnerStill(owner)) return;
+        checking = false;
         updateSnapshot({
-            usedBytes: latestStatus?.usedBytes ?? status.usedBytes ?? snapshot.usedBytes,
-            playlistCount: latestStatus?.playlistCount ?? status.playlistCount ?? snapshot.playlistCount,
-            manifestRevision: latestStatus?.manifestRevision ?? revs.manifestRevision,
-            status: 'synced',
-            message: hadConflict
-                ? '检测到其他设备更新，已自动合并最新云端版本。'
-                : '在线歌单、笔记与速记簿已与站点同步。',
+            authenticated: true, enabledOnSite: status.enabled, allowed: status.allowed,
+            maxPlaylists: status.maxPlaylists, maxTracksPerPlaylist: status.maxTracksPerPlaylist,
+            maxBytes: status.maxBytes, usedBytes: status.usedBytes, playlistCount: status.playlistCount,
+            manifestRevision: status.manifestRevision,
+        });
+        if (!status.enabled || !status.allowed) {
+            updateSnapshot({ status: 'disabled', message: '站点暂未启用或未对当前账号开通云端资料库。' });
+            return;
+        }
+        if ((hasBeenCleared(status, state) || state.paused) && action !== 'resume') return pauseBackup(state, status);
+        if (!snapshot.syncEnabled) {
+            updateSnapshot({ status: 'local', message: '自动保存已关闭，歌单与笔记仅保存在当前浏览器。' });
+            return;
+        }
+        await ensureFoliaPlaylistStorage();
+        requireCurrent(state);
+        const initial = isEmpty(status) || status.cleared;
+        if (action === 'resume') {
+            state.revisions = emptyRevisions();
+            state.tagKeys = [];
+        }
+        if (initial || action === 'resume') await enqueueInitialBackup(state);
+        requireCurrent(state);
+        if (state.pending.has('all')) {
+            const batch = new Map(state.pending);
+            const rows = await readPlaylistRows();
+            requireCurrent(state);
+            state.mark(rows.map(r => `playlist:${r.id}` as const));
+            state.acknowledge(batch, 'all');
+        }
+        const manifest = initial ? undefined : await pullChanges(state, status, action !== 'sync');
+        requireCurrent(state);
+        const writes = await prepareUploads(state, status, manifest);
+        requireCurrent(state);
+        if (action === 'resume') {
+            if (status.cleared) {
+                const saved = await putHaloLibraryManifest({ expectedRevision: status.manifestRevision,
+                    resumeAfterClear: true, playlists: [], tags: [] }, owner);
+                requireCurrent(state);
+                state.revisions.manifestRevision = saved.revision;
+            }
+            state.paused = false;
+            state.save();
+        }
+        for (const write of writes) {
+            requireCurrent(state);
+            await write();
+        }
+        requireCurrent(state);
+        state.revisions.hydrated = true;
+        state.save();
+        const latest = writes.length || (action === 'resume' && status.cleared)
+            ? await fetchHaloLibraryStatus(owner).catch(() => null) : null;
+        requireCurrent(state);
+        if (latest && hasBeenCleared(latest, state)) return pauseBackup(state, latest);
+        if (state.pending.size) return scheduleDirtyFlush();
+        updateSnapshot({
+            usedBytes: latest?.usedBytes ?? status.usedBytes, playlistCount: latest?.playlistCount ?? status.playlistCount,
+            manifestRevision: latest?.manifestRevision ?? status.manifestRevision,
+            status: 'synced', message: '在线歌单、笔记与速记簿已与站点同步。',
         });
     } catch (err) {
-        if (!isSessionStill(ownerKey, gen)) return;
-        if (!(err instanceof HaloApiError && err.code === 'auth_expired')) {
-            writeCachedRevisions(ownerKey, revs);
+        if (journal !== state || !isOwnerStill(owner)) return;
+        if (!snapshot.syncEnabled) {
+            updateSnapshot({ status: 'local', message: '自动保存已关闭，歌单与笔记仅保存在当前浏览器。' });
+            return;
         }
-        if (isQuotaExceededError(err)) {
-            updateSnapshot({
-                status: 'error',
-                message: err instanceof HaloApiError && err.message
-                    ? `${err.message}（本机修改已保留）`
-                    : '超出站点资料库上限，本机修改已保留。',
-            });
+        if (err instanceof LibraryConflict || isRevisionConflictError(err)) {
+            const latest = await fetchHaloLibraryStatus(owner).catch(() => null);
+            if (journal !== state || !isOwnerStill(owner)) return;
+            if (latest && hasBeenCleared(latest, state)) return pauseBackup(state, latest);
+            updateSnapshot({ status: 'conflict', message: new LibraryConflict().message });
+        } else if (err instanceof LibrarySyncError) {
+            updateSnapshot({ status: 'error', message: err.message });
+        } else if (isQuotaExceededError(err)) {
+            updateSnapshot({ status: 'error', message: '超出站点资料库上限，本机修改已保留。' });
         } else if (err instanceof HaloApiError && err.status === 401) {
-            updateSnapshot({
-                authenticated: false,
-                status: 'local',
-                message: '登录状态已失效，资料库仅保存在当前浏览器。',
-            });
+            updateSnapshot({ authenticated: false, allowed: false, status: 'local', message: '登录状态已失效，资料库仅保存在当前浏览器。' });
+        } else if (checking && err instanceof HaloApiError && (err.status === 403 || err.status === 404)) {
+            updateSnapshot({ enabledOnSite: false, allowed: false, status: 'disabled', message: '站点暂未启用或未对当前账号开通云端资料库。' });
         } else {
-            updateSnapshot({
-                status: 'error',
-                message: '同步暂不可用，本机修改已保留。',
-            });
+            updateSnapshot({ status: checking ? 'offline' : 'error', message: '同步暂不可用，本机修改已保留，联网后可重试。' });
         }
-    }
-}
-
-async function flushDirtyInternal(
-    ownerKey: string,
-    gen: number,
-    revs: CachedLibraryRevisions,
-    maxPlaylists: number,
-    maxTracks: number,
-): Promise<{ conflict: boolean }> {
-    const playlistIds = Array.from(dirtyPlaylistIds);
-    const hadDirtyManifest = dirtyManifest;
-    const hadDirtyScratchpad = dirtyScratchpad;
-    const noteShards = Array.from(dirtyNoteShards);
-
-    let conflict = false;
-    for (const localId of playlistIds) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict };
-        dirtyPlaylistIds.delete(localId);
-        try {
-            const res = await pushOnePlaylist(ownerKey, gen, localId, revs, maxTracks);
-            if (!isSessionStill(ownerKey, gen)) return { conflict };
-            if (res.conflict) conflict = true;
-        } catch (err) {
-            if (isSessionStill(ownerKey, gen)) dirtyPlaylistIds.add(localId);
-            throw err;
-        }
-    }
-    if (hadDirtyManifest || playlistIds.length > 0) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict };
-        dirtyManifest = false;
-        try {
-            const res = await pushManifestDoc(ownerKey, gen, revs, maxPlaylists, maxTracks);
-            if (!isSessionStill(ownerKey, gen)) return { conflict };
-            if (res.conflict) conflict = true;
-        } catch (err) {
-            if (isSessionStill(ownerKey, gen)) dirtyManifest = true;
-            throw err;
-        }
-    }
-    if (hadDirtyScratchpad) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict };
-        dirtyScratchpad = false;
-        try {
-            const res = await pushScratchpadDoc(ownerKey, gen, revs);
-            if (!isSessionStill(ownerKey, gen)) return { conflict };
-            if (res.conflict) conflict = true;
-        } catch (err) {
-            if (isSessionStill(ownerKey, gen)) dirtyScratchpad = true;
-            throw err;
-        }
-    }
-    for (const shard of noteShards) {
-        if (!isSessionStill(ownerKey, gen)) return { conflict };
-        dirtyNoteShards.delete(shard);
-        try {
-            const res = await pushNotesShardDoc(ownerKey, gen, shard, revs);
-            if (!isSessionStill(ownerKey, gen)) return { conflict };
-            if (res.conflict) conflict = true;
-        } catch (err) {
-            if (isSessionStill(ownerKey, gen)) dirtyNoteShards.add(shard);
-            throw err;
-        }
-    }
-    return { conflict };
-}
-
-async function flushDirtyQueue(): Promise<void> {
-    if (!isSyncActive() || !hasDirtyWork()) return;
-    if (activeSyncPromise) {
-        await activeSyncPromise;
-        if (!hasDirtyWork() || !isSyncActive()) return;
-    }
-    const ownerKey = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
-    const gen = ownerGeneration;
-    if (ownerKey === 'guest') return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        updateSnapshot({ status: 'offline', message: '离线状态，修改将在联网后自动同步。' });
-        return;
-    }
-
-    const work = (async () => {
-        updateSnapshot({ status: 'syncing', message: '正在同步修改…' });
-        const revs = readCachedRevisions(ownerKey);
-        try {
-            const { conflict } = await flushDirtyInternal(
-                ownerKey,
-                gen,
-                revs,
-                snapshot.maxPlaylists,
-                snapshot.maxTracksPerPlaylist,
-            );
-            if (!isSessionStill(ownerKey, gen)) return;
-            revs.hydrated = true;
-            writeCachedRevisions(ownerKey, revs);
-            updateSnapshot({
-                status: 'synced',
-                manifestRevision: revs.manifestRevision,
-                message: conflict
-                    ? '检测到其他设备更新，已自动拉取最新版本。'
-                    : '已与站点同步。',
-            });
-        } catch (err) {
-            if (!isSessionStill(ownerKey, gen)) return;
-            if (!(err instanceof HaloApiError && err.code === 'auth_expired')) {
-                writeCachedRevisions(ownerKey, revs);
-            }
-            if (isQuotaExceededError(err)) {
-                updateSnapshot({
-                    status: 'error',
-                    message: err instanceof HaloApiError && err.message
-                        ? `${err.message}（本机修改已保留）`
-                        : '超出站点资料库上限，本机修改已保留。',
-                });
-            } else if (err instanceof HaloApiError && err.status === 401) {
-                updateSnapshot({ authenticated: false, status: 'local', message: '登录状态已失效。' });
-            } else {
-                updateSnapshot({ status: 'error', message: '同步失败，本机修改已保留。' });
-            }
-        }
-    })();
-
-    activeSyncPromise = work;
-    try {
-        await work;
-    } finally {
-        if (activeSyncPromise === work) activeSyncPromise = null;
     }
 }
 
 function scheduleDirtyFlush(): void {
-    if (!isSyncActive()) return;
+    const state = journal;
+    if (!state || state.paused || !snapshot.syncEnabled || !snapshot.authenticated || snapshot.status === 'disabled') return;
     cancelDebounce();
-    const ownerAtSchedule = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
-    const genAtSchedule = ownerGeneration;
     updateSnapshot({ status: 'pending', message: '已保存在本机，等待同步…' });
-    if (typeof window !== 'undefined') {
-        debounceTimer = globalThis.setTimeout(() => {
-            debounceTimer = null;
-            if (!isSessionStill(ownerAtSchedule, genAtSchedule)) return;
-            void flushDirtyQueue();
-        }, SYNC_DEBOUNCE_MS);
-    }
+    debounceTimer = globalThis.setTimeout(() => {
+        debounceTimer = null;
+        if (journal === state && state.pending.size) void triggerHaloLibrarySyncNow();
+    }, SYNC_DEBOUNCE_MS);
 }
 
-function handleLocalPlaylistsChange(change: FoliaPlaylistsChange): void {
-    if (applyingRemote || change.coverOnly || change.remote === true) return;
-    if (!isSyncActive()) return;
-    if (change.all) {
-        dirtyManifest = true;
-        void readPlaylistRows().then(rows => {
-            for (const row of rows) dirtyPlaylistIds.add(row.id);
-            scheduleDirtyFlush();
-        });
-        return;
+function recordChanges(keys: LibraryWork[]): void {
+    if (!keys.length || !journal || !isOwnerStill(journal.owner)) return;
+    try {
+        journal.mark(keys);
+        if (!activeSyncPromise) scheduleDirtyFlush();
+    } catch {
+        updateSnapshot({ status: 'error', message: '无法保存待同步记录，请释放浏览器存储空间后重试。' });
     }
-    for (const id of change.playlistIds) dirtyPlaylistIds.add(id);
-    if (change.list) dirtyManifest = true;
-    scheduleDirtyFlush();
-}
-
-function handleLocalNotesChange(songKeys: readonly string[] | 'all'): void {
-    if (applyingRemote) return;
-    if (!isSyncActive()) return;
-    dirtyManifest = true;
-    if (songKeys === 'all') {
-        for (const s of ALL_NOTE_SHARDS) dirtyNoteShards.add(s);
-    } else {
-        let anyOnline = false;
-        for (const key of songKeys) {
-            if (isLocalEntryKey(key)) continue;
-            anyOnline = true;
-            dirtyNoteShards.add(noteShardForKey(key));
-        }
-        if (!anyOnline) return;
-    }
-    scheduleDirtyFlush();
 }
 
 function installLocalWatchers(): void {
     if (watchersInstalled) return;
     watchersInstalled = true;
-    subscribeFoliaPlaylists(handleLocalPlaylistsChange);
-    subscribeSongNotes(handleLocalNotesChange);
+    subscribeFoliaPlaylists((change: FoliaPlaylistsChange) => {
+        if (change.coverOnly || change.remote) return;
+        const keys = change.playlistIds.map<LibraryWork>(id => `playlist:${id}`);
+        if (change.all) keys.push('all');
+        if (change.list && !change.playlistIds.length) keys.push('order');
+        recordChanges(keys);
+    });
+    subscribeSongNotes(songKeys => {
+        if (applyingNotes) return;
+        const shards = songKeys === 'all' ? ALL_NOTE_SHARDS
+            : [...new Set(songKeys.filter(k => !isLocalEntryKey(k)).map(noteShardForKey))];
+        if (shards.length) recordChanges(['tags', ...shards.map(s => `notes:${s}` as const)]);
+    });
     useScratchpadStore.subscribe((next, prev) => {
-        if (applyingRemote || next.entries === prev.entries) return;
-        if (!isSyncActive()) return;
-        dirtyScratchpad = true;
-        scheduleDirtyFlush();
+        if (!applyingScratchpad && next.entries !== prev.entries) recordChanges(['scratchpad']);
     });
     if (typeof window !== 'undefined') {
         window.addEventListener('online', () => {
-            if (isSyncActive() && hasDirtyWork()) {
-                void flushDirtyQueue();
+            if (journal && snapshot.syncEnabled && (snapshot.status === 'offline' || journal.pending.size)) {
+                void triggerHaloLibrarySyncNow();
             }
         });
     }
@@ -2041,8 +1617,24 @@ export async function initHaloLibrarySyncDriver(): Promise<void> {
         return;
     }
     updateSnapshot({ authenticated: true, syncEnabled, status: 'loading', message: '正在检查站点存储…' });
-    const gen = ownerGeneration;
-    const run = runFullSync(ownerKey, gen);
+    try {
+        if (journal?.owner !== ownerKey) journal = new LibraryJournal(ownerKey);
+    } catch {
+        updateSnapshot({ status: 'error', message: '无法读取本机待同步记录，已暂停同步。' });
+        return;
+    }
+    await startSync('sync');
+}
+
+async function startSync(action: SyncAction): Promise<void> {
+    const state = journal;
+    if (!state || !isOwnerStill(state.owner)) return;
+    while (activeSyncPromise) {
+        await activeSyncPromise;
+        if (journal !== state || !isOwnerStill(state.owner)) return;
+    }
+    cancelDebounce();
+    const run = runSync(state, action);
     activeSyncPromise = run;
     try {
         await run;
@@ -2051,122 +1643,85 @@ export async function initHaloLibrarySyncDriver(): Promise<void> {
     }
 }
 
-export async function triggerHaloLibrarySyncNow(): Promise<void> {
-    const ownerKey = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
-    const gen = ownerGeneration;
-    if (ownerKey === 'guest') return;
-    cancelDebounce();
-    if (activeSyncPromise) {
-        await activeSyncPromise;
-        if (!isSessionStill(ownerKey, gen)) return;
-    }
-    // Mark all local online items dirty when user explicitly requests sync after importing guest stash
-    await ensureFoliaPlaylistStorage();
-    if (!isSessionStill(ownerKey, gen) || !isPlaylistsDbPinned(ownerKey)) return;
-    const rows = await readPlaylistRows();
-    for (const row of rows) dirtyPlaylistIds.add(row.id);
-    dirtyManifest = true;
-    dirtyScratchpad = true;
-    for (const s of ALL_NOTE_SHARDS) dirtyNoteShards.add(s);
+export function triggerHaloLibrarySyncNow(): Promise<void> {
+    return startSync('sync');
+}
 
-    const run = runFullSync(ownerKey, gen);
-    activeSyncPromise = run;
-    try {
-        await run;
-    } finally {
-        if (activeSyncPromise === run) activeSyncPromise = null;
-    }
+export function resolveHaloLibraryConflict(): Promise<void> {
+    return startSync('resolve');
+}
+
+export function resumeHaloLibraryBackup(): Promise<void> {
+    if (!journal?.paused) return Promise.resolve();
+    if (!snapshot.syncEnabled) setHaloLibrarySyncEnabled(true);
+    return startSync('resume');
 }
 
 export function setHaloLibrarySyncEnabled(enabled: boolean): void {
     try {
-        if (typeof window !== 'undefined') {
-            window.localStorage.setItem(LIBRARY_SYNC_ENABLED_KEY, String(enabled));
-        }
+        window.localStorage.setItem(LIBRARY_SYNC_ENABLED_KEY, String(enabled));
     } catch {
-        // ignore
+        // The preference still applies to this session.
     }
+    updateSnapshot({ syncEnabled: enabled });
     if (!enabled) {
         cancelDebounce();
-        clearDirtyState();
-        updateSnapshot({
-            syncEnabled: false,
-            status: 'local',
-            message: '自动保存已关闭，歌单与笔记仅保存在当前浏览器。',
-        });
-        return;
-    }
-    updateSnapshot({ syncEnabled: true });
-    const ownerKey = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
-    const gen = ownerGeneration;
-    if (ownerKey !== 'guest') {
-        void runFullSync(ownerKey, gen);
+        updateSnapshot({ status: 'local', message: '自动保存已关闭，歌单与笔记仅保存在当前浏览器。' });
+    } else if (journal?.paused) {
+        pauseBackup(journal);
+    } else {
+        void triggerHaloLibrarySyncNow();
     }
 }
 
 export async function clearHaloCloudLibrary(): Promise<void> {
-    const ownerKey = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
-    const gen = ownerGeneration;
-    if (ownerKey === 'guest') return;
-    cancelDebounce();
-    clearDirtyState();
-    if (activeSyncPromise) {
-        await activeSyncPromise.catch(() => undefined);
-        if (!isSessionStill(ownerKey, gen)) return;
+    const state = journal;
+    if (!state || !isOwnerStill(state.owner)) return;
+    while (activeSyncPromise) {
+        await activeSyncPromise;
+        if (journal !== state || !isOwnerStill(state.owner)) return;
     }
+    cancelDebounce();
     updateSnapshot({ status: 'syncing', message: '正在清空站点备份…' });
-    try {
-        await deleteHaloLibraryManifest(ownerKey);
-        if (!isSessionStill(ownerKey, gen)) return;
-        writeCachedRevisions(ownerKey, { ...emptyRevisions(), hydrated: true });
-        for (const k of Array.from(lastPushedFingerprints.keys())) {
-            if (k.includes(`:${ownerKey}`)) lastPushedFingerprints.delete(k);
+    const run = deleteHaloLibraryManifest(state.owner).then(result => {
+        if (journal !== state || !isOwnerStill(state.owner)) return;
+        updateSnapshot({ usedBytes: 0, playlistCount: 0, manifestRevision: result.manifestRevision ?? 0 });
+        pauseBackup(state);
+    }).catch(() => {
+        if (journal === state && isOwnerStill(state.owner)) {
+            updateSnapshot({ status: 'error', message: '清空站点备份或保存暂停状态失败，请稍后重试。' });
         }
-        updateSnapshot({
-            usedBytes: 0,
-            playlistCount: 0,
-            manifestRevision: 0,
-            status: 'cleared',
-            message: '已清空站点备份（本机歌单与笔记已保留）。',
-        });
-    } catch {
-        if (!isSessionStill(ownerKey, gen)) return;
-        updateSnapshot({
-            status: 'error',
-            message: '清空站点备份失败，请稍后重试。',
-        });
+    });
+    activeSyncPromise = run;
+    try {
+        await run;
+    } finally {
+        if (activeSyncPromise === run) activeSyncPromise = null;
     }
 }
 
 export async function handleHaloLibrarySyncOwnerChange(nextOwnerKey: string): Promise<void> {
     ownerGeneration += 1;
     cancelDebounce();
-    clearDirtyState();
-    lastPushedFingerprints.clear();
-    const normalized = normalizeOwnerKey(nextOwnerKey);
-    if (normalized === 'guest') {
+    journal = undefined;
+    activeSyncPromise = null;
+    if (normalizeOwnerKey(nextOwnerKey) === 'guest') {
         updateSnapshot({
-            authenticated: false,
-            enabledOnSite: false,
-            allowed: false,
-            status: 'local',
+            authenticated: false, enabledOnSite: false, allowed: false, status: 'local',
             message: '未登录 Halo，歌单与笔记仅保存在当前浏览器。',
-            usedBytes: 0,
-            playlistCount: 0,
-            manifestRevision: 0,
+            usedBytes: 0, playlistCount: 0, manifestRevision: 0,
         });
         return;
     }
     await initHaloLibrarySyncDriver();
 }
 
+
 export function resetHaloLibrarySyncForTests(): void {
     ownerGeneration += 1;
     cancelDebounce();
-    clearDirtyState();
-    lastPushedFingerprints.clear();
+    journal = undefined;
     activeSyncPromise = null;
-    applyingRemote = false;
     snapshot = {
         authenticated: false,
         enabledOnSite: false,

@@ -69,6 +69,7 @@ import {
     mergeRemoteScratchpadWithLocal,
     noteShardForKey,
     resetHaloLibrarySyncForTests,
+    resolveHaloLibraryConflict,
     sanitizeCoverUrlForCloud,
     serializeNotesShardForCloud,
     serializePlaylistEntriesForCloud,
@@ -1085,9 +1086,12 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             if (url.endsWith('/library/playlists/favorites/doc') && method === 'PUT') {
                 if (forceFavConflict) {
                     forceFavConflict = false;
+                    favRev = 5;
+                    manifestRev += 1;
                     return new Response(JSON.stringify({ error: 'conflict' }), { status: 409 });
                 }
                 favRev += 1;
+                manifestRev += 1;
                 return new Response(JSON.stringify({
                     id: 'favorites',
                     revision: favRev,
@@ -1111,6 +1115,11 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
                     origin: null,
                     entries: [{ key: 'online:netease:trk-200', pos: 1000, addedAt: 999, track: winnerTrack }],
                 }), { status: 200 });
+            }
+            if (url.endsWith('/library/manifest/doc') && method === 'GET') {
+                return new Response(JSON.stringify({
+                    revision: manifestRev, playlists: [{ id: 'favorites', isFavorite: true, revision: favRev }], tags: [],
+                }));
             }
             if (url.endsWith('/library/manifest/doc') && method === 'PUT') {
                 manifestRev += 1;
@@ -1143,7 +1152,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(favPut?.body.entries.map((e: any) => e.key)).toEqual(['online:netease:trk-100']);
         expect(favPut?.body.entries[0].track.coverUrl).toBeNull();
 
-        // 2. Simulate local online change + HTTP 409 conflict on PUT -> pulls remote winner AND keeps local:disk-7!
+        // 2. A real PUT conflict keeps local edits until the user merges both copies.
         await writeFoliaPlaylists(async write => {
             const fav = (await readPlaylistRows()).find(r => r.isFavorite)!;
             await appendEntryRows(write, fav, [
@@ -1156,10 +1165,21 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         });
         forceFavConflict = true;
         await triggerHaloLibrarySyncNow();
+        expect(getHaloLibrarySyncSnapshot().status).toBe('conflict');
+        expect(getHaloLibrarySyncSnapshot().message).toContain('分别保留');
+        await resolveHaloLibraryConflict();
+        expect(getHaloLibrarySyncSnapshot().status).toBe('synced');
 
         const favAfter = (await readPlaylistRows()).find(r => r.isFavorite)!;
         const rowsAfter = await readEntryRows(favAfter.id);
-        expect(rowsAfter.map(r => r.key).sort()).toEqual(['local:disk-7', 'online:netease:trk-200']);
+        expect(rowsAfter.map(r => r.key).sort()).toEqual([
+            'local:disk-7', 'online:netease:trk-100', 'online:netease:trk-101', 'online:netease:trk-200',
+        ]);
+        const merged = calls.filter(c => c.method === 'PUT' && c.url.endsWith('/playlists/favorites/doc')).at(-1)!.body;
+        expect(merged.expectedRevision).toBe(5);
+        expect(merged.entries.map((e: { key: string }) => e.key)).toEqual([
+            'online:netease:trk-100', 'online:netease:trk-101', 'online:netease:trk-200',
+        ]);
         await appDatabase.local_music.delete('disk-7');
         await foliaPlaylistsDatabase.delete();
         await songNotesDatabase().delete();

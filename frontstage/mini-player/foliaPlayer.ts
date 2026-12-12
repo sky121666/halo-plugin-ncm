@@ -149,11 +149,11 @@ export interface FoliaPlayback {
     step(direction: -1 | 1): void;
     seek(seconds: number): void;
     clear(): void;
-    playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<void>;
-    playQueue(items: MiniTrack[], startIndex?: number): Promise<void>;
-    playPlaylist(playlistRef: string, startIndex?: number): Promise<void>;
+    playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>, signal?: AbortSignal): Promise<void>;
+    playQueue(items: MiniTrack[], startIndex?: number, signal?: AbortSignal): Promise<void>;
+    playPlaylist(playlistRef: string, startIndex?: number, signal?: AbortSignal): Promise<void>;
     playEntryPlaylist(fromEntry?: boolean, signal?: AbortSignal): Promise<void | 'binding-required' | 'empty'>;
-    restoreSharedSession(autoplay: boolean): Promise<boolean>;
+    restoreSharedSession(autoplay: boolean, signal?: AbortSignal): Promise<boolean>;
     openLyrics(): void;
     navigateToRoute(pathname: string): void;
     subscribe(change: () => void): () => void;
@@ -365,7 +365,7 @@ export class FoliaPlayer {
     private readonly authChannel: BroadcastChannel | null;
     private engine?: FoliaPlayback;
     private opening?: Promise<FoliaPlayback>;
-    private preparing?: Promise<void>;
+    private preparing?: { controller: AbortController; promise: Promise<void> };
     private unsubscribe?: () => void;
     private shell?: { dialog: HTMLDialogElement; status: HTMLDivElement };
     private swup?: MusicNavigation;
@@ -441,9 +441,7 @@ export class FoliaPlayer {
             if (!this.elsewhere) {
                 this.elsewhere = true;
                 this.gestureNeeded = false;
-                this.pendingOp?.abort();
-                this.pendingOp = undefined;
-                this.attempt?.finish('cancelled');
+                this.cancelPending();
                 this.publish();
             }
         } else if (msg.kind === 'release' && this.elsewhere) {
@@ -468,9 +466,7 @@ export class FoliaPlayer {
         this.notice = undefined;
         this.failure = reason;
         this.gestureNeeded = false;
-        this.pendingOp?.abort();
-        this.pendingOp = undefined;
-        this.attempt?.finish('cancelled');
+        this.cancelPending();
         try {
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
             window.sessionStorage.removeItem(LEGACY_SESSION_KEY);
@@ -692,28 +688,32 @@ export class FoliaPlayer {
     }
 
     prepare(): Promise<void> {
-        if (this.elsewhere) return Promise.resolve();
-        if (this.preparing) return this.preparing;
+        if (this.elsewhere || this.pendingOp) return Promise.resolve();
+        if (this.preparing && !this.preparing.controller.signal.aborted) return this.preparing.promise;
         if (this.engine?.controls && this.engine.controls.getQueue().length > 0) return Promise.resolve();
-        this.preparing = this.ready().then(async engine => {
-            if (!engine.view().track.id && !this.pendingOp) {
-                const restored = await engine.restoreSharedSession(false);
-                if (!restored && !engine.view().track.id && !this.pendingOp) {
-                    const notice = await engine.playEntryPlaylist(false);
-                    if (notice === 'binding-required' || notice === 'empty') {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const promise = this.ready().then(async engine => {
+            if (!signal.aborted && !engine.view().track.id) {
+                const restored = await engine.restoreSharedSession(false, signal);
+                if (!signal.aborted && !restored && !engine.view().track.id) {
+                    const notice = await engine.playEntryPlaylist(false, signal);
+                    if (!signal.aborted && (notice === 'binding-required' || notice === 'empty')) {
                         this.notice = notice;
                     }
                 }
             }
-            this.update();
+            if (!signal.aborted) this.update();
         }).catch((err: unknown) => {
+            if (signal.aborted) return;
             this.failure = err instanceof Error ? err.message : '播放器加载失败，点击重试';
             this.publish();
             throw err;
         }).finally(() => {
-            this.preparing = undefined;
+            if (this.preparing?.controller === controller) this.preparing = undefined;
         });
-        return this.preparing;
+        this.preparing = { controller, promise };
+        return promise;
     }
 
     async bootstrap(resumeEnabled: boolean, autoPlay: boolean): Promise<void> {
@@ -724,8 +724,8 @@ export class FoliaPlayer {
         if (this.elsewhere || this.userActed) return;
         const preview = this.visibleSavedPreview();
         if (resumeEnabled && preview?.playing) {
-            await this.runWithEngine(async engine => {
-                await engine.restoreSharedSession(true);
+            await this.runWithEngine(async (engine, signal) => {
+                await engine.restoreSharedSession(true, signal);
             });
             return;
         }
@@ -767,7 +767,7 @@ export class FoliaPlayer {
                 await engine.resume();
                 return;
             }
-            const restored = await engine.restoreSharedSession(true);
+            const restored = await engine.restoreSharedSession(true, signal);
             if (!restored && !signal.aborted) {
                 const notice = await engine.playEntryPlaylist(false, signal);
                 if (!signal.aborted && (notice === 'binding-required' || notice === 'empty')) {
@@ -784,9 +784,7 @@ export class FoliaPlayer {
         if (this.elsewhere) return;
         this.userActed = true;
         if (this.pendingOp) {
-            this.pendingOp.abort();
-            this.pendingOp = undefined;
-            this.attempt?.finish('cancelled');
+            this.cancelPending();
             this.publish();
             return;
         }
@@ -798,25 +796,24 @@ export class FoliaPlayer {
     }
 
     pause(): void {
-        if (this.pendingOp) {
-            this.pendingOp.abort();
-            this.pendingOp = undefined;
-            this.attempt?.finish('cancelled');
-            this.publish();
-        }
+        this.userActed = true;
+        this.cancelPending();
         this.engine?.pause();
+        this.publish();
     }
 
     step(direction: -1 | 1): void {
         this.userActed = true;
         if (this.elsewhere) return;
+        this.cancelPending();
         if (this.engine) {
             this.engine.step(direction);
+            this.publish();
             return;
         }
-        void this.runWithEngine(async engine => {
-            await engine.restoreSharedSession(false);
-            engine.step(direction);
+        void this.runWithEngine(async (engine, signal) => {
+            await engine.restoreSharedSession(false, signal);
+            if (!signal.aborted) engine.step(direction);
         });
     }
 
@@ -826,13 +823,12 @@ export class FoliaPlayer {
     }
 
     clear(): void {
+        this.userActed = true;
         this.savedPreview = null;
         this.notice = undefined;
         this.failure = undefined;
         this.gestureNeeded = false;
-        this.pendingOp?.abort();
-        this.pendingOp = undefined;
-        this.attempt?.finish('cancelled');
+        this.cancelPending();
         try {
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
             window.sessionStorage.removeItem(LEGACY_SESSION_KEY);
@@ -845,26 +841,40 @@ export class FoliaPlayer {
 
     async playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<void> {
         this.userActed = true;
-        await this.runWithEngine(engine => engine.playTrack(ref, meta));
+        this.attempt?.finish('cancelled');
+        await this.runWithEngine((engine, signal) => engine.playTrack(ref, meta, signal));
     }
 
     async playQueue(items: MiniTrack[], startIndex = 0): Promise<void> {
         this.userActed = true;
-        await this.runWithEngine(engine => engine.playQueue(items, startIndex));
+        this.attempt?.finish('cancelled');
+        await this.runWithEngine((engine, signal) => engine.playQueue(items, startIndex, signal));
     }
 
     async playPlaylist(playlistRef: string, startIndex = 0): Promise<void> {
         this.userActed = true;
-        await this.runWithEngine(engine => engine.playPlaylist(playlistRef, startIndex));
+        this.attempt?.finish('cancelled');
+        await this.runWithEngine((engine, signal) => engine.playPlaylist(playlistRef, startIndex, signal));
     }
 
     playAt(index: number): boolean {
         this.userActed = true;
-        return this.engine?.controls?.playAt(index) ?? false;
+        if (!this.engine?.controls?.playAt(index)) return false;
+        this.cancelPending();
+        this.publish();
+        return true;
+    }
+
+    private cancelPending(): void {
+        this.preparing?.controller.abort();
+        this.pendingOp?.abort();
+        this.pendingOp = undefined;
+        this.attempt?.finish('cancelled');
     }
 
     private async runWithEngine(task: (engine: FoliaPlayback, signal: AbortSignal) => Promise<void> | void): Promise<void> {
         if (this.elsewhere) return;
+        this.preparing?.controller.abort();
         this.pendingOp?.abort();
         const req = this.pendingOp = new AbortController();
         this.failure = undefined;

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getHaloProviderDescriptors, setHaloProviderDescriptors } from '../../../src/halo/haloAuthFlows';
 import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
 import { loadHaloFeaturedPlaylists } from '../../../src/halo/haloFeaturedStore';
-import { playHaloEntryPlaylist } from '../../../src/halo/haloDirectAndSession';
+import { loadHaloPlaylistSongs, playHaloEntryPlaylist } from '../../../src/halo/haloDirectAndSession';
 import { resetHaloPrivacyScopeForTests, setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
 import { encodeResourceRef } from '../../../src/halo/resourceRef';
 import { makeSongCurrent } from '../../../src/components/app/playback/currentSong';
@@ -23,6 +23,10 @@ const provider = 'fixture-source';
 const playlistRef = encodeResourceRef({ provider, serverId: null, kind: 'PLAYLIST', itemId: 'fixture-list' });
 const config = document.createElement('script');
 const calls: string[] = [];
+
+function track(index: number) {
+    return { ref: { provider, serverId: null, kind: 'TRACK', itemId: String(index) }, title: `Song ${index}` };
+}
 
 const descriptor = (overrides: Partial<HaloProviderDescriptorDto> = {}): HaloProviderDescriptorDto => ({
     id: provider,
@@ -134,5 +138,113 @@ describe('Halo entry playlist reuses the startup reads', () => {
 
         expect(playSong).not.toHaveBeenCalled();
         expect(usePlaybackStore.getState().currentSong).toBeNull();
+    });
+});
+
+describe('Halo whole-playlist playback', () => {
+    it('starts the default playlist with all 230 rows even when the source caps pages at 100', async () => {
+        setHaloProviderDescriptors([descriptor()]);
+        await loadHaloFeaturedPlaylists();
+        const offsets: number[] = [];
+        vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+            const url = new URL(input, location.href);
+            expect(url.pathname).toBe(`/music/v1/catalog/${playlistRef}`);
+            expect(url.searchParams.has('expectedBindingId')).toBe(false);
+            expect(new Headers(init.headers).has('X-Music-Expected-Owner')).toBe(false);
+            const start = Number(url.searchParams.get('offset'));
+            offsets.push(start);
+            const nextOffset = Math.min(230, start + 100);
+            const tracks = Array.from({ length: nextOffset - start }, (_, i) => track(start + i + 1));
+            return Response.json({ tracks, total: 230, hasMore: nextOffset < 230, nextOffset });
+        });
+
+        await playHaloEntryPlaylist({ playSong });
+
+        expect(offsets).toEqual([0, 100, 200]);
+        expect(playSong).toHaveBeenCalledTimes(1);
+        const queue = playSong.mock.calls[0]![1]!;
+        expect(queue).toHaveLength(230);
+        expect(queue[150].name).toBe('Song 151');
+        expect(queue[229].name).toBe('Song 230');
+    });
+
+    it('pins personal requests to one owner and binding across empty pages and duplicate rows', async () => {
+        setActivePrivacyScope('listener', { [provider]: { bindingId: 'bound', serverId: null, authzEpoch: 1 } });
+        const offsets: number[] = [];
+        const responses = [
+            { summary: { coverUrl: 'cover' }, tracks: [track(1)], hasMore: true, nextOffset: 5 },
+            { tracks: [], hasMore: true, nextOffset: 19 },
+            { tracks: [track(1), track(2)], hasMore: false, total: 200 },
+        ];
+        vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+            const query = new URL(input, location.href).searchParams;
+            expect(query.get('expectedBindingId')).toBe('bound');
+            expect(new Headers(init.headers).get('X-Music-Expected-Owner')).toBe('listener');
+            expect(init).toMatchObject({ cache: 'no-store', redirect: 'manual' });
+            offsets.push(Number(query.get('offset')));
+            return Response.json(responses.shift());
+        });
+
+        const songs = await loadHaloPlaylistSongs(playlistRef, { personal: true });
+
+        expect(offsets).toEqual([0, 5, 19]);
+        expect(songs.map(song => song.id)).toEqual(['1', '1', '2']);
+        expect(songs[2].album?.coverUrl).toBe('cover');
+    });
+
+    it('uses the maximum catalog page size for large lists and honors total without hasMore', async () => {
+        const fetch = vi.fn(async (input: string) => {
+            const query = new URL(input, location.href).searchParams;
+            const offset = Number(query.get('offset'));
+            const count = Math.min(5001 - offset, Number(query.get('limit')));
+            return Response.json({ tracks: Array.from({ length: count }, (_, i) => track(offset + i)), total: 5001 });
+        });
+        vi.stubGlobal('fetch', fetch);
+        const queue = await loadHaloPlaylistSongs(playlistRef);
+        expect(queue).toHaveLength(5001);
+        expect(fetch).toHaveBeenCalledTimes(11);
+    });
+
+    it.each([0, -1, 0.5, 10_001])('rejects a stalled or invalid cursor %s without looping', async nextOffset => {
+        const fetch = vi.fn(async () => Response.json({ tracks: [], hasMore: true, nextOffset }));
+        vi.stubGlobal('fetch', fetch);
+        await expect(loadHaloPlaylistSongs(playlistRef)).rejects.toThrow();
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('propagates rate limiting without retries or a truncated queue', async () => {
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({ tracks: [track(1)], hasMore: true }))
+            .mockResolvedValueOnce(Response.json({}, { status: 429, headers: { 'Retry-After': '10' } }));
+        vi.stubGlobal('fetch', fetch);
+        await expect(loadHaloPlaylistSongs(playlistRef)).rejects.toMatchObject({ status: 429, retryAfterMs: 10_000 });
+        expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['abort', 'cancel', 'rebind'])('discards all pages on %s during a later fetch', async reason => {
+        const controller = new AbortController();
+        let cancelled = false;
+        const binding = { serverId: null, authzEpoch: 1, bindingId: 'original' };
+        setActivePrivacyScope('listener', { [provider]: binding });
+        const fetch = vi.fn(async (input: string, init: RequestInit) => {
+            expect(init.signal).toBe(controller.signal);
+            if (new URL(input, location.href).searchParams.get('offset') === '1') {
+                if (reason === 'abort') {
+                    controller.abort();
+                    throw controller.signal.reason;
+                }
+                if (reason === 'cancel') cancelled = true;
+                if (reason === 'rebind') {
+                    setActivePrivacyScope('listener', { [provider]: { ...binding, bindingId: 'replacement' } });
+                    setActivePrivacyScope('listener', { [provider]: binding });
+                }
+            }
+            return Response.json({ tracks: [track(1)], hasMore: true });
+        });
+        vi.stubGlobal('fetch', fetch);
+        await expect(loadHaloPlaylistSongs(playlistRef, {
+            personal: true, signal: controller.signal, isCancelled: () => cancelled,
+        })).resolves.toEqual([]);
+        expect(fetch).toHaveBeenCalledTimes(2);
     });
 });
