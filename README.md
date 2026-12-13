@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.4-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.5-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -26,16 +26,16 @@
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
 
-### v1.0.4 更新与升级
+### v1.0.5 更新与升级
 
-> **升级前请备份 Halo 数据库。** 本版调整了个人资料库的存储方式。多实例站点请统一升级，避免新旧版本同时写入。建立新索引后，回退需同时恢复升级前的数据库和插件。[升级与回退说明](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/构建与发布.md#个人资料库升级与回退)
+> **升级前请备份 Halo 数据库，升级后刷新已打开的音乐页和文章页。** 从 v1.0.3 或更早版本升级时，请先阅读[个人资料库升级与回退说明](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/构建与发布.md#个人资料库升级与回退)。多实例站点请统一升级，避免新旧版本同时写入。
 
-- **站点流量**　在「工具 → 网抑云 → 音源」展开「转发流量」，查看实时速率、近 60 秒趋势及今日、本月用量。直连不计。悬停或点按音源旁的标签可查看传输方式。网易云和酷狗可单独关闭云盘播放，保留浏览和歌词。
-- **播放体验**　长歌单读到目标曲目就起播，其余曲目在后台追加。暂停换页保留进度，队列区分重复曲目和同 ID 的公开、云盘歌曲。文章卡片支持键盘操作，起播失败时可重试或打开详情。
-- **同步与恢复**　合并前能核对歌单、笔记和速记簿差异。修改偏好后再撤销，刷新页面也会保留最终选择。清空备份、清除偏好和回退站点默认均需确认。旧页面请刷新后再操作。
-- **音源与账号**　修复网易云游客首次打开歌单偶发的 400 错误。QQ 登录失效时会先尝试续期，必要时可直接重新连接。切换音源后，迟到的响应不会覆盖当前列表。
+- **小播放器**　在文章页听歌时，首次展开才加载完整界面。暂停后拖动进度条会保持暂停，刷新后可从选定位置继续。弱网加载失败后可以手动重试。
+- **歌词与音源**　自动匹配歌词时跳过明确下架的候选，仍可手动检索。酷狗云盘播放链接提前失效时，下一次请求会重新取链。
+- **同步与恢复**　离线重开后先核对云端版本。其他设备已修改或清空偏好时，保留本机草稿，由你选择使用哪一份。资料库分批清理，单条记录失败后仍可继续处理其他记录。
+- **管理与操作**　切换绑定音源时，旧请求不会关闭新窗口。流量面板减少刷新时的跳动。小播放器和文章卡片响应系统的「减少动态效果」设置。
 
-[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.4) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.4/docs/Folia-Web-适配验收.md)
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.5) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/Folia-Web-适配验收.md)
 
 ### 📀 歌单可用范围速览
 
@@ -100,6 +100,8 @@ OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/pro
 ---
 
 ## ⚡ 主题快速接入（无需单独打包 Folia）
+
+主题菜单使用 `/music`，绑定音源使用 `/uc/music`，资料库使用 `/music/library`。自绘控件、歌词胶囊与文章换页见[主题接入示例](docs/站点小播放器接入.md)。与未发布开发版联调时可[从 JAR 隔离验证](docs/构建与发布.md#主题隔离联调)。
 
 | 能力 | 接入方式 |
 | :--- | :--- |

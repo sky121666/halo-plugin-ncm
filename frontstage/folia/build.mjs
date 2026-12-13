@@ -6,6 +6,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { replayPatch } from './replayPatch.mjs';
 import { optimizeFoliaAssets } from './optimizeAssets.mjs';
 
 /**
@@ -15,6 +16,7 @@ import { optimizeFoliaAssets } from './optimizeAssets.mjs';
  * 用法：
  *   node build.mjs                         完整构建并输出 static/folia + 轻量 AGPL 源码归档
  *   node build.mjs --check                 运行类型检查、Halo 适配层及上游补丁相关测试
+ *   node build.mjs --check --player-resources <dir> 另用 Chromium 验证已打包的播放器
  *   node build.mjs --archive               仅生成并校验 AGPL 源码归档（不跑 vite build）
  *   node build.mjs --archive --include-upstream --out <dir> --archive-name <file>
  */
@@ -104,7 +106,8 @@ function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath
     cpSync(join(directory, 'build.mjs'), join(bundleStage, 'frontstage/folia/build.mjs'));
     const optimizerPath = join(directory, 'optimizeAssets.mjs');
     if (existsSync(optimizerPath)) cpSync(optimizerPath, join(bundleStage, 'frontstage/folia/optimizeAssets.mjs'));
-    if (existsSync(patchFile)) cpSync(patchFile, join(bundleStage, 'frontstage/folia/upstream.patch'));
+    cpSync(join(directory, 'replayPatch.mjs'), join(bundleStage, 'frontstage/folia/replayPatch.mjs'));
+    cpSync(patchFile, join(bundleStage, 'frontstage/folia/upstream.patch'));
     if (existsSync(adapterDir)) cpSync(adapterDir, join(bundleStage, 'frontstage/folia/adapter'), { recursive: true });
     const testsDir = join(directory, 'tests');
     if (existsSync(testsDir)) cpSync(testsDir, join(bundleStage, 'frontstage/folia/tests'), { recursive: true });
@@ -170,9 +173,7 @@ function stageProject(workDir, modelsDir) {
     const project = join(workDir, 'upstream');
     mkdirSync(project);
     run('tar', ['-xzf', archivePath, '--strip-components=1', '-C', project], workDir);
-    if (existsSync(patchFile) && readFileSync(patchFile, 'utf8').trim().length > 0) {
-        run('patch', ['-p1', '--batch', '--forward', '-i', patchFile], project);
-    }
+    const patchedTests = replayPatch(project, patchFile, cleanEnv);
     if (existsSync(adapterDir)) {
         cpSync(adapterDir, join(project, 'src/halo'), { recursive: true });
     }
@@ -184,7 +185,7 @@ function stageProject(workDir, modelsDir) {
         }
     }
     cpSync(modelsDir, join(project, 'src/halo/generated'), { recursive: true });
-    return project;
+    return { project, patchedTests };
 }
 
 const cliArgs = process.argv.slice(2);
@@ -200,6 +201,8 @@ function readArgValue(flag) {
 
 const modeArchiveOnly = cliArgs.includes('--archive');
 const modeCheck = cliArgs.includes('--check');
+const playerResources = readArgValue('--player-resources');
+if (playerResources && !modeCheck) throw new Error('--player-resources requires --check');
 const includeUpstreamOverride = cliArgs.includes('--include-upstream');
 const archiveOutOverride = readArgValue('--out');
 const archiveNameOverride = readArgValue('--archive-name');
@@ -208,14 +211,12 @@ const archiveOptions = {
     archiveName: archiveNameOverride || manifest.archive.filename,
 };
 
-mkdirSync(cacheDir, { recursive: true });
-const workDir = mkdtempSync(join(buildDir, 'stage-'));
-try {
+function build(workDir) {
     ensureUpstreamArchive(workDir);
     const modelsDir = join(workDir, 'api-models');
     collectGeneratedModels(modelsDir);
 
-    const project = stageProject(workDir, modelsDir);
+    const { project, patchedTests } = stageProject(workDir, modelsDir);
     const upstreamLicense = join(project, 'LICENSE');
 
     if (modeArchiveOnly) {
@@ -227,25 +228,42 @@ try {
         }
         writeSourceBundle(out, workDir, modelsDir, upstreamLicense, project, archiveOptions);
         console.log(`AGPL source archive verified and written to ${out}`);
-        process.exit(0);
+        return;
     }
 
     run('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'], project);
 
     if (modeCheck) {
         const testsDir = join(directory, 'tests');
-        if (existsSync(testsDir)) {
-            cpSync(testsDir, join(project, 'test/unit/halo'), { recursive: true });
+        run(process.execPath, ['--test', join(testsDir, 'replayPatch.test.mjs')], project);
+        cpSync(testsDir, join(project, 'test/unit/halo'), { recursive: true });
+        const filters = new Set([
+            'test/unit/halo',
+            ...patchedTests,
+            'test/unit/onlinePlayback.test.ts',
+            'test/unit/playback/currentSongPlaySong.test.ts',
+            'test/unit/playback/playbackNeighbors.test.ts',
+            'test/unit/library/inactiveSurfaceFocus.test.ts',
+            'test/unit/i18n',
+            'test/unit/command-palette/commandSearchIndex.test.ts',
+            'test/unit/command-palette/commandRegistryContract.test.ts',
+            'test/unit/command-palette/commandPinyinDictionary.test.ts',
+            'test/unit/login/loginHostState.test.ts',
+            'test/unit/login/loginWindowDom.test.ts',
+            'test/unit/scratchpad',
+            'test/unit/settings/settingsNavigationFaults.test.ts',
+            'test/unit/hifi/sourceSpec.test.ts',
+            'test/unit/services/localMusicService.test.ts',
+            'test/unit/utils/metadataParserTypeHint.test.ts',
+        ]);
+        // Vitest 在其他筛选项命中时会静默忽略升级后已移走的路径。
+        for (const filter of filters) {
+            if (!existsSync(join(project, filter))) throw new Error(`Missing Folia test path: ${filter}`);
         }
         run('npm', ['run', 'typecheck'], project);
-        if (existsSync(testsDir)) {
-            run('npm', [
-                'test', '--', 'test/unit/halo',
-                'test/unit/onlinePlayback.test.ts',
-                'test/unit/playback/currentSongPlaySong.test.ts',
-                'test/unit/playback/playbackNeighbors.test.ts',
-                'test/unit/library/inactiveSurfaceFocus.test.ts',
-            ], project);
+        run('npm', ['test', '--', ...filters], project);
+        if (playerResources) {
+            run('node', ['test/unit/halo/verifyPlayer.mjs', resolve(playerResources)], project);
         }
         console.log(`folia-major check passed at ${revision.slice(0, 12)}`);
     } else {
@@ -254,6 +272,8 @@ try {
         const buildEnv = {
             ...cleanEnv,
             FOLIA_BASE_PATH: basePath,
+            // Halo registers its own providers. The standalone Web adapters would never run here.
+            FOLIA_BUNDLED_SOURCES: '',
             VITE_LIBRARY_INITIAL_SUITE: 'grid',
             FOLIA_DISABLE_PWA: manifest.build.disablePwa ? '1' : '0',
             VERCEL_GIT_COMMIT_SHA: revision,
@@ -294,6 +314,12 @@ try {
         renameSync(staging, outputDir);
         console.log(`folia-major packaged at ${revision.slice(0, 12)}`);
     }
+}
+
+mkdirSync(cacheDir, { recursive: true });
+const workDir = mkdtempSync(join(buildDir, 'stage-'));
+try {
+    build(workDir);
 } finally {
     rmSync(workDir, { recursive: true, force: true });
 }

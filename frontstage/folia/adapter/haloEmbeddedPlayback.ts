@@ -25,6 +25,7 @@ import { shownLoopMode } from '../utils/loopMode';
 import { whenHaloFrontstageReady } from './entry';
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson } from './haloApi';
 import { describeHaloFailure } from './haloPlaybackFailure';
+import { clampHaloTrialPosition } from './haloTrialPlayback';
 import {
     handleHaloDirectRoute,
     invalidateHaloEntryPlaylist,
@@ -572,9 +573,30 @@ export function useHaloEmbeddedPlayback(actions: HaloEmbeddedActions): void {
                 else void actionsRef.current.handleNextTrack();
             },
             seek: (seconds: number) => {
-                if (Number.isFinite(seconds)) {
-                    actionsRef.current.seekMainAudio(Math.max(0, seconds));
+                if (disposed || !Number.isFinite(seconds)) return;
+                const state = usePlaybackStore.getState();
+                if (!state.currentSong || state.isLoadingToPlay) return;
+                const actions = actionsRef.current;
+                const target = Math.max(0, seconds);
+                if (selectDisplayPlayerState(state) === PlayerState.PLAYING) {
+                    actions.seekMainAudio(target);
+                    return;
                 }
+                // Folia's own seek resumes playback. A theme slider must preserve a pause,
+                // including a queue prepared before the audio deck has a source.
+                if (state.transitionDisplay) return;
+                const audio = actions.audioRef.current;
+                const duration = selectDisplayDuration(state);
+                const position = clampHaloTrialPosition(duration > 0 ? Math.min(target, duration) : target,
+                    state.audioSrc && audio ? omni.previewDurationSecOfAudioSource(audio.currentSrc) : undefined);
+                if (state.audioSrc && audio && audio.readyState >= 1) {
+                    actions.pendingResumeTimeRef.current = null;
+                    audio.currentTime = position;
+                } else {
+                    actions.pendingResumeTimeRef.current = position || null;
+                }
+                currentTime.set(position);
+                changed();
             },
             clear: () => {
                 if (disposed) return;

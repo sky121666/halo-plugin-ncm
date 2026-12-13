@@ -142,16 +142,26 @@ public final class MediaModels {
         }
     }
 
-    /** 构造上游受控代理请求描述（由 core 媒体代理引擎执行 SSRF/SPKI/Range/魔数嗅探）。 */
+    /**
+     * 构造上游受控代理请求描述（由 core 媒体代理引擎执行 SSRF/SPKI/Range/魔数嗅探）。
+     * @param invalidateRejectedUrl 音频上游返回 403/410 时仅失效本次命中的缓存，不阻塞、不发起请求。
+     */
     public record UpstreamMediaRequest(
         String method,
         String url,
         Map<String, List<String>> headers,
         boolean expectImage,
-        long maxBytes
+        long maxBytes,
+        Runnable invalidateRejectedUrl
     ) {
+        public UpstreamMediaRequest(String method, String url, Map<String, List<String>> headers,
+                                    boolean expectImage, long maxBytes) {
+            this(method, url, headers, expectImage, maxBytes, () -> {});
+        }
+
         public UpstreamMediaRequest {
             headers = headers == null ? Map.of() : Map.copyOf(headers);
+            Objects.requireNonNull(invalidateRejectedUrl, "invalidateRejectedUrl");
         }
     }
 }

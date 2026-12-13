@@ -17,7 +17,7 @@ import {
   VTag,
   vClosePopper,
 } from '@halo-dev/components'
-import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
+import { computed, type DirectiveBinding, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import RiAddLine from '~icons/ri/add-line'
 import RiArrowDownSLine from '~icons/ri/arrow-down-s-line'
@@ -55,6 +55,16 @@ import ProviderServerModals, {
   type ShowcaseTarget,
 } from './providers/ProviderServerModals.vue'
 import ProviderTraffic from './providers/ProviderTraffic.vue'
+
+// Halo 2.27 的 VSwitch 把外部属性放在容器上，内部按钮的 aria-checked 固定为 false。
+function vSwitchState(
+  container: HTMLElement,
+  { value }: DirectiveBinding<{ label: string; checked: boolean }>,
+) {
+  const control = container.querySelector('[role="switch"]')
+  control?.setAttribute('aria-label', value.label)
+  control?.setAttribute('aria-checked', String(value.checked))
+}
 
 interface RowDraft {
   enabled: boolean
@@ -728,11 +738,15 @@ onMounted(() => {
 
             <!-- 启停 -->
             <td>
-              <span v-if="drafts[prov.id]" class="wb-switch-cell">
-                <VSwitch
-                  v-model="drafts[prov.id]!.enabled"
-                  :disabled="saving"
-                />
+              <span
+                v-if="drafts[prov.id]"
+                v-switch-state="{
+                  label: `启用 ${prov.displayName}`,
+                  checked: drafts[prov.id]!.enabled,
+                }"
+                class="wb-switch-cell"
+              >
+                <VSwitch v-model="drafts[prov.id]!.enabled" :disabled="saving" />
               </span>
             </td>
 
@@ -836,6 +850,7 @@ onMounted(() => {
                       type="button"
                       class="wb-stepper-btn"
                       aria-label="减少名额"
+                      :aria-description="prov.displayName"
                       :disabled="saving || drafts[prov.id]!.effectiveMaxBindings <= 0"
                       @click="stepQuota(prov.id, -1)"
                     >
@@ -855,7 +870,11 @@ onMounted(() => {
                       type="button"
                       class="wb-stepper-btn"
                       aria-label="增加名额"
-                      :disabled="saving || drafts[prov.id]!.effectiveMaxBindings >= quotas[prov.id]!.maxAllowedBindings"
+                      :aria-description="prov.displayName"
+                      :disabled="
+                        saving ||
+                        drafts[prov.id]!.effectiveMaxBindings >= quotas[prov.id]!.maxAllowedBindings
+                      "
                       @click="stepQuota(prov.id, 1)"
                     >
                       +
@@ -1060,6 +1079,7 @@ onMounted(() => {
     <template #playback>
       <div
         v-if="inspectingProvider && inspectingDraft?.cloudPlaybackEnabled !== undefined"
+        v-switch-state="{ label: '云盘播放', checked: inspectingDraft.cloudPlaybackEnabled }"
         class="wb-row wb-row--between"
       >
         <div class="wb-stack">
@@ -1075,11 +1095,7 @@ onMounted(() => {
             关闭详情后点「应用」生效
           </span>
         </div>
-        <VSwitch
-          v-model="inspectingDraft.cloudPlaybackEnabled"
-          aria-label="云盘播放"
-          :disabled="saving"
-        />
+        <VSwitch v-model="inspectingDraft.cloudPlaybackEnabled" :disabled="saving" />
       </div>
     </template>
   </ProviderInspectorDrawer>

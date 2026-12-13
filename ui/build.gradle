@@ -32,16 +32,31 @@ tasks.register('pnpmCheck', PnpmTask) {
     dependsOn tasks.named('pnpmInstall')
 }
 
+def miniPlayerSource = rootProject.layout.projectDirectory.dir('frontstage/mini-player')
+def miniPlayerModules = layout.buildDirectory.dir('mini-player-modules')
+
+// Keep the paths imported by pages that were cached before index.js became self-contained.
+tasks.register('buildMiniPlayerModules', PnpmTask) {
+    group = 'build'
+    description = 'Type-check and emit legacy MIT player modules'
+    dependsOn tasks.named('pnpmInstall')
+    inputs.dir(miniPlayerSource)
+    inputs.files('package.json', 'pnpm-lock.yaml')
+    outputs.dir(miniPlayerModules)
+    // tsc leaves a removed source's output behind on incremental builds.
+    doFirst { miniPlayerModules.get().asFile.deleteDir() }
+    args = ['exec', 'tsc', '--project', miniPlayerSource.file('tsconfig.json').asFile.absolutePath,
+        '--outDir', miniPlayerModules.get().asFile.absolutePath]
+}
+
 tasks.register('buildMiniPlayer', PnpmTask) {
     group = 'build'
-    description = 'Compile the theme-independent window.MusicPlayer mini-player'
-    dependsOn tasks.named('pnpmInstall')
-    def source = rootProject.layout.projectDirectory.dir('frontstage/mini-player')
-    def destination = layout.buildDirectory.dir('mini-player')
-    inputs.dir(source)
-    outputs.dir(destination)
-    args = ['exec', 'tsc', '--project', source.file('tsconfig.json').asFile.absolutePath,
-        '--outDir', destination.get().asFile.absolutePath]
+    description = 'Bundle the theme-independent MIT mini-player'
+    dependsOn tasks.named('buildMiniPlayerModules')
+    inputs.dir(miniPlayerModules)
+    inputs.files('vite.mini.config.ts', 'package.json', 'pnpm-lock.yaml')
+    outputs.dir(layout.buildDirectory.dir('mini-player'))
+    args = ['exec', 'vite', 'build', '--config', 'vite.mini.config.ts']
 }
 
 tasks.register('buildQrHelper', PnpmTask) {

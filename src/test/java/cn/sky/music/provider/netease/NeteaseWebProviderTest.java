@@ -638,6 +638,44 @@ class NeteaseWebProviderTest {
     }
 
     @Test
+    void lyricFallbackKeepsCreditTextAndRemovesTimingWithoutChangingRawTracks() throws Exception {
+        String credits = """
+            {"t":0,"c":[{"tx":"作曲: "},{"tx":"甲 [乙]","uid":12}]}
+            """;
+        String yrc = credits + "[1000,500](1000,250,0)你(1250,250,0)好";
+        String lrc = credits + "[00:01.00]<00:01.00>你<00:01.25>好";
+        var fixture = new Fixture(call("https://interface.music.163.com/eapi/song/lyric/v1",
+            JSON.writeValueAsString(Map.of("code", 200, "yrc", Map.of("lyric", yrc), "lrc", Map.of("lyric", lrc)))));
+
+        var tracks = fixture.provider.getLyrics(USER, "91").block().tracks();
+        assertThat(tracks).extracting(LyricTrack::content).containsExactly(yrc, lrc);
+        assertThat(tracks).extracting(LyricTrack::fallbackText).containsExactly("作曲: 甲 [乙]\n你好", "作曲: 甲 [乙]\n你好");
+        fixture.assertExhausted();
+    }
+
+    @Test
+    void lyricFallbackPreservesLiteralPunctuationAndDoesNotRejectMalformedCreditLines() throws Exception {
+        String text = "{未完成}\n[00:01.00][副歌]你好[00:01.25] (1,2,3)\n[00:02.00]第二行";
+        var fixture = new Fixture(call("https://interface.music.163.com/eapi/song/lyric/v1",
+            JSON.writeValueAsString(Map.of("code", 200, "lrc", Map.of("lyric", text)))));
+
+        var track = fixture.provider.getLyrics(USER, "91").block().tracks().getFirst();
+        assertThat(track.fallbackText()).isEqualTo("{未完成}\n[副歌]你好 (1,2,3)\n第二行");
+        fixture.assertExhausted();
+    }
+
+    @Test
+    void instrumentalMarkerStillWorksWithInlineTimestamps() {
+        var fixture = new Fixture(call("https://interface.music.163.com/eapi/song/lyric/v1", """
+            {"code":200,"lrc":{"lyric":"[00:00.00]纯[00:00.50]音乐，请欣赏"}}
+            """));
+        var doc = fixture.provider.getLyrics(USER, "91").block();
+        assertThat(doc.instrumental()).isTrue();
+        assertThat(doc.tracks()).isEmpty();
+        fixture.assertExhausted();
+    }
+
+    @Test
     void timedLyricsPreserveWordTranslationsAndChorusMilliseconds() {
         var fixture = new Fixture(call("https://interface.music.163.com/eapi/song/lyric/v1", """
             {"code":200,"yrc":{"lyric":"[3000,400](3000,400,0)Original"},

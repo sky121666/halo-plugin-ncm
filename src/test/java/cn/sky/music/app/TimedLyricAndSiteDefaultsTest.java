@@ -45,17 +45,31 @@ class TimedLyricAndSiteDefaultsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"qrc", "krc"})
+    @ValueSource(strings = {"qrc", "krc", "yrc"})
     void retainsWordTimedFormatsAndProvidesLineTimesWithoutLrc(String format) {
-        String lyric = "qrc".equals(format)
-            ? "<LyricInfo LyricContent=\"[1000,1200]木(1000,600)兰(1600,600)\"/>"
-            : "[1000,1200]<0,600,0>木<600,600,0>兰";
+        String lyric = switch (format) {
+            case "qrc" -> "<LyricInfo LyricContent=\"[1000,1200]木(1000,600)兰(1600,600)\"/>";
+            case "yrc" -> "[1000,1200](1000,600,0)木(1600,600,0)兰";
+            default -> "[1000,1200]<0,600,0>木<600,600,0>兰";
+        };
         var doc = new LyricDocument(new ResourceRef("qq", null, ResourceKind.TRACK, "12345"), false, false,
             List.of(new LyricTrack("orig", "main", format, "1", "ms", lyric, "木兰")));
 
         Map<String, Object> payload = MusicFrontstageRouter.toTimedLyricPayload(doc);
 
         assertThat(payload.get("formats")).isEqualTo(Map.of(format, lyric));
+        assertThat(payload.get("lines")).isEqualTo(List.of(Map.of("t", 1000L, "text", "木兰")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[00:01.00]<00:01.00>木<00:01.60>兰", "[00:01.00]木[00:01.60]兰[00:02.20]"})
+    void enhancedLrcUsesOnlyTheLineStartAndKeepsTheOriginalFormat(String raw) {
+        var doc = new LyricDocument(new ResourceRef("netease", null, ResourceKind.TRACK, "12345"), false, false,
+            List.of(new LyricTrack("orig", "main", "enhanced-lrc", "1", "ms", raw, "木兰")));
+
+        Map<String, Object> payload = MusicFrontstageRouter.toTimedLyricPayload(doc);
+
+        assertThat(payload.get("formats")).isEqualTo(Map.of("enhanced-lrc", raw));
         assertThat(payload.get("lines")).isEqualTo(List.of(Map.of("t", 1000L, "text", "木兰")));
     }
 

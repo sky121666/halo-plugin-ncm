@@ -29,11 +29,13 @@ const selectedFlowId = ref('')
 const serverId = ref('')
 const servers = ref<MusicUcNasServerView[]>([])
 const serversLoading = ref(false)
+const serverLoadFailed = ref(false)
+const serverRetry = ref(0)
 const inputFields = reactive<Record<string, string>>({})
 const riskAck = ref(false)
 const riskToken = ref('')
 
-const activeStart = ref<MusicUcBindingStartView | null>(null)
+const activeStart = ref<(MusicUcBindingStartView & { providerId: string }) | null>(null)
 const qrDataUrl = ref('')
 const pollState = ref<MusicUcBindingPollView | null>(null)
 const busy = ref(false)
@@ -105,6 +107,7 @@ function clearCredentialInputsOnly() {
 
 function resetSession() {
   sessionVersion++
+  busy.value = false
   stopPolling()
   activeStart.value = null
   qrDataUrl.value = ''
@@ -116,22 +119,23 @@ function resetSession() {
   }
 }
 
-async function loadServers(pid: string) {
-  if (!isManaged.value) {
-    servers.value = []
-    serverId.value = ''
-    return
-  }
-  serversLoading.value = true
+function abandonSession() {
+  // The provider prop may already point at the next source. Cancel only the original operation.
+  const start = activeStart.value
+  if (start && !qrEnded.value) void cancelBindingOp(start.providerId, start.opId)
+  resetSession()
+}
+
+async function loadServers(pid: string, isCurrent: () => boolean) {
   try {
-    const { data } = await musicUcApi.listUcAvailableServers({ p: pid })
+    const { data } = await musicUcApi.listUcAvailableServers({ p: pid }, { timeout: 10000 })
+    if (!isCurrent()) return
     servers.value = data.items ?? []
     serverId.value = servers.value[0]?.serverId ?? ''
   } catch {
-    servers.value = []
-    serverId.value = ''
+    if (isCurrent()) serverLoadFailed.value = true
   } finally {
-    serversLoading.value = false
+    if (isCurrent()) serversLoading.value = false
   }
 }
 
@@ -201,7 +205,7 @@ async function startBinding() {
       void cancelBindingOp(p.id, data.opId)
       return
     }
-    activeStart.value = data
+    activeStart.value = { ...data, providerId: p.id }
     pollState.value = null
 
     if (data.immediateConfirmReady && !isSms.value && confirmFields.value.length === 0) {
@@ -211,7 +215,9 @@ async function startBinding() {
     if (flow.kind === 'QR') {
       startQrPolling(p.id, data)
       const image = await renderQr(data)
-      if (activeStart.value?.opId === data.opId && !qrEnded.value) qrDataUrl.value = image
+      if (startedOn === sessionVersion && activeStart.value?.opId === data.opId && !qrEnded.value) {
+        qrDataUrl.value = image
+      }
       return
     }
     if (data.smsSent) Toast.success('验证码已发送')
@@ -221,7 +227,7 @@ async function startBinding() {
     clearCredentialInputsOnly()
     Toast.error(formatApiError(e, '发起失败'))
   } finally {
-    busy.value = false
+    if (startedOn === sessionVersion) busy.value = false
   }
 }
 
@@ -283,6 +289,7 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
 async function confirmBinding() {
   const p = props.provider
   if (!p || !activeStart.value) return
+  const startedOn = sessionVersion
   const input: Record<string, string> = {}
   for (const f of currentFlow.value?.fields ?? []) {
     const raw = (inputFields[f] ?? '').trim()
@@ -300,6 +307,8 @@ async function confirmBinding() {
         input: Object.keys(input).length > 0 ? input : undefined,
       },
     })
+    // 切源会重置会话并使本代请求失效；迟到的响应不能再弹提示或关闭新弹窗。
+    if (startedOn !== sessionVersion) return
     const pid = p.id
     resetSession()
     riskAck.value = false
@@ -307,49 +316,53 @@ async function confirmBinding() {
     emit('bound', pid)
     emit('close')
   } catch (e) {
+    if (startedOn !== sessionVersion) return
     const failedOpId = activeStart.value?.opId
-    if (failedOpId && p) {
-      void musicUcApi.cancelUcBinding({
-        ...MUSIC_WRITE_HEADER,
-        p: p.id,
-        musicUcBindingCancelRequest: { opId: failedOpId },
-      }).catch(() => undefined)
+    if (failedOpId) {
+      void cancelBindingOp(p.id, failedOpId)
       activeStart.value = null
       riskToken.value = ''
     }
     clearCredentialInputsOnly()
     Toast.error(formatApiError(e, '绑定失败'))
   } finally {
-    busy.value = false
+    if (startedOn === sessionVersion) busy.value = false
   }
 }
 
-async function cancelAndClose() {
-  const pid = props.provider?.id
-  const opId = activeStart.value?.opId
-  resetSession()
-  if (pid && opId) await cancelBindingOp(pid, opId)
+function cancelAndClose() {
+  abandonSession()
   emit('close')
 }
 
 watch(
   () => props.provider?.id,
-  (pid) => {
+  () => {
     riskAck.value = false
     selectedFlowId.value = props.provider?.authFlows[0]?.id ?? ''
-    resetSession()
-    if (pid) void loadServers(pid)
+    abandonSession()
   },
   { immediate: true },
 )
 
-watch(selectedFlowId, resetSession)
-onBeforeUnmount(() => {
-  const pid = props.provider?.id
-  const opId = isQr.value ? activeStart.value?.opId : undefined
-  resetSession()
-  if (pid && opId) void cancelBindingOp(pid, opId)
-})
+watch(
+  [() => props.provider?.id, serverRetry],
+  ([pid], _previous, onCleanup) => {
+    serverLoadFailed.value = false
+    servers.value = []
+    serverId.value = ''
+    serversLoading.value = Boolean(pid && isManaged.value)
+    if (pid && isManaged.value) {
+      let current = true
+      onCleanup(() => { current = false })
+      void loadServers(pid, () => current)
+    }
+  },
+  { immediate: true },
+)
+
+watch(selectedFlowId, abandonSession)
+onBeforeUnmount(abandonSession)
 </script>
 
 <template>
@@ -357,11 +370,12 @@ onBeforeUnmount(() => {
     :visible="Boolean(props.provider)"
     :width="420"
     :title="props.provider ? `连接 ${props.provider.displayName}` : '连接账号'"
-    @update:visible="(v: boolean) => { if (!v) void cancelAndClose() }"
+    @update:visible="(v: boolean) => { if (!v) cancelAndClose() }"
   >
     <div v-if="props.provider" class="music-scope wb-modal-body">
+      <VEmpty v-if="serverLoadFailed" title="服务器列表加载失败" />
       <VEmpty
-        v-if="needsServer && !serversLoading && servers.length === 0"
+        v-else-if="needsServer && !serversLoading && servers.length === 0"
         title="暂无可用服务器"
         message="请先由管理员注册托管服务器。"
       />
@@ -483,7 +497,12 @@ onBeforeUnmount(() => {
           </VButton>
           <VButton size="sm" @click="cancelAndClose">取消</VButton>
         </template>
-        <VButton v-else size="sm" @click="cancelAndClose">关闭</VButton>
+        <template v-else>
+          <VButton v-if="serverLoadFailed" size="sm" type="secondary" @click="serverRetry++">
+            重试
+          </VButton>
+          <VButton size="sm" @click="cancelAndClose">关闭</VButton>
+        </template>
       </VSpace>
     </template>
   </VModal>

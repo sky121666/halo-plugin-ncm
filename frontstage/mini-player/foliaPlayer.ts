@@ -128,6 +128,7 @@ export interface PlaybackView {
     phase: MiniPlayerPhase;
     trial: boolean;
     note: string;
+    previewSettings?: { volume: number; loopMode: LoopMode };
     bindingRequired?: boolean;
     needsUserGesture?: boolean;
 }
@@ -170,6 +171,8 @@ export type FoliaFrame = HTMLIFrameElement & {
     ncmPlayback?: FoliaPlayback;
     ncmReturnToBlog?: () => void;
     ncmDocumentOwner?: string;
+    /** Same-origin, in-memory, one-shot provider reply for this frame's boot. */
+    ncmProviderHandoff?: ProviderHandoffPayload | Promise<ProviderHandoffPayload | null>;
 };
 
 export interface SharedPlaybackSession {
@@ -216,6 +219,16 @@ interface ProviderDto {
         authzEpoch?: number;
         serverId?: string | null;
     };
+}
+
+/** One-shot reply handed to the Folia iframe this player owns. Keep in sync with haloProviderHandoff.ts. */
+interface ProviderHandoffPayload {
+    v: 1;
+    isCurrent: () => boolean;
+    ownerKey: string;
+    items: ProviderDto[];
+    at: number;
+    exp: number;
 }
 
 interface SavedPreview {
@@ -389,8 +402,10 @@ function readSavedPreviewFromStorage(): SavedPreview | null {
 
 export class FoliaPlayer {
     readonly documentOwner: string;
-    private readonly lockChannel: BroadcastChannel | null;
-    private readonly authChannel: BroadcastChannel | null;
+    private lockChannel?: BroadcastChannel;
+    private authChannel?: BroadcastChannel;
+    private pageHidden = false;
+    private providerRefreshFailed = false;
     private engine?: FoliaPlayback;
     private opening?: Promise<FoliaPlayback>;
     private preparing?: { controller: AbortController; promise: Promise<void> };
@@ -403,11 +418,16 @@ export class FoliaPlayer {
     private failureReason?: PlaybackFailureReason;
     private notice?: 'binding-required' | 'empty';
     private gestureNeeded = false;
-    private userActed = false;
-    private elsewhere = false;
+    private bootstrapCancelled = false;
+    private otherOwner?: string;
+    private latestClaim?: { tabId: string; claimedAt: number; seq: number };
+    private get elsewhere(): boolean { return this.otherOwner !== undefined; }
     private expanded = false;
     private currentScopeTag = 'guest__none';
     private providersLoaded = false;
+    private providerHandoff: ProviderHandoffPayload | null = null;
+    private providerRefresh?: Promise<void>;
+    private providerRequestVersion = 0;
     private savedPreview: SavedPreview | null;
     private attempt?: { promise: Promise<PlayResult>; finish(result: PlayResult): void };
     private readonly onExpandCallbacks = new Set<(open: boolean) => void>();
@@ -423,21 +443,39 @@ export class FoliaPlayer {
         this.documentOwner = `halo-doc:${randId}`;
         this.returnTo = isMusicRoute(location.href) ? '/' : pagePath();
         this.savedPreview = resumeEnabled ? readSavedPreviewFromStorage() : null;
-        this.lockChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(LOCK_CHANNEL) : null;
-        this.authChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(AUTH_CHANNEL) : null;
+        this.connectChannels();
         this.installCrossTabListeners();
     }
 
-    private installCrossTabListeners(): void {
-        this.lockChannel?.addEventListener('message', ev => this.handleLockMessage(ev.data));
-        this.authChannel?.addEventListener('message', ev => this.handleAuthMessage(ev.data));
+    private connectChannels(): void {
+        if (typeof BroadcastChannel === 'undefined') return;
+        this.lockChannel = new BroadcastChannel(LOCK_CHANNEL);
+        this.authChannel = new BroadcastChannel(AUTH_CHANNEL);
+        this.lockChannel.addEventListener('message', ev => this.handleLockMessage(ev.data));
+        this.authChannel.addEventListener('message', ev => this.handleAuthMessage(ev.data));
+        try {
+            this.lockChannel.postMessage({ kind: 'probe', tabId: this.documentOwner });
+        } catch {
+            // Storage events still provide ownership updates.
+        }
+    }
 
+    private installCrossTabListeners(): void {
         window.addEventListener('storage', ev => {
             if (ev.key === LOCK_STORAGE) {
                 if (ev.newValue) {
                     try { this.handleLockMessage(JSON.parse(ev.newValue)); } catch { /* ignore */ }
                 } else if (this.elsewhere) {
-                    this.elsewhere = false;
+                    // A different tab may already have claimed the lock over BroadcastChannel.
+                    if (ev.oldValue) {
+                        try {
+                            const prior = JSON.parse(ev.oldValue);
+                            if (prior.tabId !== this.otherOwner) return;
+                            if (this.latestClaim && (prior.claimedAt !== this.latestClaim.claimedAt
+                                || prior.seq !== this.latestClaim.seq)) return;
+                        } catch { return; }
+                    }
+                    this.otherOwner = undefined;
                     this.publish();
                 }
             } else if (ev.key === AUTH_STORAGE && ev.newValue) {
@@ -448,34 +486,66 @@ export class FoliaPlayer {
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
                 void this.refreshProvidersAndScope(true);
+            } else {
+                // A reply fetched before the page was hidden must not seed a frame created later.
+                this.providerHandoff = null;
+                this.providerRequestVersion += 1;
+            }
+        });
+
+        window.addEventListener('online', () => {
+            if (this.providerRefreshFailed && !this.providerRefresh && document.visibilityState === 'visible') {
+                void this.refreshProvidersAndScope(true);
             }
         });
 
         window.addEventListener('pagehide', () => {
+            this.pageHidden = true;
+            this.bootstrapCancelled = true;
+            this.providerHandoff = null;
+            this.providerRequestVersion += 1;
+            this.cancelPending();
             try { this.lockChannel?.close(); } catch { /* ignore */ }
             try { this.authChannel?.close(); } catch { /* ignore */ }
         });
-
-        try {
-            this.lockChannel?.postMessage({ kind: 'probe', tabId: this.documentOwner });
-        } catch {
-            // ignore
-        }
+        window.addEventListener('pageshow', event => {
+            if (!event.persisted || !this.pageHidden) return;
+            this.pageHidden = false;
+            // The previous owner may have released its lock while this document was frozen.
+            this.otherOwner = undefined;
+            this.latestClaim = undefined;
+            this.connectChannels();
+            this.publish();
+        });
     }
 
     private handleLockMessage(raw: unknown): void {
         if (!raw || typeof raw !== 'object') return;
-        const msg = raw as { kind?: string; tabId?: string };
-        if (!msg.tabId || msg.tabId === this.documentOwner) return;
+        const msg = raw as { kind?: string; tabId?: string; claimedAt?: number; seq?: number; releasedAt?: number };
+        if (typeof msg.tabId !== 'string' || !msg.tabId) return;
         if (msg.kind === 'claim') {
-            if (!this.elsewhere) {
-                this.elsewhere = true;
+            // The iframe broadcasts our own claim too. Match the audio coordinator's
+            // ordering even when storage and BroadcastChannel arrive in reverse order.
+            const { tabId, claimedAt, seq } = msg;
+            if (typeof claimedAt === 'number' && typeof seq === 'number') {
+                const last = this.latestClaim;
+                if (last && (claimedAt < last.claimedAt || (claimedAt === last.claimedAt
+                    && (seq < last.seq || (seq === last.seq && tabId <= last.tabId))))) return;
+                this.latestClaim = { tabId, claimedAt, seq };
+            } else {
+                this.latestClaim = undefined;
+            }
+            const wasElsewhere = this.elsewhere;
+            this.otherOwner = tabId === this.documentOwner ? undefined : tabId;
+            if (wasElsewhere === this.elsewhere) return;
+            if (this.elsewhere) {
                 this.gestureNeeded = false;
                 this.cancelPending();
-                this.publish();
             }
-        } else if (msg.kind === 'release' && this.elsewhere) {
-            this.elsewhere = false;
+            this.publish();
+        } else if (msg.kind === 'release' && msg.tabId === this.otherOwner) {
+            if (this.latestClaim && typeof msg.releasedAt === 'number' && msg.releasedAt < this.latestClaim.claimedAt) return;
+            this.otherOwner = undefined;
             this.publish();
         }
     }
@@ -497,6 +567,8 @@ export class FoliaPlayer {
         this.failure = reason;
         this.failureReason = reason ? 'unknown' : undefined;
         this.gestureNeeded = false;
+        this.providerHandoff = null;
+        this.providerRequestVersion += 1;
         this.cancelPending();
         try {
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
@@ -508,15 +580,36 @@ export class FoliaPlayer {
     }
 
     async refreshProvidersAndScope(checkRevocation: boolean): Promise<void> {
+        const task = this.loadProvidersAndScope(checkRevocation);
+        this.providerRefresh = task;
+        try {
+            await task;
+        } finally {
+            if (this.providerRefresh === task) this.providerRefresh = undefined;
+        }
+    }
+
+    private async loadProvidersAndScope(checkRevocation: boolean): Promise<void> {
+        const request = ++this.providerRequestVersion;
+        this.providerRefreshFailed = false;
+        this.providerHandoff = null;
         try {
             const resp = await fetch(`${API_BASE}/providers`, {
                 credentials: 'same-origin',
                 cache: 'no-store',
                 headers: { Accept: 'application/json' },
             });
-            if (!resp.ok) return;
+            if (!resp.ok) {
+                if (request === this.providerRequestVersion) {
+                    this.providerRefreshFailed = resp.status === 408 || resp.status >= 500;
+                }
+                return;
+            }
             const data = (await resp.json()) as { items?: ProviderDto[]; ownerKey?: string };
-            const items = Array.isArray(data.items) ? data.items : [];
+            // A late reply must not revive a scope that an auth/visibility change already replaced.
+            if (request !== this.providerRequestVersion) return;
+            if (!Array.isArray(data.items)) return;
+            const items = data.items;
             const topOwner = typeof data.ownerKey === 'string' && data.ownerKey.trim()
                 ? data.ownerKey.trim() : undefined;
             const prevScope = this.currentScopeTag;
@@ -544,6 +637,18 @@ export class FoliaPlayer {
                 // ignore storage errors
             }
 
+            // Store before revocation checks; resetLocalPreview() clears it when this reply itself
+            // proves the owner changed, so a stale frame handoff can never survive an account switch.
+            const at = Date.now();
+            if (document.visibilityState === 'visible' && topOwner && items.every(item =>
+                typeof item?.id === 'string' && item.id.trim()
+                && (item.effective?.ownerKey === undefined || item.effective.ownerKey === topOwner))) {
+                this.providerHandoff = {
+                    v: 1, ownerKey: topOwner, items, at, exp: at + 5_000,
+                    isCurrent: () => request === this.providerRequestVersion && Date.now() < at + 5_000,
+                };
+            }
+
             if (this.savedPreview?.hasPersonal && this.savedPreview.scopeTag !== this.currentScopeTag) {
                 this.resetLocalPreview();
             } else if (checkRevocation && prevLoaded && prevScope !== this.currentScopeTag) {
@@ -552,8 +657,23 @@ export class FoliaPlayer {
                 this.publish();
             }
         } catch {
-            // keep current state on transient network error
+            if (request === this.providerRequestVersion) this.providerRefreshFailed = true;
         }
+    }
+
+    /** Takes the freshest reply exactly once for a newly created iframe, or waits for one in flight. */
+    private takeProviderHandoffForFrame(signal: AbortSignal): ProviderHandoffPayload | Promise<ProviderHandoffPayload | null> | null {
+        const fresh = (): ProviderHandoffPayload | null => {
+            const payload = this.providerHandoff;
+            this.providerHandoff = null;
+            if (!payload || payload.exp <= Date.now() || document.visibilityState !== 'visible') return null;
+            return payload;
+        };
+        const pending = this.providerRefresh;
+        if (pending) {
+            return pending.then(() => signal.aborted ? null : fresh());
+        }
+        return fresh();
     }
 
     private readonly update = () => {
@@ -685,6 +805,7 @@ export class FoliaPlayer {
             index: preview.index,
             position: preview.position,
             duration: preview.duration,
+            previewSettings: { volume: preview.volume, loopMode: preview.loopMode },
             phase: 'paused',
             trial: false,
             note: '',
@@ -755,7 +876,7 @@ export class FoliaPlayer {
             this.refreshProvidersAndScope(false),
             new Promise<void>(resolve => window.setTimeout(resolve, 120)),
         ]);
-        if (this.elsewhere || this.userActed) return;
+        if (this.elsewhere || this.bootstrapCancelled) return;
         const preview = this.visibleSavedPreview();
         if (this.resumeEnabled && preview?.playing) {
             await this.runWithEngine(async (engine, signal) => {
@@ -774,7 +895,7 @@ export class FoliaPlayer {
     }
 
     play(): Promise<PlayResult> {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         if (this.elsewhere) return Promise.resolve('cancelled');
         const currentPhase = this.view().phase;
         if (currentPhase === 'playing') return Promise.resolve('playing');
@@ -803,7 +924,7 @@ export class FoliaPlayer {
             }
             const restored = this.resumeEnabled && await engine.restoreSharedSession(true, signal);
             if (!restored && !signal.aborted) {
-                const notice = await engine.playEntryPlaylist(false, signal);
+                const notice = await engine.playEntryPlaylist(true, signal);
                 if (!signal.aborted && (notice === 'binding-required' || notice === 'empty')) {
                     this.notice = notice;
                     finish('error');
@@ -816,7 +937,7 @@ export class FoliaPlayer {
 
     toggle(): void {
         if (this.elsewhere) return;
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         if (this.pendingOp) {
             this.cancelPending();
             this.publish();
@@ -830,14 +951,14 @@ export class FoliaPlayer {
     }
 
     pause(): void {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         this.cancelPending();
         this.engine?.pause();
         this.publish();
     }
 
     step(direction: -1 | 1): void {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         if (this.elsewhere) return;
         this.cancelPending();
         if (this.engine) {
@@ -857,11 +978,13 @@ export class FoliaPlayer {
     }
 
     clear(): void {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         this.savedPreview = null;
         this.notice = undefined;
         this.failure = undefined;
         this.gestureNeeded = false;
+        this.providerHandoff = null;
+        this.providerRequestVersion += 1;
         this.cancelPending();
         try {
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
@@ -874,25 +997,25 @@ export class FoliaPlayer {
     }
 
     playTrack(ref: string, meta?: Partial<Omit<MiniTrack, 'ref'>>): Promise<PlaybackResult> {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         this.attempt?.finish('cancelled');
         return this.runWithEngine((engine, signal) => engine.playTrack(ref, meta, signal));
     }
 
     playQueue(items: MiniTrack[], startIndex = 0): Promise<PlaybackResult> {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         this.attempt?.finish('cancelled');
         return this.runWithEngine((engine, signal) => engine.playQueue(items, startIndex, signal));
     }
 
     playPlaylist(playlistRef: string, startIndex = 0): Promise<PlaybackResult> {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         this.attempt?.finish('cancelled');
         return this.runWithEngine((engine, signal) => engine.playPlaylist(playlistRef, startIndex, signal));
     }
 
     playAt(index: number): boolean {
-        this.userActed = true;
+        this.bootstrapCancelled = true;
         if (!this.engine?.controls?.playAt(index)) return false;
         this.cancelPending();
         this.publish();
@@ -1005,31 +1128,50 @@ export class FoliaPlayer {
             if (this.swup) this.swup.navigate(this.returnTo || '/');
             else location.assign(this.returnTo || '/');
         };
+        // Same-origin in-memory handoff only: no storage, no BroadcastChannel and no other tab.
+        const lifetime = new AbortController();
+        const { signal } = lifetime;
+        const handoff = this.takeProviderHandoffForFrame(signal);
+        if (handoff) frame.ncmProviderHandoff = handoff;
         frame.src = MUSIC_PATH;
 
         this.opening = new Promise<FoliaPlayback>((resolve, reject) => {
-            const timeout = window.setTimeout(() => {
+            const fail = (message: string) => {
+                lifetime.abort();
+                window.clearTimeout(timeout);
                 frame.remove();
                 this.opening = undefined;
-                reject(new Error('播放器加载超时，请重试'));
-            }, 25_000);
+                reject(new Error(message));
+            };
+            const timeout = window.setTimeout(() => fail('播放器加载超时，请重试'), 25_000);
+            const onError = () => fail('播放器加载失败，点击重试');
+            // An HTTP error document still fires iframe "load". The server renders this
+            // marker before the asynchronous bridge boots, even on a very slow connection.
+            const onLoad = () => {
+                const doc = frame.contentDocument;
+                if (doc?.URL !== 'about:blank' && !doc?.getElementById('halo-music-config')) onError();
+            };
+            frame.addEventListener('error', onError, { signal });
+            frame.addEventListener('load', onLoad, { signal });
 
             frame.addEventListener('ncm:playback-blocked', () => {
                 this.gestureNeeded = !this.elsewhere;
                 this.attempt?.finish(this.gestureNeeded ? 'gesture-required' : 'cancelled');
                 this.publish();
-            });
+            }, { signal });
             frame.addEventListener('ncm:playback-elsewhere', () => {
                 this.gestureNeeded = false;
                 this.attempt?.finish('cancelled');
                 this.publish();
-            });
+            }, { signal });
             frame.addEventListener('ncm:playback-identity', () => {
                 this.resetLocalPreview();
-            });
+            }, { signal });
             frame.addEventListener('ncm:playback-ready', () => {
                 const engine = frame.ncmPlayback;
                 if (!engine) return;
+                frame.removeEventListener('error', onError);
+                frame.removeEventListener('load', onLoad);
                 window.clearTimeout(timeout);
                 this.opening = undefined;
                 this.engine = engine;
@@ -1038,7 +1180,7 @@ export class FoliaPlayer {
                 this.failure = undefined;
                 this.update();
                 resolve(engine);
-            });
+            }, { signal });
             shell.dialog.append(frame);
         });
         return this.opening;
@@ -1074,10 +1216,11 @@ export function createThemePlayer(
     }
 
     function getSnapshot(): NcmThemeSnapshot {
-        const { track, phase, position, duration, size, index, trial, note, bindingRequired, needsUserGesture } = playback.view();
+        const { track, phase, position, duration, size, index, trial, note, bindingRequired, needsUserGesture, previewSettings } = playback.view();
         getQueue();
         const elsewhere = playback.playingElsewhere;
-        const settings = elsewhere ? undefined : playback.controls?.getSettings();
+        const settings = elsewhere || previewSettings ? undefined : playback.controls?.getSettings();
+        const displaySettings = elsewhere ? undefined : previewSettings ?? settings;
         const ready = !elsewhere && phase !== 'loading' && playback.hasTrack;
         return {
             showFloating,
@@ -1096,14 +1239,14 @@ export function createThemePlayer(
             note,
             canToggle: !elsewhere,
             canStep: ready && size > 1,
-            canSeek: ready && duration > 0,
+            canSeek: ready && !previewSettings && duration > 0,
             playingElsewhere: elsewhere,
             needsUserGesture: !elsewhere && (Boolean(needsUserGesture) || playback.needsUserGesture),
             bindingRequired: !elsewhere && (Boolean(bindingRequired) || playback.bindingRequired),
             queueRevision,
-            volume: settings?.volume ?? null,
+            volume: displaySettings?.volume ?? null,
             canSetVolume: Boolean(settings),
-            loopMode: settings?.loopMode ?? null,
+            loopMode: displaySettings?.loopMode ?? null,
             canSetLoopMode: Boolean(settings),
             liked: settings?.liked ?? null,
             canLike: settings?.canLike ?? false,
@@ -1159,7 +1302,7 @@ export function createMusicPlayer(
 ): MusicPlayerApi {
     const getState = (): MiniPlayerState => {
         const view = playback.view();
-        const settings = playback.controls?.getSettings();
+        const settings = view.previewSettings ?? playback.controls?.getSettings();
         const rawQueue = playback.controls?.getQueue();
         const miniQueue: MiniTrack[] = rawQueue && rawQueue.length > 0
             ? rawQueue.map(t => ({

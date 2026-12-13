@@ -908,7 +908,41 @@ diff --git a/src/components/modal/settings/pages/IntegrationPage.tsx b/src/compo
 diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
 --- a/src/i18n/locales/zh-CN.ts
 +++ b/src/i18n/locales/zh-CN.ts
-@@ -4490,6 +4490,7 @@
+@@ -873,7 +873,7 @@
+     "songRateLimited": "请求过于频繁，请在 {{seconds}} 秒后重试",
+     "songLoginRequired": "登录后才能播放这首歌",
+     "songPurchaseRequired": "这首歌需要购买后才能播放",
+-    "songEntitlementRequired": "当前账号没有这首歌的播放权限（可能需要会员或购买）",
++    "songEntitlementRequired": "当前账号没有这首歌的播放权限",
+     "loggedOut": "已退出登录",
+     "clickToPlay": "点击播放开始",
+     "liked": "已添加到喜欢的音乐",
+@@ -2108,6 +2108,7 @@
+     "headerTime": "时长",
+     "loading": "加载中",
+     "loadFailed": "加载失败：{{error}}",
++    "surfaceUnavailable": "界面加载失败。刷新会中断播放，请在方便时刷新页面。",
+     "loadFailedPlain": "加载失败",
+     "loadNotPublic": "歌单未公开",
+     "reload": "重新加载",
+@@ -2304,6 +2305,8 @@
+     "noAudio": "{{provider}}未返回音频",
+     "audioUnplayable": "音频无法播放",
+     "refused": "请求被{{provider}}拒绝",
++    "accessDenied": "当前会话无权访问该资源",
++    "unsupported": "此音源不支持该操作",
+     "mutationUnsupported": "{{provider}}不支持对这首歌这样操作",
+     "withReason": "{{action}}：{{reason}}",
+     "noteCheckNetwork": "请检查网络",
+@@ -2315,6 +2318,7 @@
+     "noteAccountRefused": "官方限制，无法获取音频",
+     "noteMaybeSignIn": "登录后或许可以播放",
+     "noteMaybeSubscription": "可能需要会员才能播放",
++    "noteMaybePurchase": "可能需要购买这首歌才能播放",
+     "noteMaybeRegion": "可能受地区限制",
+     "skipCountdown": "{{seconds}} 秒后跳到下一首",
+     "signIn": "登录",
+@@ -4490,6 +4494,7 @@
      "neteaseScrobble": "上报播放记录(仅网易云)",
      "neteaseScrobbleDesc": "听满 30 秒后上报到你的网易云账号，有一定风险。",
      "neteaseScrobbleSignInHint": "需要先登录网易云音乐账号。",
@@ -919,7 +953,41 @@ diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
 diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
 --- a/src/i18n/locales/en.ts
 +++ b/src/i18n/locales/en.ts
-@@ -4489,6 +4489,7 @@
+@@ -873,7 +873,7 @@
+     "songRateLimited": "Too many requests. Try again in {{seconds}}s.",
+     "songLoginRequired": "Sign in to play this song.",
+     "songPurchaseRequired": "This song must be purchased before it can be played.",
+-    "songEntitlementRequired": "Your account can't play this song (a membership or purchase may be required).",
++    "songEntitlementRequired": "Your account doesn't have permission to play this song.",
+     "loggedOut": "Logged out",
+     "clickToPlay": "Click play to start",
+     "liked": "Added to Liked Songs",
+@@ -2108,6 +2108,7 @@
+     "headerTime": "Time",
+     "loading": "Loading",
+     "loadFailed": "Failed to load: {{error}}",
++    "surfaceUnavailable": "The interface failed to load. Refresh the page when you’re ready to interrupt playback.",
+     "loadFailedPlain": "Failed to load",
+     "loadNotPublic": "This playlist is not public",
+     "reload": "Reload",
+@@ -2304,6 +2305,8 @@
+     "noAudio": "{{provider}} returned no audio",
+     "audioUnplayable": "The audio cannot be played",
+     "refused": "Request refused by {{provider}}",
++    "accessDenied": "This session cannot access this resource",
++    "unsupported": "This source does not support this operation",
+     "mutationUnsupported": "{{provider}} does not support this for this song",
+     "withReason": "{{action}}: {{reason}}",
+     "noteCheckNetwork": "Check your network",
+@@ -2315,6 +2318,7 @@
+     "noteAccountRefused": "Audio unavailable due to official restrictions",
+     "noteMaybeSignIn": "Signing in may make it playable",
+     "noteMaybeSubscription": "May need a membership to play",
++    "noteMaybePurchase": "You may need to purchase this song to play it",
+     "noteMaybeRegion": "May be restricted in your region",
+     "skipCountdown": "Skipping to the next song in {{seconds}}s",
+     "signIn": "Sign in",
+@@ -4489,6 +4493,7 @@
      "neteaseScrobble": "Report plays (NetEase only)",
      "neteaseScrobbleDesc": "Reports a play to NetEase after 30 seconds of listening. Carries some risk.",
      "neteaseScrobbleSignInHint": "Sign in to NetEase Cloud Music to use this.",
@@ -930,7 +998,41 @@ diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
 diff --git a/src/i18n/locales/in.ts b/src/i18n/locales/in.ts
 --- a/src/i18n/locales/in.ts
 +++ b/src/i18n/locales/in.ts
-@@ -4489,6 +4489,7 @@
+@@ -873,7 +873,7 @@
+     "songRateLimited": "Terlalu banyak permintaan. Coba lagi dalam {{seconds}} detik.",
+     "songLoginRequired": "Masuk ke akun untuk memutar lagu ini.",
+     "songPurchaseRequired": "Lagu ini harus dibeli sebelum dapat diputar.",
+-    "songEntitlementRequired": "Akun Anda tidak dapat memutar lagu ini (mungkin memerlukan keanggotaan atau pembelian).",
++    "songEntitlementRequired": "Akun Anda tidak memiliki izin untuk memutar lagu ini.",
+     "loggedOut": "Berhasil logout",
+     "clickToPlay": "Klik putar untuk mulai",
+     "liked": "Ditambahkan ke Lagu Disukai",
+@@ -2108,6 +2108,7 @@
+     "headerTime": "Waktu",
+     "loading": "Memuat",
+     "loadFailed": "Gagal memuat: {{error}}",
++    "surfaceUnavailable": "Antarmuka gagal dimuat. Muat ulang halaman saat Anda siap menghentikan pemutaran.",
+     "loadFailedPlain": "Gagal memuat",
+     "loadNotPublic": "Daftar putar ini tidak publik",
+     "reload": "Muat ulang",
+@@ -2304,6 +2305,8 @@
+     "noAudio": "{{provider}} tidak mengembalikan audio",
+     "audioUnplayable": "Audio tidak dapat diputar",
+     "refused": "Permintaan ditolak oleh {{provider}}",
++    "accessDenied": "Sesi ini tidak memiliki akses ke sumber daya ini",
++    "unsupported": "Sumber ini tidak mendukung operasi ini",
+     "mutationUnsupported": "{{provider}} tidak mendukung tindakan ini untuk lagu ini",
+     "withReason": "{{action}}: {{reason}}",
+     "noteCheckNetwork": "Periksa jaringan",
+@@ -2315,6 +2318,7 @@
+     "noteAccountRefused": "Audio tidak tersedia karena pembatasan resmi",
+     "noteMaybeSignIn": "Mungkin bisa diputar setelah masuk",
+     "noteMaybeSubscription": "Mungkin perlu keanggotaan untuk memutar",
++    "noteMaybePurchase": "Anda mungkin perlu membeli lagu ini untuk memutarnya",
+     "noteMaybeRegion": "Mungkin dibatasi di wilayah Anda",
+     "skipCountdown": "Lanjut ke lagu berikutnya dalam {{seconds}} detik",
+     "signIn": "Masuk",
+@@ -4489,6 +4493,7 @@
      "neteaseScrobble": "Laporkan pemutaran (khusus NetEase)",
      "neteaseScrobbleDesc": "Melaporkan pemutaran ke NetEase setelah 30 detik. Ada risikonya.",
      "neteaseScrobbleSignInHint": "Masuk ke NetEase Cloud Music untuk memakai ini.",
@@ -941,7 +1043,32 @@ diff --git a/src/i18n/locales/in.ts b/src/i18n/locales/in.ts
 diff --git a/src/i18n/locales/vi.ts b/src/i18n/locales/vi.ts
 --- a/src/i18n/locales/vi.ts
 +++ b/src/i18n/locales/vi.ts
-@@ -4489,6 +4489,7 @@
+@@ -2108,6 +2108,7 @@
+     "headerTime": "Thời lượng",
+     "loading": "Đang tải",
+     "loadFailed": "Tải thất bại: {{error}}",
++    "surfaceUnavailable": "Không tải được giao diện. Hãy tải lại trang khi bạn sẵn sàng tạm dừng phát nhạc.",
+     "loadFailedPlain": "Tải thất bại",
+     "loadNotPublic": "Danh sách phát không công khai, nguồn nhạc hiện tại không thể đọc nội dung",
+     "reload": "Tải lại",
+@@ -2304,6 +2305,8 @@
+     "noAudio": "{{provider}} không trả về luồng âm thanh",
+     "audioUnplayable": "Không thể phát âm thanh",
+     "refused": "Yêu cầu bị {{provider}} từ chối",
++    "accessDenied": "Phiên này không có quyền truy cập tài nguyên",
++    "unsupported": "Nguồn này không hỗ trợ thao tác này",
+     "mutationUnsupported": "{{provider}} không hỗ trợ thao tác này với bài hát này",
+     "withReason": "{{action}}: {{reason}}",
+     "noteCheckNetwork": "Vui lòng kiểm tra kết nối mạng",
+@@ -2315,6 +2318,7 @@
+     "noteAccountRefused": "Không lấy được âm thanh do giới hạn chính thức",
+     "noteMaybeSignIn": "Đăng nhập có thể giúp phát bài hát này",
+     "noteMaybeSubscription": "Có thể cần tài khoản VIP/Premium để phát",
++    "noteMaybePurchase": "Có thể bạn cần mua bài hát này để phát",
+     "noteMaybeRegion": "Có thể bị giới hạn theo khu vực địa lý",
+     "skipCountdown": "Sẽ chuyển sang bài tiếp theo sau {{seconds}} giây",
+     "signIn": "Đăng nhập",
+@@ -4489,6 +4493,7 @@
      "neteaseScrobble": "Báo cáo lượt nghe (chỉ NetEase)",
      "neteaseScrobbleDesc": "Gửi báo cáo nghe tới tài khoản NetEase sau khi nghe thực tế tối thiểu 30 giây nhạc NetEase trực tuyến. Tệp nội bộ, nhạc tải lên đám mây và nguồn khác sẽ không ghi nhận. Tính năng này tiềm ẩn rủi ro - hãy thận trọng.",
      "neteaseScrobbleSignInHint": "Đăng nhập NetEase Cloud Music để sử dụng.",
@@ -4026,7 +4153,7 @@ diff --git a/src/library/core/collection/mutations/collectionMutationCapabilitie
 diff --git a/src/library/core/collection/mutations/collectionMutations.service.ts b/src/library/core/collection/mutations/collectionMutations.service.ts
 --- a/src/library/core/collection/mutations/collectionMutations.service.ts
 +++ b/src/library/core/collection/mutations/collectionMutations.service.ts
-@@ -568,6 +568,10 @@
+@@ -584,6 +584,10 @@
                  await port.local?.renamePlaylist?.(descriptor.playlistId, nextName);
              } else if (descriptor.source === 'navidrome') {
                  await port.navidrome?.renamePlaylist?.(String(descriptor.id), nextName);
@@ -4040,7 +4167,7 @@ diff --git a/src/library/core/collection/mutations/collectionMutations.service.t
 diff --git a/src/services/onlineMusic/omni.ts b/src/services/onlineMusic/omni.ts
 --- a/src/services/onlineMusic/omni.ts
 +++ b/src/services/onlineMusic/omni.ts
-@@ -1640,6 +1640,14 @@
+@@ -1658,6 +1658,14 @@
          if (!song || source?.kind !== 'online' || !this.canCreatePlaylistForSong(song) || !mutations?.createPlaylist) {
              throw new OnlineProviderError('unsupported', 'Song provider does not make playlists', source?.kind === 'online' ? source.providerId : undefined);
          }
@@ -4468,7 +4595,7 @@ diff --git a/test/unit/onlineMusic/onlineFailureTexts.test.ts b/test/unit/online
 -    it('has a title and a note in the three languages for every case, on both kinds of request and a media failure', () => {
 +    it('has localized titles and notes for every case, on both kinds of request and a media failure', () => {
          const used = [
-@@ -40,13 +43,23 @@
+@@ -38,13 +41,23 @@
              'failure.skipCountdown', 'failure.signIn',
 -            // The line a likely cause puts in place of the case's own note (these three had no text at all).
 +            // A likely cause puts this line in place of the case's own note.
@@ -4494,89 +4621,6 @@ diff --git a/test/unit/onlineMusic/onlineFailureTexts.test.ts b/test/unit/online
 +    });
 
      it('fills in the platform\'s name, and says 已下架 for no case', () => {
-diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
---- a/src/i18n/locales/zh-CN.ts
-+++ b/src/i18n/locales/zh-CN.ts
-@@ -875,3 +875,3 @@
-     "songPurchaseRequired": "这首歌需要购买后才能播放",
--    "songEntitlementRequired": "当前账号没有这首歌的播放权限（可能需要会员或购买）",
-+    "songEntitlementRequired": "当前账号没有这首歌的播放权限",
-     "loggedOut": "已退出登录",
-@@ -2304,6 +2304,8 @@
-     "noAudio": "{{provider}}未返回音频",
-     "audioUnplayable": "音频无法播放",
-     "refused": "请求被{{provider}}拒绝",
-+    "accessDenied": "当前会话无权访问该资源",
-+    "unsupported": "此音源不支持该操作",
-     "mutationUnsupported": "{{provider}}不支持对这首歌这样操作",
-     "withReason": "{{action}}：{{reason}}",
-     "noteCheckNetwork": "请检查网络",
-@@ -2316,3 +2318,4 @@
-     "noteMaybeSignIn": "登录后或许可以播放",
-     "noteMaybeSubscription": "可能需要会员才能播放",
-+    "noteMaybePurchase": "可能需要购买这首歌才能播放",
-     "noteMaybeRegion": "可能受地区限制",
-diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
---- a/src/i18n/locales/en.ts
-+++ b/src/i18n/locales/en.ts
-@@ -875,3 +875,3 @@
-     "songPurchaseRequired": "This song must be purchased before it can be played.",
--    "songEntitlementRequired": "Your account can't play this song (a membership or purchase may be required).",
-+    "songEntitlementRequired": "Your account doesn't have permission to play this song.",
-     "loggedOut": "Logged out",
-@@ -2304,6 +2304,8 @@
-     "noAudio": "{{provider}} returned no audio",
-     "audioUnplayable": "The audio cannot be played",
-     "refused": "Request refused by {{provider}}",
-+    "accessDenied": "This session cannot access this resource",
-+    "unsupported": "This source does not support this operation",
-     "mutationUnsupported": "{{provider}} does not support this for this song",
-     "withReason": "{{action}}: {{reason}}",
-     "noteCheckNetwork": "Check your network",
-@@ -2316,3 +2318,4 @@
-     "noteMaybeSignIn": "Signing in may make it playable",
-     "noteMaybeSubscription": "May need a membership to play",
-+    "noteMaybePurchase": "You may need to purchase this song to play it",
-     "noteMaybeRegion": "May be restricted in your region",
-diff --git a/src/i18n/locales/in.ts b/src/i18n/locales/in.ts
---- a/src/i18n/locales/in.ts
-+++ b/src/i18n/locales/in.ts
-@@ -875,3 +875,3 @@
-     "songPurchaseRequired": "Lagu ini harus dibeli sebelum dapat diputar.",
--    "songEntitlementRequired": "Akun Anda tidak dapat memutar lagu ini (mungkin memerlukan keanggotaan atau pembelian).",
-+    "songEntitlementRequired": "Akun Anda tidak memiliki izin untuk memutar lagu ini.",
-     "loggedOut": "Berhasil logout",
-@@ -2304,6 +2304,8 @@
-     "noAudio": "{{provider}} tidak mengembalikan audio",
-     "audioUnplayable": "Audio tidak dapat diputar",
-     "refused": "Permintaan ditolak oleh {{provider}}",
-+    "accessDenied": "Sesi ini tidak memiliki akses ke sumber daya ini",
-+    "unsupported": "Sumber ini tidak mendukung operasi ini",
-     "mutationUnsupported": "{{provider}} tidak mendukung tindakan ini untuk lagu ini",
-     "withReason": "{{action}}: {{reason}}",
-     "noteCheckNetwork": "Periksa jaringan",
-@@ -2316,3 +2318,4 @@
-     "noteMaybeSignIn": "Mungkin bisa diputar setelah masuk",
-     "noteMaybeSubscription": "Mungkin perlu keanggotaan untuk memutar",
-+    "noteMaybePurchase": "Anda mungkin perlu membeli lagu ini untuk memutarnya",
-     "noteMaybeRegion": "Mungkin dibatasi di wilayah Anda",
-diff --git a/src/i18n/locales/vi.ts b/src/i18n/locales/vi.ts
---- a/src/i18n/locales/vi.ts
-+++ b/src/i18n/locales/vi.ts
-@@ -2304,6 +2304,8 @@
-     "noAudio": "{{provider}} không trả về luồng âm thanh",
-     "audioUnplayable": "Không thể phát âm thanh",
-     "refused": "Yêu cầu bị {{provider}} từ chối",
-+    "accessDenied": "Phiên này không có quyền truy cập tài nguyên",
-+    "unsupported": "Nguồn này không hỗ trợ thao tác này",
-     "mutationUnsupported": "{{provider}} không hỗ trợ thao tác này với bài hát này",
-     "withReason": "{{action}}: {{reason}}",
-     "noteCheckNetwork": "Vui lòng kiểm tra kết nối mạng",
-@@ -2316,3 +2318,4 @@
-     "noteMaybeSignIn": "Đăng nhập có thể giúp phát bài hát này",
-     "noteMaybeSubscription": "Có thể cần tài khoản VIP/Premium để phát",
-+    "noteMaybePurchase": "Có thể bạn cần mua bài hát này để phát",
-     "noteMaybeRegion": "Có thể bị giới hạn theo khu vực địa lý",
 diff --git a/src/components/app/playback/currentSong.ts b/src/components/app/playback/currentSong.ts
 --- a/src/components/app/playback/currentSong.ts
 +++ b/src/components/app/playback/currentSong.ts
@@ -4804,7 +4848,11 @@ index 184014d..6a13a6d 100644
          audioUrlQuality: existing?.audioUrlQuality || null,
          replayGain: existing?.replayGain ?? song.replayGain,
          lyrics: existing?.lyrics || null,
-@@ -361,6 +370,7 @@ const prefetchSong = async (
+@@ -359,8 +368,11 @@ const prefetchSong = async (
+     if (!data.audioUrl) {
+         const resolved = await resolvePrefetchAudioUrl(song, audioQuality, signal);
++        // A failed or cancelled audio prefetch should not fan out into lyric lookups.
++        if (signal.aborted || (!resolved && soundsInHost(song))) return;
          if (resolved) {
              data.audioUrl = resolved.audioUrl;
              data.audioUrlFetchedAt = Date.now();
@@ -4812,7 +4860,7 @@ index 184014d..6a13a6d 100644
              if (resolved.audioUrl !== 'CACHED_IN_DB') {
                  data.audioUrlQuality = audioQuality;
                  data.replayGain = resolved.replayGain
-@@ -398,7 +408,8 @@ const prefetchSong = async (
+@@ -398,7 +410,8 @@ const prefetchSong = async (
                      mainLrc: processed.mainLrc,
                      yrcLrc: processed.yrcLrc,
                      transLrc: processed.transLrc,
@@ -4822,7 +4870,7 @@ index 184014d..6a13a6d 100644
                  };
  
                  let parsedLyrics = processed.lyrics;
-@@ -527,6 +538,7 @@ export const updatePrefetchedAudioUrl = (
+@@ -527,6 +540,7 @@ export const updatePrefetchedAudioUrl = (
      audioUrl: string,
      audioQuality: string,
      replayGain?: ReplayGainInfo,
@@ -4830,7 +4878,7 @@ index 184014d..6a13a6d 100644
  ): void => {
      const songKey = getPrefetchSongKey(song);
      const existing = prefetchCache.get(songKey);
-@@ -536,6 +548,7 @@ export const updatePrefetchedAudioUrl = (
+@@ -536,6 +550,7 @@ export const updatePrefetchedAudioUrl = (
          songId: song.id,
          audioUrl,
          audioUrlFetchedAt: Date.now(),
@@ -6296,3 +6344,1919 @@ diff --git a/src/components/app/playback/start/externalSongStart.ts b/src/compon
      void playSong(state.currentSong, state.playQueue, state.isFmMode, {
          shouldNavigateToPlayer: false,
          startAtSec: Math.max(0, timeSec),
+diff --git a/dev/pinyin/commandPinyinPlugin.mjs b/dev/pinyin/commandPinyinPlugin.mjs
+--- a/dev/pinyin/commandPinyinPlugin.mjs
++++ b/dev/pinyin/commandPinyinPlugin.mjs
+@@ -2,6 +2,7 @@
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { parseAst } from 'vite';
++import { renderTraditionalLocale } from '../i18n/traditionalLocalePlugin.mjs';
+ import { containsCjk, toFullPinyin, toInitials } from './pinyinTerms.mjs';
+
+ // 解析器用 Vite 自带的 parseAst（rolldown 的解析器，直接吃 TS），而不是 typescript 包：
+@@ -206,6 +207,17 @@
+     return phrases;
+ };
+
++// Command search needs these titles and descriptions synchronously, not entire UI locales.
++// Extract exactly the object used by the search index, including generated Taiwanese text.
++const commandText = locale => {
++    const source = locale === 'zh-TW' ? renderTraditionalLocale()
++        : fs.readFileSync(path.join(path.dirname(ZH_LOCALE_PATH), locale + '.ts'), 'utf8');
++    const root = findExportedObject(parseAst(source, { lang: 'ts' }));
++    const commands = findProperty(findProperty(root, 'commandPalette'), 'commands');
++    if (commands?.type !== 'ObjectExpression') throw new Error('Missing command text for ' + locale);
++    return JSON.stringify(locale) + ': ' + source.slice(commands.start, commands.end);
++};
++
+ /**
+  * 确定性输出：key 排序、固定缩进。产物虽然不进 git，但确定性让 dev 下的 HMR 失效不会因为
+  * 顺序抖动而产生假变更，也让「同一份源码生成同一份字典」可被测试断言。
+@@ -229,13 +241,16 @@
+         ...lines,
+         '};',
+         '',
++        'export const COMMAND_TEXT = {',
++        ...['en', 'zh-TW', 'in', 'vi'].map(locale => commandText(locale) + ','),
++        '};',
+         `export const PINYIN_PHRASE_COUNT = ${phrases.length};`,
+         '',
+     ].join('\n');
+ };
+
+ /** 源文件变了就让虚拟模块失效——否则 dev 下改了中文文案，拼音还是旧的。 */
+-const WATCHED_PATHS = [ZH_LOCALE_PATH, COMMANDS_DIR, COMMAND_FACTORIES_PATH];
++const WATCHED_PATHS = [path.dirname(ZH_LOCALE_PATH), COMMANDS_DIR, COMMAND_FACTORIES_PATH];
+
+ /** `src/library/suites/<id>/entry.ts` 或 `chromeActions.ts`（新增的 suite 也算，所以按形状判断而不是按清单）。 */
+ const isSuiteChromePath = (changedPath) => (
+diff --git a/src/App.tsx b/src/App.tsx
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3,26 +3,41 @@
+ import { useTranslation } from 'react-i18next';
+ import { ChevronLeft } from 'lucide-react';
+ import { loadCachedOrFetchCover } from './services/coverCache';
+-import SceneHost from './components/scenes/engine/SceneHost';
+-import CommandPalette from './components/command-palette/CommandPalette';
+-import AddToPlaylistHost from './components/app/AddToPlaylistHost';
+-import ScratchpadHost from './components/app/scratchpad/ScratchpadHost';
+-import { SongNotePinHost } from './components/song-notes/SongNoteProgress';
+ import { useScratchpadPlayback, useScratchpadQueuePort } from './components/app/scratchpad/useScratchpadPlayback';
+ import { useCommandPalette } from './components/command-palette/useCommandPalette';
+ import { useCommandPaletteContext } from './hooks/useCommandPaletteContext';
+ import { useReducedMotionFor } from './hooks/useReducedMotionFor';
+ import AppShell from './components/app/AppShell';
+-import Home from './components/app/Home';
+-import PlayerPanel from './components/app/PlayerPanel';
+-import ThemeQuickEditorHost from './components/panelTab/ThemeQuickEditor';
+-import AppDialogs from './components/app/dialogs/AppDialogs';
++import {
++    AddToPlaylistHost,
++    AppDialogs,
++    AppOverlays,
++    CommandPalette,
++    FoliumStageLayerSlot,
++    HaloGuestImportPrompt,
++    Home,
++    LegacyModelsPrompt,
++    LocalFolderAccessPrompt,
++    LoginHost,
++    PlaybackEntryViewPrompt,
++    PlayerPanel,
++    PonderHost,
++    QishuiRetiredPrompt,
++    ReleaseNotesDialog,
++    SceneHost,
++    ScratchpadHost,
++    SongNotePinHost,
++    StageSessionEmptyState,
++    SurfacePlaybackHost,
++    ThemeQuickEditorHost,
++    TrackEndCountdownHost,
++    UserGuideModal,
++    WallToolsDockHost,
++} from './components/app/lazySurfaces';
++import { SurfaceBoundary } from './components/app/retryableLazy';
++import { usePlayerSurfaceVisible } from './components/app/playerSurfaceVisibility';
+ import { useProviderSignOut } from './components/app/dialogs/useProviderSignOut';
+-import LoginHost from './components/login/LoginHost';
+ import { useSettingsDialogModel } from './components/app/dialogs/useSettingsDialogModel';
+-import AppOverlays from './components/app/overlays/AppOverlays';
+-import SurfacePlaybackHost from './components/app/playback/surface/SurfacePlaybackHost';
+-import PonderHost from './components/ponder/PonderHost';
+ // Lazy so animejs (~38KB gz) stays out of the bootstrap chunk: this overlay only ever draws when the
+ // animation switch is on AND the mode is automix, both off by default, so it is mounted only then.
+ const AutomixTransitionAnimation = lazy(() => import('./components/app/overlays/AutomixTransitionAnimation'));
+@@ -30,12 +45,6 @@
+ const Lattice = lazy(loadLattice);
+ import { useVisualizerAroundWall, wallExitCompleted, WALL_LAYER } from './components/app/lattice/wallLayer';
+ import { useMorphKeepsHost } from './components/collectionFlight';
+-import { UserGuideModal } from './components/modal/UserGuideModal';
+-import ReleaseNotesDialog from './components/modal/ReleaseNotesDialog';
+-import LegacyModelsPrompt from './components/modal/LegacyModelsPrompt';
+-import { PlaybackEntryViewPrompt } from './components/modal/playback-entry-view/PlaybackEntryViewPrompt';
+-import { LocalFolderAccessPrompt } from './components/local-folder-access/LocalFolderAccessPrompt';
+-import { QishuiRetiredPrompt } from './components/qishui-retired/QishuiRetiredPrompt';
+ import { useStartupExperienceGate } from './hooks/useStartupExperienceGate';
+ import { useAppDialogsModel } from './components/app/dialogs/useAppDialogsModel';
+ import { useHomeModel } from './components/app/home/useHomeModel';
+@@ -50,7 +59,6 @@
+ import { shouldMountPlayerVisualizer } from './components/app/presentation/playerVisualizerMount';
+ import { resolveWallHandoffPresentation } from './components/app/presentation/wallHandoffPresentation';
+ import { useWallHandoffDirector } from './components/app/presentation/wallHandoffDirector';
+-import WallToolsDockHost from './components/wall/WallToolsDock';
+ import { buildPlayerViewFlags } from './components/app/presentation/buildPlayerViewFlags';
+ import { buildVisualizerTheme } from './components/app/presentation/buildVisualizerTheme';
+ import { AutoLyricSegmentationHost } from './components/app/playback/AutoLyricSegmentationHost';
+@@ -66,7 +74,6 @@
+ import { useAppOverlaysModel } from './components/app/overlays/useAppOverlaysModel';
+ import { resolveNextUpTrack } from './components/app/overlays/now-playing-toast/resolveNextUpTrack';
+ import { shouldShowNowPlayingToast } from './components/app/overlays/now-playing-toast/nowPlayingToastVisibility';
+-import { TrackEndCountdownHost } from './components/app/overlays/now-playing-toast/TrackEndCountdownHost';
+ import { isWallLibrarySuite, useActiveLibrarySuiteId } from './library/app/librarySuiteChoice';
+ import {
+     createSearchAlbumCollection,
+@@ -137,7 +144,6 @@
+ import { hasHaloRuntimeConfig } from './halo/haloApi';
+ import { hasHaloSharedPlaybackSession, useHaloRuntimeBridge } from './halo/haloDirectAndSession';
+ import { useHaloEmbeddedPlayback } from './halo/haloEmbeddedPlayback';
+-import { HaloGuestImportPrompt } from './halo/HaloGuestImportPrompt';
+ import { clampHaloTrialPosition, reachedHaloTrialEnd } from './halo/haloTrialPlayback';
+ import { usePlaybackTransportController } from './components/app/playback/bridges/usePlaybackTransportController';
+ import { useLocalLibraryCatalog } from './hooks/useLocalLibraryCatalog';
+@@ -190,7 +196,6 @@
+ import { useWallHandoffStore } from './stores/useWallHandoffStore';
+ import { countRender } from './dev/renderCount';
+ import { resolveSongLiked } from './utils/resolveSongLiked';
+-import StageSessionEmptyState from './components/app/stage/StageSessionEmptyState';
+ import { useStagePlayerSearchBridge } from './components/app/stage/useStagePlayerSearchBridge';
+ import { useVisualizerRendererModel } from './components/visualizer/useVisualizerRendererModel';
+ import { useVisualizerTunings } from './components/visualizer/useVisualizerTunings';
+@@ -207,7 +212,6 @@
+ import { useFoliumHostActions } from './mods/runtime/hostActions';
+ import { useFoliumAnimationIntensity } from './mods/runtime/visualizer/hostAnimationIntensity';
+ import { refreshPrefetchAfterQueueEdit } from './services/prefetchService';
+-import { FoliumStageLayerSlot } from './mods/folium/registries/stageLayers';
+ import { runsOnWindows } from './utils/platform';
+
+ const LOCAL_MUSIC_UPDATED_EVENT = 'folia-local-music-updated';
+@@ -2787,6 +2791,9 @@
+             }}
+         />
+     );
++    // 博客小播放器把 /music 装在关着的 <dialog> 里点火：界面第一次露出来之前这里只挂音频 decks、
++    // 桥接和播放服务，可视层（lazySurfaces.tsx）一块都不取；露出来之后不再收回去。
++    const playerSurfaceVisible = usePlayerSurfaceVisible();
+     return (
+         <AppShell
+             appStyle={appStyle}
+@@ -2818,241 +2825,246 @@
+                 {renderAudioDeck('B', automix.registerDeckB)}
+             </>}
+         >
+-
+-            {/* 首页层、Lattice 与两面墙共用的右下角工具按钮（WallToolsDock：交接时按钮节点不重建）。 */}
+-            <WallToolsDockHost host={wallToolsHost}>
+-            {/* Home Mount Point */}
+-            <div
+-                className="absolute inset-0 z-10"
+-                data-wall-handoff-layer="home"
+-                style={{
+-                    pointerEvents: shouldShowHomeSurface && !wallHandoff.active ? 'auto' : 'none',
+-                    visibility: isHomeSurfaceRevealed ? 'visible' : 'hidden',
+-                    transition: isHomeSurfaceRevealed
+-                        ? 'visibility 0s linear 0s'
+-                        : 'visibility 0s linear 0.25s',
+-                    display: isHomeFullyHidden && !wallHandoff.keepsHome ? 'none' : 'block',
+-                }}
+-            >
+-                <motion.div
+-                    className="absolute inset-0"
+-                    initial={false}
+-                    animate={{ opacity: isHomeSurfaceRevealed ? 1 : 0 }}
+-                    // 交接期间不跑整层淡入淡出：进 Lattice 时首页墙保持完全显示，回来时下面的墙要立刻是实的。
+-                    // Come up from the wall (it has not left the screen yet), Home is shown at
+-                    // once too: the wall is over it, and is what fades. A fade of both at a time
+-                    // lets what is under them through.
+-                    transition={{ duration: wallHandoff.active || !visualizerAroundWall.hasWallLeft ? 0 : 0.25, ease: 'easeInOut' }}
+-                >
+-                    {currentView === 'home' || currentView === 'player' || wallHandoff.keepsHome || holdsHomeForFlight ? (
+-                        <Home
+-                            model={homeModel}
+-                            isHomeFullyHidden={isHomeFullyHidden && !wallHandoff.keepsHome}
+-                            isInteractive={shouldShowHomeSurface}
+-                        />
+-                    ) : null}
+-                </motion.div>
+-            </div>
+-
+-            <AnimatePresence
+-                initial={false}
+-                onExitComplete={wallExitCompleted}
+-            >
+-                {(currentView === 'lattice' || wallHandoff.keepsLattice) && (
+-                    <motion.div
+-                        key="lattice"
+-                        className={`absolute inset-0 z-10 ${wallHandoff.active ? 'pointer-events-none' : 'pointer-events-auto'}`}
+-                        data-wall-handoff-layer="lattice"
+-                        initial={wallHandoff.latticeOpacity && wallHandoff.latticeOpacity.initial !== false
+-                            ? { opacity: wallHandoff.latticeOpacity.initial }
+-                            : false}
+-                        animate={{ opacity: wallHandoff.latticeOpacity?.animate ?? 1 }}
+-                        // 交接期间：淡入淡出交叉用它自己的时长；翻牌交接时 Lattice 在翻完那一刻卸载，不再淡出。
+-                        // Otherwise how long the layer takes to leave depends on what the wall is left
+-                        // for, which is known when it leaves and not before (wallLayer.ts).
+-                        variants={WALL_LAYER}
+-                        custom={reduceLatticeMotion}
+-                        exit={wallHandoff.active ? { opacity: 0 } : 'gone'}
+-                        transition={{
+-                            duration: wallHandoff.latticeOpacity
+-                                ? wallHandoff.fadeSeconds
+-                                : wallHandoff.active || reduceLatticeMotion ? 0 : 0.62,
+-                            ease: wallHandoff.latticeOpacity ? 'easeInOut' : 'easeIn',
++            {playerSurfaceVisible && (
++                <SurfaceBoundary>
++                    {/* 首页层、Lattice 与两面墙共用的右下角工具按钮（WallToolsDock：交接时按钮节点不重建）。 */}
++                    <WallToolsDockHost host={wallToolsHost}>
++                    {/* Home Mount Point */}
++                    <div
++                        className="absolute inset-0 z-10"
++                        data-wall-handoff-layer="home"
++                        style={{
++                            pointerEvents: shouldShowHomeSurface && !wallHandoff.active ? 'auto' : 'none',
++                            visibility: isHomeSurfaceRevealed ? 'visible' : 'hidden',
++                            transition: isHomeSurfaceRevealed
++                                ? 'visibility 0s linear 0s'
++                                : 'visibility 0s linear 0.25s',
++                            display: isHomeFullyHidden && !wallHandoff.keepsHome ? 'none' : 'block',
+                         }}
+                     >
+-                        <Suspense fallback={wallHandoff.active ? null : <div className="absolute inset-0 bg-[#070707]" />}>
+-                            <Lattice
+-                                controls={{ playback: commandPaletteContext.playback, loopMode: effectiveLoopMode,
+-                                    invokeCommandById: commandPalette.invokeCommandById, canInvokeCommandById: commandPalette.canInvokeCommandById,
+-                                    fmDislike: () => { void handleFmTrash(); },
+-                                    isStageActive: isNowPlayingStageActive, disabled: isNowPlayingControlDisabled }}
+-                                lyrics={commandPaletteContext.shared.lyrics}
+-                                lyricSource={visualizerRendererModel}
+-                                lyricKeywordColoringEnabled={visualizerRendererModel.visualizerTunings.monet.keywordColoringEnabled}
+-                                currentSong={displaySong}
+-                                playerState={displayPlayerState}
+-                                currentTime={currentTime}
+-                                lyricCurrentTime={lyricCurrentTime}
+-                                playbackDuration={displayDuration}
+-                                canTogglePlayback={canToggleCurrentPlayback}
+-                                queue={playQueue}
+-                                isDaylight={isDaylight}
+-                                onBack={navigateBackFromLattice}
+-                                onGoHome={navigateToHome}
+-                                onOpenPlayer={navigateToPlayer}
+-                                onPlaySong={(song, queue, asFm) => {
+-                                    void playSong(song, queue, asFm, { shouldNavigateToPlayer: false });
++                        <motion.div
++                            className="absolute inset-0"
++                            initial={false}
++                            animate={{ opacity: isHomeSurfaceRevealed ? 1 : 0 }}
++                            // 交接期间不跑整层淡入淡出：进 Lattice 时首页墙保持完全显示，回来时下面的墙要立刻是实的。
++                            // Come up from the wall (it has not left the screen yet), Home is shown at
++                            // once too: the wall is over it, and is what fades. A fade of both at a time
++                            // lets what is under them through.
++                            transition={{ duration: wallHandoff.active || !visualizerAroundWall.hasWallLeft ? 0 : 0.25, ease: 'easeInOut' }}
++                        >
++                            {currentView === 'home' || currentView === 'player' || wallHandoff.keepsHome || holdsHomeForFlight ? (
++                                <Home
++                                    model={homeModel}
++                                    isHomeFullyHidden={isHomeFullyHidden && !wallHandoff.keepsHome}
++                                    isInteractive={shouldShowHomeSurface}
++                                />
++                            ) : null}
++                        </motion.div>
++                    </div>
++
++                    <AnimatePresence
++                        initial={false}
++                        onExitComplete={wallExitCompleted}
++                    >
++                        {(currentView === 'lattice' || wallHandoff.keepsLattice) && (
++                            <motion.div
++                                key="lattice"
++                                className={`absolute inset-0 z-10 ${wallHandoff.active ? 'pointer-events-none' : 'pointer-events-auto'}`}
++                                data-wall-handoff-layer="lattice"
++                                initial={wallHandoff.latticeOpacity && wallHandoff.latticeOpacity.initial !== false
++                                    ? { opacity: wallHandoff.latticeOpacity.initial }
++                                    : false}
++                                animate={{ opacity: wallHandoff.latticeOpacity?.animate ?? 1 }}
++                                // 交接期间：淡入淡出交叉用它自己的时长；翻牌交接时 Lattice 在翻完那一刻卸载，不再淡出。
++                                // Otherwise how long the layer takes to leave depends on what the wall is left
++                                // for, which is known when it leaves and not before (wallLayer.ts).
++                                variants={WALL_LAYER}
++                                custom={reduceLatticeMotion}
++                                exit={wallHandoff.active ? { opacity: 0 } : 'gone'}
++                                transition={{
++                                    duration: wallHandoff.latticeOpacity
++                                        ? wallHandoff.fadeSeconds
++                                        : wallHandoff.active || reduceLatticeMotion ? 0 : 0.62,
++                                    ease: wallHandoff.latticeOpacity ? 'easeInOut' : 'easeIn',
+                                 }}
+-                                onTogglePlayback={togglePlay}
+-                                onSeek={seekMainAudio}
+-                                // For a wall opened from the explore tab: the page that tab shows, named as
+-                                // Grid3D names it, and a card's page opened as the tab opens it.
+-                                exploreProviderId={activeProviderId}
+-                                exploreAccountId={String(homeModel.surfaceProps.user?.id ?? '')}
+-                                onOpenCollection={collection => openHomeCollection(
+-                                    createOnlineGridViewCollection(collection, activeProviderId),
+-                                )}
+-                            />
++                            >
++                                <Suspense fallback={wallHandoff.active ? null : <div className="absolute inset-0 bg-[#070707]" />}>
++                                    <Lattice
++                                        controls={{ playback: commandPaletteContext.playback, loopMode: effectiveLoopMode,
++                                            invokeCommandById: commandPalette.invokeCommandById, canInvokeCommandById: commandPalette.canInvokeCommandById,
++                                            fmDislike: () => { void handleFmTrash(); },
++                                            isStageActive: isNowPlayingStageActive, disabled: isNowPlayingControlDisabled }}
++                                        lyrics={commandPaletteContext.shared.lyrics}
++                                        lyricSource={visualizerRendererModel}
++                                        lyricKeywordColoringEnabled={visualizerRendererModel.visualizerTunings.monet.keywordColoringEnabled}
++                                        currentSong={displaySong}
++                                        playerState={displayPlayerState}
++                                        currentTime={currentTime}
++                                        lyricCurrentTime={lyricCurrentTime}
++                                        playbackDuration={displayDuration}
++                                        canTogglePlayback={canToggleCurrentPlayback}
++                                        queue={playQueue}
++                                        isDaylight={isDaylight}
++                                        onBack={navigateBackFromLattice}
++                                        onGoHome={navigateToHome}
++                                        onOpenPlayer={navigateToPlayer}
++                                        onPlaySong={(song, queue, asFm) => {
++                                            void playSong(song, queue, asFm, { shouldNavigateToPlayer: false });
++                                        }}
++                                        onTogglePlayback={togglePlay}
++                                        onSeek={seekMainAudio}
++                                        // For a wall opened from the explore tab: the page that tab shows, named as
++                                        // Grid3D names it, and a card's page opened as the tab opens it.
++                                        exploreProviderId={activeProviderId}
++                                        exploreAccountId={String(homeModel.surfaceProps.user?.id ?? '')}
++                                        onOpenCollection={collection => openHomeCollection(
++                                            createOnlineGridViewCollection(collection, activeProviderId),
++                                        )}
++                                    />
++                                </Suspense>
++                            </motion.div>
++                        )}
++                    </AnimatePresence>
++                    </WallToolsDockHost>
++
++                    {/* Folium `playback.surface`: a source's own picture under the player page, kept for the window's life. */}
++                    <SurfacePlaybackHost visible={currentView === 'player'} />
++
++                    {/* --- VISUALIZER (Background Layer & Main Click Target) --- */}
++                    {/* 指针隐藏跟着控制栏的空闲时钟走，不另起一套计时：控件收起时页面上已经没有可点的东西，
++                        所以指针一起消失；任何鼠标移动都会同时唤回两者。class 只挂在这个视觉层容器上，
++                        弹窗、命令面板、浮动控件和标题栏按钮都是它的兄弟节点，不在作用域内。 */}
++                    {/* The visualizer is away while the wall covers it. When it is taken down and put
++                        back, and when it comes up in a fade of this layer, is wallLayer.ts's. */}
++                    <div
++                        className={`absolute inset-0 z-0${(shouldHidePlayerCursor || idleCursorHidden) ? ' cursor-auto-hidden' : ''}${visualizerAroundWall.fadesIn ? ' visualizer-comes-up' : ''}`}
++                        data-testid="player-visual-surface"
++                        data-library-backdrop-blur={blursVisualizerBackdrop || undefined}
++                        style={visualizerBackdropStyle(blursVisualizerBackdrop)}
++                        onClick={handleContainerClick}
++                    >
++                        <PlayerBottomBarLayoutContext.Provider value={currentView === 'player'}>
++                            {shouldMountVisualizer && <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />}
++                        </PlayerBottomBarLayoutContext.Provider>
++                    </div>
++
++                    {currentView === 'player' && (
++                        <StageSessionEmptyState
++                            stageSource={stageSource}
++                            stageActiveEntryKind={stageActiveEntryKind}
++                            nowPlayingConnectionStatus={nowPlayingConnectionStatus}
++                            playerCapConnectionStatus={playerCapConnectionStatus}
++                        />
++                    )}
++
++                    <AppOverlays model={appOverlaysModel} />
++
++                    {/* Folium `app.overlay` stage layers: above the whole app, inert unless a layer opts in. */}
++                    <FoliumStageLayerSlot
++                        slot="app.overlay"
++                        theme={theme}
++                        isDaylight={isDaylight}
++                        paused={displayPlayerState !== PlayerState.PLAYING || backgroundLyricHeld}
++                        className="fixed inset-0 pointer-events-none z-[1000]"
++                    />
++
++                    {/* Not in the overlays model: it takes no state from this file and no click from anyone.
++                        Mounted whenever its own switch is on, so the lazy animejs chunk loads only when it is
++                        wanted; the fallback is empty because it draws nothing until a cue arrives anyway.
++
++                        Its own switch, not shared with the card's border. It used to hide itself wherever the
++                        card was up, which on the lyrics page - the one people watch - meant the ring was never
++                        seen again after the card shipped. Two pictures of one blend is now something the
++                        listener asks for rather than something this file rules out. */}
++                    {transitionAnimation && transitionMode === 'automix' && (
++                        <Suspense fallback={null}>
++                            <AutomixTransitionAnimation theme={theme} isDaylight={isDaylight} />
+                         </Suspense>
+-                    </motion.div>
+-                )}
+-            </AnimatePresence>
+-            </WallToolsDockHost>
+-
+-            {/* Folium `playback.surface`: a source's own picture under the player page, kept for the window's life. */}
+-            <SurfacePlaybackHost visible={currentView === 'player'} />
+-
+-            {/* --- VISUALIZER (Background Layer & Main Click Target) --- */}
+-            {/* 指针隐藏跟着控制栏的空闲时钟走，不另起一套计时：控件收起时页面上已经没有可点的东西，
+-                所以指针一起消失；任何鼠标移动都会同时唤回两者。class 只挂在这个视觉层容器上，
+-                弹窗、命令面板、浮动控件和标题栏按钮都是它的兄弟节点，不在作用域内。 */}
+-            {/* The visualizer is away while the wall covers it. When it is taken down and put
+-                back, and when it comes up in a fade of this layer, is wallLayer.ts's. */}
+-            <div
+-                className={`absolute inset-0 z-0${(shouldHidePlayerCursor || idleCursorHidden) ? ' cursor-auto-hidden' : ''}${visualizerAroundWall.fadesIn ? ' visualizer-comes-up' : ''}`}
+-                data-testid="player-visual-surface"
+-                data-library-backdrop-blur={blursVisualizerBackdrop || undefined}
+-                style={visualizerBackdropStyle(blursVisualizerBackdrop)}
+-                onClick={handleContainerClick}
+-            >
+-                <PlayerBottomBarLayoutContext.Provider value={currentView === 'player'}>
+-                    {shouldMountVisualizer && <SceneHost {...visualizerRendererModel} songThemePair={songThemePair} animateStyleSwitch />}
+-                </PlayerBottomBarLayoutContext.Provider>
+-            </div>
+-
+-            <StageSessionEmptyState
+-                stageSource={stageSource}
+-                stageActiveEntryKind={stageActiveEntryKind}
+-                nowPlayingConnectionStatus={nowPlayingConnectionStatus}
+-                playerCapConnectionStatus={playerCapConnectionStatus}
+-            />
+-
+-            <AppOverlays model={appOverlaysModel} />
+-
+-            {/* Folium `app.overlay` stage layers: above the whole app, inert unless a layer opts in. */}
+-            <FoliumStageLayerSlot
+-                slot="app.overlay"
+-                theme={theme}
+-                isDaylight={isDaylight}
+-                paused={displayPlayerState !== PlayerState.PLAYING || backgroundLyricHeld}
+-                className="fixed inset-0 pointer-events-none z-[1000]"
+-            />
+-
+-            {/* Not in the overlays model: it takes no state from this file and no click from anyone.
+-                Mounted whenever its own switch is on, so the lazy animejs chunk loads only when it is
+-                wanted; the fallback is empty because it draws nothing until a cue arrives anyway.
+-
+-                Its own switch, not shared with the card's border. It used to hide itself wherever the
+-                card was up, which on the lyrics page - the one people watch - meant the ring was never
+-                seen again after the card shipped. Two pictures of one blend is now something the
+-                listener asks for rather than something this file rules out. */}
+-            {transitionAnimation && transitionMode === 'automix' && (
+-                <Suspense fallback={null}>
+-                    <AutomixTransitionAnimation theme={theme} isDaylight={isDaylight} />
+-                </Suspense>
++                    )}
++
++                    {/* 旧版 automix 模型留在用户自选目录里时，问一次要不要删；没有就什么都不画。 */}
++                    <LegacyModelsPrompt isDaylight={isDaylight} />
++
++                    {/* 思索教程。常驻的只有悬停探测和提示胶囊；教程层自己走 React.lazy，
++                        animejs 不进 bootstrap chunk。 */}
++                    <PonderHost theme={theme} isDaylight={isDaylight} />
++
++                    {currentView === 'player' && !(isLyricMatchOpen && isLocalPlaybackSong(currentSong)) && (
++                        <PlayerPanel model={playerPanelModel} />
++                    )}
++
++                    <ThemeQuickEditorHost onSaveAiTheme={saveEditedAiDualTheme} onSaveCustomTheme={saveCustomDualTheme} />
++
++                    {/* Mounted here rather than inside the panel that used to own it: the picker answers a
++                        question about the current song, and a shortcut has to reach it with the panel shut. */}
++                    <AddToPlaylistHost
++                        isDaylight={isDaylight}
++                        onAddSongsToOnlinePlaylist={addPickedSongsToOnlinePlaylist}
++                        onCreateOnlinePlaylistWithSongs={createOnlinePlaylistWithSongs}
++                        onAddSongsToNavidromePlaylist={addPickedSongsToNavidromePlaylist}
++                        onCreateNavidromePlaylistWithSongs={createNavidromePlaylistWithSongs}
++                        isFoliaSongLiked={isFoliaSongLiked}
++                    />
++
++                    {/* 速记簿：左缘的把手与滑出的抽屉，非模态，三个视图里都在；播放页隐藏 UI 时把手跟着藏起来。 */}
++                    <ScratchpadHost
++                        isDaylight={isDaylight}
++                        playback={scratchpadPlayback}
++                        queue={scratchpadQueue}
++                        isHandleHidden={currentView === 'player' && isPlayerChromeHidden}
++                    />
++
++                    {/* 胶囊槽位「记下这个时刻」弹出的小框：全局一份，钉在点下的那个按钮上方。 */}
++                    <SongNotePinHost />
++
++                    <CommandPalette
++                        activeIndex={commandPalette.activeIndex}
++                        activePreview={commandPalette.activePreview}
++                        activeCommand={commandPalette.activeCommand}
++                        availableCommands={commandPalette.availableCommands}
++                        context={commandPaletteContext}
++                        isDaylight={isDaylight}
++                        isComposing={commandPalette.isComposing}
++                        isExecuting={commandPalette.isExecuting}
++                        isOpen={commandPalette.isOpen}
++                        matches={commandPalette.matches}
++                        pinnedCommands={commandPalette.pinnedCommands}
++                        query={commandPalette.query}
++                        theme={theme}
++                        onActiveCommandChange={commandPalette.setActiveCommand}
++                        onActiveIndexChange={commandPalette.setActiveIndex}
++                        onClose={commandPalette.close}
++                        onCompositionEnd={(value) => {
++                            commandPalette.setIsComposing(false);
++                            commandPalette.commitQuery(value);
++                        }}
++                        onCompositionStart={() => commandPalette.setIsComposing(true)}
++                        onExecuteActive={commandPalette.executeActive}
++                        onExecuteMatch={commandPalette.executeMatch}
++                        onExecutePinnedCommand={commandPalette.executePinnedCommand}
++                        onQueryChange={commandPalette.setQuery}
++                        onQueryCommit={commandPalette.commitQuery}
++                    />
++
++                    <AppDialogs model={appDialogsModel} />
++                    {/* 登录窗口挂在最外层：每个资料库界面（网格、Bravais、文本）都用 openLoginWindow 打开同一个窗口。 */}
++                    <LoginHost account={accountController} />
++                    {signOutDialog}
++                    <ReleaseNotesDialog
++                        isOpen={startupExperience.isReleaseNotesOpen}
++                        isDaylight={isDaylight}
++                        onClose={startupExperience.closeReleaseNotes}
++                    />
++                    <UserGuideModal theme={theme} />
++                    <PlaybackEntryViewPrompt theme={theme} />
++                    <LocalFolderAccessPrompt theme={theme} />
++                    <QishuiRetiredPrompt />
++                    {hasHaloRuntimeConfig() && <HaloGuestImportPrompt isDaylight={isDaylight} />}
++                    {/* With 自动 AI 分词 on, segments a song that has no saved split by itself (issue #960). */}
++                    <AutoLyricSegmentationHost visualizerMode={visualizerMode} isLyricsLoading={isLyricsLoading} save={lyricSegmentationActions.save} />
++                    <TrackEndCountdownHost enabled={stageTrackPillOnScreen && nextUpTrack !== null} duration={displayDuration} />
++                </SurfaceBoundary>
+             )}
+-
+-            {/* 旧版 automix 模型留在用户自选目录里时，问一次要不要删；没有就什么都不画。 */}
+-            <LegacyModelsPrompt isDaylight={isDaylight} />
+-
+-            {/* 思索教程。常驻的只有悬停探测和提示胶囊；教程层自己走 React.lazy，
+-                animejs 不进 bootstrap chunk。 */}
+-            <PonderHost theme={theme} isDaylight={isDaylight} />
+-
+-            {currentView === 'player' && !(isLyricMatchOpen && isLocalPlaybackSong(currentSong)) && (
+-                <PlayerPanel model={playerPanelModel} />
+-            )}
+-
+-            <ThemeQuickEditorHost onSaveAiTheme={saveEditedAiDualTheme} onSaveCustomTheme={saveCustomDualTheme} />
+-
+-            {/* Mounted here rather than inside the panel that used to own it: the picker answers a
+-                question about the current song, and a shortcut has to reach it with the panel shut. */}
+-            <AddToPlaylistHost
+-                isDaylight={isDaylight}
+-                onAddSongsToOnlinePlaylist={addPickedSongsToOnlinePlaylist}
+-                onCreateOnlinePlaylistWithSongs={createOnlinePlaylistWithSongs}
+-                onAddSongsToNavidromePlaylist={addPickedSongsToNavidromePlaylist}
+-                onCreateNavidromePlaylistWithSongs={createNavidromePlaylistWithSongs}
+-                isFoliaSongLiked={isFoliaSongLiked}
+-            />
+-
+-            {/* 速记簿：左缘的把手与滑出的抽屉，非模态，三个视图里都在；播放页隐藏 UI 时把手跟着藏起来。 */}
+-            <ScratchpadHost
+-                isDaylight={isDaylight}
+-                playback={scratchpadPlayback}
+-                queue={scratchpadQueue}
+-                isHandleHidden={currentView === 'player' && isPlayerChromeHidden}
+-            />
+-
+-            {/* 胶囊槽位「记下这个时刻」弹出的小框：全局一份，钉在点下的那个按钮上方。 */}
+-            <SongNotePinHost />
+-
+-            <CommandPalette
+-                activeIndex={commandPalette.activeIndex}
+-                activePreview={commandPalette.activePreview}
+-                activeCommand={commandPalette.activeCommand}
+-                availableCommands={commandPalette.availableCommands}
+-                context={commandPaletteContext}
+-                isDaylight={isDaylight}
+-                isComposing={commandPalette.isComposing}
+-                isExecuting={commandPalette.isExecuting}
+-                isOpen={commandPalette.isOpen}
+-                matches={commandPalette.matches}
+-                pinnedCommands={commandPalette.pinnedCommands}
+-                query={commandPalette.query}
+-                theme={theme}
+-                onActiveCommandChange={commandPalette.setActiveCommand}
+-                onActiveIndexChange={commandPalette.setActiveIndex}
+-                onClose={commandPalette.close}
+-                onCompositionEnd={(value) => {
+-                    commandPalette.setIsComposing(false);
+-                    commandPalette.commitQuery(value);
+-                }}
+-                onCompositionStart={() => commandPalette.setIsComposing(true)}
+-                onExecuteActive={commandPalette.executeActive}
+-                onExecuteMatch={commandPalette.executeMatch}
+-                onExecutePinnedCommand={commandPalette.executePinnedCommand}
+-                onQueryChange={commandPalette.setQuery}
+-                onQueryCommit={commandPalette.commitQuery}
+-            />
+-
+-            <AppDialogs model={appDialogsModel} />
+-            {/* 登录窗口挂在最外层：每个资料库界面（网格、Bravais、文本）都用 openLoginWindow 打开同一个窗口。 */}
+-            <LoginHost account={accountController} />
+-            {signOutDialog}
+-            <ReleaseNotesDialog
+-                isOpen={startupExperience.isReleaseNotesOpen}
+-                isDaylight={isDaylight}
+-                onClose={startupExperience.closeReleaseNotes}
+-            />
+-            <UserGuideModal theme={theme} />
+-            <PlaybackEntryViewPrompt theme={theme} />
+-            <LocalFolderAccessPrompt theme={theme} />
+-            <QishuiRetiredPrompt />
+-            {hasHaloRuntimeConfig() && <HaloGuestImportPrompt isDaylight={isDaylight} />}
+-            {/* With 自动 AI 分词 on, segments a song that has no saved split by itself (issue #960). */}
+-            <AutoLyricSegmentationHost visualizerMode={visualizerMode} isLyricsLoading={isLyricsLoading} save={lyricSegmentationActions.save} />
+-            <TrackEndCountdownHost enabled={stageTrackPillOnScreen && nextUpTrack !== null} duration={displayDuration} />
+         </AppShell>
+     );
+ }
+diff --git a/src/bootstrap.tsx b/src/bootstrap.tsx
+--- a/src/bootstrap.tsx
++++ b/src/bootstrap.tsx
+@@ -4,10 +4,6 @@
+ import './index.css';
+ import App from './App';
+ import AppSplashGate from './components/AppSplashGate';
+-import RemoteControlApp from './components/remote/RemoteControlApp';
+-import ObsBrowserSourceApp from './components/obs/ObsBrowserSourceApp';
+-import ObsNowPlayingSourceApp from './components/obs/ObsNowPlayingSourceApp';
+-import ObsPlayerCapSourceApp from './components/obs/ObsPlayerCapSourceApp';
+ import { initializeLocalCoverRuntime } from './services/localCoverRuntime';
+ import { installFoliumHomePageDismissal } from './components/app/home/foliumHomePageDismissal';
+ import { installLibrarySuiteChromeCommands } from './library/app/installLibrarySuiteChromeCommands';
+@@ -21,6 +17,8 @@
+ import { noteFoliumFirstScreenMounted, startFoliumForMainWindow } from './mods/runtime/mainWindowStart';
+ import { installNativeDragGuard } from './utils/nativeDragGuard';
+ import { prewarmSavedVisualizer, prewarmVisualizersWhenIdle } from './components/visualizer/prewarmVisualizers';
++import { isPlayerSurfaceVisible, watchPlayerSurfaceVisibility } from './components/app/playerSurfaceVisibility';
++import { preloadPlayerSurface } from './components/app/lazySurfaces';
+ import { bootNavidromeServerPreset } from './services/navidromeServerPreset';
+ import { isNavidromeEnabled } from './services/navidromeService';
+ import { setNavidromeEnabledState } from './stores/useLibraryStore';
+@@ -58,7 +56,11 @@
+ }
+
+ const root = ReactDOM.createRoot(rootElement);
+-// The performance check's window, loaded only there.
++// Only the auxiliary window that was actually requested needs its UI and styles.
++const RemoteControlApp = React.lazy(() => import('./components/remote/RemoteControlApp'));
++const ObsBrowserSourceApp = React.lazy(() => import('./components/obs/ObsBrowserSourceApp'));
++const ObsNowPlayingSourceApp = React.lazy(() => import('./components/obs/ObsNowPlayingSourceApp'));
++const ObsPlayerCapSourceApp = React.lazy(() => import('./components/obs/ObsPlayerCapSourceApp'));
+ const PerfCheckApp = React.lazy(() => import('./components/perfCheck/PerfCheckApp'));
+ const isObsBrowserSource = isObsBrowserSourceSurface;
+ // obsSource=now-playing / playercap: static OBS overlay that connects directly to NowPlaying / PlayerCap in the browser (no Electron SSE relay).
+@@ -75,26 +77,30 @@
+ const FirstScreenMounted: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+     React.useEffect(() => {
+         noteFoliumFirstScreenMounted();
+-        prewarmVisualizersWhenIdle();
++        // 界面被宿主藏在关着的 dialog 里时不预热：样式和背景的 chunk 等第一次露出来再取
++        // （见下面 prewarmSurfaceVisualizers）。
++        if (isPlayerSurfaceVisible()) prewarmVisualizersWhenIdle();
+     }, []);
+     return <>{children}</>;
+ };
+
+ const renderApp = () => root.render(
+     <React.StrictMode>
+-      <AppSplashGate>
+-        {isNowPlayingObsSource
+-          ? <ObsNowPlayingSourceApp />
+-          : isPlayerCapObsSource
+-            ? <ObsPlayerCapSourceApp />
+-            : isObsBrowserSource
+-              ? <ObsBrowserSourceApp />
+-              : isRemoteControl
+-                ? <RemoteControlApp />
+-                : isPerfCheckSurface
+-                  ? <React.Suspense fallback={null}><PerfCheckApp /></React.Suspense>
+-                  : <FirstScreenMounted><App /></FirstScreenMounted>}
+-      </AppSplashGate>
++      <React.Suspense fallback={null}>
++        <AppSplashGate>
++          {isNowPlayingObsSource
++            ? <ObsNowPlayingSourceApp />
++            : isPlayerCapObsSource
++              ? <ObsPlayerCapSourceApp />
++              : isObsBrowserSource
++                ? <ObsBrowserSourceApp />
++                : isRemoteControl
++                  ? <RemoteControlApp />
++                  : isPerfCheckSurface
++                    ? <PerfCheckApp />
++                    : <FirstScreenMounted><App /></FirstScreenMounted>}
++        </AppSplashGate>
++      </React.Suspense>
+     </React.StrictMode>
+   );
+
+@@ -117,7 +123,16 @@
+
+ // 保存的歌词样式可以趁首屏加载遮罩还在时先准备（雾笺在后台编着色器，见 visualizer/prewarmVisualizers.ts）。
+ // 不等它，和下面的 mod 加载一起跑；别的启动慢的样式等首屏出来、页面空闲时再准备（FirstScreenMounted）。
+-if (isMainApp) prewarmSavedVisualizer();
++// 界面还被宿主藏在一个关着的 dialog 里时这两步都先不做：第一次露出来的那一刻补上，隐藏点火
++// 的小播放器因此不取任何 visualizer chunk。
++const prewarmSurfaceVisualizers = () => {
++    prewarmSavedVisualizer();
++    prewarmVisualizersWhenIdle();
++};
++if (isMainApp) {
++    if (isPlayerSurfaceVisible()) prewarmSavedVisualizer();
++    else watchPlayerSurfaceVisibility(visible => { if (visible) prewarmSurfaceVisualizers(); });
++}
+
+ const bootFolium = async () => {
+     if (!isMainApp) return;
+@@ -140,8 +155,15 @@
+     if (result === 'applied') setNavidromeEnabledState(isNavidromeEnabled());
+ };
+
++// 界面一开始就在屏幕上时（独立 /music、桌面窗口），先把可视层的 chunk 取下来再挂根节点：首屏遮罩
++// 一直盖到界面能画出来。藏在关着的 dialog 里点火的小播放器不等也不取，见 playerSurfaceVisibility.ts。
++const prepareVisibleSurface = async () => {
++    if (!isMainApp || !isPlayerSurfaceVisible()) return;
++    await preloadPlayerSurface();
++};
++
+ // allSettled：mod 加载失败也要等预置写完再渲染，失败原因单独打出来，不吞掉。
+-void Promise.allSettled([bootFolium(), bootNavidrome()])
++void Promise.allSettled([bootFolium(), bootNavidrome(), prepareVisibleSurface()])
+     .then(([folium, navidrome]) => {
+         if (folium.status === 'rejected') console.error('[Bootstrap] Folium boot failed:', folium.reason);
+         if (navidrome.status === 'rejected') console.warn('[Navidrome] Server preset boot failed:', navidrome.reason);
+diff --git a/src/components/app/dialogs/AppDialogs.tsx b/src/components/app/dialogs/AppDialogs.tsx
+--- a/src/components/app/dialogs/AppDialogs.tsx
++++ b/src/components/app/dialogs/AppDialogs.tsx
+@@ -1,12 +1,12 @@
+-import React, { useDeferredValue } from 'react';
++import React, { useDeferredValue, useEffect, useEffectEvent, useState } from 'react';
+ import { createPortal } from 'react-dom';
+ import { AnimatePresence } from 'framer-motion';
+-import LyricMatchDialog from '../../modal/lyric-match/LyricMatchDialog';
+ import UnavailableReplacementDialog from '../../modal/UnavailableReplacementDialog';
+-import SettingsModal from '../../modal/SettingsModal';
+ import ConfirmDialog from '../../shared/ConfirmDialog';
+ import PerfCheckOffer from '../../perfCheck/PerfCheckOffer';
+ import type { AppDialogsModel } from './buildAppDialogsModel';
++import i18n from '../../../i18n/config';
++import { setStatusMessage } from '../../../stores/useStatusMessageStore';
+ import { StatusToast } from './StatusToast';
+ import { countRender } from '../../../dev/renderCount';
+
+@@ -14,6 +14,32 @@
+ type AppDialogsProps = {
+     model: AppDialogsModel;
+ };
++
++const loadSettingsModal = () => import('../../modal/SettingsModal');
++const loadLyricMatchDialog = () => import('../../modal/lyric-match/LyricMatchDialog');
++
++// Keep AnimatePresence in charge of exits. Load once per opening, independent of playback
++// model updates. A failed import must also release the modal's shortcut and input lock.
++function useDialogComponent<T>(load: () => Promise<{ default: T }>, onClose?: () => void) {
++    const [component, setComponent] = useState<T | null>(null);
++    const open = Boolean(onClose);
++    const failed = useEffectEvent((unavailable: boolean) => {
++        onClose?.();
++        setStatusMessage({ type: 'error', text: i18n.t(unavailable ? 'playlist.surfaceUnavailable' : 'playlist.loadFailedPlain') });
++    });
++    useEffect(() => {
++        if (!open || component) return;
++        let cancelled = false;
++        void load().then(module => {
++            if (!cancelled) setComponent(() => module.default);
++        }, error => {
++            error?.retrySurface?.();
++            if (!cancelled) failed(Boolean(error?.surfaceUnavailable));
++        });
++        return () => { cancelled = true; };
++    }, [open, component, load]);
++    return component;
++}
+
+ const AppDialogs: React.FC<AppDialogsProps> = ({ model }) => {
+     countRender('AppDialogs');
+@@ -23,6 +49,8 @@
+     // (the panel closing, the picture) until all of it was built. Closing is not deferred: the
+     // window leaves with the click.
+     const isSettingsShown = useDeferredValue(settingsDialog != null);
++    const SettingsModal = useDialogComponent(loadSettingsModal, settingsDialog?.onClose);
++    const LyricMatchDialog = useDialogComponent(loadLyricMatchDialog, lyricMatchDialog?.onClose);
+
+     return (
+         <>
+@@ -35,13 +63,13 @@
+                 document.body,
+             )}
+
+-            {lyricMatchDialog && <LyricMatchDialog {...lyricMatchDialog} />}
++            {lyricMatchDialog && LyricMatchDialog && <LyricMatchDialog {...lyricMatchDialog} />}
+             {unavailableReplacementDialog && <UnavailableReplacementDialog {...unavailableReplacementDialog} />}
+             {wallpaperEntryConfirmDialog && <ConfirmDialog {...wallpaperEntryConfirmDialog} />}
+             {/* The performance check's offer on the first automix / 智能动感 switch-on, and its chosen settings. */}
+             <PerfCheckOffer />
+             <AnimatePresence>
+-                {isSettingsShown && settingsDialog && <SettingsModal {...settingsDialog} />}
++                {isSettingsShown && settingsDialog && SettingsModal && <SettingsModal {...settingsDialog} />}
+             </AnimatePresence>
+         </>
+     );
+diff --git a/src/components/app/retryableLazy.tsx b/src/components/app/retryableLazy.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/components/app/retryableLazy.tsx
+@@ -0,0 +1,77 @@
++import { Component, createContext, lazy, useCallback, useContext, useEffect, useState, type ComponentType, type FC, type ReactNode } from 'react';
++import { createPortal } from 'react-dom';
++import { useTranslation } from 'react-i18next';
++import { create } from 'zustand';
++
++function SurfaceUnavailable() {
++    const { t } = useTranslation();
++    return createPortal(
++        <div role="alert" className="fixed inset-x-4 top-8 z-[9999] mx-auto w-fit rounded-xl bg-neutral-900 px-4 py-2 text-sm text-white">
++            {t('playlist.surfaceUnavailable')}
++        </div>, document.body,
++    );
++}
++
++// Shared dependencies may also fail inside a nested React.lazy. Keep the decks outside.
++export class SurfaceBoundary extends Component<{ children: ReactNode }> {
++    state = { failed: false };
++    static getDerivedStateFromError(error: unknown) {
++        if (error instanceof Error && ('sharedSurfaceFailure' in error ||
++            /dynamically imported module|module script|Unable to preload CSS/i.test(error.message))) {
++            return { failed: true };
++        }
++        throw error;
++    }
++    render() {
++        return this.state.failed ? <SurfaceUnavailable /> : this.props.children;
++    }
++}
++
++type Retry = () => void;
++const RetryContext = createContext<Retry>(() => {});
++const useRetries = create<Retry[]>(() => []);
++
++// 一次断网可能同时打断多块。只显示一个入口，只重试仍挂载的失败项。
++function LoadFailed({ release }: { release: () => void }) {
++    const { t } = useTranslation();
++    const retry = useContext(RetryContext);
++    const first = useRetries(list => list[0]);
++    useEffect(() => {
++        release();
++        useRetries.setState(list => [...list, retry], true);
++        return () => useRetries.setState(list => list.filter(item => item !== retry), true);
++    }, [retry, release]);
++    if (first !== retry) return null;
++    return createPortal(
++        <button type="button" className="fixed top-8 left-1/2 z-[9999] -translate-x-1/2 rounded-full bg-neutral-900 px-4 py-2 text-sm text-white shadow-lg"
++            onClick={() => useRetries.getState().forEach(run => run())}>
++            {t('playlist.loadFailedPlain')} · {t('playlist.reload')}
++        </button>, document.body,
++    );
++}
++
++// React.lazy 会永久记住失败。只处理分块加载失败，保留已加载组件和原来的 Suspense 边界。
++export function retryableLazy<P extends object>(load: () => Promise<{ default: ComponentType<P> }>): FC<P> {
++    let cached: FC<P> | undefined;
++    const get = (): FC<P> => {
++        if (cached) return cached;
++        // 首次挂起时 React 会丢弃组件状态，等失败提示提交后才允许下次挂载重新请求。
++        const view = lazy(() => load().catch(error => {
++            if (error?.sharedSurfaceFailure) throw error;
++            if (error?.surfaceUnavailable) return { default: SurfaceUnavailable };
++            const release = () => {
++                if (cached !== view) return;
++                error?.retrySurface?.();
++                cached = undefined;
++            };
++            return { default: () => <LoadFailed release={release} /> };
++        })) as FC<P>;
++        cached = view;
++        return view;
++    };
++    return function Retryable(props) {
++        const [View, setView] = useState(get);
++        const retry = useCallback(() => setView(get), []);
++        return <RetryContext.Provider value={retry}><View {...props} /></RetryContext.Provider>;
++    };
++}
+diff --git a/src/components/app/lazySurfaces.tsx b/src/components/app/lazySurfaces.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/components/app/lazySurfaces.tsx
+@@ -0,0 +1,106 @@
++import { Suspense, type ComponentProps, type ComponentType, type FC, type ReactElement } from 'react';
++import { retryableLazy } from './retryableLazy';
++
++// src/components/app/lazySurfaces.tsx
++//
++// 播放界面的可视层：首页、播放页、面板、弹窗、命令面板、教程、资料库墙。每一块都在自己的
++// chunk 里，由 App.tsx 在界面真正露出来时（playerSurfaceVisibility.ts）才挂载；音频 decks、
++// 桥接和播放服务不在这个文件里，它们在 App 的 AppShell 里，从头到尾不重建。
++//
++// 每个组件自带 Suspense 边界：晚挂的（播放页、visualizer）加载时不会把已经显示在旁边的
++// 首页或墙一起收走。
++
++/**
++ * A `React.lazy` import that owns its Suspense boundary, so a chunk arriving late never takes a
++ * mounted sibling down with it. Props are inferred from the module's own component.
++ */
++function deferred<P extends object>(load: () => Promise<{ default: ComponentType<P> }>): FC<P> {
++    const Lazy = retryableLazy(load);
++    const Deferred = (props: P): ReactElement => (
++        <Suspense fallback={null}>
++            <Lazy {...props} />
++        </Suspense>
++    );
++    return Deferred;
++}
++
++const loadHome = () => import('./Home');
++const loadPlayerPanel = () => import('./PlayerPanel');
++const loadAppOverlays = () => import('./overlays/AppOverlays');
++const loadAppDialogs = () => import('./dialogs/AppDialogs');
++const loadCommandPalette = () => import('../command-palette/CommandPalette');
++const loadPonderHost = () => import('../ponder/PonderHost');
++const loadSceneHost = () => import('../scenes/engine/SceneHost');
++const loadLoginHost = () => import('../login/LoginHost');
++const loadThemeQuickEditorHost = () => import('../panelTab/ThemeQuickEditor');
++const loadScratchpadHost = () => import('./scratchpad/ScratchpadHost');
++const loadWallToolsDockHost = () => import('../wall/WallToolsDock');
++const loadStageSessionEmptyState = () => import('./stage/StageSessionEmptyState');
++const loadSurfacePlaybackHost = () => import('./playback/surface/SurfacePlaybackHost');
++const loadReleaseNotesDialog = () => import('../modal/ReleaseNotesDialog');
++const loadLegacyModelsPrompt = () => import('../modal/LegacyModelsPrompt');
++const loadAddToPlaylistHost = () => import('./AddToPlaylistHost');
++const loadSongNotePinHost = () => import('../song-notes/SongNoteProgress');
++const loadUserGuideModal = () => import('../modal/UserGuideModal');
++const loadPlaybackEntryViewPrompt = () => import('../modal/playback-entry-view/PlaybackEntryViewPrompt');
++const loadLocalFolderAccessPrompt = () => import('../local-folder-access/LocalFolderAccessPrompt');
++const loadQishuiRetiredPrompt = () => import('../qishui-retired/QishuiRetiredPrompt');
++const loadHaloGuestImportPrompt = () => import('../../halo/HaloGuestImportPrompt');
++const loadTrackEndCountdownHost = () => import('./overlays/now-playing-toast/TrackEndCountdownHost');
++const loadFoliumStageLayerSlot = () => import('../../mods/folium/registries/stageLayers');
++
++export const Home = deferred(loadHome);
++export const PlayerPanel = deferred(loadPlayerPanel);
++export const AppOverlays = deferred(loadAppOverlays);
++export const AppDialogs = deferred(loadAppDialogs);
++export const CommandPalette = deferred(loadCommandPalette);
++export const PonderHost = deferred(loadPonderHost);
++export const SceneHost = deferred(loadSceneHost);
++export const LoginHost = deferred(loadLoginHost);
++export const ThemeQuickEditorHost = deferred(loadThemeQuickEditorHost);
++export const ScratchpadHost = deferred(loadScratchpadHost);
++export const WallToolsDockHost = deferred(loadWallToolsDockHost);
++export const StageSessionEmptyState = deferred(loadStageSessionEmptyState);
++export const SurfacePlaybackHost = deferred(loadSurfacePlaybackHost);
++export const ReleaseNotesDialog = deferred(loadReleaseNotesDialog);
++export const LegacyModelsPrompt = deferred(loadLegacyModelsPrompt);
++export const AddToPlaylistHost = deferred<ComponentProps<(typeof import('./AddToPlaylistHost'))['AddToPlaylistHost']>>(
++    () => loadAddToPlaylistHost().then(module => ({ default: module.AddToPlaylistHost })),
++);
++export const SongNotePinHost = deferred<ComponentProps<(typeof import('../song-notes/SongNoteProgress'))['SongNotePinHost']>>(
++    () => loadSongNotePinHost().then(module => ({ default: module.SongNotePinHost })),
++);
++export const UserGuideModal = deferred<ComponentProps<(typeof import('../modal/UserGuideModal'))['UserGuideModal']>>(
++    () => loadUserGuideModal().then(module => ({ default: module.UserGuideModal })),
++);
++export const PlaybackEntryViewPrompt = deferred<ComponentProps<(typeof import('../modal/playback-entry-view/PlaybackEntryViewPrompt'))['PlaybackEntryViewPrompt']>>(
++    () => loadPlaybackEntryViewPrompt().then(module => ({ default: module.PlaybackEntryViewPrompt })),
++);
++export const LocalFolderAccessPrompt = deferred<ComponentProps<(typeof import('../local-folder-access/LocalFolderAccessPrompt'))['LocalFolderAccessPrompt']>>(
++    () => loadLocalFolderAccessPrompt().then(module => ({ default: module.LocalFolderAccessPrompt })),
++);
++export const QishuiRetiredPrompt = deferred<ComponentProps<(typeof import('../qishui-retired/QishuiRetiredPrompt'))['QishuiRetiredPrompt']>>(
++    () => loadQishuiRetiredPrompt().then(module => ({ default: module.QishuiRetiredPrompt })),
++);
++export const HaloGuestImportPrompt = deferred<ComponentProps<(typeof import('../../halo/HaloGuestImportPrompt'))['HaloGuestImportPrompt']>>(
++    () => loadHaloGuestImportPrompt().then(module => ({ default: module.HaloGuestImportPrompt })),
++);
++export const TrackEndCountdownHost = deferred<ComponentProps<(typeof import('./overlays/now-playing-toast/TrackEndCountdownHost'))['TrackEndCountdownHost']>>(
++    () => loadTrackEndCountdownHost().then(module => ({ default: module.TrackEndCountdownHost })),
++);
++export const FoliumStageLayerSlot = deferred<ComponentProps<(typeof import('../../mods/folium/registries/stageLayers'))['FoliumStageLayerSlot']>>(
++    () => loadFoliumStageLayerSlot().then(module => ({ default: module.FoliumStageLayerSlot })),
++);
++
++/**
++ * 界面本来就在屏幕上（独立 /music、桌面窗口）时，在挂根节点之前把可视层的 chunk 一起取下来：
++ * 首屏遮罩因此一直盖到界面能画出来，和拆之前一样。隐藏点火的小播放器不调用它。
++ */
++export const preloadPlayerSurface = (): Promise<unknown[]> => Promise.allSettled([
++    loadHome(), loadAppOverlays(), loadAppDialogs(), loadCommandPalette(),
++    loadPonderHost(), loadSceneHost(), loadLoginHost(), loadThemeQuickEditorHost(), loadScratchpadHost(),
++    loadWallToolsDockHost(), loadSurfacePlaybackHost(),
++    loadReleaseNotesDialog(), loadLegacyModelsPrompt(), loadAddToPlaylistHost(), loadSongNotePinHost(),
++    loadUserGuideModal(), loadPlaybackEntryViewPrompt(), loadLocalFolderAccessPrompt(),
++    loadQishuiRetiredPrompt(), loadHaloGuestImportPrompt(), loadTrackEndCountdownHost(), loadFoliumStageLayerSlot(),
++]);
+diff --git a/src/components/app/overlays/AppOverlays.tsx b/src/components/app/overlays/AppOverlays.tsx
+--- a/src/components/app/overlays/AppOverlays.tsx
++++ b/src/components/app/overlays/AppOverlays.tsx
+@@ -1,8 +1,7 @@
+-import React, { useMemo, useState } from 'react';
++import React, { Suspense, useMemo, useState } from 'react';
++import { retryableLazy } from '../retryableLazy';
+ import FloatingPlayerControls from '../../FloatingPlayerControls';
+ import SearchWorkspace from '../search/SearchWorkspace';
+-import DevDebugOverlay from '../../DevDebugOverlay';
+-import MemoryMonitorWindow from '../../debug/MemoryMonitorWindow';
+ import NowPlayingToast from './NowPlayingToast';
+ import HifiSignalPathPanel from '../../hifi/HifiSignalPathPanel';
+ import type { AppOverlaysModel } from './buildAppOverlaysModel';
+@@ -15,6 +14,12 @@
+ import { useNowPlayingCardLayoutStore } from './now-playing-toast/nowPlayingCardLayoutStore';
+ import { useTrackEndCountdownStore, withTrackEndCountdown } from './now-playing-toast/trackEndCountdownStore';
+ import { useTransitionBorderCue } from './now-playing-toast/useTransitionBorderCue';
++
++// The debug overlay and the memory monitor are diagnostics, opened by a developer shortcut or a
++// settings switch: their trees (charts, log tables) arrive in their own chunks the first time one is
++// asked to show, never with the first screen.
++const DevDebugOverlay = retryableLazy(() => import('../../DevDebugOverlay'));
++const MemoryMonitorWindow = retryableLazy(() => import('../../debug/MemoryMonitorWindow'));
+
+ // Centralized app-level overlay renderer so App.tsx does not mount leaf overlays directly.
+ type AppOverlaysProps = {
+@@ -61,9 +66,9 @@
+         <>
+             {searchOverlay && <SearchWorkspace {...searchOverlay} playerClearance={reserveSearchBottom ? searchPlayerClearance : 0} />}
+
+-            {debugOverlay && <DevDebugOverlay {...debugOverlay} />}
++            {debugOverlay && <Suspense fallback={null}><DevDebugOverlay {...debugOverlay} /></Suspense>}
+
+-            {memoryMonitor && <MemoryMonitorWindow {...memoryMonitor} />}
++            {memoryMonitor && <Suspense fallback={null}><MemoryMonitorWindow {...memoryMonitor} /></Suspense>}
+
+             {floatingControls && showsCapsule && (
+                 <FloatingPlayerControls
+diff --git a/src/components/app/playerSurfaceVisibility.ts b/src/components/app/playerSurfaceVisibility.ts
+new file mode 100644
+--- /dev/null
++++ b/src/components/app/playerSurfaceVisibility.ts
+@@ -0,0 +1,98 @@
++import { useEffect, useMemo, useState } from 'react';
++
++// src/components/app/playerSurfaceVisibility.ts
++//
++// 播放界面此刻在不在屏幕上。博客小播放器把 /music 装在一个关着的 `<dialog><iframe
++// data-ncm-folia-frame>` 里点火，听的人点开同一 dialog 时才把界面露出来；在那之前只有音频
++// decks、桥接和播放服务在跑，可视树（lazySurfaces.tsx）不挂。独立打开的 /music 没有父
++// frame，永远算可见，行为不变。
++
++/** The frame this document is rendered in, or null when it is a top-level page. */
++export function owningFrame(): Element | null {
++    if (typeof window === 'undefined') return null;
++    try {
++        return window.frameElement;
++    } catch {
++        // A cross-origin parent exposes nothing but null; treat it as top level.
++        return null;
++    }
++}
++
++/** The `<dialog>` the frame lives in, when the host wraps it in one. */
++export function surfaceHostDialog(frame: Element | null): Element | null {
++    if (!frame || typeof frame.closest !== 'function') return null;
++    try {
++        return frame.matches('iframe[data-ncm-folia-frame]') ? frame.closest('dialog') : null;
++    } catch {
++        return null;
++    }
++}
++
++/**
++ * Visible as far as this document can tell: no host frame, a host frame outside any dialog, or a
++ * dialog whose `open` attribute is set. A frame inside a closed dialog is the mini player's
++ * starting state.
++ */
++export function isPlayerSurfaceVisible(frame: Element | null = owningFrame()): boolean {
++    const dialog = surfaceHostDialog(frame);
++    if (!dialog) return true;
++    return dialog.hasAttribute('open');
++}
++
++/**
++ * Reports the surface's visibility now and again the first time the host opens its dialog. A
++ * reveal is permanent: the visual tree is mounted once and never torn down again, so the page the
++ * listener left open, its scroll position and its focus survive the dialog closing.
++ *
++ * Returns the unsubscribe for the observer; it is already a no-op when the surface starts visible.
++ */
++export function watchPlayerSurfaceVisibility(
++    onChange: (visible: boolean) => void,
++    frame: Element | null = owningFrame(),
++): () => void {
++    if (isPlayerSurfaceVisible(frame)) {
++        onChange(true);
++        return () => {};
++    }
++    const dialog = surfaceHostDialog(frame);
++    if (!dialog || typeof MutationObserver === 'undefined') {
++        // Nothing to observe and no way to observe it: showing the pages is the safe answer.
++        onChange(true);
++        return () => {};
++    }
++    let settled = false;
++    const observer = new MutationObserver(() => {
++        if (settled || !isPlayerSurfaceVisible(frame)) return;
++        settled = true;
++        observer.disconnect();
++        onChange(true);
++    });
++    observer.observe(dialog, { attributes: true, attributeFilter: ['open'] });
++    // The dialog could have been opened between the first read and the observer starting.
++    if (isPlayerSurfaceVisible(frame)) {
++        settled = true;
++        observer.disconnect();
++        onChange(true);
++    }
++    return () => {
++        settled = true;
++        observer.disconnect();
++    };
++}
++
++/**
++ * React view of `watchPlayerSurfaceVisibility`. The hook only ever flips false → true, matching the
++ * latch the watcher keeps.
++ */
++export function usePlayerSurfaceVisible(): boolean {
++    const frame = useMemo(() => owningFrame(), []);
++    const initialVisible = useMemo(() => isPlayerSurfaceVisible(frame), [frame]);
++    const [visible, setVisible] = useState(initialVisible);
++    useEffect(() => {
++        if (visible) return undefined;
++        return watchPlayerSurfaceVisibility(next => {
++            if (next) setVisible(true);
++        }, frame);
++    }, [frame, visible]);
++    return visible;
++}
+diff --git a/src/components/app/scratchpad/ScratchpadHost.tsx b/src/components/app/scratchpad/ScratchpadHost.tsx
+--- a/src/components/app/scratchpad/ScratchpadHost.tsx
++++ b/src/components/app/scratchpad/ScratchpadHost.tsx
+@@ -1,4 +1,5 @@
+-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
++import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
++import { retryableLazy } from '../retryableLazy';
+ import { AnimatePresence, motion } from 'framer-motion';
+ import { useTranslation } from 'react-i18next';
+ import { useShallow } from 'zustand/react/shallow';
+@@ -12,18 +13,12 @@
+ import { openAddSongsToPlaylist } from '../../../stores/useAddToPlaylistStore';
+ import { canAddScratchpadSongToPlaylist, scratchpadSourceLabel, scratchpadTips, type ScratchpadAction } from './scratchpadModel';
+ import ScratchpadList, { sourceGroupButtons, type ScratchpadPanelActions } from './ScratchpadList';
+-import ScratchpadCanvas, { type CanvasGroup, type CanvasSide } from './ScratchpadCanvas';
+-import ScratchpadHistory from './ScratchpadHistory';
+-import ScratchpadQueue from './ScratchpadQueue';
++import type { CanvasGroup, CanvasSide } from './ScratchpadCanvas';
+ import ScratchpadEdge from './ScratchpadEdge';
+ import ScratchpadPanel from './ScratchpadPanel';
+-import ScratchpadSheet, { ScratchpadBandActions } from './ScratchpadSheet';
+-import ScratchpadOverview from './ScratchpadOverview';
+-import ScratchpadComments from './ScratchpadComments';
+ import { useSongNotesCount } from '../../song-notes/useSongNotesStore';
+ import { openSongComments } from '../../song-notes/songNoteNavigation';
+ import { getPlaybackSongKey } from '../../../utils/appPlaybackGuards';
+-import ScratchpadTagPopovers from './ScratchpadTagPopovers';
+ import { closeTagPopover, openBatchTagger } from './songNoteTagPopoverStore';
+ import { useSongNoteChipLines } from './useSongNoteChipLines';
+ import { NOTE_SPACING } from './canvasLayout';
+@@ -43,6 +38,18 @@
+ // 是卡片画布（ScratchpadCanvas），每首是一张能拖动整理、能框选的笔记本卡。
+ // 另外两页：播放历史（ScratchpadHistory）与当前的播放队列（ScratchpadQueue）；展开后也是卡片画布（框选、多选），
+ // 历史上穿一条时间轴、能删记录，队列上穿一条带箭头的线、能选中几张一起拖动换位置。
++
++// 只有抽屉真的开了才会被看到的那几层：别的页（历史、队列、评论）、展开后的整页与卡片画布、标签小浮层。
++// 它们各自成块，第一次翻到那一页时才下载 —— 左缘的把手与关着时的纸带仍在首屏里，开关不会因此变慢。
++// 同一页里的列表（ScratchpadList）留在原地：它是抽屉一开就要看的东西。
++const ScratchpadCanvas = retryableLazy(() => import('./ScratchpadCanvas')) as typeof import('./ScratchpadCanvas')['default'];
++const ScratchpadHistory = retryableLazy(() => import('./ScratchpadHistory'));
++const ScratchpadQueue = retryableLazy(() => import('./ScratchpadQueue'));
++const ScratchpadComments = retryableLazy(() => import('./ScratchpadComments'));
++const ScratchpadSheet = retryableLazy(() => import('./ScratchpadSheet'));
++const ScratchpadBandActions = retryableLazy<{ children: React.ReactNode }>(() => import('./ScratchpadSheet').then(module => ({ default: module.ScratchpadBandActions })));
++const ScratchpadOverview = retryableLazy(() => import('./ScratchpadOverview'));
++const ScratchpadTagPopovers = retryableLazy(() => import('./ScratchpadTagPopovers'));
+
+ /** App 交给速记簿的播放动作。 */
+ export type ScratchpadPlayback = {
+@@ -565,6 +572,9 @@
+         </div>
+     );
+
++    // 翻开才用到的那几层在自己的块里：等它们到齐再画这一页，抽屉的进出场仍由外面两层管。
++    const tabPanelSuspended = <Suspense fallback={null}>{tabPanel}</Suspense>;
++
+     return (
+         <div
+             className={`scratchpad-root${isDaylight ? ' is-daylight' : ''}${isCovered ? ' is-covered' : ''}${calm ? ' is-calm' : ''}`}
+@@ -618,13 +628,13 @@
+                             expandRef={toggleCanvasRef}
+                             showIntro={tab !== 'comments'}
+                         >
+-                            {tabPanel}
++                            {tabPanelSuspended}
+                         </ScratchpadPanel>
+                     </motion.aside>
+                 )}
+             </AnimatePresence>
+             {/* 标签小浮层（整理标签、批量打标签）：贴着打开它的按钮，fixed。 */}
+-            {isOpen && <ScratchpadTagPopovers />}
++            {isOpen && <Suspense fallback={null}><ScratchpadTagPopovers /></Suspense>}
+             <AnimatePresence>
+                 {isOpen && isExpanded && (
+                     <motion.aside
+@@ -640,32 +650,36 @@
+                         exit={{ opacity: 0, transition: { duration: calm ? 0.12 : 0.08, delay: calm ? 0 : 0.42 } }}
+                         onKeyDown={handleKeyDown}
+                     >
+-                        <ScratchpadSheet
+-                            tab={tab}
+-                            notesCount={entries.length}
+-                            queueCount={queueLength}
+-                            commentsCount={commentsCount}
+-                            tilt={tilt}
+-                            calm={calm}
+-                            slimOrder={slimOrder}
+-                            onOpenPage={openPage}
+-                            onCollapse={collapseCanvas}
+-                            collapseLabel={t('scratchpad.collapseCanvas')}
+-                            onShowOverview={() => setShowOverview(true)}
+-                            overview={showOverview ? ((sheetWidth, viewHeight) => (
+-                                <ScratchpadOverview
+-                                    playback={playback}
+-                                    queue={queue}
+-                                    tilt={tilt}
+-                                    sheetWidth={sheetWidth}
+-                                    viewHeight={viewHeight}
+-                                    onOpenPage={openPage}
+-                                    onEscape={collapseCanvas}
+-                                />
+-                            )) : null}
+-                        >
+-                            {tabPanel}
+-                        </ScratchpadSheet>
++                        <Suspense fallback={null}>
++                            <ScratchpadSheet
++                                tab={tab}
++                                notesCount={entries.length}
++                                queueCount={queueLength}
++                                commentsCount={commentsCount}
++                                tilt={tilt}
++                                calm={calm}
++                                slimOrder={slimOrder}
++                                onOpenPage={openPage}
++                                onCollapse={collapseCanvas}
++                                collapseLabel={t('scratchpad.collapseCanvas')}
++                                onShowOverview={() => setShowOverview(true)}
++                                overview={showOverview ? ((sheetWidth, viewHeight) => (
++                                    <Suspense fallback={null}>
++                                        <ScratchpadOverview
++                                            playback={playback}
++                                            queue={queue}
++                                            tilt={tilt}
++                                            sheetWidth={sheetWidth}
++                                            viewHeight={viewHeight}
++                                            onOpenPage={openPage}
++                                            onEscape={collapseCanvas}
++                                        />
++                                    </Suspense>
++                                )) : null}
++                            >
++                                {tabPanelSuspended}
++                            </ScratchpadSheet>
++                        </Suspense>
+                     </motion.aside>
+                 )}
+             </AnimatePresence>
+diff --git a/src/components/command-palette/search/commandSearchIndex.ts b/src/components/command-palette/search/commandSearchIndex.ts
+--- a/src/components/command-palette/search/commandSearchIndex.ts
++++ b/src/components/command-palette/search/commandSearchIndex.ts
+@@ -1,9 +1,5 @@
+-import { PINYIN_BY_PHRASE } from 'virtual:folia-command-pinyin';
+-import en from '../../../i18n/locales/en';
++import { COMMAND_TEXT, PINYIN_BY_PHRASE } from 'virtual:folia-command-pinyin';
+ import zhCN from '../../../i18n/locales/zh-CN';
+-import zhTW from 'virtual:folia-locale-zh-TW';
+-import ind from '../../../i18n/locales/in';
+-import vi from '../../../i18n/locales/vi';
+ import type { CommandPaletteCommand } from '../types';
+ import { normalizeSearchText, splitWords } from './normalize';
+
+@@ -21,11 +17,8 @@
+ type LocaleCommandText = Record<string, { title?: string; description?: string }>;
+
+ const LOCALE_COMMAND_TEXT: Record<string, LocaleCommandText> = {
+-    en: ((en as any).commandPalette?.commands ?? {}) as LocaleCommandText,
+-    'zh-CN': ((zhCN as any).commandPalette?.commands ?? {}) as LocaleCommandText,
+-    'zh-TW': ((zhTW as any).commandPalette?.commands ?? {}) as LocaleCommandText,
+-    in: ((ind as any).commandPalette?.commands ?? {}) as LocaleCommandText,
+-    vi: ((vi as any).commandPalette?.commands ?? {}) as LocaleCommandText,
++    ...COMMAND_TEXT,
++    'zh-CN': zhCN.commandPalette.commands,
+ };
+
+ const CJK = /[一-鿿㐀-䶿]/;
+diff --git a/src/components/command-palette/search/virtualModules.d.ts b/src/components/command-palette/search/virtualModules.d.ts
+--- a/src/components/command-palette/search/virtualModules.d.ts
++++ b/src/components/command-palette/search/virtualModules.d.ts
+@@ -9,6 +9,8 @@
+     /** 中文短语 -> 无声调全拼与拼音首字母。key 是原短语，逐字节相等才命中。 */
+     export const PINYIN_BY_PHRASE: Record<string, { full: string; initials: string }>;
+
++    export const COMMAND_TEXT: Record<string, Record<string, { title?: string; description?: string }>>;
++
+     /** 字典条目数，供覆盖率断言使用。 */
+     export const PINYIN_PHRASE_COUNT: number;
+ }
+diff --git a/src/components/login/LoginHost.tsx b/src/components/login/LoginHost.tsx
+--- a/src/components/login/LoginHost.tsx
++++ b/src/components/login/LoginHost.tsx
+@@ -1,4 +1,5 @@
+-import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
++import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
++import { retryableLazy } from '../app/retryableLazy';
+ import { useTranslation } from 'react-i18next';
+ import type { LibraryAccountController, LibraryAccountSnapshot, LibraryLoginSessionSnapshot } from '../../library/core/account/account.contract';
+ import {
+@@ -16,7 +17,6 @@
+ import { closeLoginWindow, loginHostMounted, setLoginLanding, useLoginWindowStore } from './loginWindowStore';
+ import { orderRows } from './platformRows';
+ import { syncAccountData } from './syncAccountData';
+-import LoginScreen from './window/LoginScreen';
+
+ // src/components/login/LoginHost.tsx
+ // 登录窗口：App 最外层挂一个（换 suite、离开首页都不卸载），由 loginWindowStore 的 openLoginWindow 打开。它把三样东西接在一起：
+@@ -29,6 +29,11 @@
+     account: LibraryAccountController;
+ };
+
++// The window's tree — the platform column, the code tile, the finished animation — is only ever
++// seen after a login is asked for, so it lives in its own chunk. It is drawn on the first open and
++// stays mounted after that, exactly as before: LoginWindow plays the close itself.
++const LoginScreen = retryableLazy(() => import('./window/LoginScreen'));
++
+ const selectCompletion = (snapshot: LibraryAccountSnapshot) => snapshot.lastLoginCompletion;
+ const selectSetup = (snapshot: LibraryAccountSnapshot) => snapshot.setup;
+
+@@ -36,6 +41,10 @@
+     const { t } = useTranslation();
+     const requestId = useLoginWindowStore(state => state.requestId);
+     const isOpen = useLoginWindowStore(state => state.isOpen);
++    const [screenMounted, setScreenMounted] = useState(isOpen);
++    useEffect(() => {
++        if (isOpen) setScreenMounted(true);
++    }, [isOpen]);
+     const origin = useLoginWindowStore(state => state.origin);
+     const { providers, activeProviderId } = useLibraryAccountProviders(account);
+     const rows = useMemo(() => orderRows(providers, activeProviderId), [providers, activeProviderId]);
+@@ -114,53 +123,57 @@
+         return () => setLoginLanding(null);
+     }, [landing]);
+
++    if (!screenMounted) return null;
++
+     return (
+-        <LoginScreen
+-            isOpen={isOpen}
+-            // 读到账号之后关窗是跳过动画：直接到结束，已经登录了。
+-            onClose={() => {
+-                host.doneEnded();
+-                closeLoginWindow();
+-            }}
+-            origin={origin}
+-            done={done}
+-            onDoneLeave={closeLoginWindow}
+-            onDoneEnd={host.doneEnded}
+-            rows={rows}
+-            activeProviderId={activeProviderId}
+-            chosen={chosen}
+-            login={shownLogin}
+-            onChoose={host.choose}
+-            onStart={() => void account.retryLogin()}
+-            // 表单式登录提交：经 host 走账户 controller 的完整链路（provider 提交 → 读账号 → activate-after-login → 报完成），
+-            // 完成的一声由 host.completed 接到，和扫码确认一样放动画/关窗；读账号失败（refresh-failed）由
+-            // FormLogin 显示提示（token 已存，不静默关窗）。
+-            onSubmitForm={host.submitForm}
+-            onSelectMethod={methodId => void account.selectLoginMethod(methodId)}
+-            onReopenBrowser={() => void account.openLoginPage()}
+-            onRestartService={() => void account.restartLocalService()}
+-            // 「安装音源模组」：关掉窗口，打开「设置 → 音源」的安装那一组。只有桌面版能装（网页版没有 preload 的模组桥）。
+-            onInstallSourceMod={window.electron?.mods ? () => {
+-                host.doneEnded();
+-                closeLoginWindow();
+-                openSettings('options', 'sources', null, 'sourceInstall');
+-            } : undefined}
+-            onSwitch={host.switchToChosen}
+-            onSignOut={host.signOutChosen}
+-            // 同步选中的这个平台（不一定是正在用的那个），结果用一句提示说。
+-            onSync={() => { if (providerId) void syncAccountData(account, providerId, t); }}
+-            syncingProviderId={syncingProviderId}
+-            setup={setup}
+-            // 有配置清单的平台（omni.hasSetup）：账号那一幅多一个打开它的按钮。
+-            canOpenSetup={providerId !== null && omni.hasSetup(providerId)}
+-            onOpenSetup={host.openSetupChosen}
+-            onSetupAction={(stepId, actionId, value) => account.runSetupAction(stepId, actionId, value).then(result => result.status === 'done')}
+-            onFinishSetup={() => void account.finishSetup()}
+-            buildReport={async () => {
+-                const result = await account.buildLoginDiagnosticReport();
+-                return result.status === 'ok' ? result.report : '';
+-            }}
+-        />
++        <Suspense fallback={null}>
++            <LoginScreen
++                isOpen={isOpen}
++                // 读到账号之后关窗是跳过动画：直接到结束，已经登录了。
++                onClose={() => {
++                    host.doneEnded();
++                    closeLoginWindow();
++                }}
++                origin={origin}
++                done={done}
++                onDoneLeave={closeLoginWindow}
++                onDoneEnd={host.doneEnded}
++                rows={rows}
++                activeProviderId={activeProviderId}
++                chosen={chosen}
++                login={shownLogin}
++                onChoose={host.choose}
++                onStart={() => void account.retryLogin()}
++                // 表单式登录提交：经 host 走账户 controller 的完整链路（provider 提交 → 读账号 → activate-after-login → 报完成），
++                // 完成的一声由 host.completed 接到，和扫码确认一样放动画/关窗；读账号失败（refresh-failed）由
++                // FormLogin 显示提示（token 已存，不静默关窗）。
++                onSubmitForm={host.submitForm}
++                onSelectMethod={methodId => void account.selectLoginMethod(methodId)}
++                onReopenBrowser={() => void account.openLoginPage()}
++                onRestartService={() => void account.restartLocalService()}
++                // 「安装音源模组」：关掉窗口，打开「设置 → 音源」的安装那一组。只有桌面版能装（网页版没有 preload 的模组桥）。
++                onInstallSourceMod={window.electron?.mods ? () => {
++                    host.doneEnded();
++                    closeLoginWindow();
++                    openSettings('options', 'sources', null, 'sourceInstall');
++                } : undefined}
++                onSwitch={host.switchToChosen}
++                onSignOut={host.signOutChosen}
++                // 同步选中的这个平台（不一定是正在用的那个），结果用一句提示说。
++                onSync={() => { if (providerId) void syncAccountData(account, providerId, t); }}
++                syncingProviderId={syncingProviderId}
++                setup={setup}
++                // 有配置清单的平台（omni.hasSetup）：账号那一幅多一个打开它的按钮。
++                canOpenSetup={providerId !== null && omni.hasSetup(providerId)}
++                onOpenSetup={host.openSetupChosen}
++                onSetupAction={(stepId, actionId, value) => account.runSetupAction(stepId, actionId, value).then(result => result.status === 'done')}
++                onFinishSetup={() => void account.finishSetup()}
++                buildReport={async () => {
++                    const result = await account.buildLoginDiagnosticReport();
++                    return result.status === 'ok' ? result.report : '';
++                }}
++            />
++        </Suspense>
+     );
+ };
+
+diff --git a/src/i18n/config.ts b/src/i18n/config.ts
+--- a/src/i18n/config.ts
++++ b/src/i18n/config.ts
+@@ -1,10 +1,14 @@
+ import i18n from 'i18next';
++import type { TFunction } from 'i18next';
+ import { initReactI18next } from 'react-i18next';
+-import en from './locales/en.ts';
+ import zhCN from './locales/zh-CN.ts';
+-import zhTW from 'virtual:folia-locale-zh-TW';
+-import ind from './locales/in.ts';
+-import vi from './locales/vi.ts';
++import {
++  loadLocaleBundle,
++  SIMPLIFIED_CHINESE_LOCALE,
++  SUPPORTED_LOCALES,
++  type LocaleBundle,
++  type LocaleCode,
++} from './localeBundles';
+ import { resolveMissingTranslation } from './missingTranslation';
+ import { isPerfCheckSurface } from '../utils/appSurface';
+
+@@ -34,11 +38,11 @@
+
+ const ZH_FALLBACKS: Record<string, string> = flattenLocale(zhCN);
+
+-export type AppLanguagePreference = 'system' | 'en' | 'zh-CN' | 'zh-TW' | 'in' | 'vi';
++export type AppLanguagePreference = 'system' | LocaleCode;
+ export const APP_LANGUAGE_STORAGE_KEY = 'folia_app_language';
+
+-const isSupportedManualLanguage = (value: string | null | undefined): value is Exclude<AppLanguagePreference, 'system'> => (
+-  value === 'en' || value === 'zh-CN' || value === 'zh-TW' || value === 'in' || value === 'vi'
++const isSupportedManualLanguage = (value: string | null | undefined): value is LocaleCode => (
++  typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value)
+ );
+
+ /*
+@@ -47,7 +51,7 @@
+  * falls back to Simplified, so `zh-TW` / `zh-HK` / `zh-Hant` all land on the
+  * traditional bundle while `zh-CN` / `zh-SG` / `zh` stay simplified.
+  */
+-const normalizeChineseLanguage = (value: string): 'zh-CN' | 'zh-TW' => {
++const normalizeChineseLanguage = (value: string): LocaleCode => {
+   const lowered = value.toLowerCase();
+   const subtags = lowered.split('-').slice(1);
+
+@@ -58,7 +62,7 @@
+   return 'zh-CN';
+ };
+
+-const normalizeSupportedLanguage = (value: string | null | undefined): Exclude<AppLanguagePreference, 'system'> => {
++const normalizeSupportedLanguage = (value: string | null | undefined): LocaleCode => {
+   if (!value) {
+     return 'en';
+   }
+@@ -121,41 +125,111 @@
+  * i18next pick at startup used its own best match instead, which sent zh-HK to zh-CN
+  * and id to en.
+  */
+-const detectSystemLanguage = (): Exclude<AppLanguagePreference, 'system'> => (
++const detectSystemLanguage = (): LocaleCode => (
+   normalizeSupportedLanguage(typeof navigator !== 'undefined' ? (navigator.languages?.[0] ?? navigator.language) : 'en')
+ );
+
++/*
++ * 语言包按语言拆片后，切语言要先等对应的 chunk 落进 store 再切。这样切换过程中界面上还是旧语言，
++ * 不会先闪一帧 key；简中本来就在 store 里，等于没有等待。
++ *
++ * 记的是「整包已经取过」，而不是 store 里有没有这棵树：halo/entry.ts 会给还没打开过的语言先写
++ * 一个只有 `home.foliaTab` 的小包，那棵树不能当成整包已就位。
++ */
++const loadedLocales = new Set<LocaleCode>([SIMPLIFIED_CHINESE_LOCALE]);
++
++const ensureLocaleBundle = async (locale: LocaleCode): Promise<void> => {
++  if (loadedLocales.has(locale)) {
++    return;
++  }
++
++  const bundle = await loadLocaleBundle(locale);
++  // deep + 不覆盖：先写进来的 `home.foliaTab` 要留着，整包里其余键照常补上。
++  i18n.addResourceBundle(locale, 'translation', bundle as LocaleBundle, true, false);
++  loadedLocales.add(locale);
++};
++
++/*
++ * English stays the configured fallbackLng, but it is no longer fetched up front: preloading it
++ * would put a bundle back on every Simplified Chinese launch, which is the download this file
++ * exists to avoid. It is requested the first time a key misses both the active locale and the
++ * Chinese fallback - the only case where the English text can change the result. The first miss uses
++ * the runtime default (or the key if no default exists), and the English text
++ * takes over on the next render once the chunk is in the store. One attempt per session: a failed
++ * fetch must not turn every later render into another request.
++ */
++let englishFallbackRequested = false;
++
++const requestEnglishFallback = () => {
++  if (englishFallbackRequested || i18n.language === 'en') {
++    return;
++  }
++  if (loadedLocales.has('en')) {
++    return;
++  }
++
++  englishFallbackRequested = true;
++  void ensureLocaleBundle('en').catch((error: unknown) => {
++    console.warn('[i18n] Failed to load the English fallback bundle:', error);
++  });
++};
++
++const initialLanguage: LocaleCode = initialLanguagePreference === 'system'
++  ? detectSystemLanguage()
++  : initialLanguagePreference;
++
++/*
++ * Only zh-CN is registered up front. It ships with the entry chunk because every language reads
++ * its missing keys through ZH_FALLBACKS, so registering it is what keeps the fallback chain intact
++ * without pulling en / zh-TW / in / vi into the first download. `resources` also keeps i18next from
++ * loading anything on its own; the other four arrive through the changeLanguage wrapper below.
++ */
+ i18n
+   .use(initReactI18next)
+   .init({
+     resources: {
+-      en: {
+-        translation: en
+-      },
+-      'zh-CN': {
++      [SIMPLIFIED_CHINESE_LOCALE]: {
+         translation: zhCN
+-      },
+-      'zh-TW': {
+-        translation: zhTW
+-      },
+-      in: {
+-        translation: ind
+-      },
+-      vi: {
+-        translation: vi
+       }
+     },
+     fallbackLng: 'en',
+-    parseMissingKeyHandler: (key: string, defaultValue?: string): string => (
+-      resolveMissingTranslation(ZH_FALLBACKS, key, defaultValue)
+-    ),
+-    supportedLngs: ['en', 'zh-CN', 'zh-TW', 'in', 'vi'],
+-    lng: initialLanguagePreference === 'system' ? detectSystemLanguage() : initialLanguagePreference,
++    parseMissingKeyHandler: (key: string, defaultValue?: string): string => {
++      if (ZH_FALLBACKS[key] === undefined) {
++        requestEnglishFallback();
++      }
++      return resolveMissingTranslation(ZH_FALLBACKS, key, defaultValue);
++    },
++    supportedLngs: [...SUPPORTED_LOCALES],
++    lng: initialLanguage,
+     interpolation: {
+       escapeValue: false
+     }
+   });
+
++const nativeChangeLanguage = i18n.changeLanguage.bind(i18n);
++let languageSwitchSeq = 0;
++
++/*
++ * Settings, the OBS source and the Halo config all switch language through this instance, so the
++ * bundle fetch belongs here instead of at each call site. A later switch wins even when an earlier
++ * chunk arrives last: only the newest request is allowed to reach i18next. A failed fetch still
++ * switches - the Chinese fallback covers every key, and the next switch retries the chunk.
++ */
++i18n.changeLanguage = (lng, callback) => {
++  const target = normalizeSupportedLanguage(typeof lng === 'string' ? lng : i18n.language);
++  const switchSeq = ++languageSwitchSeq;
++
++  return ensureLocaleBundle(target)
++    .catch((error: unknown) => {
++      console.warn(`[i18n] Failed to load the ${target} locale bundle:`, error);
++    })
++    .then((): Promise<TFunction> => (
++      switchSeq === languageSwitchSeq
++        ? nativeChangeLanguage(target, callback)
++        : Promise.resolve(i18n.t.bind(i18n) as TFunction)
++    ));
++};
++
+ /*
+  * The Electron main process keeps its own tiny locale table for the tray menu and
+  * native dialogs, and only learns the language through this IPC call. Pushing on every
+@@ -176,19 +250,38 @@
+   pushLocaleToMainProcess(lng);
+ });
+
+-syncDocumentLanguage(i18n.resolvedLanguage ?? i18n.language);
+-pushLocaleToMainProcess(i18n.resolvedLanguage ?? i18n.language);
++syncDocumentLanguage(initialLanguage);
++pushLocaleToMainProcess(initialLanguage);
++
++/*
++ * 首帧要等这一条：非简中的语言包是独立 chunk，先挂载 App 会在文案到位前闪一下 key。
++ * 简中在上面 init 时就已经解析好了，这条只是立即兑现的 promise，不产生额外等待。
++ * 加载失败也 resolve：界面退回中文兜底继续跑，由切换语言重试，而不是卡在首屏。
++ */
++const initialBundleReady = i18n.resolvedLanguage === initialLanguage
++  ? Promise.resolve()
++  : ensureLocaleBundle(initialLanguage)
++    .catch((error: unknown) => {
++      console.warn(
++        `[i18n] Failed to load the ${initialLanguage} locale bundle; showing ${SIMPLIFIED_CHINESE_LOCALE} fallbacks:`,
++        error
++      );
++    })
++    .then(() => languageSwitchSeq === 0 ? nativeChangeLanguage(initialLanguage) : undefined);
++
++export const whenI18nReady: Promise<void> = initialBundleReady.then(() => undefined, () => undefined);
+
+ export const applyAppLanguagePreference = async (
+   preference: AppLanguagePreference
+-): Promise<Exclude<AppLanguagePreference, 'system'>> => {
++): Promise<LocaleCode> => {
+   if (typeof window !== 'undefined') {
+     localStorage.setItem(APP_LANGUAGE_STORAGE_KEY, preference);
+   }
+
+   const nextLanguage = preference === 'system' ? detectSystemLanguage() : preference;
+   await i18n.changeLanguage(nextLanguage);
+-  if (typeof window !== 'undefined') {
++  // A switch that a later one replaced must not hand its locale to the tray after the winner did.
++  if (typeof window !== 'undefined' && i18n.language === nextLanguage) {
+     await window.electron?.setAppLocale?.(nextLanguage);
+   }
+   return nextLanguage;
+diff --git a/src/i18n/localeBundles.ts b/src/i18n/localeBundles.ts
+new file mode 100644
+--- /dev/null
++++ b/src/i18n/localeBundles.ts
+@@ -0,0 +1,64 @@
++// src/i18n/localeBundles.ts
++// 语言包按语言拆成独立 chunk，跟着界面语言按需取：简中随主 chunk 常驻（它同时是其他语言的
++// 缺键兜底），其余四种只在真正切到该语言时才下载。这里只管「取包」，注册进 i18next 的是 config.ts。
++
++import zhCN from './locales/zh-CN.ts';
++
++export type LocaleCode = 'en' | 'zh-CN' | 'zh-TW' | 'in' | 'vi';
++
++/** 设置页语言下拉里的五种，顺序即展示顺序；和 AppLanguagePreference 去掉 'system' 后一一对应。 */
++export const SUPPORTED_LOCALES: readonly LocaleCode[] = ['en', 'zh-CN', 'zh-TW', 'in', 'vi'];
++
++/** 主语言包：键最全，既是简中界面本身，也是其他语言缺键时的中文兜底。 */
++export const SIMPLIFIED_CHINESE_LOCALE: LocaleCode = 'zh-CN';
++
++export type LocaleBundle = Record<string, unknown>;
++export type LocaleBundleLoader = (locale: LocaleCode) => Promise<LocaleBundle>;
++
++/*
++ * 简中直接复用已经静态 import 的模块，其余四种用 `import()` 拆成独立 chunk。
++ * 路径必须是字面量：Vite 靠它做代码分割，拼出来的路径会把四份文案重新塞回主 chunk。
++ * 繁中是构建期由 dev/i18n/traditionalLocalePlugin.mjs 生成的虚拟模块，同样只在这里出现一次。
++ */
++const localeModules: Record<LocaleCode, () => Promise<{ default: unknown }>> = {
++  'zh-CN': () => Promise.resolve({ default: zhCN }),
++  en: () => import('./locales/en.ts'),
++  'zh-TW': () => import('virtual:folia-locale-zh-TW'),
++  in: () => import('./locales/in.ts'),
++  vi: () => import('./locales/vi.ts'),
++};
++
++const loadDefaultBundle: LocaleBundleLoader = async locale => {
++  const module = await localeModules[locale]();
++  return module.default as LocaleBundle;
++};
++
++let loadBundle: LocaleBundleLoader = loadDefaultBundle;
++const inFlight = new Map<LocaleCode, Promise<LocaleBundle>>();
++
++/** 测试用：换掉取包实现并清空缓存；传 null 恢复真实动态 import。 */
++export const setLocaleBundleLoaderForTests = (loader: LocaleBundleLoader | null) => {
++  loadBundle = loader ?? loadDefaultBundle;
++  inFlight.clear();
++};
++
++/**
++ * 取某个语言的文案。同一个语言只发一次请求，并发切换共享同一个 promise；
++ * 失败的不留在缓存里——下一次切换会重新拉一次 chunk，而不是把这一次的失败记一辈子。
++ */
++export const loadLocaleBundle = (locale: LocaleCode): Promise<LocaleBundle> => {
++  const cached = inFlight.get(locale);
++  if (cached) {
++    return cached;
++  }
++
++  const request = Promise.resolve().then(() => loadBundle(locale));
++  // 失败时清缓存，但不要在这里把 rejection 再抛一次：调用方自己处理。
++  request.catch(() => {
++    if (inFlight.get(locale) === request) {
++      inFlight.delete(locale);
++    }
++  });
++  inFlight.set(locale, request);
++  return request;
++};
+diff --git a/src/index.tsx b/src/index.tsx
+--- a/src/index.tsx
++++ b/src/index.tsx
+@@ -4,6 +4,7 @@
+ import { installDebugModule } from './services/debug/debugModule';
+ import { installMemorySampleFeed } from './services/debug/memorySamples';
+ import { isPerfCheckSurface } from './utils/appSurface';
++import { whenI18nReady } from './i18n/config';
+ // import { installCoverSizeAudit } from './services/debug/coverSizeSamples';
+ // @ts-ignore
+ globalThis.Buffer = Buffer;
+@@ -27,6 +28,8 @@
+ // if (import.meta.env.DEV) installCoverSizeAudit();
+ installGlobalVisualizerFrameRateLimiter();
+
+-void import('./bootstrap');
++// 语言包按语言拆成独立 chunk（src/i18n/localeBundles.ts），非简中的那一片要先到位再挂载，
++// 否则首帧会先画一帧 key。简中的包随主 chunk 常驻，这条 promise 已经兑现，不额外等任何东西。
++void whenI18nReady.then(() => import('./bootstrap'));
+ // window.__foliaDev and the ?skipStartup / ?mockSong launch flags (src/dev/devLaunchFlags.ts).
+ if (import.meta.env.DEV) void import('./dev/devTools');
+diff --git a/src/services/hifi/sourceSpec.ts b/src/services/hifi/sourceSpec.ts
+--- a/src/services/hifi/sourceSpec.ts
++++ b/src/services/hifi/sourceSpec.ts
+@@ -1,4 +1,3 @@
+-import { parseBlob } from 'music-metadata';
+ import type { HifiSourceSpec } from '../../types/hifi';
+ import { withMetadataParserTypeHint } from '../../utils/metadataParserTypeHint';
+
+@@ -82,6 +81,7 @@
+
+ export const readLocalSourceSpec = async (file: Blob, fileName: string): Promise<HifiSourceSpec> => {
+     try {
++        const { parseBlob } = await import('music-metadata');
+         const parsed = await parseBlob(withMetadataParserTypeHint(file, fileName), { skipCovers: true, duration: false });
+         const { format } = parsed;
+         const container = nonEmptyOrNull(format.container);
+diff --git a/test/unit/i18n/appLanguagePreference.test.ts b/test/unit/i18n/appLanguagePreference.test.ts
+--- a/test/unit/i18n/appLanguagePreference.test.ts
++++ b/test/unit/i18n/appLanguagePreference.test.ts
+@@ -15,9 +15,8 @@
+     // Each launch needs a fresh instance; the externalized package otherwise keeps its singleton.
+     vi.doMock('i18next', () => ({ default: createInstance() }));
+     const config = await import('../../../src/i18n/config');
+-    if (!config.default.isInitialized) {
+-        await new Promise<void>(resolve => config.default.on('initialized', () => resolve()));
+-    }
++    // 语言包按语言异步取：init 之后还要等首语言那一片 chunk 到位（简中随主 chunk，已解析）。
++    await config.whenI18nReady;
+     return config;
+ }
+
+diff --git a/vite.config.ts b/vite.config.ts
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -231,6 +231,12 @@
+           // Rolldown ignores manualChunks once codeSplitting is set, so every manual split lives here.
+           codeSplitting: {
+             groups: [
++              // Keep the browser shims ahead of bootstrap. Group only static dependencies:
++              // the shell, locale chunks and feature imports must still load independently.
++              { name: 'entry-deps', tags: ['$initial'] },
++              { name: 'ui-runtime', test: /[\\/]node_modules[\\/](react|react-dom|scheduler|framer-motion|motion-dom|motion-utils)[\\/]/ },
++              { name: 'player-core', test: /[\\/]src[\\/]bootstrap\.tsx$/ },
++              { name: 'player-view', test: /[\\/]src[\\/]components[\\/](?:app[\\/](?:Home|dialogs[\\/]AppDialogs|overlays[\\/]AppOverlays|scratchpad[\\/]ScratchpadHost)|command-palette[\\/]CommandPalette|ponder[\\/]PonderHost|scenes[\\/]engine[\\/]SceneHost|login[\\/]LoginHost)\.tsx$/ },
+               // three.js is a large dependency used only by the diorama 3D visualizer. Split it into its
+               // own chunk so it doesn't bloat the main bundle past the PWA precache size limit (each file
+               // must stay under workbox.maximumFileSizeToCacheInBytes to be cached for offline use).
+diff --git a/vite.config.ts b/vite.config.ts
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -283,6 +283,40 @@
+       },
+     },
+     plugins: [
++      {
++        name: 'halo-surface-imports',
++        apply: 'build',
++        async renderChunk(code, chunk) {
++          if (chunk.name !== 'player-core' && chunk.name !== 'player-view') return;
++          // Keep Vite's preload graph and Rolldown's export projections intact. Wrap only
++          // literal dynamic imports of visual chunks, before filenames are hashed.
++          const { init, parse } = await import('es-module-lexer');
++          await init;
++          let changed = false;
++          for (const { d, n, ss, se } of [...parse(code)[0]].reverse()) {
++            if (d < 0 || !n || !/^\.\/(?:player-view|PlayerPanel|WallToolsDock|Scratchpad\w+|LoginScreen|SettingsModal|LyricMatchDialog|DevDebugOverlay|MemoryMonitorWindow)-/.test(n)) continue;
++            code = code.slice(0, ss) + '__haloSurface(' + JSON.stringify(n) + ',()=>' + code.slice(ss, se) + ')' + code.slice(se);
++            changed = true;
++          }
++          if (!changed) return;
++          // Browsers cache failed imports by URL. Only an explicit retry advances the URL,
++          // and concurrent consumers of a shared chunk always use the same module instance.
++          return `const __haloAttempts = new Map();
++function __haloSurface(path, load) {
++  const attempt = __haloAttempts.get(path) || 0;
++  return (attempt ? import(path + '?retry=' + attempt) : load()).catch(error => {
++    if (!(error instanceof TypeError) || !/dynamically imported module|module script|importing a module/i.test(error.message)) throw error;
++    // Static imports in other chunks still point at player-view's original URL.
++    if (path.startsWith('./player-view-')) throw Object.assign(error, { sharedSurfaceFailure: true });
++    if (attempt >= 3) throw Object.assign(error, { surfaceUnavailable: true });
++    throw Object.assign(new Error('Surface import failed', { cause: error }), {
++      retrySurface: () => __haloAttempts.set(path, attempt + 1)
++    });
++  });
++}
++` + code;
++        },
++      },
+       devLyricProxyPlugin(),
+       commandPinyinPlugin(),
+       traditionalLocalePlugin(),
+diff --git a/src/utils/lyrics/autoMatchBestLyric.ts b/src/utils/lyrics/autoMatchBestLyric.ts
+--- a/src/utils/lyrics/autoMatchBestLyric.ts
++++ b/src/utils/lyrics/autoMatchBestLyric.ts
+@@ -106,4 +106,6 @@
+     const scored = songs
+         .slice(0, AUTO_MATCH_SEARCH_LIMIT)
++        // Skip removed search hits only in automatic matching, before ranking alternatives.
++        .filter(song => getOnlineMusicProvider(source)?.playback?.getAvailability?.(song)?.reason !== 'taken-down')
+         .map(song => ({
+             song,

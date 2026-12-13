@@ -187,6 +187,13 @@ function prepareLyrics(
     return { raw, translationText, romanizationText };
 }
 
+/** Empty or whitespace-only content is a missing track, so the backend's fallback text may supply it. */
+function lyricTextWithFallback(content: string | null | undefined, fallback: string | null | undefined): string | null {
+    if (typeof content === 'string' && content.trim()) return content;
+    if (typeof fallback === 'string' && fallback.trim()) return fallback;
+    return content ?? fallback ?? null;
+}
+
 /** Parses backend `LyricDocument` tracks via Folia's `LyricParserFactory` (falling back safely in non-Worker runtimes). */
 export async function parseHaloBackendLyrics(
     providerId: string,
@@ -197,8 +204,8 @@ export async function parseHaloBackendLyrics(
     const main = tracks.find(t => t.role === 'main' && !['yrc', 'qrc', 'krc'].includes((t.format ?? '').toLowerCase()))
         ?? tracks.find(t => t.role === 'main');
     const policy = getHaloSourcePolicy(providerId)?.lyrics;
-    const mainText = main?.content ?? main?.fallbackText ?? null;
-    const wordByWordText = wbw?.content ?? null;
+    const mainText = lyricTextWithFallback(main?.content, main?.fallbackText);
+    const wordByWordText = lyricTextWithFallback(wbw?.content, wbw?.fallbackText);
     const wordByWordFormat = (wbw?.format ?? '').toLowerCase();
     const prepared = (policy?.prepare ?? prepareLyrics)(tracks, mainText, wordByWordText, wordByWordFormat);
     const { translationText, romanizationText } = prepared;

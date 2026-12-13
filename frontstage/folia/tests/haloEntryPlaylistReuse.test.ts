@@ -49,7 +49,7 @@ const playSong = vi.fn((song: SongResult, queue?: SongResult[]) => {
 
 beforeEach(() => {
     resetHaloPrivacyScopeForTests();
-    setHaloProviderDescriptors([]);
+    setHaloProviderDescriptors(null);
     makeSongCurrent(null);
     usePlaybackStore.getState().setPlayQueue([]);
     calls.length = 0;
@@ -108,13 +108,19 @@ describe('Halo entry playlist reuses the startup reads', () => {
         expect(calls.filter(url => url === '/music/v1/providers')).toHaveLength(1);
     });
 
+    it('does not retry a successful snapshot with no enabled audio providers', async () => {
+        setHaloProviderDescriptors([]);
+        await playHaloEntryPlaylist({ playSong });
+        expect(calls).not.toContain('/music/v1/providers');
+    });
+
     it('forgets a synchronized list once the listening owner changes', () => {
         setHaloProviderDescriptors([descriptor()]);
         expect(getHaloProviderDescriptors()).toHaveLength(1);
 
         setActivePrivacyScope('someone-else', {});
 
-        expect(getHaloProviderDescriptors()).toEqual([]);
+        expect(getHaloProviderDescriptors()).toBeNull();
     });
 
     it('drops the answer when the owner changed while the catalog page was on its way', async () => {

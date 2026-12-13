@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { VDropdown } from '@halo-dev/components'
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, shallowRef } from 'vue'
 import type { MusicProviderView } from '@/api'
 
 const props = defineProps<{
@@ -42,33 +42,72 @@ const delivery = computed(() => {
   return null
 })
 
-function dismiss(event: KeyboardEvent, shown: boolean, hide: () => void) {
-  if (shown) event.stopPropagation()
-  hide()
+// 触屏点按也可能合成鼠标事件，避免同时触发延迟悬停和即时点按。
+const hoverTriggers: 'hover'[] = window.matchMedia?.('(hover: none)').matches ? [] : ['hover']
+
+type DropdownToggle = (options?: { skipDelay?: boolean }) => void
+
+const dropdown = shallowRef<{ hide: DropdownToggle }>()
+let opening = false
+
+function reveal(event: FocusEvent | MouseEvent, show: DropdownToggle, shown: boolean) {
+  // WebKit 点按按钮不一定转移焦点，显式聚焦让上一条说明同步收起。
+  const button = event.currentTarget as HTMLButtonElement
+  if (event.type === 'click' && button !== document.activeElement) {
+    button.focus({ preventScroll: true })
+    return
+  }
+  // 同一按压连续产生 focus、click 时，只向 Floating Vue 登记一次弹层。
+  if (opening) return
+  opening = !shown
+  show({ skipDelay: true })
 }
+
+function dismiss(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  event.stopPropagation()
+  dropdown.value?.hide({ skipDelay: true })
+}
+
+function onShown() {
+  opening = false
+  // 纯悬停不抢键盘焦点，此时 Escape 也应先关闭说明。
+  document.addEventListener('keydown', dismiss, true)
+}
+
+function onHidden() {
+  document.removeEventListener('keydown', dismiss, true)
+}
+
+onBeforeUnmount(onHidden)
 </script>
 
 <template>
   <VDropdown
     v-if="delivery"
+    ref="dropdown"
     theme="tooltip"
     placement="top"
-    :triggers="['hover', 'focus', 'click']"
-    :hide-triggers="['hover', 'focus']"
-    :popper-triggers="['hover']"
-    :delay="{ show: 100, hide: 100 }"
+    :triggers="hoverTriggers"
+    :hide-triggers="hoverTriggers"
+    :popper-triggers="hoverTriggers"
+    :delay="{ show: 450, hide: 300 }"
     :overflow-padding="12"
     auto-hide
     no-auto-focus
+    @apply-show="onShown"
+    @apply-hide="onHidden"
+    @hide="opening = false"
   >
-    <template #default="{ hide, shown }">
+    <template #default="{ hide, show, shown }">
       <button
         type="button"
         class="wb-audio-delivery"
         :aria-label="`${provider.displayName}音频传输，${delivery.label}`"
         :aria-expanded="shown"
-        @click.stop
-        @keydown.esc="dismiss($event, shown, hide)"
+        @focus="reveal($event, show, shown)"
+        @blur="hide({ skipDelay: true })"
+        @click.stop="reveal($event, show, shown)"
       >
         {{ delivery.label }}
       </button>
@@ -80,6 +119,11 @@ function dismiss(event: KeyboardEvent, shown: boolean, hide: () => void) {
 </template>
 
 <style scoped>
+/* Halo 的 tooltip 主题默认禁止指针事件，仅恢复本组件的触发按钮和说明。 */
+.wb-audio-delivery,
+.wb-audio-detail {
+  pointer-events: auto;
+}
 .wb-audio-delivery {
   display: inline-flex;
   align-items: center;
@@ -94,7 +138,11 @@ function dismiss(event: KeyboardEvent, shown: boolean, hide: () => void) {
   white-space: nowrap;
   cursor: help;
 }
-.wb-audio-delivery:hover,
+@media (hover: hover) {
+  .wb-audio-delivery:hover {
+    background: var(--w-active);
+  }
+}
 .wb-audio-delivery[aria-expanded='true'] {
   background: var(--w-active);
 }
@@ -108,6 +156,7 @@ function dismiss(event: KeyboardEvent, shown: boolean, hide: () => void) {
   line-height: 1.6;
   white-space: normal;
   text-align: left;
+  text-wrap: pretty;
 }
 @media (pointer: coarse) {
   .wb-audio-delivery {

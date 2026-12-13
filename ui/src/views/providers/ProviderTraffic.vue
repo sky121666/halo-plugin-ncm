@@ -158,7 +158,7 @@ function points(recent: number[]) {
 
 <template>
   <section class="traffic" aria-label="转发流量">
-    <div class="wb-row wb-row--between">
+    <div class="traffic-toolbar">
       <div class="wb-seg-group" role="group" aria-label="流量类型">
         <button
           v-for="option in filters"
@@ -171,6 +171,15 @@ function points(recent: number[]) {
         >
           {{ option === '音频' ? '音频（含云盘）' : option }}
         </button>
+      </div>
+      <div class="traffic-feedback">
+        <span class="traffic-window">近 60 秒</span>
+        <span role="status">
+          <template v-if="state !== 'ready'">
+            {{ state === 'failed' ? '流量获取失败' : '正在更新流量'
+            }}{{ snapshot ? '，显示上次数据' : '' }}
+          </template>
+        </span>
       </div>
       <button
         type="button"
@@ -188,15 +197,11 @@ function points(recent: number[]) {
       {{ snapshot?.windowSeconds ?? 5 }} 秒平均值，折线按秒显示近 60 秒流量。
       今日和本月按服务器时区{{ snapshot ? `（${snapshot.zoneId}）` : '' }}统计。
     </p>
-    <p v-if="state !== 'ready'" class="traffic-note" role="status">
-      {{ state === 'failed' ? '流量获取失败' : '正在更新流量'
-      }}{{ snapshot ? '，显示上次数据' : '' }}
-    </p>
     <table class="wb-num" aria-label="转发流量统计">
       <thead>
         <tr>
           <th scope="col">
-            <div class="traffic-name">音源<span>近 60 秒</span></div>
+            <div class="traffic-name">音源<span class="traffic-axis">近 60 秒</span></div>
           </th>
           <th scope="col">{{ snapshot && state !== 'ready' ? '上次速率' : '实时' }}</th>
           <th scope="col">今日</th>
@@ -242,6 +247,22 @@ function points(recent: number[]) {
   padding: 0.625rem clamp(0.5rem, 2vw, 1.25rem);
   border-bottom: 1px solid var(--w-line);
   font-size: 0.8125rem;
+}
+.traffic-toolbar {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+.traffic-feedback {
+  display: flex;
+  justify-content: flex-end;
+  color: var(--w-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.traffic-window {
+  display: none;
 }
 .traffic .wb-seg-group {
   padding: 0.125rem;
@@ -298,6 +319,9 @@ tbody tr:first-child {
   gap: 0.5rem;
   overflow-wrap: anywhere;
 }
+tbody .traffic-name {
+  min-height: 1.375rem;
+}
 .traffic-name svg {
   width: min(45%, 12rem);
   height: 1.375rem;
@@ -322,12 +346,39 @@ tbody tr:first-child {
     align-items: flex-start;
     gap: 0.125rem;
   }
+  /* 无流量时也留出折线所在行，轮询不推动下方的音源开关。 */
+  tbody .traffic-name {
+    display: grid;
+    grid-template-rows: auto 1rem;
+    grid-template-columns: minmax(0, 1fr);
+  }
   .traffic-name svg {
     width: 100%;
     height: 1rem;
   }
   .traffic-cloud th {
     padding-inline-start: 0.25rem;
+  }
+}
+@container (max-width: 26rem) {
+  .traffic-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0.375rem;
+  }
+  .traffic .wb-seg-group {
+    justify-self: start;
+    max-width: 100%;
+  }
+  .traffic-feedback {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-content: space-between;
+  }
+  .traffic-window {
+    display: inline;
+  }
+  .traffic-axis {
+    display: none;
   }
 }
 </style>

@@ -624,11 +624,55 @@ class UserLibraryServiceAndEndpointTest {
     }
 
     private RequestGuard.ResolvedCaller libraryCaller() {
-        var user = createUser("test-sync", NOW, List.of("authenticated"));
+        return libraryCallerFor("test-sync");
+    }
+
+    private RequestGuard.ResolvedCaller libraryCallerFor(String username) {
+        var user = createUser(username, NOW, List.of("authenticated"));
         librarySyncRef.set(new MusicSettings.LibrarySync(
             true, AudiencePolicy.Mode.AUTHENTICATED, Set.of(), 50, 500, 1024));
-        return new RequestGuard.ResolvedCaller(true, "test-sync", AccountPoolService.deriveOwnerKey(user),
+        return new RequestGuard.ResolvedCaller(true, username, AccountPoolService.deriveOwnerKey(user),
             AudiencePolicy.CallerRoles.session(Set.of("authenticated")));
+    }
+
+    @Test
+    void consoleStatusCountsOnlyActiveUnclearedUsersAcrossClearResumeAndSoftDelete() {
+        var alice = libraryCallerFor("alice-stats");
+        var bob = libraryCallerFor("bob-stats");
+        libraryService.putPlaylist(alice, "favorites", MAPPER.valueToTree(Map.of("expectedRevision", 0,
+            "expectedGeneration", 0, "name", "Alice", "entries", List.of()))).block();
+        libraryService.putPlaylist(bob, "favorites", MAPPER.valueToTree(Map.of("expectedRevision", 0,
+            "expectedGeneration", 0, "name", "Bob", "entries", List.of()))).block();
+        var consoleWeb = publicClientForRouter(consoleEndpoint.endpoint(), "alice-stats",
+            List.of("authenticated"));
+
+        var initial = libraryService.getConsoleStatus().block();
+        assertThat(initial.activeUsers()).isEqualTo(2);
+        long initialBytes = initial.totalUsedBytes();
+        assertThat(initialBytes).isGreaterThan(0L);
+
+        // 清空一名用户后，后台汇总只剩另一名活跃用户，且用量随之下降。
+        libraryService.deleteAll(alice, 1L).block();
+        var afterClear = libraryService.getConsoleStatus().block();
+        assertThat(afterClear.activeUsers()).isEqualTo(1);
+        assertThat(afterClear.totalUsedBytes()).isLessThan(initialBytes);
+        consoleWeb.get().uri("/library-sync/status").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.activeUsers").isEqualTo(1);
+
+        // 显式恢复后重新计入活跃用户。
+        libraryService.putManifest(alice, MAPPER.valueToTree(Map.of("expectedRevision", 2,
+            "resumeAfterClear", true, "playlists", List.of(), "tags", List.of()))).block();
+        assertThat(libraryService.getConsoleStatus().block().activeUsers()).isEqualTo(2);
+
+        // 软删除的清单不应被当作活跃用户。
+        String bobHash = UserLibraryData.ownerHash(bob.ownerKey());
+        var bobHead = fake.client().fetch(UserLibraryManifest.class,
+            UserLibraryManifest.extensionName(bobHash)).block();
+        bobHead.getMetadata().setDeletionTimestamp(NOW.plusSeconds(10));
+        fake.client().update(bobHead).block();
+        var afterDelete = libraryService.getConsoleStatus().block();
+        assertThat(afterDelete.activeUsers()).isEqualTo(1);
+        assertThat(afterDelete.totalUsedBytes()).isLessThan(initialBytes);
     }
 
     @Test
@@ -1470,6 +1514,10 @@ class UserLibraryServiceAndEndpointTest {
         assertThat(marker.getNotesRevisions()).isEqualTo(UserLibraryData.emptyNotesRevisions());
         assertThat(marker.getScratchpadRevision()).isZero();
         assertThat(libraryService.getConsoleStatus().block().activeUsers()).isZero();
+        publicClientForRouter(consoleEndpoint.endpoint(), "test-sync", List.of("authenticated"))
+            .get().uri("/library-sync/status").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.activeUsers").isEqualTo(0)
+            .jsonPath("$.totalUsedBytes").isEqualTo(0);
 
         // 即使旧设备重读最新修订或按空库从零开始上传，也不能静默恢复。
         for (String path : List.of("playlists/favorites", "scratchpad", "notes/0")) {

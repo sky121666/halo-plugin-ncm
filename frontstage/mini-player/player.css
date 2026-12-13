@@ -18,6 +18,9 @@
     --_disc-base: #e4e9ef7a;
     --_disc-stroke: #5463745c;
     --_disc-glint: #ffffff73;
+    /* 动效曲线：进入与释放用 --_ease-out，按下后回弹用 --_ease-out-strong */
+    --_ease-out: cubic-bezier(0, 0, .58, 1);
+    --_ease-out-strong: cubic-bezier(.22, 1, .36, 1);
     --_panel-radius: 22px;
     --_ncm-safe-top: env(safe-area-inset-top, 0px);
     --_ncm-safe-right: env(safe-area-inset-right, 0px);
@@ -89,11 +92,11 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     border: 1px solid var(--_disc-stroke);
     background: linear-gradient(145deg, var(--_disc-glint), transparent 55%), var(--_disc-base);
     box-shadow: 0 3px 12px var(--_shadow);
-    transition: border-color .2s, transform .2s;
+    transition: border-color .12s var(--_ease-out), transform .16s var(--_ease-out-strong);
 }
-.disc:hover, .disc[aria-expanded=true] { border-color: var(--_accent); }
+.disc[aria-expanded=true] { border-color: var(--_accent); }
 .disc:focus-visible { outline-color: var(--_accent); }
-.disc:active { transform: scale(.94); }
+.disc:active { transform: scale(.94); transition-duration: .09s; }
 .grooves {
     width: 36px;
     height: 36px;
@@ -130,6 +133,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     border-radius: 50%;
     pointer-events: none;
     opacity: 0;
+    transition: opacity .18s var(--_ease-out);
 }
 @supports (mask-image: radial-gradient(#000, transparent)) {
     .light {
@@ -138,7 +142,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     }
 }
 :host([data-phase=playing]) .grooves { animation-play-state: running; }
-:host([data-phase=playing]) .light { opacity: 1; transition: opacity .2s; }
+:host([data-phase=playing]) .light { opacity: 1; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .panel {
@@ -153,7 +157,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     box-shadow: 0 8px 24px var(--_shadow), inset 1px 1px .8px -.4px var(--_edge-top),
         inset -1px -1px 1px -.25px var(--_edge-bottom),
         inset 0 0 0 2px color-mix(in srgb, var(--_ring), transparent 72%);
-    animation: reveal .22s cubic-bezier(.22, .75, .25, 1) both;
+    animation: reveal .22s var(--_ease-out) both;
     transform-origin: bottom center;
     overflow: auto;
     overscroll-behavior: contain;
@@ -187,7 +191,6 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     color: inherit;
     text-decoration: none;
 }
-.track-link[href]:hover .title { text-decoration: underline; text-underline-offset: 3px; }
 .cover {
     width: 40px;
     height: 40px;
@@ -221,10 +224,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     border: 0;
     border-radius: 50%;
     background: transparent;
-    transition: background-color .16s, transform .16s;
+    transition: background-color .12s var(--_ease-out), transform .12s var(--_ease-out);
 }
-.close:hover, .position-options:hover, .transport button:hover { background-color: var(--_hover); }
-.transport button:active { transform: scale(.92); }
+.transport button:active { transform: scale(.92); transition-duration: .09s; }
 .close { align-self: flex-start; width: 30px; height: 30px; color: var(--_muted); }
 .close span { width: 10px; height: 1.5px; border-radius: 1px; background: currentColor; }
 .position-options { grid-column: 1; width: 34px; height: 34px; color: var(--_muted); }
@@ -241,8 +243,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
     background: var(--_solid);
     box-shadow: 0 4px 16px var(--_shadow);
 }
-.position-menu button { border: 0; border-radius: 8px; background: transparent; padding: 7px 10px; text-align: left; }
-.position-menu button:hover { background: var(--_hover); }
+.position-menu button { border: 0; border-radius: 8px; background: transparent; padding: 7px 10px; text-align: left; transition: background-color .12s var(--_ease-out); }
 
 .timeline { display: flex; align-items: center; gap: 8px; margin: 9px 0 4px; }
 time { font: 500 10px/1.3 ui-monospace, monospace; min-width: 26px; color: var(--_muted); font-variant-numeric: tabular-nums; }
@@ -286,7 +287,6 @@ input::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: var(
     box-shadow: inset 0 1px 0 var(--_glint), 0 2px 6px var(--_shadow);
     color: var(--_ink);
 }
-.transport .play:hover { background: color-mix(in oklab, var(--_play-base) 72%, var(--_accent)); }
 .play-icon, .skip-icon { width: 0; height: 0; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 8px solid currentColor; margin-left: 2px; }
 :host([data-phase=playing]) .play-icon {
     width: 9px; height: 11px; margin: 0; border: 0; border-inline: 3px solid currentColor;
@@ -304,6 +304,26 @@ input::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: var(
     white-space: nowrap;
 }
 .panel > .binding { align-self: center; color: inherit; font-size: 12px; }
+
+/* 悬停只在能悬停的设备上生效：触摸设备不残留悬停态，按下反馈交给 :active。 */
+@media (hover: hover) {
+    .disc:hover { border-color: var(--_accent); }
+    .track-link[href]:hover .title { text-decoration: underline; text-underline-offset: 3px; }
+    .close:hover, .position-options:hover { background-color: var(--_hover); }
+    .transport button:hover:not(:disabled) { background-color: var(--_hover); }
+    .transport .play:hover:not(:disabled) { background: color-mix(in oklab, var(--_play-base) 72%, var(--_accent)); }
+    .position-menu button:hover { background: var(--_hover); }
+}
+
+/* 触屏没有悬停，按住时也要看得出当前操作的按钮。 */
+.disc:active { background-color: var(--_accent); }
+.close:active, .position-options:active, .position-menu button:active,
+.transport button:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--_accent) 22%, var(--_solid));
+}
+.transport .play:active:not(:disabled) {
+    background-color: color-mix(in oklab, var(--_play-base) 58%, var(--_accent));
+}
 
 @media (prefers-reduced-transparency: reduce) {
     .panel {
@@ -328,4 +348,6 @@ input::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: var(
 }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
+    /* 静止时不留缩放：按下、拖动仍改变颜色与描边，但不再变形 */
+    .disc:active, :host([data-moving]) .disc, .transport button:active { transform: none; }
 }

@@ -147,7 +147,10 @@ export function bindPositionDrag(target: HTMLElement, callbacks: {
         cancelAnimationFrame(frame);
         if (target.hasPointerCapture(active.id)) target.releasePointerCapture(active.id);
         if (active.moved) {
-            suppressClick = true;
+            // Only a real pointerup is followed by a click worth suppressing. An
+            // interrupted gesture (pointercancel / lostpointercapture / abort) has
+            // no follow-up click, so leaving the flag set would swallow the next tap.
+            if (event) suppressClick = true;
             callbacks.finish(event ? pointAt(event, active) : null);
         }
     };
@@ -172,8 +175,11 @@ export function bindPositionDrag(target: HTMLElement, callbacks: {
     target.addEventListener('pointercancel', cancel, {signal});
     target.addEventListener('lostpointercapture', cancel, {signal});
     target.addEventListener('click', event => {
-        if (!suppressClick || event.detail === 0) return;
+        if (!suppressClick) return;
+        // Clear on every click, including keyboard-generated ones (detail 0), so a
+        // stale flag can never swallow the next genuine pointer tap.
         suppressClick = false;
+        if (event.detail === 0) return;
         event.preventDefault();
         event.stopImmediatePropagation();
     }, {capture: true, signal});

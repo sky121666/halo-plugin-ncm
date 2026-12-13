@@ -54,6 +54,7 @@ import cn.sky.music.spi.model.MusicModels.Track;
 import cn.sky.music.spi.model.MusicModels.TrackMetadata;
 import cn.sky.music.spi.model.MusicModels.TrackReplacement;
 import cn.sky.music.spi.model.MusicModels.UserProfile;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
@@ -77,6 +78,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -119,6 +121,10 @@ public class NeteaseProvider implements
     private static final Pattern LATIN_LETTER = Pattern.compile("\\p{IsLatin}");
     private static final Pattern ENHANCED_LRC = Pattern.compile(
         "<\\d{2}:\\d{2}[.:]\\d{2,3}>|(?m)^\\s*\\[\\d{2}:\\d{2}[.:]\\d{2,3}][^\\[\\]\\n]+\\[\\d{2}:\\d{2}[.:]\\d{2,3}]");
+    private static final Pattern LRC_TAG = Pattern.compile(
+        "\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?]|<\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>|\\[[a-zA-Z]+:[^]]*]");
+    private static final Pattern YRC_LINE = Pattern.compile("^\\[\\d+,\\d+]");
+    private static final Pattern YRC_WORD = Pattern.compile("\\(-?\\d+,\\d+,\\d+\\)");
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final ProviderDescriptor DESCRIPTOR = new ProviderDescriptor(
@@ -718,7 +724,7 @@ public class NeteaseProvider implements
                     || root.path("yrc").path("pureMusic").asBoolean(false)
                     || root.path("ytlrc").path("pureMusic").asBoolean(false)
                     || root.path("tlyric").path("pureMusic").asBoolean(false)
-                    || main != null && lyricPlainText(main).matches(".*纯音乐[，, ]*请欣赏[。. ]*");
+                    || main != null && LRC_TAG.matcher(main).replaceAll("").strip().matches(".*纯音乐[，, ]*请欣赏[。. ]*");
                 return new LyricDocument(new ResourceRef(ID, null, ResourceKind.TRACK, trackId), instrumental, false,
                     instrumental ? List.of() : lyricTracks(root, lrc, main));
             });
@@ -2214,7 +2220,32 @@ public class NeteaseProvider implements
     }
 
     private static String lyricPlainText(String content) {
-        return content.replaceAll("\\[[^\\]]*\\]", "").trim();
+        return content.lines().map(NeteaseProvider::lyricPlainLine).collect(Collectors.joining("\n")).strip();
+    }
+
+    private static String lyricPlainLine(String raw) {
+        String line = raw.strip();
+        // NetEase embeds credits as JSON lines in both LRC and YRC. Preserve the displayed text only.
+        if (line.startsWith("{") && line.endsWith("}")) {
+            try {
+                JsonNode credit = MAPPER.readTree(line);
+                if (credit.has("t") && credit.path("c").isArray()) {
+                    StringBuilder text = new StringBuilder();
+                    for (JsonNode part : credit.path("c")) {
+                        text.append(part.path("tx").asText(""));
+                    }
+                    return text.toString().strip();
+                }
+            } catch (JsonProcessingException ignored) {
+                // A lyric can itself be enclosed in braces.
+            }
+            return line;
+        }
+        var timing = YRC_LINE.matcher(line);
+        if (timing.find()) {
+            return YRC_WORD.matcher(line.substring(timing.end())).replaceAll("").strip();
+        }
+        return LRC_TAG.matcher(line).replaceAll("").strip();
     }
 
     private static String requireLoginOkCookie(RawResp resp) {

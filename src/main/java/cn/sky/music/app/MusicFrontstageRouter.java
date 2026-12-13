@@ -94,11 +94,13 @@ public class MusicFrontstageRouter {
     private static final String TAG = "music/v1/Frontstage";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern LRC_TIME_TAG = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]");
+    private static final Pattern LRC_WORD_TIME = Pattern.compile("<\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>");
     private static final Pattern WORD_TIMED_LINE = Pattern.compile("^\\[(\\d{1,12}),\\d{1,12}](.*)$");
+    private static final Pattern YRC_WORD_TIME = Pattern.compile("\\(-?\\d+,\\d+,\\d+\\)");
     private static final Pattern QRC_WORD_TIME = Pattern.compile("\\(-?\\d+,\\d+\\)");
     private static final Pattern KRC_WORD_TIME = Pattern.compile("<-?\\d+,\\d+,\\d+>");
     private static final Pattern QRC_LYRIC_CONTENT = Pattern.compile("\\bLyricContent=\"([^\"]*)\"");
-    private static final Set<String> TIMED_LYRIC_FORMATS = Set.of("lrc", "yrc", "qrc", "krc");
+    private static final Set<String> TIMED_LYRIC_FORMATS = Set.of("lrc", "enhanced-lrc", "yrc", "qrc", "krc");
     private static final int LEGACY_CARD_TRACK_LIMIT = 50;
     private static final Pattern ICON_LINK_PATTERN = Pattern.compile("<link\\s+rel=\"(?:icon|apple-touch-icon)\"[^>]*/?>\\s*");
     /** QQ 歌单的全局公开目录 ID（tid）；个人歌单目录（dirId）只出现在绑定上下文内。 */
@@ -697,13 +699,15 @@ public class MusicFrontstageRouter {
             }
         }
         List<Map<String, Object>> lines = new ArrayList<>();
-        String mainLrc = formats.get("lrc");
+        String mainLrc = formats.getOrDefault("lrc", formats.get("enhanced-lrc"));
         if (mainLrc != null) {
             for (String rawLine : mainLrc.split("\\r?\\n")) {
                 Matcher m = LRC_TIME_TAG.matcher(rawLine);
                 List<Long> stamps = new ArrayList<>();
                 int lastEnd = 0;
                 while (m.find()) {
+                    // Consecutive leading tags repeat a line. After text begins they time words.
+                    if (lastEnd > 0 && !rawLine.substring(lastEnd, m.start()).isBlank()) break;
                     long min = Long.parseLong(m.group(1));
                     long sec = Long.parseLong(m.group(2));
                     String frac = m.group(3);
@@ -719,12 +723,16 @@ public class MusicFrontstageRouter {
                     lastEnd = m.end();
                 }
                 if (stamps.isEmpty()) continue;
-                String text = rawLine.substring(lastEnd).trim();
+                String text = LRC_TIME_TAG.matcher(rawLine.substring(lastEnd)).replaceAll("");
+                text = LRC_WORD_TIME.matcher(text).replaceAll("").strip();
                 if (text.isEmpty()) continue;
                 for (long stamp : stamps) {
                     lines.add(Map.of("t", stamp, "text", text));
                 }
             }
+        }
+        if (lines.isEmpty() && formats.containsKey("yrc")) {
+            appendWordTimedLines(lines, formats.get("yrc"), YRC_WORD_TIME);
         }
         if (lines.isEmpty() && formats.containsKey("qrc")) {
             String qrc = formats.get("qrc");

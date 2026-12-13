@@ -101,6 +101,7 @@ public final class MusicHeadProcessors {
             String ver = Objects.requireNonNullElse(ctx.getVersion(), "1");
             this.assetVersion = ver + "-" + computeAssetHash(
                 "static/mini-player/index.js",
+                "static/mini-player/appearance.js",
                 "static/mini-player/foliaPlayer.js",
                 "static/mini-player/theme.css",
                 "static/mini-player/player.css");

@@ -290,8 +290,11 @@ export function saveHaloSharedPlaybackSnapshot(force = false): void {
     const waiting = !pb.audioSrc || !audioEl || (pending != null && audioEl.readyState < 1);
     const seconds = waiting ? pending ?? currentTime.get() : audioEl.currentTime;
     const pos = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+    // The transport enters PAUSED at the start of a fade. The deck can still be
+    // sounding when pagehide saves the session, even though the user pressed pause.
     const playing = pb.playerState === PlayerState.PLAYING
-        || Boolean(pb.audioSrc && audioEl && !audioEl.paused && !audioEl.ended && audioEl.currentSrc);
+        || (pb.playerState === PlayerState.IDLE
+            && Boolean(pb.audioSrc && audioEl && !audioEl.paused && !audioEl.ended && audioEl.currentSrc));
 
     const payload: SharedPlaybackSession = {
         version: 1,
@@ -441,10 +444,10 @@ function readSharedPlaybackSession(removeInvalid: boolean) {
     }
 }
 
-// A valid tab handoff takes precedence over the older IndexedDB session. In particular
-// the latter must not request an audio URL while an embedded, paused queue is opening.
+// The host owns the frame's startup even if this tab has no saved queue yet.
+// Restoring IndexedDB concurrently can replace its first play with another tab's paused song.
 export function hasHaloSharedPlaybackSession(): boolean {
-    return readSharedPlaybackSession(false) !== null;
+    return owningFoliaFrame() !== null || readSharedPlaybackSession(false) !== null;
 }
 
 export async function restoreHaloSharedPlaybackSession(
@@ -550,8 +553,7 @@ export async function playHaloEntryPlaylist(
         // The boot read already synchronized this list (entry.ts), and every refresh or owner change
         // replaces it whole, so reading it here is reading the list the current owner has. The
         // request stays only for a boot that never landed.
-        const synchronizedProviders = getHaloProviderDescriptors();
-        const providers = synchronizedProviders.length > 0 ? synchronizedProviders : await fetchHaloProviders();
+        const providers = getHaloProviderDescriptors() ?? await fetchHaloProviders();
         if (isCancelled()) return;
         const bound = providers.find(
             p => p.enabled && p.effective?.bound && (p.effective.canReadLibrary ?? p.effective.canBind)

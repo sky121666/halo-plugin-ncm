@@ -50,6 +50,7 @@ export function createAudioOwnershipCoordinator(options: {
     const tabId = options.tabId ?? randomTabId(options.source);
     let owned = false;
     let lastClaimAt = 0;
+    let lastClaimSeq = 0;
 
     const storage: StorageLike | null = options.storage !== undefined
         ? options.storage
@@ -70,7 +71,7 @@ export function createAudioOwnershipCoordinator(options: {
                         tabId,
                         source: options.source,
                         claimedAt: lastClaimAt,
-                        seq: globalSeq,
+                        seq: lastClaimSeq,
                     });
                 } catch {
                     // ignore closed channel
@@ -81,7 +82,12 @@ export function createAudioOwnershipCoordinator(options: {
         if (msg.kind !== 'claim' || typeof msg.tabId !== 'string' || msg.tabId === tabId) return;
         const incomingAt = typeof msg.claimedAt === 'number' ? msg.claimedAt : 0;
         const incomingSeq = typeof msg.seq === 'number' ? msg.seq : 0;
-        if (owned && (incomingAt > lastClaimAt || (incomingAt === lastClaimAt && incomingSeq >= globalSeq))) {
+        // BroadcastChannel delivers asynchronously: two tabs that claim in the same millisecond
+        // would otherwise each see the other's equal claim and BOTH yield, leaving no owner.
+        // Compare against this coordinator's own last claim, then break an exact tie by tabId
+        // so exactly one side keeps ownership.
+        const winsTie = incomingSeq > lastClaimSeq || (incomingSeq === lastClaimSeq && msg.tabId > tabId);
+        if (owned && (incomingAt > lastClaimAt || (incomingAt === lastClaimAt && winsTie))) {
             owned = false;
             options.onYield({
                 tabId: msg.tabId,
@@ -114,6 +120,7 @@ export function createAudioOwnershipCoordinator(options: {
             globalSeq += 1;
             const now = Date.now();
             lastClaimAt = now;
+            lastClaimSeq = globalSeq;
             owned = true;
             const payload = { kind: 'claim', tabId, source: options.source, claimedAt: now, seq: globalSeq };
             try {
@@ -164,4 +171,31 @@ export function createAudioOwnershipCoordinator(options: {
             }
         },
     };
+}
+
+// A second deck can still be audible when the first one pauses during a transition.
+export function bindAudioOwnershipLifecycle(handle: AudioOwnershipHandle): () => void {
+    const events = new AbortController();
+    const capture = { capture: true, signal: events.signal };
+    const audible = () => Array.from(document.querySelectorAll('audio')).some(el => !el.paused && !el.ended);
+    const releaseIfIdle = (event: Event) => {
+        if (event.target instanceof HTMLAudioElement && handle.isOwner() && !audible()) handle.release();
+    };
+    document.addEventListener('play', event => {
+        if (event.target instanceof HTMLAudioElement && !event.target.paused) handle.claim();
+    }, capture);
+    for (const name of ['pause', 'ended', 'emptied']) {
+        document.addEventListener(name, releaseIfIdle, capture);
+    }
+    window.addEventListener('pagehide', event => {
+        handle.release();
+        if (!event.persisted) {
+            events.abort();
+            handle.dispose();
+        }
+    }, { signal: events.signal });
+    window.addEventListener('pageshow', event => {
+        if (event.persisted && !handle.isOwner() && audible()) handle.claim();
+    }, { signal: events.signal });
+    return () => events.abort();
 }

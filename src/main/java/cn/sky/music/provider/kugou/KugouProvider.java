@@ -1153,6 +1153,11 @@ public class KugouProvider implements
         }
     }
 
+    private void invalidateCloudAudio(CloudAudioKey key, CloudAudio rejected) {
+        // 迟到的拒绝响应不能删除新一轮解析结果，即使两次签名返回了相同的 URL。
+        cloudAudioCache.computeIfPresent(key, (ignored, entry) -> entry.audio() == rejected ? null : entry);
+    }
+
     private Mono<CloudAudio> readCloudAudio(CallerContext ctx, JsonNode row) {
         String hash = trackHash(row).toLowerCase(Locale.ROOT);
         var params = new LinkedHashMap<String, String>();
@@ -3234,7 +3239,8 @@ public class KugouProvider implements
                     Map<String, List<String>> headers = new LinkedHashMap<>();
                     if (rangeHeader != null && !rangeHeader.isBlank()) headers.put("Range", List.of(rangeHeader));
                     if (ifRangeHeader != null && !ifRangeHeader.isBlank()) headers.put("If-Range", List.of(ifRangeHeader));
-                    return new UpstreamMediaRequest("GET", audio.url(), headers, false, MAX_CLOUD_AUDIO_BYTES);
+                    return new UpstreamMediaRequest("GET", audio.url(), headers, false, MAX_CLOUD_AUDIO_BYTES,
+                        () -> invalidateCloudAudio(new CloudAudioKey(ctx.upstreamFingerprint(), ref.itemId()), audio));
                 });
         }
         if (ref == null || ref.kind() != ResourceKind.COVER) {

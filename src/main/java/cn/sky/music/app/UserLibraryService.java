@@ -223,27 +223,29 @@ public class UserLibraryService {
     // ---------- 2) Console read-only status ----------
 
     public Mono<MusicApiDtos.LibrarySyncConsoleStatusResponse> getConsoleStatus() {
-        return settings.librarySync().flatMap(cfg ->
-            client.listAll(UserLibraryManifest.class, ListOptions.builder().build(), Sort.unsorted())
-                .filter(m -> m.getMetadata() != null
-                    && m.getMetadata().getDeletionTimestamp() == null
-                    && GenerationLabels.isOwnedV1(m.getMetadata().getLabels())
-                    && m.getSpec() != null && !m.getSpec().isCleared())
-                .collectList()
-                .map(list -> {
-                    long totalBytes = 0L;
-                    for (UserLibraryManifest m : list) {
-                        totalBytes += Math.max(0L, m.getSpec().getUsedBytes());
-                    }
-                    return new MusicApiDtos.LibrarySyncConsoleStatusResponse(
-                        cfg.enabled(),
-                        cfg.audience(),
-                        cfg.maxPlaylistsPerUser(),
-                        cfg.maxTracksPerPlaylist(),
-                        cfg.maxLibraryKiBPerUser(),
-                        list.size(),
-                        totalBytes);
-                }));
+        return settings.librarySync().flatMap(cfg -> consoleStatus(client, cfg));
+    }
+
+    static Mono<MusicApiDtos.LibrarySyncConsoleStatusResponse> consoleStatus(
+        ReactiveExtensionClient client, MusicSettings.LibrarySync cfg
+    ) {
+        class Usage {
+            int users;
+            long bytes;
+
+            void add(UserLibraryManifest manifest) {
+                users++;
+                bytes += Math.max(0L, manifest.getSpec().getUsedBytes());
+            }
+        }
+        return client.listAll(UserLibraryManifest.class, ListOptions.builder().build(), Sort.unsorted())
+            .filter(m -> m.getMetadata() != null && m.getMetadata().getDeletionTimestamp() == null
+                && GenerationLabels.isOwnedV1(m.getMetadata().getLabels())
+                && m.getSpec() != null && !m.getSpec().isCleared())
+            .collect(Usage::new, Usage::add)
+            .map(usage -> new MusicApiDtos.LibrarySyncConsoleStatusResponse(
+                cfg.enabled(), cfg.audience(), cfg.maxPlaylistsPerUser(), cfg.maxTracksPerPlaylist(),
+                cfg.maxLibraryKiBPerUser(), usage.users, usage.bytes));
     }
 
     // ---------- 3) Manifest ----------

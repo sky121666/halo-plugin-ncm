@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createMusicPlayer, FoliaPlayer } from '../../../frontstage/mini-player/foliaPlayer'
+import {
+  createMusicPlayer,
+  createThemePlayer,
+  FoliaPlayer,
+} from '../../../frontstage/mini-player/foliaPlayer'
 
 const key = 'halo_music_shared_playback_v1'
 const track = { ref: 'AQEHbmV0ZWFzZQAAAzEyMw', title: 'First', durationMs: 120000 }
@@ -17,6 +21,8 @@ function seed(queue: unknown[], index = 1, resumeEnabled = true) {
       index,
       positionSec: 37,
       playing: false,
+      volume: 0.37,
+      loopMode: 'one',
     }),
   )
   return new FoliaPlayer(() => {}, undefined, resumeEnabled)
@@ -51,6 +57,29 @@ describe('mini-player session preview', () => {
     await playback.prepare()
     expect(playEntryPlaylist).toHaveBeenLastCalledWith(false, expect.any(AbortSignal))
     expect(restoreSharedSession).not.toHaveBeenCalled()
+  })
+
+  it('reports saved settings before the frame loads without advertising unavailable controls', () => {
+    const playback = seed([track], 0)
+    const player = createMusicPlayer(playback, new Set())
+    const theme = createThemePlayer(playback, new Set())
+    expect(player.getState()).toMatchObject({ volume: 0.37, loopMode: 'one' })
+    expect(theme.getSnapshot()).toMatchObject({
+      volume: 0.37,
+      loopMode: 'one',
+      canSetVolume: false,
+      canSetLoopMode: false,
+      canSeek: false,
+    })
+    expect(document.querySelector('iframe')).toBeNull()
+    playback.clear()
+    expect(player.getState()).toMatchObject({ volume: 0.85, loopMode: 'all' })
+  })
+
+  it('does not expose unverified personal settings', () => {
+    const playback = seed([cloud], 0)
+    const player = createMusicPlayer(playback, new Set())
+    expect(player.getState()).toMatchObject({ volume: 0.85, loopMode: 'all' })
   })
 
   it('keeps the selected copy and time until the frame supplies a real track', () => {

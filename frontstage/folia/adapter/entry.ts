@@ -33,7 +33,7 @@ import {
     hasHaloRuntimeConfig,
     type HaloProviderDescriptorDto,
 } from './haloApi';
-import { createAudioOwnershipCoordinator, type AudioOwnershipHandle } from './haloAudioOwnership';
+import { bindAudioOwnershipLifecycle, createAudioOwnershipCoordinator, type AudioOwnershipHandle } from './haloAudioOwnership';
 import { setHaloProviderDescriptors } from './haloAuthFlows';
 import {
     broadcastHaloAuthChange,
@@ -53,11 +53,17 @@ import {
     resolveSmartLandingTarget,
     setHaloFeaturedTabActive,
 } from './haloFeaturedStore';
+import {
+    claimHaloProviderHandoff,
+    type HaloProviderHandoffClaim,
+} from './haloProviderHandoff';
 import { handleHaloLibrarySyncOwnerChange, initHaloLibrarySyncDriver } from './haloLibrarySync';
 import { refreshHaloAiStatus, resetHaloAiAvailability } from './haloMusicAi';
 import { enableHaloNavidromeGuard } from './haloNavidromeBridge';
 import {
     buildProviderScopeTag,
+    buildScopeTag,
+    buildScopeTagFromDescriptors,
     enableHaloPrivacyScope,
     filterEnabledAudioProviders,
     getActivePrivacyScope,
@@ -390,8 +396,6 @@ function syncProvidersAndScope(
     const epochs: Record<string, ProviderBindingEpoch> = {};
     const wantedIds = new Set<string>();
 
-    setHaloProviderDescriptors(sorted);
-
     for (const d of sorted) {
         epochs[d.id] = {
             bindingId: d.effective?.bindingId ?? null,
@@ -402,6 +406,7 @@ function syncProvidersAndScope(
     }
 
     const { changed, prev, next } = setActivePrivacyScope(ownerKey, epochs);
+    setHaloProviderDescriptors(sorted);
     recordLastKnownOwner(next.ownerKey);
 
     if (changed && initialScopeHydrated) {
@@ -546,12 +551,23 @@ function installAudioOwnershipLock(): void {
         onYield: () => pauseAllHtmlAudioElements(),
     });
     window.__HALO_MUSIC_AUDIO_LOCK__ = handle;
-    document.addEventListener('play', (ev) => {
-        if (ev.target instanceof HTMLAudioElement) {
-            handle.claim();
-        }
-    }, true);
-    window.addEventListener('beforeunload', () => handle.dispose());
+    bindAudioOwnershipLifecycle(handle);
+}
+
+/**
+ * The frame owner fetched the same endpoint moments ago. Accept that reply only while the runtime
+ * owner, privacy generation and descriptor bindings still match; otherwise boot falls back to its
+ * own request, exactly as a standalone `/music` page does.
+ */
+function sharedHandoffIsCurrent(claim: HaloProviderHandoffClaim, runtimeOwnerKey: string): boolean {
+    if (runtimeOwnerInvalidated) return false;
+    const items = claim.items as HaloProviderDescriptorDto[];
+    if (claim.ownerKey !== runtimeOwnerKey || !claim.isCurrent()) return false;
+    if (initialScopeHydrated) {
+        const expected = buildScopeTagFromDescriptors(items, runtimeOwnerKey);
+        if (expected !== buildScopeTag(getActivePrivacyScope())) return false;
+    }
+    return true;
 }
 
 /**
@@ -592,13 +608,30 @@ export async function bootHaloFrontstage(): Promise<boolean> {
     setActivePrivacyScope(initialOwner, {});
     recordLastKnownOwner(initialOwner);
     const isCurrentProviderRequest = beginProviderRequest();
+    // Started before owner stores are repointed so an already-resolved reply or an in-flight
+    // parent refresh is claimed in parallel; the slot is one-shot even when ownership is rejected.
+    const sharedHandoff = claimHaloProviderHandoff();
     await repointHaloOwnerStores();
 
     let activeProviders: HaloProviderDescriptorDto[] = [];
-    const [providersResult, featuredResult] = await Promise.allSettled([
-        isCurrentProviderRequest() ? fetchHaloProvidersWithOwner() : undefined,
+    type BootReply = Awaited<ReturnType<typeof fetchHaloProvidersWithOwner>> & { isCurrent?: () => boolean };
+    const providerReply = sharedHandoff.then(async (claim): Promise<BootReply | undefined> => {
+        if (!isCurrentProviderRequest()) return undefined;
+        if (claim && sharedHandoffIsCurrent(claim, initialOwner)) {
+            return { ...claim, items: claim.items as HaloProviderDescriptorDto[] };
+        }
+        return fetchHaloProvidersWithOwner();
+    });
+    const [initialResult, featuredResult] = await Promise.allSettled([
+        providerReply,
         loadHaloFeaturedPlaylists(),
     ]);
+    // The parent may have refreshed or cleared its account while featured playlists loaded.
+    let providersResult = initialResult;
+    if (initialResult.status === 'fulfilled' && initialResult.value?.isCurrent?.() === false
+        && isCurrentProviderRequest()) {
+        [providersResult] = await Promise.allSettled([fetchHaloProvidersWithOwner()]);
+    }
 
     if (isCurrentProviderRequest() && providersResult.status === 'fulfilled' && providersResult.value) {
         const { items: rawItems, ownerKey: respOwnerKey } = providersResult.value;

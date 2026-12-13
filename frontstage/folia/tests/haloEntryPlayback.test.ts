@@ -66,7 +66,8 @@ interface FixtureEngine {
         playAt(index: number): boolean;
     };
     subscribe(listener: () => void): () => void;
-    view(): { index: number; size: number; note: string };
+    view(): { index: number; size: number; note: string; position: number; phase: string };
+    seek(seconds: number): void;
     pause(): void;
     clear(): void;
     playEntryPlaylist(autoplay: boolean, signal?: AbortSignal): Promise<void | 'binding-required' | 'empty'>;
@@ -569,6 +570,36 @@ describe('Halo embedded playback ownership', () => {
         });
     });
 
+    it('seeks a prepared queue without starting audio or carrying a stale resume position', async () => {
+        saveSessionFixture();
+        playbackAudioFixture();
+        await withEmbeddedBridge(async engine => {
+            expect(await engine.restoreSharedSession(false)).toBe(true);
+            engine.seek(17.8);
+            expect(engine.view()).toMatchObject({ phase: 'paused', position: 17.8 });
+            expect(bridgeActions.pendingResumeTimeRef.current).toBe(17.8);
+            window.dispatchEvent(new Event('pagehide'));
+            expect(JSON.parse(sessionStorage.getItem(sharedSessionKey)!))
+                .toMatchObject({ positionSec: 17.8, playing: false });
+            engine.seek(0);
+            expect(engine.view().position).toBe(0);
+            expect(playSong).not.toHaveBeenCalled();
+            await engine.resume();
+            expect(playSong).toHaveBeenCalledOnce();
+            expect(bridgeActions.pendingResumeTimeRef.current).toBeNull();
+        });
+    });
+
+    it('leaves startup to the mini-player even without a tab snapshot', async () => {
+        sessionStorage.removeItem(sharedSessionKey);
+        expect(hasHaloSharedPlaybackSession()).toBe(false);
+        await withEmbeddedBridge(async engine => {
+            expect(hasHaloSharedPlaybackSession()).toBe(true);
+            expect(await engine.restoreSharedSession(true)).toBe(false);
+            expect(playSong).not.toHaveBeenCalled();
+        });
+    });
+
     it('keeps a paused handoff through two page loads and uses the deck after playback starts', async () => {
         saveSessionFixture();
         for (let page = 0; page < 2; page++) {
@@ -606,6 +637,27 @@ describe('Halo embedded playback ownership', () => {
                 expect(saved()).toMatchObject({ positionSec: 0, playing: false });
             });
         }
+    });
+
+    it('keeps the pause when leaving the page while the playing deck is still fading out', async () => {
+        saveSessionFixture();
+        const audio = playbackAudioFixture();
+        await withEmbeddedBridge(async engine => {
+            expect(await engine.restoreSharedSession(false)).toBe(true);
+            bridgeActions.pendingResumeTimeRef.current = null;
+            Object.defineProperties(audio, {
+                paused: { value: false },
+                currentSrc: { value: '/fixture' },
+            });
+            audio.currentTime = 38;
+            const playback = usePlaybackStore.getState();
+            playback.setAudioSrc('/fixture');
+            playback.setPlayerState(PlayerState.PLAYING);
+            playback.setPlayerState(PlayerState.PAUSED);
+            window.dispatchEvent(new Event('pagehide'));
+            expect(JSON.parse(sessionStorage.getItem(sharedSessionKey)!))
+                .toMatchObject({ playing: false, positionSec: 38, index: 1 });
+        });
     });
 
     it('preserves the selected duplicate when a paused queue is saved again', async () => {

@@ -9,6 +9,7 @@ import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
+import cn.sky.music.spi.model.MediaModels.UpstreamMediaRequest;
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
 import java.util.Map;
@@ -204,7 +205,7 @@ public class MediaProxyHandler {
                                         && nativeRef.serverId() == null && nativeRef.itemId().startsWith("cloud:")
                                         && MusicProvider.Operation.CLOUD_PLAYBACK.supportedBy(auth.provider());
                                     return http.executeStream(httpReq, streamResp ->
-                                        buildStreamingAudioResponse(up.maxBytes(), streamResp, ticket, nativeRef, caller,
+                                        buildStreamingAudioResponse(up, streamResp, ticket, nativeRef, caller,
                                             releaseOnce, cloud ? "CLOUD" : "AUDIO"));
                                 });
                         }))
@@ -303,7 +304,7 @@ public class MediaProxyHandler {
     }
 
     private Mono<ServerResponse> buildStreamingAudioResponse(
-        long maxBytes,
+        UpstreamMediaRequest up,
         MusicProvider.SafeHttpClient.StreamResponse resp,
         String ticket,
         ResourceRef ref,
@@ -326,6 +327,9 @@ public class MediaProxyHandler {
         Mono<ServerResponse> err = mapErrorStatus(resp);
         if (err != null) {
             closeAndRelease.run();
+            if (status == 403 || status == 410) {
+                up.invalidateRejectedUrl().run();
+            }
             return err;
         }
         String safeType = MediaProxyValidator.validateAudioContentType(firstHeader(resp.headerValues(HttpHeaders.CONTENT_TYPE)));
@@ -353,6 +357,7 @@ public class MediaProxyHandler {
             .filter(authorized -> !authorized);
         Mono<Long> maxLifetime = Mono.delay(maxAudioStreamLifetime);
 
+        long maxBytes = up.maxBytes();
         AtomicLong transferred = new AtomicLong();
         Flux<DataBuffer> bodyFlux = resp.bodyChunks()
             .takeUntilOther(Flux.merge(revocationWatcher, maxLifetime))

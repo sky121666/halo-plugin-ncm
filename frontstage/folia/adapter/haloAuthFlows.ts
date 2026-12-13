@@ -65,12 +65,12 @@ let descriptorVersion = 0;
 let descriptorOwnerKey: string | null = null;
 const descriptorListeners = new Set<() => void>();
 
-export function setHaloProviderDescriptors(descriptors: readonly HaloProviderDescriptorDto[]): void {
+export function setHaloProviderDescriptors(descriptors: readonly HaloProviderDescriptorDto[] | null): void {
     descriptorMap.clear();
-    for (const desc of descriptors) {
+    for (const desc of descriptors ?? []) {
         descriptorMap.set(desc.id, desc);
     }
-    descriptorOwnerKey = getActivePrivacyScope().ownerKey;
+    descriptorOwnerKey = descriptors === null ? null : getActivePrivacyScope().ownerKey;
     descriptorVersion += 1;
     descriptorListeners.forEach(listener => listener());
 }
@@ -79,13 +79,9 @@ export function getHaloProviderDescriptor(providerId: string): HaloProviderDescr
     return descriptorMap.get(providerId) ?? null;
 }
 
-/**
- * The descriptors of the last synchronized read — the boot list, or the last refresh/owner change.
- * Empty once the listening owner has changed, so a caller falls back to asking for the new owner's
- * list instead of opening a playlist bound to the previous one.
- */
-export function getHaloProviderDescriptors(): HaloProviderDescriptorDto[] {
-    if (descriptorOwnerKey !== null && descriptorOwnerKey !== getActivePrivacyScope().ownerKey) return [];
+/** Null means this owner has no snapshot yet. An empty list is a successful read. */
+export function getHaloProviderDescriptors(): HaloProviderDescriptorDto[] | null {
+    if (descriptorOwnerKey !== getActivePrivacyScope().ownerKey) return null;
     return Array.from(descriptorMap.values());
 }
 

@@ -119,8 +119,9 @@ vi.mock('@halo-dev/components', async () => {
     VSwitch: {
       props: ['modelValue'],
       emits: ['update:modelValue'],
+      // Halo 2.27 puts attributes on the wrapper and renders a static aria-checked inside it.
       template:
-        '<button :aria-checked="modelValue" @click="$emit(\'update:modelValue\', !modelValue)" />',
+        '<div><button role="switch" aria-checked="false" @click="$emit(\'update:modelValue\', !modelValue)" /></div>',
     },
     VTag: block,
     VTabbar: empty,
@@ -136,6 +137,23 @@ afterEach(() => {
   policy.quotaVersion = 10
   policy.warning.mockClear()
   policy.writes.length = 0
+})
+
+it('音源开关向读屏软件报告音源名称和当前草稿状态', async () => {
+  const view = mount(ConsoleProvidersView, { global: { stubs: { FormKit: true } } })
+  try {
+    await flushPromises()
+    const [first, second] = view.findAll('.wb-switch-cell [role="switch"]')
+    expect(first!.attributes('aria-label')).toBe('启用 netease')
+    expect(second!.attributes('aria-label')).toBe('启用 qq')
+    expect(first!.attributes('aria-checked')).toBe('true')
+    await first!.trigger('click')
+    expect(first!.attributes('aria-checked')).toBe('false')
+    expect(second!.attributes('aria-checked')).toBe('true')
+    expect(policy.writes).toHaveLength(0)
+  } finally {
+    view.unmount()
+  }
 })
 
 it('只在支持的音源显示云盘开关，撤销不写入，应用带原策略版本并更新标签', async () => {
@@ -157,6 +175,7 @@ it('只在支持的音源显示云盘开关，撤销不写入，应用带原策�
       expect(view.get(control).attributes('aria-checked')).toBe('true')
       expect(view.get('.wb-drawer').text()).toContain('出口带宽')
       await view.get(control).trigger('click')
+      expect(view.get(control).attributes('aria-checked')).toBe('false')
       expect(view.get('.wb-drawer').text()).toContain('点「应用」生效')
       await view.get(close).trigger('click')
       expect(policy.writes).toHaveLength(0)

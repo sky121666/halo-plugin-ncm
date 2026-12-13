@@ -8,14 +8,12 @@ import static cn.sky.music.app.OpenApiSupport.writeHeader;
 
 import cn.sky.music.app.dto.MusicApiDtos;
 
-import cn.sky.music.core.GenerationLabels;
 import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.cache.HierarchicalCache;
 import cn.sky.music.core.featured.PreflightJobService;
 import cn.sky.music.core.http.SafeHttpClientImpl;
 import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
-import cn.sky.music.core.model.UserLibraryManifest;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.AccountPoolService.PolicyUpdate;
 import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
@@ -1107,26 +1105,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
     private Mono<ServerResponse> librarySyncStatus(ServerRequest req) {
         return guard.requireAuthenticated(req)
             .then(settings.librarySync())
-            .flatMap(cfg -> client.listAll(UserLibraryManifest.class, ListOptions.builder().build(), Sort.unsorted())
-                .filter(m -> m.getMetadata() != null
-                    && m.getMetadata().getDeletionTimestamp() == null
-                    && GenerationLabels.isOwnedV1(m.getMetadata().getLabels())
-                    && m.getSpec() != null)
-                .collectList()
-                .map(list -> {
-                    long totalBytes = 0L;
-                    for (UserLibraryManifest m : list) {
-                        totalBytes += Math.max(0L, m.getSpec().getUsedBytes());
-                    }
-                    return new MusicApiDtos.LibrarySyncConsoleStatusResponse(
-                        cfg.enabled(),
-                        cfg.audience(),
-                        cfg.maxPlaylistsPerUser(),
-                        cfg.maxTracksPerPlaylist(),
-                        cfg.maxLibraryKiBPerUser(),
-                        list.size(),
-                        totalBytes);
-                }))
+            .flatMap(cfg -> UserLibraryService.consoleStatus(client, cfg))
             .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
             .onErrorResume(HttpSupport::handleError);
     }

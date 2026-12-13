@@ -88,6 +88,39 @@ it.each([['netease', neteaseId], ['kugou', kugouId]])('uses %s native chorus in 
     expect(manual?.lyrics?.sourceChorusRanges).toEqual(ranges);
 });
 
+it.each(['UNKNOWN', 'VIP_OR_PAID', 'TRIAL_ONLY', 'FREE_FULL'])(
+    'skips a taken-down automatic match but keeps a %s alternative and the manual catalog',
+    async availabilityHint => {
+        const original = register('netease', []);
+        const qq = register('qq', ['PLAYBACK']);
+        const song = original.normalizeSong(track('netease', neteaseId));
+        const candidates = [
+            { ...track('qq', 'removed'), availabilityHint: 'TAKEN_DOWN' },
+            { ...track('qq', 'alternate'), availabilityHint },
+        ];
+        const reads: string[] = [];
+        stubFetch(url => {
+            if (url.pathname === '/music/v1/search/qq') {
+                return Response.json({ tracks: { items: candidates, hasMore: false } });
+            }
+            const item = requestRef(url);
+            if (item.provider === 'netease') return Response.json({ tracks: [lineTrack()] });
+            reads.push(item.itemId);
+            return Response.json({ tracks: [borrowedTrack] });
+        });
+        const lyricsResult = await omni.getLyrics(song, { extensionHooks: false });
+        const match = await autoMatchBestLyric(song.name, 'North Shore', song.durationMs, {
+            album: 'Tides', preferredSource: 'qq', providerCandidate: { providerId: 'netease', song, lyricsResult },
+        });
+        expect(reads).toEqual(['alternate']);
+        expect(match).toMatchObject({ source: 'qq', id: 'alternate' });
+        const manual = await qq.search!.searchSongs('Tide', 10, 0);
+        expect(manual.items.map(row => row.id)).toEqual(['removed', 'alternate']);
+        await fetchLyricsForMatchSource('qq', manual.items[0]!);
+        expect(reads).toEqual(['alternate', 'removed']);
+    },
+);
+
 it('retains the original chorus when playback auto-matches an already prefetched lyric', async () => {
     const provider = register('kugou', ['LYRIC_CHORUS']);
     register('qq', []);
