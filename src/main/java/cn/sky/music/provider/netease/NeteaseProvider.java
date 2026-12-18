@@ -75,6 +75,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -175,6 +176,12 @@ public class NeteaseProvider implements
 
     private final SafeHttpClient http;
     private final MusicClock clock;
+    private static final AtomicLong REQUEST_SEQUENCE = new AtomicLong();
+
+    private static String requestId(long nowMs) {
+        return nowMs + "_" + String.format(java.util.Locale.ROOT, "%04d", Math.floorMod(REQUEST_SEQUENCE.getAndIncrement(), 10_000L));
+    }
+
     private final NeteaseXeapi xeapi;
     private final NeteaseExploreFeed exploreFeed;
     private final NeteaseProviderCaches.PlaylistSnapshots playlistSnapshots;
@@ -553,7 +560,7 @@ public class NeteaseProvider implements
         }
         Mono<JsonNode> stream = "vivid".equals(level)
             ? resolveCookie(ctx).flatMap(cookie -> xeapi.execute("song/enhance/player/url/v1",
-                Map.of("ids", "[" + trackId + "]", "level", level, "encodeType", "mp3"), cookie, "9.5.61"))
+                Map.of("ids", "[" + trackId + "]", "level", level, "encodeType", "mp3"), cookie, "9.5.61", true))
             : eapi(ctx, Operation.PLAYBACK, "/api/song/enhance/player/url/v1", payload);
         return stream
             .map(root -> {
@@ -883,6 +890,9 @@ public class NeteaseProvider implements
                         int code = resp.json().path("code").asInt(-1);
                         if (code != 200) {
                             String upMsg = resp.json().path("message").asText(resp.json().path("msg").asText(""));
+                            if (code == 8821 || code == 8810) {
+                                throw upstreamRejection(code);
+                            }
                             if (code == 405 || code == 406) {
                                 throw new MusicException(MusicErrorCode.RATE_LIMITED,
                                     upMsg.isBlank() ? "发送验证码过于频繁，请稍后再试" : upMsg);
@@ -948,7 +958,7 @@ public class NeteaseProvider implements
                         false, Map.of(), Map.of());
                     case 803 -> {
                         String cookie = resp.cookieHeader();
-                        if (cookie == null || cookie.isBlank()) {
+                        if (!hasMusicU(cookie)) {
                             yield new AuthPollResult(PollState.REJECTED, "803", "missing_cookie",
                                 "网易云未返回有效登录凭据，请刷新重试", msg, null, null, false, Map.of(), Map.of());
                         }
@@ -986,8 +996,8 @@ public class NeteaseProvider implements
         Mono<String> cookieMono = switch (flowId) {
             case "qr" -> {
                 String c = sessionState.get("cookie");
-                yield (c == null || c.isBlank())
-                    ? Mono.error(new MusicException(MusicErrorCode.CONFLICT, "QR login not yet confirmed"))
+                yield !hasMusicU(c)
+                    ? Mono.error(new MusicException(MusicErrorCode.CONFLICT, "扫码登录凭据缺失，请刷新二维码后重新扫码"))
                     : Mono.just(c);
             }
             case "sms" -> {
@@ -1441,7 +1451,7 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<List<DailyStyleGroup>> getDailyStyleGroups(CallerContext ctx) {
-        return personalXeapi(ctx, "homepage/daily/song/config/get", Map.of())
+        return personalXeapi(ctx, "homepage/daily/song/config/get", Map.of(), true)
             .map(root -> requireArray(root.path("data").path("categorys"), "日推风格").valueStream()
                 .map(NeteaseProvider::dailyStyleGroup)
                 .filter(group -> isStyleId(group.id()) && !group.tags().isEmpty())
@@ -1450,7 +1460,7 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<DailyStyleTracks> getDailyStyleTracks(CallerContext ctx) {
-        return personalXeapi(ctx, "homepage/category/daily/song/list", Map.of()).map(root -> {
+        return personalXeapi(ctx, "homepage/category/daily/song/list", Map.of(), true).map(root -> {
             JsonNode data = root.path("data");
             DailyStyleGroup chosen = dailyStyleGroup(data.path("tags"));
             DailyStyleSelection selection = isStyleId(chosen.id()) && !chosen.tags().isEmpty()
@@ -1470,7 +1480,7 @@ public class NeteaseProvider implements
             long categoryId = styleId(selection.groupId());
             List<Long> tagIds = selection.tagIds().stream().map(NeteaseProvider::styleId).distinct().toList();
             return personalXeapi(ctx, "homepage/daily/song/tag/save",
-                Map.of("tags", toJson(Map.of("tagIds", tagIds, "categoryId", categoryId))))
+                Map.of("tags", toJson(Map.of("tagIds", tagIds, "categoryId", categoryId))), false)
                 .doOnNext(root -> {
                     if (root.path("data").path("saveSuccess").isBoolean()
                         && !root.path("data").path("saveSuccess").booleanValue()) {
@@ -1741,7 +1751,7 @@ public class NeteaseProvider implements
         header.put("resolution", "1920x1080");
         header.put("__csrf", "");
         header.put("channel", "netease");
-        header.put("requestId", nowMs + "_" + String.format("%04d", Math.floorMod(nowMs, 1000L)));
+        header.put("requestId", requestId(nowMs));
         if (nmtid != null && !nmtid.isBlank()) {
             header.put("NMTID", nmtid.trim());
         }
@@ -1779,10 +1789,10 @@ public class NeteaseProvider implements
         });
     }
 
-    private Mono<JsonNode> personalXeapi(CallerContext ctx, String path, Map<String, String> body) {
+    private Mono<JsonNode> personalXeapi(CallerContext ctx, String path, Map<String, String> body, boolean readOnly) {
         return Mono.defer(() -> {
             requirePersonal(ctx);
-            return resolveCookie(ctx).flatMap(cookie -> xeapi.execute(path, body, cookie, "9.1.65"));
+            return resolveCookie(ctx).flatMap(cookie -> xeapi.execute(path, body, cookie, "9.1.65", readOnly));
         });
     }
 
@@ -1803,7 +1813,7 @@ public class NeteaseProvider implements
             long nowMs = clock.now().toEpochMilli();
             client.put("buildver", String.valueOf(nowMs / 1000));
             client.put("versioncode", "140");
-            client.put("requestId", nowMs + "_" + String.format("%04d", Math.floorMod(nowMs, 1000L)));
+            client.put("requestId", requestId(nowMs));
             client.put("__csrf", extractCsrf(cookie));
             mutable.putIfAbsent("e_r", false);
             mutable.put("header", client);
@@ -1923,7 +1933,12 @@ public class NeteaseProvider implements
     }
 
     private static MusicException upstreamRejection(int code) {
-        return new MusicException(upstreamErrorCode(code), "网易云请求失败 (" + code + ")");
+        String message = switch (code) {
+            case 512 -> "歌单曲目操作冲突，请刷新歌单并核对曲目";
+            case 8821, 8810 -> "网易云限制了当前登录方式，请改用扫码登录";
+            default -> "网易云请求失败";
+        };
+        return new MusicException(upstreamErrorCode(code), message + " (" + code + ")");
     }
 
     private static MusicErrorCode upstreamErrorCode(int code) {
@@ -1932,7 +1947,8 @@ public class NeteaseProvider implements
             case 400 -> MusicErrorCode.INVALID_ARGUMENT;
             case -2, 402, 403 -> MusicErrorCode.FORBIDDEN;
             case 404 -> MusicErrorCode.NOT_FOUND;
-            case 409 -> MusicErrorCode.CONFLICT;
+            case 409, 512 -> MusicErrorCode.CONFLICT;
+            case 8821, 8810 -> MusicErrorCode.FORBIDDEN;
             case 429, 460, -460, -462 -> MusicErrorCode.RATE_LIMITED;
             case 500, 502, 503 -> MusicErrorCode.UPSTREAM_UNAVAILABLE;
             case 504 -> MusicErrorCode.TIMEOUT;
@@ -2255,6 +2271,9 @@ public class NeteaseProvider implements
         int code = resp.json().path("code").asInt(-1);
         if (code != 200) {
             String msg = resp.json().path("message").asText(resp.json().path("msg").asText(""));
+            if (code == 8821 || code == 8810) {
+                throw upstreamRejection(code);
+            }
             if (code == 509) {
                 throw new MusicException(MusicErrorCode.RATE_LIMITED,
                     msg.isBlank() ? "密码错误次数过多，请稍后再试或改用扫码" : msg);
@@ -2380,6 +2399,11 @@ public class NeteaseProvider implements
             }
         }
         return null;
+    }
+
+    private static boolean hasMusicU(String cookie) {
+        String value = extractCookieValue(cookie, "MUSIC_U");
+        return value != null && !value.isBlank();
     }
 
     private static String extractCsrf(String cookie) {

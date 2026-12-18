@@ -359,4 +359,87 @@ describe('article card initialization', () => {
     expect(page.doc.querySelector('a')).toBe(anchor)
     expect(page.doc.querySelector('button')).toBeNull()
   })
+
+  it('keeps external fallback link and avoids 404 /music routes when music page is disabled', async () => {
+    const track = {
+      ref: 'trackref1234',
+      type: 'song',
+      provider: 'netease',
+      title: '测试歌曲',
+      path: '/music/netease/track/186016',
+    }
+    const page = fixture(track)
+    const marker = page.doc.createElement('script')
+    marker.setAttribute('data-music-card-api', '/music/v1/cards/')
+    marker.setAttribute('data-music-page-enabled', 'false')
+    page.doc.head.append(marker)
+
+    page.start(
+      `<article><div data-music-card data-ref="${track.ref}"><a href="https://music.163.com/song?id=186016">测试歌曲</a></div></article>`,
+    )
+    await page.ready()
+
+    const titleAnchor = page.doc.querySelector<HTMLAnchorElement>('a.ncm-card__title')!
+    expect(titleAnchor.getAttribute('href')).toBe('https://music.163.com/song?id=186016')
+    expect(titleAnchor.getAttribute('rel')).toBe('noopener noreferrer')
+    page.play()
+    expect(page.win.location.href).toBe('https://music.163.com/song?id=186016')
+  })
+
+  it('renders plain title and in-place unavailable feedback when disabled page has only internal link', async () => {
+    const track = {
+      ref: 'trackref1234',
+      type: 'song',
+      provider: 'netease',
+      title: '测试歌曲',
+      path: '/music/netease/track/186016',
+    }
+    const page = fixture(track)
+    const marker = page.doc.createElement('script')
+    marker.setAttribute('data-music-card-api', '/music/v1/cards/')
+    marker.setAttribute('data-music-page-enabled', 'false')
+    page.doc.head.append(marker)
+
+    page.start()
+    await page.ready()
+
+    expect(page.doc.querySelector('a.ncm-card__title')).toBeNull()
+    expect(page.doc.querySelector('span.ncm-card__title')?.textContent).toBe('测试歌曲')
+    page.play()
+    expect(page.win.location.href).toBe('/post')
+    const status = page.doc.querySelector('[role=status]')!
+    expect(status.textContent).toContain('该内容暂不可播放')
+    expect(status.querySelector('a')).toBeNull()
+  })
+
+  it('replaces internal /music fallback anchors with plain text on failure when music page is disabled', async () => {
+    const page = fixture()
+    page.fetcher.mockResolvedValueOnce(Response.json({}, { status: 404 }))
+    const marker = page.doc.createElement('script')
+    marker.setAttribute('data-music-card-api', '/music/v1/cards/')
+    marker.setAttribute('data-music-page-enabled', 'false')
+    page.doc.head.append(marker)
+
+    page.start()
+    await vi.waitFor(() => expect(page.doc.querySelector('.is-error')).toBeTruthy())
+    expect(page.doc.querySelector('a')).toBeNull()
+    expect(page.doc.querySelector('span.ncm-card__title')?.textContent).toBe('歌单')
+  })
+
+  it('keeps external fallback anchor on failure with noopener noreferrer when music page is disabled', async () => {
+    const page = fixture()
+    page.fetcher.mockRejectedValueOnce(new Error('offline'))
+    const marker = page.doc.createElement('script')
+    marker.setAttribute('data-music-card-api', '/music/v1/cards/')
+    marker.setAttribute('data-music-page-enabled', 'false')
+    page.doc.head.append(marker)
+
+    page.start(
+      '<article><div data-music-card data-ref="abcdefgh1234"><a href="https://music.163.com/song?id=186016">晴天</a></div></article>',
+    )
+    await vi.waitFor(() => expect(page.doc.querySelector('.is-error')).toBeTruthy())
+    const anchor = page.doc.querySelector<HTMLAnchorElement>('a')!
+    expect(anchor.getAttribute('href')).toBe('https://music.163.com/song?id=186016')
+    expect(anchor.getAttribute('rel')).toBe('noopener noreferrer')
+  })
 })

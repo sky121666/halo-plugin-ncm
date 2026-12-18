@@ -516,7 +516,9 @@ class QqWebParityTest {
             }
             String query = URI.create(request.url()).getRawQuery();
             var payload = json(URLDecoder.decode(query.split("&data=", 2)[1], StandardCharsets.UTF_8).getBytes(StandardCharsets.UTF_8));
-            assertThat(payload.path("req_0").path("param").path("songmid").path(0).asText()).isEqualTo(MID);
+            String requested = payload.path("req_0").path("param").path("songmid").path(0).asText();
+            if (requested.equals("001TakenDown01")) return reply(200, "{\"req_0\":{\"data\":{\"midurlinfo\":[]}}}");
+            assertThat(requested).isEqualTo(MID);
             return reply(200, """
                 {"req_0":{"code":0,"data":{"sip":["https://ws.stream.qqmusic.qq.com/"],
                   "midurlinfo":[{"songmid":"%s","result":0,"purl":"M500%s.mp3?vkey=fixture"}]}}}
@@ -532,6 +534,96 @@ class QqWebParityTest {
         assertThat(takenDown.status()).isEqualTo(PlayStatus.UNAVAILABLE);
         assertThat(takenDown.failure().reason()).isEqualTo(PlayFailureReason.TAKEN_DOWN);
         assertThat(takenDown.delivery()).isNull();
+    }
+
+    @Test
+    void verifiesSuspectedDelistingBeforeLookingForOtherVersions() {
+        var playable = new AtomicBoolean(true);
+        List<String> operations = new ArrayList<>();
+        var provider = provider(request -> {
+            var rpc = call(request);
+            if (rpc.method().equals("get_song_detail_yqq")) {
+                return rpc.ok("""
+                    {"track_info":{"mid":"%s","id":624,"action":{"switch":134217728}}}
+                    """.formatted(MID));
+            }
+            if (rpc.method().equals("GetOtherVersionSongs")) {
+                operations.add("versions");
+                return rpc.ok("{\"versionList\":[" + track("001TestTrack02", 625) + "]}");
+            }
+            String mid = rpc.param().path("songmid").path(0).asText();
+            operations.add(mid);
+            if (mid.equals(MID) && !playable.get()) {
+                return rpc.ok("""
+                    {"midurlinfo":[{"songmid":"%s","result":104003,"subcode":1,"purl":""}]}
+                    """.formatted(mid));
+            }
+            return playableFile(rpc, mid);
+        });
+        assertThat(provider.getTrackReplacement(OWNER, MID).block()).isNull();
+        assertThat(operations).containsExactly(MID);
+        operations.clear();
+        playable.set(false);
+        assertThat(provider.getTrackReplacement(OWNER, MID).block().song().ref().itemId()).isEqualTo("001TestTrack02");
+        assertThat(operations).containsExactly(MID, MID, MID, MID, "versions", "001TestTrack02");
+    }
+
+    @Test
+    void retriesMissingStandardFilesOnceEachAndCanStillReachPreview() {
+        List<String> formats = new ArrayList<>();
+        var succeedOn = new AtomicInteger(2);
+        var provider = provider(request -> {
+            var rpc = call(request);
+            if (rpc.method().equals("get_song_detail_yqq")) {
+                return rpc.ok("""
+                    {"track_info":{"mid":"%s","file":{"media_mid":"003TESTMEDIA01","size_try":1}}}
+                    """.formatted(MID));
+            }
+            assertThat(rpc.method()).isEqualTo("UrlGetVkey");
+            assertThat(rpc.param().path("uin").asText()).isEqualTo(OWNER_ID);
+            formats.add(rpc.param().path("filename").path(0).asText().substring(0, 4));
+            if (formats.size() == succeedOn.get()) return playableFile(rpc, MID);
+            if (formats.size() == 2) return Mono.error(new MusicException(MusicErrorCode.TIMEOUT, "retry timeout"));
+            return rpc.ok("{\"midurlinfo\":[{\"songmid\":\"unrelated\",\"purl\":\"M500unrelated.mp3\"}]}");
+        });
+        assertThat(provider.resolvePlay(OWNER, MID, "standard").block().status()).isEqualTo(PlayStatus.FULL);
+        assertThat(formats).containsExactly("M500", "M500");
+        formats.clear();
+        succeedOn.set(4);
+        assertThat(provider.resolvePlay(OWNER, MID, "standard").block().status()).isEqualTo(PlayStatus.FULL);
+        assertThat(formats).containsExactly("M500", "M500", "C400", "C400");
+        formats.clear();
+        succeedOn.set(5);
+        assertThat(provider.resolvePlay(OWNER, MID, "standard").block().status()).isEqualTo(PlayStatus.TRIAL);
+        assertThat(formats).containsExactly("M500", "M500", "C400", "C400", "RS02");
+    }
+
+    @Test
+    void propagatesAuthAndRateLimitErrorsFromStandardPlaybackRetry() {
+        for (MusicErrorCode terminal : List.of(MusicErrorCode.REBIND_REQUIRED, MusicErrorCode.RATE_LIMITED)) {
+            var vkeyCalls = new AtomicInteger();
+            var provider = provider(request -> {
+                var rpc = call(request);
+                if (rpc.method().equals("get_song_detail_yqq")) {
+                    return rpc.ok("""
+                        {"track_info":{"mid":"%s","file":{"media_mid":"003TESTMEDIA01","size_try":1}}}
+                        """.formatted(MID));
+                }
+                assertThat(rpc.method()).isEqualTo("UrlGetVkey");
+                if (vkeyCalls.incrementAndGet() == 1) {
+                    return rpc.ok("{\"midurlinfo\":[{\"songmid\":\"%s\",\"result\":0,\"purl\":\"\"}]}".formatted(MID));
+                }
+                return Mono.error(new MusicException(terminal, "retry failed"));
+            });
+            fail(terminal, () -> provider.resolvePlay(OWNER, MID, "standard").block());
+            assertThat(vkeyCalls.get()).isEqualTo(2);
+        }
+    }
+
+    private static Mono<SafeHttpClient.Response> playableFile(Call rpc, String mid) {
+        return rpc.ok("""
+            {"sip":["https://ws.stream.qqmusic.qq.com/"],"midurlinfo":[{"songmid":"%s","result":0,"purl":"%s"}]}
+            """.formatted(mid, rpc.param().path("filename").path(0).asText()));
     }
 
     private static CallerContext bound(String owner, String uin) {

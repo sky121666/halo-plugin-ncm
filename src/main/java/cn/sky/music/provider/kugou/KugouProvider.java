@@ -125,6 +125,9 @@ public class KugouProvider implements
     private static final String STANDARD_QUALITY = "128";
     private static final String CLOUD_TRACK_PREFIX = "cloud:";
     private static final String CLOUD_TRACKS_PATH = "/v1/get_list";
+    private static final String SMS_LOGIN_PATH = "/v7/login_by_verifycode";
+    private static final String SMS_SEND_PATH = "/v7/send_mobile_code";
+    private static final String PLAYBACK_PATH = "/v5/url";
     private static final String CLOUD_URL_PATH = "/bsstrackercdngz/v2/query_musicclound_url";
     private static final String CLOUD_LIST_PATH = "/v7/get_all_list";
     private static final String PLAYLIST_TRACKS_PATH = "/pubsongs/v2/get_other_list_file_nofilt";
@@ -190,7 +193,7 @@ public class KugouProvider implements
         ),
         List.of(
             new AuthFlowDescriptor("qr", AuthFlowKind.QR, "酷狗 App 扫码", true, false, List.of()),
-            new AuthFlowDescriptor("sms", AuthFlowKind.SMS, "手机验证码登录", true, false, List.of("phone", "code"))
+            new AuthFlowDescriptor("sms", AuthFlowKind.SMS, "手机验证码登录", true, false, List.of("phone", "code", "userid"))
         ),
         Set.of("lrc", "krc"),
         true,
@@ -963,7 +966,6 @@ public class KugouProvider implements
             body.put("key", KugouCrypto.signParamsKey(Long.toString(time), APP_ID, CLIENT_VER, false));
             if (dislikedHash != null) {
                 body.put("hash", dislikedHash);
-                body.put("songid", dislikedHash);
             }
             return androidPost(ctx, "/v2/personal_recommend", Map.of("mid", mid), body,
                 Map.of("x-router", List.of("persnfm.service.kugou.com"), "mid", List.of(mid)));
@@ -1420,25 +1422,67 @@ public class KugouProvider implements
         }
     }
 
+    private static final Pattern PAYMENT_ERROR = Pattern.compile("(?<![0-9])3120[567](?![0-9])");
+
     private static final class PlaybackMisses {
         private Integer status;
-        private Integer refusalCode;
+        private MusicException refusal;
+        private int priority;
+
+        private void retain(int rank, MusicException error) {
+            if (rank > priority) {
+                priority = rank;
+                refusal = error;
+            }
+        }
         private boolean sawNoUrl;
 
         void observe(PlaybackAnswer answer) {
             if (answer.hasUrl()) return;
             sawNoUrl = true;
             JsonNode payload = answer.payload();
-            Integer code = playbackCode(businessCodeField(payload));
-            if (code != null && code != 0) refusalCode = code;
-            Integer reportedStatus = playbackCode(payload.path("status"));
+            Integer reportedStatus = integerField(payload.path("status"));
             if (reportedStatus != null) status = reportedStatus;
+            int code = businessCodeField(payload, PLAYBACK_PATH).asInt(0);
+            String error = payload.path("error").asText("").toLowerCase(Locale.ROOT);
+            if (code == 20030) {
+                throw MusicException.upstreamRefused(MusicErrorCode.QUOTA_EXCEEDED, "酷狗播放次数已用尽 (20030)", code);
+            }
+            if (Integer.valueOf(5).equals(reportedStatus) && error.contains("failed")) {
+                var match = PAYMENT_ERROR.matcher(error);
+                if (match.find()) code = Integer.parseInt(match.group());
+            }
+            if (code == 31205 || code == 31206 || code == 31207) {
+                throw MusicException.upstreamRefused(MusicErrorCode.FORBIDDEN, "酷狗播放权限不足 (" + code + ")", code);
+            }
+            if (code != 0) {
+                retain(3, MusicException.upstreamRefused("酷狗拒绝播放请求 (error_code=" + code + ")", code));
+            }
+            if (reportedStatus == null) return;
+            if (reportedStatus == 5) {
+                if (error.contains("bad behavior")) {
+                    throw new MusicException(MusicErrorCode.FORBIDDEN, "酷狗拦截播放请求 (bad behavior)");
+                }
+                if (error.contains("crash")) {
+                    retain(2, new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "酷狗播放服务异常 (crash)"));
+                } else if (error.contains("failed")) {
+                    retain(1, new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "酷狗播放请求失败 (failed)"));
+                }
+            } else if (reportedStatus == 0) {
+                if (error.contains("file not found") || error.contains("hash not found")) {
+                    throw new MusicException(MusicErrorCode.NOT_FOUND, error.contains("hash not found")
+                        ? "KuGou Hash not found" : "KuGou File not found");
+                }
+                if (error.contains("m4a not found")) {
+                    retain(2, new MusicException(MusicErrorCode.NOT_FOUND, "KuGou M4a not found"));
+                } else if (error.contains("bad key")) {
+                    retain(2, new MusicException(MusicErrorCode.PROTOCOL_ERROR, "KuGou Bad key"));
+                }
+            }
         }
 
         PlayResolution unavailable(IdentityKind identityKind, String requestedQuality) {
-            if (refusalCode != null) {
-                throw MusicException.upstreamRefused("酷狗拒绝播放请求 (error_code=" + refusalCode + ")", refusalCode);
-            }
+            if (refusal != null) throw refusal;
             boolean mayNeedBinding = sawNoUrl && identityKind == IdentityKind.GUEST;
             String message = mayNeedBinding ? "酷狗未提供可播放地址，播放此曲可能需要绑定酷狗账号" : "酷狗未提供可播放地址";
             return PlayResolution.unavailable(requestedQuality, identityKind, message,
@@ -1446,7 +1490,7 @@ public class KugouProvider implements
         }
     }
 
-    private static Integer playbackCode(JsonNode value) {
+    private static Integer integerField(JsonNode value) {
         if (value.isIntegralNumber() && value.canConvertToInt()) return value.intValue();
         if (!value.isTextual()) return null;
         try {
@@ -1497,13 +1541,13 @@ public class KugouProvider implements
         query.put("IsFreePart", preview ? "1" : "0");
         String clientTime = String.valueOf(clock.now().getEpochSecond());
         query.put("clienttime", clientTime);
-        return androidGet(ctx, "/v5/url", query, Map.of(
+        return androidGet(ctx, PLAYBACK_PATH, query, Map.of(
             "x-router", List.of("trackercdn.kugou.com"),
             "mid", List.of(params.get("mid")),
             "clienttime", List.of(clientTime)))
             .map(root -> {
                 String url = root.path("status").asInt() == 1
-                    && root.path("error_code").asInt() == 0 && root.path("errcode").asInt() == 0
+                    && successfulBusinessCodes(root) && successfulBusinessCodes(root.path("data"))
                     ? firstNonBlank(playbackUrl(root.path("url")), playbackUrl(root.path("backupUrl"))) : "";
                 TrialWindow window = readTrialWindow(root);
                 if (window == null && !url.isBlank() && "0".equals(root.path("priv_status").asText())) {
@@ -1883,13 +1927,10 @@ public class KugouProvider implements
         if ("sms".equals(flowId)) {
             String phone = input == null ? "" : input.getOrDefault("phone", "").trim();
             if (phone.isBlank()) return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "phone is required"));
-            return androidPost(SMS_SEND_GATEWAY, guest, "/v7/send_mobile_code", Map.of(),
+            return androidPost(SMS_SEND_GATEWAY, guest, SMS_SEND_PATH, Map.of(),
                 Map.of("mobile", phone, "businessid", 5, "plat", 3), Map.of())
                 .map(r -> {
-                    if (!responseFieldMatches(r, "status", 1) || !successfulBusinessCodes(r)) {
-                        throw new MusicException(MusicErrorCode.PROTOCOL_ERROR,
-                            "KuGou SMS send failed: " + r.path("data").asText(r.path("error_code").asText("error")));
-                    }
+                    requireSmsSuccess(r, SMS_SEND_PATH);
                     return new AuthStartResult("sms", null, null, null, true, true,
                         clock.now().plus(Duration.ofMinutes(5)),
                         Map.of("phone", phone, "mid", mid, "dfid", dfid), "验证码已发送，请输入短信验证码并点击确认绑定");
@@ -1967,6 +2008,8 @@ public class KugouProvider implements
                 Map<String, Object> body = new LinkedHashMap<>();
                 body.put("plat", 1);
                 body.put("support_multi", 1);
+                String userId = input.getOrDefault("userid", "").trim();
+                if (!userId.isEmpty()) body.put("userid", userId);
                 body.put("t1", 0);
                 body.put("t2", 0);
                 body.put("t3", "MCwwLDAsMCwwLDAsMCwwLDA=");
@@ -1979,13 +2022,9 @@ public class KugouProvider implements
                     "support-calm", List.of("1"),
                     "User-Agent", List.of("Android16-1070-11440-130-0-LOGIN-wifi"));
                 return androidPost(SMS_LOGIN_GATEWAY, CallerContext.guest(Map.of("mid", mid, "dfid", dfid)),
-                    "/v7/login_by_verifycode", Map.of(), body, extraHeaders)
+                    SMS_LOGIN_PATH, Map.of(), body, extraHeaders)
                     .flatMap(r -> {
-                        if (r.path("status").asInt(0) != 1 || !successfulBusinessCodes(r)) {
-                            return Mono.error(new MusicException(MusicErrorCode.AUTH_EXPIRED,
-                                "KuGou SMS login rejected (" + r.path("error_code").asInt(-1) + "): "
-                                    + r.path("data").asText(r.path("error_msg").asText("failed"))));
-                        }
+                        requireSmsSuccess(r, SMS_LOGIN_PATH);
                         JsonNode d = r.path("data");
                         String token = d.path("token").asText("");
                         String t1 = d.path("t1").asText("");
@@ -2909,7 +2948,7 @@ public class KugouProvider implements
         if (resp.status() >= 500) {
             throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "KuGou HTTP " + resp.status(), resp.retryAfter(), null);
         }
-        if (resp.status() == 401 && ("/v5/url".equals(path) || CLOUD_URL_PATH.equals(path))) {
+        if (resp.status() == 401 && (PLAYBACK_PATH.equals(path) || CLOUD_URL_PATH.equals(path))) {
             var reason = ctx.identityKind() == IdentityKind.USER ? MusicErrorCode.REBIND_REQUIRED : MusicErrorCode.AUTH_REQUIRED;
             throw new MusicException(reason, "KuGou requires an active playback session");
         }
@@ -2921,14 +2960,30 @@ public class KugouProvider implements
         }
         try {
             JsonNode root = MAPPER.readTree(resp.bodyUtf8());
-            int err = businessCode(root);
-            if (ctx.identityKind() == IdentityKind.USER
-                && (err == 152 || (accountRead && (err == 20010 || err == 20012)))) {
-                throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "KuGou token expired (" + err + ")");
+            int err = businessCodeField(root, path).asInt(0);
+            MusicErrorCode auth = ctx.identityKind() == IdentityKind.USER
+                ? MusicErrorCode.REBIND_REQUIRED : MusicErrorCode.AUTH_REQUIRED;
+            MusicErrorCode reason = switch (err) {
+                case 152, 20017, 20018 -> auth;
+                case 20028, 34139 -> MusicErrorCode.RATE_LIMITED;
+                case 20010 -> MusicErrorCode.FORBIDDEN;
+                case 20012 -> accountRead && ctx.identityKind() == IdentityKind.USER
+                    ? MusicErrorCode.REBIND_REQUIRED : MusicErrorCode.FORBIDDEN;
+                default -> null;
+            };
+            if (reason == null && CLOUD_URL_PATH.equals(path)) {
+                reason = switch (err) {
+                    case 82007, 82011 -> MusicErrorCode.NOT_FOUND;
+                    case 82009 -> auth;
+                    case 82004, 82005, 82008, 82010 -> MusicErrorCode.UPSTREAM_UNAVAILABLE;
+                    case 82001, 82002, 82003, 82006 -> MusicErrorCode.PROTOCOL_ERROR;
+                    default -> null;
+                };
             }
-            if (denied || err == 152 || err == 20010 || err == 20012 || err == 20028) {
-                throw new MusicException(MusicErrorCode.FORBIDDEN, "酷狗未允许访问该资源");
+            if (reason != null) {
+                throw MusicException.upstreamRefused(reason, "KuGou rejected request (error_code=" + err + ")", err);
             }
+            if (denied) throw new MusicException(MusicErrorCode.FORBIDDEN, "酷狗未允许访问该资源");
             if (resp.status() < 200 || resp.status() >= 300) {
                 throw new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE, "KuGou HTTP " + resp.status());
             }
@@ -2987,18 +3042,67 @@ public class KugouProvider implements
         return businessCodeField(root).asInt(0);
     }
 
+    private static void requireSmsSuccess(JsonNode root, String path) {
+        JsonNode data = root.path("data");
+        if (root.has("status") && responseFieldMatches(root, "status", 1)
+            && responseFieldMatches(data, "status", 1) && successfulBusinessCodes(root)
+            && successfulBusinessCodes(data)) return;
+        int code = businessCodeField(root, path).asInt(0);
+        String suffix = " (" + code + ")";
+        throw switch (code) {
+            case 20020, 20021, 34182 -> MusicException.upstreamRefused(MusicErrorCode.AUTH_EXPIRED,
+                "酷狗验证码错误或已过期" + suffix, code);
+            case 20014, 20015, 30706, 30799 -> MusicException.upstreamRefused(MusicErrorCode.RATE_LIMITED,
+                "酷狗短信操作过于频繁，请稍后再试" + suffix, code);
+            case 34105, 34351, 34373 -> MusicException.upstreamRefused(MusicErrorCode.FORBIDDEN,
+                "酷狗账号受限，暂时无法登录" + suffix, code);
+            case 34175 -> MusicException.upstreamRefused(MusicErrorCode.INVALID_ARGUMENT,
+                "手机号绑定了多个酷狗账号，请指定要登录的 userid" + suffix, code);
+            default -> new MusicException(MusicErrorCode.PROTOCOL_ERROR, "酷狗未确认短信操作成功" + suffix);
+        };
+    }
+
     private static JsonNode businessCodeField(JsonNode root) {
+        return businessCodeField(root, "");
+    }
+
+    private static JsonNode businessCodeField(JsonNode root, String path) {
+        JsonNode selected = MissingNode.getInstance();
+        int priority = 0;
         for (JsonNode node : List.of(root, root.path("data"))) {
             for (String field : List.of("error_code", "errcode")) {
                 JsonNode code = node.path(field);
-                if (code.asInt(0) != 0) return code;
+                Integer value = integerField(code);
+                if (value == null || value == 0) continue;
+                int rank = businessPriority(value, path);
+                if (rank > priority) {
+                    selected = code;
+                    priority = rank;
+                }
             }
         }
-        return MissingNode.getInstance();
+        return selected;
+    }
+
+    // Global session and risk signals take precedence over endpoint-specific refusals.
+    private static int businessPriority(int code, String path) {
+        if (code == 152 || code == 20017 || code == 20018) return 6;
+        if (CLOUD_URL_PATH.equals(path) && code == 82009) return 5;
+        if (code == 20028 || code == 34139) return 4;
+        if (CLOUD_URL_PATH.equals(path) && code >= 82001 && code <= 82011) return 3;
+        if (PLAYBACK_PATH.equals(path) && (code == 20030 || code >= 31205 && code <= 31207)) return 3;
+        if (SMS_SEND_PATH.equals(path) || SMS_LOGIN_PATH.equals(path)) {
+            switch (code) {
+                case 34175, 20014, 20015, 30706, 30799, 34105, 34351, 34373, 20020, 20021, 34182 -> {
+                    return 3;
+                }
+            }
+        }
+        return code == 20010 || code == 20012 ? 2 : 1;
     }
 
     private static boolean responseFieldMatches(JsonNode root, String field, int expected) {
-        return !root.has(field) || root.path(field).asInt(-1) == expected;
+        return !root.has(field) || Integer.valueOf(expected).equals(integerField(root.path(field)));
     }
 
     private static String trackHash(JsonNode song) {
@@ -3084,8 +3188,10 @@ public class KugouProvider implements
                 }
             }
             if (!singer.isEmpty()) {
-                String artistId = albumIdOrZero(s.path("author_id").asText(""), base.path("author_id").asText(""));
-                artists = List.of(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, artistId), singer, null, null));
+                String artistId = albumIdOrZero(s.path("author_id").asText(""), base.path("author_id").asText(""),
+                    s.path("AuthorId").asText(""), s.path("SingerId").asText(""));
+                ResourceRef artistRef = "0".equals(artistId) ? null : new ResourceRef(ID, null, ResourceKind.ARTIST, artistId);
+                artists = List.of(new ArtistSummary(artistRef, singer, null, null));
             }
         }
         String albumCover = firstNonBlank(albumInfo.path("sizable_cover").asText(""),
@@ -3152,18 +3258,20 @@ public class KugouProvider implements
     }
 
     private static List<ArtistSummary> mapArtists(JsonNode raw) {
-        JsonNode authors = arrayIn(raw, "singerinfo", "authors", "singers");
+        JsonNode authors = arrayIn(raw, "singerinfo", "authors", "singers", "Singers", "Authors");
         List<ArtistSummary> artists = new ArrayList<>();
         for (JsonNode author : authors) {
             JsonNode fields = author.path("base").isObject() ? author.path("base") : author;
             String name = firstNonBlank(fields.path("name").asText(""), fields.path("author_name").asText(""),
-                fields.path("singername").asText(""));
+                fields.path("singername").asText(""), fields.path("Name").asText(""),
+                fields.path("AuthorName").asText(""), fields.path("SingerName").asText(""));
             if (name.isBlank()) continue;
             String artistId = albumIdOrZero(fields.path("id").asText(""), fields.path("author_id").asText(""),
-                fields.path("singerid").asText(""));
+                fields.path("singerid").asText(""), fields.path("Id").asText(""),
+                fields.path("AuthorId").asText(""), fields.path("SingerId").asText(""));
+            ResourceRef artistRef = "0".equals(artistId) ? null : new ResourceRef(ID, null, ResourceKind.ARTIST, artistId);
             String avatar = collectionCover(fields);
-            artists.add(new ArtistSummary(new ResourceRef(ID, null, ResourceKind.ARTIST, artistId),
-                name, avatar, coverProxyRefForUrl(avatar)));
+            artists.add(new ArtistSummary(artistRef, name, avatar, coverProxyRefForUrl(avatar)));
         }
         return artists;
     }

@@ -167,7 +167,8 @@ public class FnMusicProvider implements
         return getJson(ctx, "/track/metadata?trackGUID=" + encodedId)
             .onErrorResume(MusicException.class, error -> {
                 // Older fnOS v1 installations used guid for metadata as well as for the stream.
-                if (error.errorCode() == MusicErrorCode.PROTOCOL_ERROR && "invalid arguments".equals(error.getMessage())) {
+                if (error.errorCode() == MusicErrorCode.INVALID_ARGUMENT
+                    && "invalid arguments".equalsIgnoreCase(error.getMessage())) {
                     return getJson(ctx, "/track/metadata?guid=" + encodedId);
                 }
                 return Mono.error(error);
@@ -358,14 +359,11 @@ public class FnMusicProvider implements
         return getJson(ctx, "/lyric/list?trackGUID=" + enc(trackId))
             .map(d -> {
                 List<LyricTrack> tracks = new ArrayList<>();
-                String raw = firstText(d, "content", "lyric", "lrc", "text");
+                String raw = firstText(d, "content", "lyric", "lyrics", "lrc", "text");
                 JsonNode listNode = d.path("list");
                 if (raw == null && listNode.isArray() && !listNode.isEmpty()) {
                     JsonNode chosen = pickPreferredLyric(listNode, d.path("preferred"));
-                    raw = firstText(chosen, "content", "lyric", "lrc", "text");
-                    if (raw == null && chosen.isObject()) {
-                        raw = chosen.toString();
-                    }
+                    raw = firstText(chosen, "content", "lyric", "lyrics", "lrc", "text");
                 }
                 if (raw != null && !raw.isBlank()) {
                     String fmt = raw.trim().startsWith("{") ? "folia" : (raw.contains("[") ? "lrc" : "plain");
@@ -455,14 +453,34 @@ public class FnMusicProvider implements
 
     @Override
     public Mono<List<PlaylistSummary>> getUserPlaylists(CallerContext ctx) {
-        return Mono.zip(getJson(ctx, "/playlist/list").map(FnMusicProvider::decodePage), virtualPlaylists(ctx))
-            .map(t -> {
-                List<PlaylistSummary> out = new ArrayList<>(t.getT2());
-                for (JsonNode p : t.getT1().rows()) {
-                    out.add(mapPlaylist(ctx, p, true));
-                }
+        return Mono.zip(getJson(ctx, "/playlist/list").map(FnMusicProvider::decodePage)
+            .flatMap(first -> allPlaylists(ctx, first)), virtualPlaylists(ctx))
+            .map(pair -> {
+                List<PlaylistSummary> out = new ArrayList<>(pair.getT2());
+                out.addAll(pair.getT1());
                 return out;
             });
+    }
+
+    private Mono<List<PlaylistSummary>> allPlaylists(CallerContext ctx, FnPage first) {
+        int size = first.rows().size();
+        List<PlaylistSummary> items = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        return Mono.just(first).expand(page -> {
+            for (JsonNode row : page.rows()) {
+                PlaylistSummary item = mapPlaylist(ctx, row, true);
+                if (!seen.add(item.ref().itemId())) {
+                    return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "fnOS 歌单分页重复"));
+                }
+                items.add(item);
+            }
+            if (items.size() >= first.total()) return Mono.empty();
+            if (page.rows().size() != size || size == 0) {
+                return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "fnOS 歌单分页不完整"));
+            }
+            return getJson(ctx, pageUrl("/playlist/list", "", items.size() / size + 1L, size))
+                .map(FnMusicProvider::decodePage);
+        }).then(Mono.just(items));
     }
 
     @Override
@@ -861,6 +879,9 @@ public class FnMusicProvider implements
     }
 
     private static JsonNode parseEnvelope(SafeHttpClient.Response resp) {
+        if (resp.status() == 400) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "fnOS invalid arguments (400)");
+        }
         if (resp.status() == 401) {
             throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "fnOS token invalid or expired (401)");
         }
@@ -887,14 +908,18 @@ public class FnMusicProvider implements
             }
             int code = Integer.parseInt(status.asText());
             if (code != 0 && code != 200) {
+                String msg = firstTextOr(root, "fnOS error " + code, "msg", "message");
                 MusicErrorCode error = switch (code) {
+                    case 400 -> MusicErrorCode.INVALID_ARGUMENT;
                     case 401, 120001 -> MusicErrorCode.REBIND_REQUIRED;
                     case 403 -> MusicErrorCode.FORBIDDEN;
                     case 404 -> MusicErrorCode.NOT_FOUND;
                     case 429 -> MusicErrorCode.RATE_LIMITED;
-                    default -> MusicErrorCode.PROTOCOL_ERROR;
+                    default -> "invalid arguments".equalsIgnoreCase(msg.trim())
+                        ? MusicErrorCode.INVALID_ARGUMENT
+                        : MusicErrorCode.PROTOCOL_ERROR;
                 };
-                throw new MusicException(error, firstTextOr(root, "fnOS error " + code, "msg", "message"));
+                throw new MusicException(error, msg);
             }
             return root.has("data") ? root.path("data") : root;
         } catch (MusicException me) {
@@ -1173,6 +1198,25 @@ public class FnMusicProvider implements
                 addRows(items, first.rows(), start, limit, mapper);
                 return Mono.just(finishPage(items, start, limit, new FnPage(first.rows(), first.rows().size()), false));
             }
+            // A server may cap size. Recompute the page number from its actual first-page width.
+            if (start < first.total() && first.rows().size() < limit
+                && (skip >= first.rows().size() || page > 1)) {
+                Mono<FnPage> probe = page == 1 ? Mono.just(first)
+                    : getJson(ctx, pageUrl(path, queryTail, 1, limit)).map(FnMusicProvider::decodePage);
+                return probe.flatMap(head -> {
+                    int width = head.rows().size();
+                    if (width > 0 && width < limit) {
+                        return readPage(ctx, path, queryTail, start, width, mapper)
+                            .map(result -> new PageResult<>(result.items(), start, limit, result.total(),
+                                result.hasMore(), result.nextOffset()));
+                    }
+                    addRows(items, first.rows(), skip, limit, mapper);
+                    if (items.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "fnOS 分页未返回剩余条目"));
+                    }
+                    return Mono.just(finishPage(items, start, limit, first, false));
+                });
+            }
             addRows(items, first.rows(), skip, limit, mapper);
             boolean knownEnd = first.total() >= 0 && page * limit >= first.total();
             if (skip == 0 || first.rows().size() < limit || knownEnd) {
@@ -1299,7 +1343,9 @@ public class FnMusicProvider implements
     }
 
     private static String requiredId(String id) {
-        if (isBlank(id)) throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Resource ID is required");
+        if (isBlank(id) || id.chars().anyMatch(Character::isISOControl)) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Resource ID is required");
+        }
         return id;
     }
 

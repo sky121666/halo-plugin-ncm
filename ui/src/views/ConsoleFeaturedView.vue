@@ -40,6 +40,7 @@ import FeaturedFormModal from './featured/FeaturedFormModal.vue'
 import PreflightDetailModal from './featured/PreflightDetailModal.vue'
 
 interface ResolvedPreview {
+  sourceInput: string
   providerId: string
   serverId?: string
   itemId: string
@@ -64,12 +65,15 @@ const loading = ref(false)
 const busy = ref(false)
 const loadError = ref('')
 let pollTimer: number | null = null
+let resolveSeq = 0
+let peekSeq = 0
 
 // Quick-Add 粘贴即解析
 const quickInput = ref('')
 const resolving = ref(false)
 const quickPreview = ref<ResolvedPreview | null>(null)
 const peekTracks = ref<PeekTrack[]>([])
+const peekRef = ref('')
 const peekOpen = ref(false)
 const peekLoading = ref(false)
 
@@ -97,6 +101,9 @@ const hasFilter = computed(
 )
 const showFilterBar = computed(() => items.value.length > 5 || hasFilter.value)
 const canDrag = computed(() => !hasFilter.value && items.value.length > 1 && !busy.value)
+const quickCanCommit = computed(
+  () => Boolean(quickPreview.value && !resolving.value && quickPreview.value.sourceInput === quickInput.value.trim()),
+)
 
 const filteredItems = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
@@ -125,12 +132,30 @@ function providerOf(id: string): MusicProviderView | undefined {
   return providers.value.find((p) => p.id === id)
 }
 
-function clearQuick() {
-  quickInput.value = ''
-  quickPreview.value = null
+function resetPeek() {
+  peekSeq += 1
+  peekRef.value = ''
   peekTracks.value = []
   peekOpen.value = false
+  peekLoading.value = false
 }
+
+function clearQuick() {
+  resolveSeq += 1
+  resolving.value = false
+  quickInput.value = ''
+  quickPreview.value = null
+  resetPeek()
+}
+
+watch(quickInput, (next) => {
+  resolveSeq += 1
+  resolving.value = false
+  if (quickPreview.value && next.trim() !== quickPreview.value.sourceInput) {
+    quickPreview.value = null
+    resetPeek()
+  }
+})
 
 async function loadData() {
   loading.value = true
@@ -157,9 +182,10 @@ async function loadData() {
 async function resolveQuick() {
   const raw = quickInput.value.trim()
   if (!raw) return
+  const seq = ++resolveSeq
   resolving.value = true
-  peekTracks.value = []
-  peekOpen.value = false
+  quickPreview.value = null
+  resetPeek()
   try {
     const { data } = await musicPublicApi.resolveMusicLink({
       ...MUSIC_WRITE_HEADER,
@@ -168,6 +194,7 @@ async function resolveQuick() {
         preferredKind: 'PLAYLIST',
       },
     })
+    if (seq !== resolveSeq || raw !== quickInput.value.trim()) return
     if (!data.matched || !data.providerId || !data.itemId) {
       Toast.error(data.message || '未识别出歌单链接')
       return
@@ -177,6 +204,7 @@ async function resolveQuick() {
       return
     }
     quickPreview.value = {
+      sourceInput: raw,
       providerId: data.providerId,
       serverId: data.serverId ?? undefined,
       itemId: data.itemId,
@@ -187,27 +215,35 @@ async function resolveQuick() {
       trackCount: typeof data.trackCount === 'number' ? data.trackCount : 0,
     }
   } catch (e) {
+    if (seq !== resolveSeq || raw !== quickInput.value.trim()) return
     Toast.error(formatApiError(e, '识别失败'))
   } finally {
-    resolving.value = false
+    if (seq === resolveSeq) {
+      resolving.value = false
+    }
   }
 }
 
 async function togglePeek() {
-  if (!quickPreview.value?.encodedRef) return
+  const encodedRef = quickPreview.value?.encodedRef
+  if (!encodedRef) return
   if (peekOpen.value) {
     peekOpen.value = false
     return
   }
   peekOpen.value = true
-  if (peekTracks.value.length > 0) return
+  if (peekRef.value === encodedRef && peekTracks.value.length > 0) return
+  const seq = ++peekSeq
+  peekTracks.value = []
+  peekRef.value = ''
   peekLoading.value = true
   try {
     const { data } = await musicFrontstageApi.frontstageCatalog({
-      ref: quickPreview.value.encodedRef,
+      ref: encodedRef,
       offset: 0,
       limit: 12,
     })
+    if (seq !== peekSeq || quickPreview.value?.encodedRef !== encodedRef) return
     const payload = data as unknown as Record<string, unknown>
     const list = Array.isArray(payload.tracks) ? payload.tracks : []
     peekTracks.value = list.slice(0, 12).map((raw, i) => {
@@ -225,16 +261,21 @@ async function togglePeek() {
         hint: String(t.availabilityHint ?? ''),
       }
     })
+    peekRef.value = encodedRef
   } catch {
+    if (seq !== peekSeq || quickPreview.value?.encodedRef !== encodedRef) return
     peekTracks.value = []
+    peekRef.value = ''
   } finally {
-    peekLoading.value = false
+    if (seq === peekSeq) {
+      peekLoading.value = false
+    }
   }
 }
 
 async function commitQuick() {
   const pv = quickPreview.value
-  if (!pv) return
+  if (!pv || !quickCanCommit.value) return
   busy.value = true
   try {
     await musicConsoleApi.createConsoleFeaturedPlaylist({
@@ -611,7 +652,15 @@ onBeforeUnmount(stopPolling)
           >
             {{ peekOpen ? '收起' : '曲目' }}
           </VButton>
-          <VButton size="xs" type="secondary" :loading="busy" @click="commitQuick">加入</VButton>
+          <VButton
+            size="xs"
+            type="secondary"
+            :disabled="!quickCanCommit"
+            :loading="busy"
+            @click="commitQuick"
+          >
+            加入
+          </VButton>
         </VSpace>
       </div>
 

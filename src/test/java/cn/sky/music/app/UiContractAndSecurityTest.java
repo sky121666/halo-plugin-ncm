@@ -564,6 +564,7 @@ class UiContractAndSecurityTest {
         String viteBuiltHtml = """
             <!DOCTYPE html>
             <html><head>
+            <meta name="description" content="一个动态歌词播放器，支持 AI 主题生成" />
             <link rel="icon" type="image/svg+xml" href="/plugins/plugin-ncm/assets/static/folia/icon.svg" />
             <link rel="apple-touch-icon" href="/plugins/plugin-ncm/assets/static/folia/icon.svg" />
             <title>Folia</title>
@@ -576,11 +577,60 @@ class UiContractAndSecurityTest {
         String rendered = MusicFrontstageRouter.renderFoliaShellHtml(viteBuiltHtml, customFront, "{\"title\":\"网抑云\"}");
         assertThat(rendered)
             .doesNotContain("icon.svg")
+            .doesNotContain("一个动态歌词播放器")
             .contains("<link rel=\"icon\" href=\"/upload/brand-mark.png\" />")
             .contains("<link rel=\"apple-touch-icon\" href=\"/upload/brand-mark.png\" />")
+            .containsOnlyOnce("name=\"description\"")
             .contains("<meta name=\"description\" content=\"私人音乐页\" />")
             .contains("<title>网抑云</title>")
             .contains("{\"title\":\"网抑云\"}");
+
+        var blankSubtitleFront = new MusicSettings.Frontstage(
+            true, "网抑云", "", "/upload/brand-mark.png", "auto", true, true, "ALL");
+        String renderedDefaultDesc = MusicFrontstageRouter.renderFoliaShellHtml(
+            viteBuiltHtml, blankSubtitleFront, "{\"title\":\"网抑云\"}");
+        assertThat(renderedDefaultDesc)
+            .containsOnlyOnce("name=\"description\"")
+            .contains("<meta name=\"description\" content=\"一个动态歌词播放器，支持 AI 主题生成\" />");
+    }
+
+    @Test
+    void cardHeadProcessorEmitsPageEnabledAttributeForArticleTemplates() {
+        PluginContext ctx = Mockito.mock(PluginContext.class);
+        Mockito.when(ctx.getVersion()).thenReturn("1.2.3");
+        for (boolean pageEnabled : new boolean[] {true, false}) {
+            MusicSettings settings = Mockito.mock(MusicSettings.class);
+            Mockito.when(settings.frontstage())
+                .thenReturn(Mono.just(new MusicSettings.Frontstage(pageEnabled, "网抑云", "ALL")));
+            var processor = new MusicHeadProcessors.CardHeadProcessor(ctx, settings);
+            ITemplateContext tplCtx = Mockito.mock(ITemplateContext.class);
+            Mockito.when(tplCtx.getVariable(run.halo.app.theme.router.ModelConst.TEMPLATE_ID)).thenReturn("post");
+            IModelFactory factory = Mockito.mock(IModelFactory.class);
+            IModel model = Mockito.mock(IModel.class);
+            Mockito.when(tplCtx.getModelFactory()).thenReturn(factory);
+            List<Map<String, String>> capturedAttrs = new ArrayList<>();
+            Mockito.when(factory.createStandaloneElementTag(
+                    Mockito.anyString(), Mockito.anyMap(), Mockito.any(AttributeValueQuotes.class),
+                    Mockito.anyBoolean(), Mockito.anyBoolean()))
+                .thenAnswer(inv -> {
+                    capturedAttrs.add(Map.copyOf(inv.getArgument(1)));
+                    return null;
+                });
+            Mockito.when(factory.createOpenElementTag(
+                    Mockito.anyString(), Mockito.anyMap(), Mockito.any(AttributeValueQuotes.class),
+                    Mockito.anyBoolean()))
+                .thenAnswer(inv -> {
+                    capturedAttrs.add(Map.copyOf(inv.getArgument(1)));
+                    return null;
+                });
+
+            processor.process(tplCtx, model, null).block();
+            Map<String, String> cardScript = capturedAttrs.stream()
+                .filter(m -> m.containsKey("data-music-card-api"))
+                .findFirst()
+                .orElseThrow();
+            assertThat(cardScript.get("data-music-page-enabled")).isEqualTo(String.valueOf(pageEnabled));
+        }
     }
 
     private static Track sampleTrack(String id, String title, AvailabilityHint hint) {

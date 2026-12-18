@@ -14,6 +14,7 @@ import {
 } from '@halo-dev/richtext-editor'
 import { markRaw } from 'vue'
 import RiMusic2Line from '~icons/ri/music-2-line'
+import { decodeResourceRef } from '@/api/resourceRef'
 import MusicCardNodeView from './MusicCardNodeView.vue'
 
 export const MUSIC_CARD_NODE = 'musicCard'
@@ -54,9 +55,21 @@ export const ExtensionMusicCard = Node.create<ExtensionOptions>({
         getAttrs: (el) => {
           if (!(el instanceof HTMLElement)) return false
           const a = el.querySelector('a[href]')
+          const encodedRef = el.getAttribute('data-ref') || ''
+          let decoded: ReturnType<typeof decodeResourceRef> | null = null
+          if (encodedRef) {
+            try {
+              decoded = decodeResourceRef(encodedRef)
+            } catch {
+              decoded = null
+            }
+          }
           return {
-            encodedRef: el.getAttribute('data-ref') || '',
-            provider: el.getAttribute('data-provider') || '',
+            encodedRef,
+            provider: decoded?.provider || el.getAttribute('data-provider') || '',
+            serverId: decoded?.serverId || '',
+            kind: decoded?.kind || 'TRACK',
+            itemId: decoded?.itemId || '',
             title: a?.textContent?.trim() || '',
             href: a?.getAttribute('href') || '/music',
           }

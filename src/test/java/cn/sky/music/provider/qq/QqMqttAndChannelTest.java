@@ -133,7 +133,7 @@ class QqMqttAndChannelTest {
         assertThat(play.identityKind()).isEqualTo(IdentityKind.USER);
         assertThat(((DirectHttpsUrl) play.delivery()).url())
             .isEqualTo("https://sjy6.stream.qqmusic.qq.com/M500001TESTTRACK01.mp3?vkey=test");
-        assertThat(playRequests).hasSize(2);
+        assertThat(playRequests).hasSize(3);
     }
 
     @ParameterizedTest
@@ -392,6 +392,8 @@ class QqMqttAndChannelTest {
         assertThat(play.trial().durationMs()).isEqualTo(45_000L);
         assertThat(playRequests).satisfiesExactly(
             body -> assertThat(body).contains("M500001JD2003TESTMEDIA01.mp3"),
+            body -> assertThat(body).contains("M500001JD2003TESTMEDIA01.mp3"),
+            body -> assertThat(body).contains("C400001JD2003TESTMEDIA01.m4a"),
             body -> assertThat(body).contains("C400001JD2003TESTMEDIA01.m4a"),
             body -> assertThat(body).contains("RS02003TESTMEDIA01.mp3", "\"ct\":11"));
 
@@ -809,7 +811,7 @@ class QqMqttAndChannelTest {
                 case UPSTREAM_UNAVAILABLE -> Mono.just(new SafeHttpClient.Response(503, Map.of(), new byte[0]));
                 case REBIND_REQUIRED -> musicuReply("{\"code\":200501,\"req_0\":{\"code\":0}}");
                 case TIMEOUT -> Mono.error(new MusicException(error, "Test upstream timeout"));
-                case PROTOCOL_ERROR -> vkeyReply("unrelated", 0, "C400unrelated.m4a?vkey=test");
+                case PROTOCOL_ERROR -> vkeyReply("001TESTTRACK01", 0, "unsupported.bin");
                 default -> throw new AssertionError(error);
             };
         };

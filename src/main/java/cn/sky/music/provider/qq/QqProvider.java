@@ -579,7 +579,7 @@ public class QqProvider implements
             long tid = LIKED_PLAYLIST_REF.equals(playlistId) ? 0 : requirePlaylistTid(playlistId);
             if (ctx.identityKind() != IdentityKind.USER) {
                 if (tid == 0) return Mono.error(new MusicException(MusicErrorCode.AUTH_REQUIRED, "QQ liked playlist requires a binding"));
-                return readPublicPlaylist(tid, safeOffset, safeLimit);
+                return readPublicPlaylist(ctx, tid, safeOffset, safeLimit);
             }
             String uin = requireLibraryBinding(ctx);
             return readOwnedPlaylists(ctx, uin).flatMap(rows -> {
@@ -593,7 +593,7 @@ public class QqProvider implements
         }).onErrorMap(QqMusicuException.class, QqProvider::collectionRefusal);
     }
 
-    private Mono<PlaylistDetail> readPublicPlaylist(long tid, int offset, int limit) {
+    private Mono<PlaylistDetail> readPublicPlaylist(CallerContext ctx, long tid, int offset, int limit) {
         String url = PUBLIC_PLAYLIST_URL + "?format=json&outCharset=utf-8&type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=" + tid;
         return http.execute(SafeHttpClient.Request.get(url, publicWebHeaders(), null))
             .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Empty QQ public playlist response")))
@@ -603,7 +603,14 @@ public class QqProvider implements
                 JsonNode raw = root.path("cdlist").path(0);
                 String title = firstText(raw, "dissname");
                 if (code == 0 && countOf(root.path("subcode")) == 4000 && title.isEmpty()) {
-                    return readPublicPlaylistByOffset(tid, offset, Math.min(150, limit));
+                    int size = Math.min(150, limit);
+                    var anonymous = readPublicPlaylistByOffset(ctx, tid, offset, size, false);
+                    if (ctx.identityKind() != IdentityKind.USER) return anonymous;
+                    return anonymous.onErrorResume(MusicException.class, error -> switch (error.errorCode()) {
+                        case NOT_FOUND, PROTOCOL_ERROR, TIMEOUT, UPSTREAM_UNAVAILABLE ->
+                            readPublicPlaylistByOffset(ctx, tid, offset, size, true);
+                        default -> Mono.error(error);
+                    });
                 }
                 if (code == 10) return Mono.error(publicPlaylistNotFound());
                 checkMusicuCode(root, "code", true, false);
@@ -616,7 +623,7 @@ public class QqProvider implements
                 }
                 JsonNode rows = requireArray(raw, "songlist");
                 int total = firstCount(raw.path("total_song_num"), raw.path("songnum"));
-                if (total > rows.size()) return readPublicPlaylistByOffset(tid, offset, Math.min(150, limit));
+                if (total > rows.size()) return readPublicPlaylistByOffset(ctx, tid, offset, Math.min(150, limit), false);
                 var data = MAPPER.createObjectNode();
                 var dir = data.putObject("dirinfo");
                 dir.put("id", tid);
@@ -633,17 +640,67 @@ public class QqProvider implements
             });
     }
 
-    private Mono<PlaylistDetail> readPublicPlaylistByOffset(long tid, int offset, int limit) {
-        return publicMusicu("req", PLAYLIST_DISS_MODULE, PLAYLIST_DISS_METHOD, playlistDetailParams(tid, offset, limit))
+    private Mono<PlaylistDetail> readPublicPlaylistByOffset(
+        CallerContext ctx, long tid, int offset, int limit, boolean authenticated
+    ) {
+        var params = playlistDetailParams(tid, offset, limit);
+        var page = authenticated
+            ? accountMusicu(ctx, requireLibraryBinding(ctx), PLAYLIST_DISS_MODULE, PLAYLIST_DISS_METHOD, params)
+            : publicMusicu("req", PLAYLIST_DISS_MODULE, PLAYLIST_DISS_METHOD, params);
+        return page
             .map(data -> {
+                if (data.hasNonNull("code")) checkMusicuCode(data, "code", false, false);
+                if (data.hasNonNull("subcode")) checkMusicuCode(data, "subcode", false, false);
                 JsonNode dir = data.path("dirinfo");
                 if (countOf(dir.path("dir_show")) != 1) throw publicPlaylistNotFound();
                 if (positivePlaylistId(dir.path("id").asText()) != tid) {
                     throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "QQ returned a different public playlist");
                 }
-                return playlistDetail(tid, data, offset, limit, null, false);
+                JsonNode rows = requireArray(data, "songlist");
+                JsonNode count = data.hasNonNull("total_song_num") ? data.path("total_song_num") : dir.path("songnum");
+                int total = countOf(count);
+                boolean unknownTotal = count.isMissingNode() || count.isNull();
+                boolean validSize = unknownTotal
+                    ? !upstreamFlag(data.path("hasmore")) && rows.size() <= limit
+                    : total >= 0 && rows.size() == Math.min(limit, Math.max(0, total - offset));
+                if (!validSize) {
+                    throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid QQ public playlist page size");
+                }
+                var result = playlistDetail(tid, data, offset, limit, null, false);
+                checkPublicPage(new PublicList(tid, ctx.bindingId(), dir.path("mtime").asText(""), total), offset, rows);
+                return result;
             }).onErrorMap(QqMusicuException.class, error -> error.code == 80120 || error.code == 404 || error.code == 4000
                 ? publicPlaylistNotFound() : error);
+    }
+
+    private record PublicList(long tid, String binding, String revision, int total) {}
+    private record PublicProgress(int next, Set<String> seen) {}
+    private final LinkedHashMap<PublicList, PublicProgress> publicPages = new LinkedHashMap<>(16, 0.75f, true);
+
+    // The provider serves one offset per call. Only compare contiguous pages of the same revision.
+    private void checkPublicPage(PublicList list, int offset, JsonNode rows) {
+        if (list.total() < 0 || rows.isEmpty()) return;
+        Set<String> ids = new HashSet<>();
+        boolean identifiable = true;
+        for (JsonNode row : rows) {
+            String id = trackMid(row);
+            if (id.isEmpty()) id = Integer.toString(songNumber(row));
+            if (id.equals("0")) identifiable = false;
+            else ids.add(id);
+        }
+        synchronized (publicPages) {
+            var previous = publicPages.get(list);
+            Set<String> seen = previous != null && previous.next() == offset ? previous.seen() : new HashSet<>();
+            if (identifiable && seen.containsAll(ids)) {
+                throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Repeated QQ public playlist page");
+            }
+            if (offset + rows.size() < list.total()) {
+                if (seen.size() + ids.size() > 1500) seen.clear();
+                seen.addAll(ids);
+                publicPages.put(list, new PublicProgress(offset + rows.size(), seen));
+                if (publicPages.size() > 64) publicPages.pollFirstEntry();
+            }
+        }
     }
 
     private static MusicException publicPlaylistNotFound() {
@@ -691,7 +748,7 @@ public class QqProvider implements
                         // This row was returned by the current binding's authenticated favorites index.
                         return Mono.error(new MusicException(MusicErrorCode.NOT_PUBLIC, "QQ 歌单未公开"));
                     }
-                    return readPublicPlaylist(tid, offset, limit);
+                    return readPublicPlaylist(ctx, tid, offset, limit);
                 }
                 return accountMusicu(ctx, uin, PLAYLIST_DISS_MODULE, PLAYLIST_DISS_METHOD, playlistDetailParams(tid, 0, 1000))
                     .map(data -> {
@@ -728,7 +785,7 @@ public class QqProvider implements
         int length = Math.min(limit, rows.size() - start);
         int nextOffset = nextOffset(offset, length);
         boolean hasMore = length > 0 && (sliceLocally ? start + length < rows.size()
-            : upstreamMore || rows.size() > length || (total >= 0 && nextOffset < total));
+            : (upstreamMore && (known != null || total < 0)) || rows.size() > length || (total >= 0 && nextOffset < total));
         if (sliceLocally && !hasMore && (total >= 0 ? total > rows.size() : upstreamMore)) {
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "QQ official playlist response is incomplete");
         }
@@ -953,10 +1010,8 @@ public class QqProvider implements
     private Mono<PlayResolution> resolvePlayback(CallerContext ctx, JsonNode detail, String requestedQuality, boolean allowPreview) {
         String quality = (requestedQuality == null || requestedQuality.isBlank()) ? "standard" : requestedQuality;
         String songMid = trackMid(detail);
-        if (songMid.isEmpty() || takenDown(detail)) {
-            var reason = songMid.isEmpty() ? PlayFailureReason.UNKNOWN : PlayFailureReason.TAKEN_DOWN;
-            String message = songMid.isEmpty() ? "QQ 音乐未找到该曲目" : "该曲目已下架";
-            return Mono.just(PlayResolution.unavailable(quality, ctx.identityKind(), message, reason));
+        if (songMid.isEmpty()) {
+            return Mono.just(PlayResolution.unavailable(quality, ctx.identityKind(), "QQ 音乐未找到该曲目", PlayFailureReason.UNKNOWN));
         }
         List<PlaybackFile> ladder = switch (quality.toLowerCase(Locale.ROOT)) {
             case "lossless", "hires" -> List.of(PlaybackFile.FLAC, PlaybackFile.HIGH_MP3, PlaybackFile.MP3, PlaybackFile.AAC);
@@ -969,8 +1024,9 @@ public class QqProvider implements
         boolean hasMediaMid = PLAYBACK_MEDIA_MID.matcher(mediaMid).matches();
         String fullMediaMid = hasMediaMid ? mediaMid : songMid;
         Long trialDuration = previewDuration(file);
+        boolean restricted = hasRestrictedTrackTraits(detail);
         Mono<PlayResolution> full = Flux.fromIterable(ladder)
-            .concatMap(format -> requestFullPlayback(ctx, songMid, fullMediaMid, quality, format, trialDuration))
+            .concatMap(format -> requestFullPlayback(ctx, songMid, fullMediaMid, quality, format, trialDuration, restricted))
             .takeUntil(res -> res.status() == PlayStatus.FULL)
             .reduce((first, next) -> next.status() == PlayStatus.FULL ? next : first);
         if (allowPreview && bound && hasMediaMid && playbackInteger(file.path("size_try")) > 0) {
@@ -978,6 +1034,9 @@ public class QqProvider implements
             full = full.switchIfEmpty(Mono.defer(() -> requestVkey(ctx, songMid, "RS02" + mediaMid + ".mp3", false)
                 .filter(reply -> reply.format() == PlaybackFile.PREVIEW)
                 .flatMap(reply -> toPlayResolution(ctx, quality, trialDuration, reply))));
+        }
+        if (takenDown(detail)) {
+            return full.defaultIfEmpty(PlayResolution.unavailable(quality, ctx.identityKind(), "该曲目已下架", PlayFailureReason.TAKEN_DOWN));
         }
         String message = bound ? "QQ 音乐未提供此曲目的播放链接" : "QQ 音乐未提供此曲目的播放链接，绑定 QQ 音乐后可重试";
         var cause = !bound && allowPreview && hasMediaMid && playbackInteger(file.path("size_try")) > 0
@@ -1023,10 +1082,26 @@ public class QqProvider implements
     }
 
     private Mono<PlayResolution> requestFullPlayback(
-        CallerContext ctx, String trackId, String mediaMid, String quality, PlaybackFile format, Long trialDuration
+        CallerContext ctx, String trackId, String mediaMid, String quality, PlaybackFile format, Long trialDuration, boolean restricted
     ) {
         String filename = format.prefix + trackId + mediaMid + "." + format.container;
-        return requestVkey(ctx, trackId, filename, false).flatMap(reply -> {
+        return requestVkey(ctx, trackId, filename, false).flatMap(first -> {
+            if (ctx.identityKind() != IdentityKind.USER || !first.purl().isEmpty()
+                || (format != PlaybackFile.MP3 && format != PlaybackFile.AAC)
+                || (restricted && first.entry().path("result").asInt() == FULL_VKEY_REFUSED
+                    && first.entry().path("subcode").asInt() == 1)) {
+                return Mono.just(first);
+            }
+            return Mono.defer(() -> requestVkey(ctx, trackId, filename, false))
+                .filter(retry -> !retry.purl().isEmpty())
+                .map(retry -> retry.response().path("sip").isEmpty()
+                    ? new VkeyReply(first.response(), retry.entry()) : retry)
+                .onErrorResume(MusicException.class, error -> switch (error.errorCode()) {
+                    case PROTOCOL_ERROR, TIMEOUT, UPSTREAM_UNAVAILABLE, NOT_FOUND -> Mono.empty();
+                    default -> Mono.error(error);
+                })
+                .defaultIfEmpty(first);
+        }).flatMap(reply -> {
             if (ctx.identityKind() == IdentityKind.USER && reply.purl().isEmpty()
                 && reply.entry().path("result").asInt(-1) == FULL_VKEY_REFUSED) {
                 return requestVkey(ctx, trackId, filename, true)
@@ -1058,7 +1133,7 @@ public class QqProvider implements
                     return new VkeyReply(response, entry);
                 }
             }
-            throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "QQ VKey response is missing the requested song");
+            return new VkeyReply(response, MAPPER.createObjectNode());
         });
     }
 

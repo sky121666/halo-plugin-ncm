@@ -317,6 +317,77 @@ class QqPlaylistParityTest {
         assertThat(methods).containsExactly("AddPlaylist", "GetPlaylistByUin", "GetPlaylistByUin", "DelPlaylist", "GetPlaylistByUin");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"code\":99,\"songlist\":[{\"mid\":\"001TestTrack01\"}]",
+        "\"subcode\":99,\"songlist\":[{\"mid\":\"001TestTrack01\"}]",
+        "\"total_song_num\":4,\"songlist\":[]",
+        "\"total_song_num\":4,\"songlist\":[{\"mid\":\"001TestTrack01\"}]",
+        "\"total_song_num\":3,\"songlist\":[{},{}]",
+        "\"total_song_num\":-1,\"songlist\":[]",
+        "\"hasmore\":1,\"songlist\":[]"
+    })
+    void rejectsUnreadableOrIncompletePublicPages(String fields) {
+        var provider = provider(request -> request.method().equals("GET")
+            ? response("{\"code\":0,\"subcode\":4000}")
+            : call(request).ok("{\"dirinfo\":{\"id\":" + TID + ",\"dir_show\":1}," + fields + "}"));
+        assertCode(MusicErrorCode.PROTOCOL_ERROR,
+            () -> provider.getPlaylist(CallerContext.guest(Map.of()), TID, 2, 2).block());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"mid\":\"001TestTrack02\"}", "{\"songid\":624}"})
+    void rejectsRepeatedPublicPageAndAcceptsCorrectedTail(String repeated) {
+        var guest = CallerContext.guest(Map.of());
+        var repeat = new AtomicBoolean(true);
+        var provider = provider(request -> {
+            if (request.method().equals("GET")) return response("{\"code\":0,\"subcode\":4000}");
+            var rpc = call(request);
+            int offset = rpc.param().path("song_begin").asInt();
+            String rows = offset == 0 ? "{\"mid\":\"001TestTrack01\"}," + repeated
+                : repeat.getAndSet(false) ? repeated : "{\"mid\":\"001TestTrack03\"}";
+            return rpc.ok("""
+                {"dirinfo":{"id":%s,"dir_show":1,"title":"Public"},"total_song_num":3,"hasmore":1,"songlist":[%s]}
+                """.formatted(TID, rows));
+        });
+        assertThat(provider.getPlaylist(guest, TID, 0, 2).block().hasMore()).isTrue();
+        assertCode(MusicErrorCode.PROTOCOL_ERROR, () -> provider.getPlaylist(guest, TID, 2, 2).block());
+        assertThat(provider.getPlaylist(guest, TID, 2, 2).block().hasMore()).isFalse();
+    }
+
+    @Test
+    void ordinaryFavoriteRetriesOnePublicPageWithBindingAfterPrivacyRejection() {
+        List<Boolean> authenticated = new ArrayList<>();
+        var provider = provider(request -> {
+            if (request.method().equals("GET")) {
+                assertThat(request.headers()).doesNotContainKey("Cookie");
+                return response("{\"code\":0,\"subcode\":4000}");
+            }
+            var rpc = call(request);
+            return switch (rpc.method()) {
+                case "GetPlaylistByUin" -> rpc.ok("{\"v_playlist\":[]}");
+                case "CgiGetPlaylistFavInfo" -> rpc.ok("""
+                    {"v_list":[{"tid":"%s","dirType":0,"name":"Favorite"}],"total":1}
+                    """.formatted(TID));
+                case "uniform_get_Dissinfo" -> {
+                    boolean bound = request.headers().containsKey("Cookie");
+                    authenticated.add(bound);
+                    assertThat(rpc.param().path("song_begin").asInt()).isEqualTo(150);
+                    assertThat(rpc.param().path("song_num").asInt()).isEqualTo(150);
+                    if (!bound) yield rpc.ok("{\"subcode\":4000}");
+                    assertThat(request.headers().get("Cookie").getFirst()).contains("fixture-key");
+                    yield rpc.ok("""
+                        {"dirinfo":{"id":%s,"dir_show":1,"title":"Public"},"total_song_num":151,
+                         "songlist":[{"mid":"001TestTrack01"}]}
+                        """.formatted(TID));
+                }
+                default -> throw new AssertionError(rpc.method());
+            };
+        });
+        assertThat(provider.getPlaylist(OWNER, TID, 150, 500).block().summary().title()).isEqualTo("Public");
+        assertThat(authenticated).containsExactly(false, true);
+    }
+
     private static void assertCode(MusicErrorCode code, Runnable action) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(MusicException.class,
             error -> assertThat(error.errorCode()).isEqualTo(code));

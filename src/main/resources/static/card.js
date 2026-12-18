@@ -19,6 +19,7 @@
   var me = document.currentScript || document.querySelector('script[data-music-card-api]')
   var NEW_API = (me && me.getAttribute('data-music-card-api')) || '/music/v1/cards/'
   var LEGACY_API = (me && me.getAttribute('data-legacy-card-api')) || '/music/card/'
+  var PAGE_ENABLED = !(me && me.getAttribute('data-music-page-enabled') === 'false')
   var KIND_LABEL = { track: '单曲', song: '单曲', playlist: '歌单', album: '专辑' }
   var LEGACY_ID_RE = /^\d{1,20}$/
   var REF_RE = /^[A-Za-z0-9_-]{8,683}$/
@@ -60,8 +61,12 @@
     return svg
   }
 
+  function safeExternalUrl(u) {
+    return typeof u === 'string' && /^https?:\/\//i.test(u) ? u : ''
+  }
+
   function safeHttpUrl(u) {
-    return typeof u === 'string' && (/^https?:\/\//i.test(u) || u.indexOf('/music/v1/media/') === 0) ? u : ''
+    return safeExternalUrl(u) || (typeof u === 'string' && u.indexOf('/music/v1/media/') === 0 ? u : '')
   }
 
   function safePagePath(u) {
@@ -70,6 +75,16 @@
 
   function clear(el) {
     while (el.firstChild) el.removeChild(el.firstChild)
+  }
+
+  function normalizeDisabledFallback(anchor, fallback) {
+    if (PAGE_ENABLED || !anchor) return
+    if (safeExternalUrl(fallback.href)) {
+      anchor.setAttribute('rel', 'noopener noreferrer')
+      return
+    }
+    var label = fallback.label || (anchor.textContent || '').trim()
+    anchor.replaceWith(h('span', 'ncm-card__title', label))
   }
 
   function formatDuration(ms) {
@@ -98,10 +113,19 @@
     badgeRow.appendChild(h('span', 'ncm-card__badge', providerText + ' · ' + kindText))
     meta.appendChild(badgeRow)
 
-    var targetPath = safePagePath(d.path) || safePagePath(fallback.href) || safeHttpUrl(fallback.href) || '/music'
-    var titleLink = h('a', 'ncm-card__title', d.title || fallback.label || d.id)
-    titleLink.setAttribute('href', targetPath)
-    meta.appendChild(titleLink)
+    var externalHref = safeExternalUrl(fallback.href)
+    var pagePath = PAGE_ENABLED ? (safePagePath(d.path) || safePagePath(fallback.href)) : ''
+    var targetPath = pagePath || externalHref || (PAGE_ENABLED ? '/music' : '')
+    var titleEl = targetPath
+      ? h('a', 'ncm-card__title', d.title || fallback.label || d.id)
+      : h('span', 'ncm-card__title', d.title || fallback.label || d.id)
+    if (targetPath) {
+      titleEl.setAttribute('href', targetPath)
+      if (externalHref && targetPath === externalHref) {
+        titleEl.setAttribute('rel', 'noopener noreferrer')
+      }
+    }
+    meta.appendChild(titleEl)
 
     var subParts = []
     if (Array.isArray(d.artists) && d.artists.length > 0) subParts.push(d.artists.join(' / '))
@@ -185,9 +209,14 @@
         trigger.focus()
         trigger.click()
       })
-      var link = h('a', 'ncm-card__open', actionLabel)
-      link.href = actionPath
-      feedback.append(h('span', '', message), retry, link)
+      if (actionPath) {
+        var link = h('a', 'ncm-card__open', actionLabel)
+        link.href = actionPath
+        if (externalHref && actionPath === externalHref) link.rel = 'noopener noreferrer'
+        feedback.append(h('span', '', message), retry, link)
+      } else {
+        feedback.append(h('span', '', message), retry)
+      }
     }
 
     // 所有卡片共用一个播放器，后一次操作取代前一次。旧主题成功时可返回 void。
@@ -199,7 +228,11 @@
       var result
       try {
         if (!mp || !(track || d).ref) {
-          window.location.href = targetPath
+          if (targetPath) {
+            window.location.href = targetPath
+          } else {
+            showFailure(trigger, 'unavailable')
+          }
           return
         }
         if (track && typeof mp.playTrack === 'function') {
@@ -210,8 +243,11 @@
         } else if ((track || tracks.length) && typeof mp.playQueue === 'function') {
           if (!track) updateLabel(true)
           result = await mp.playQueue(track ? [queueItem(track)] : tracks.map(queueItem), 0)
-        } else {
+        } else if (targetPath) {
           window.location.href = targetPath
+          return
+        } else {
+          showFailure(trigger, 'unavailable')
           return
         }
       } catch (error) {
@@ -277,6 +313,7 @@
       href: anchor ? anchor.getAttribute('href') : '',
       label: anchor ? (anchor.textContent || '').trim() : '',
     }
+    normalizeDisabledFallback(anchor, fallback)
     el.__haloMusicCardInit = true
     el.classList.add('is-loading')
     el.setAttribute('data-music-card-state', 'loading')

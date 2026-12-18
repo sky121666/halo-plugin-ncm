@@ -234,6 +234,34 @@ class KugouWebCatalogTest {
         });
     }
 
+    @Test
+    void searchTrackMapsPascalCaseSingersAndOmitsZeroArtistRefs() {
+        var provider = new KugouProvider(req -> {
+            assertThat(path(req)).isEqualTo("/v3/search/song");
+            return Mono.just(response("""
+                {"status":1,"data":{"total":3,"lists":[
+                  {"FileHash":"%s","SongName":"稻香","Singers":[{"id":3520,"name":"周杰伦"},{"id":99,"name":"合作歌手"}]},
+                  {"FileHash":"%s","SongName":"无ID回退","SingerName":"无ID歌手"},
+                  {"FileHash":"11111111111111111111111111111111","SongName":"零ID歌手歌","Singers":[{"id":0,"name":"零ID歌手"}]}
+                ]}}
+                """.formatted(HASH, OTHER_HASH)));
+        }, Instant::now);
+
+        var tracks = provider.search(GUEST, "稻香", SearchScope.TRACK, 0, 10).block().tracks().items();
+        assertThat(tracks).hasSize(3);
+        assertThat(tracks.get(0).artists()).extracting(a -> a.name(), a -> a.ref() == null ? null : a.ref().itemId())
+            .containsExactly(org.assertj.core.groups.Tuple.tuple("周杰伦", "3520"),
+                org.assertj.core.groups.Tuple.tuple("合作歌手", "99"));
+        assertThat(tracks.get(1).artists()).singleElement().satisfies(artist -> {
+            assertThat(artist.name()).isEqualTo("无ID歌手");
+            assertThat(artist.ref()).isNull();
+        });
+        assertThat(tracks.get(2).artists()).singleElement().satisfies(artist -> {
+            assertThat(artist.name()).isEqualTo("零ID歌手");
+            assertThat(artist.ref()).isNull();
+        });
+    }
+
     private static SafeHttpClient.Response response(String json) {
         return new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8));
     }

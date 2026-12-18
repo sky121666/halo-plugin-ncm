@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-把上游 api-enhanced/module/*.js 转换成插件用的接口描述 ncm-apis.json。
+把上游 NeteaseCloudMusicApi/module/*.js 转换成插件用的接口描述 ncm-apis.json。
 
 用法：
-  python3 tools/convert.py /tmp/api-enhanced/module src/main/resources/ncm-apis.json
+  python3 tools/convert.py /tmp/NeteaseCloudMusicApi/module src/main/resources/ncm-apis.json
 
 规则：
 - 只接受“结构完全可证明等价”的模块：可选的 query.x = 表达式、可选的 const data = {...}、

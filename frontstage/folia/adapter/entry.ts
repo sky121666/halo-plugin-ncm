@@ -157,14 +157,51 @@ function clearHaloSearchForRevocation(revokedProviders?: ReadonlySet<string>): v
     });
 }
 
-/** Overrides the upstream `Folia` home tab label to `我的歌单` without patching locale files. */
+/** Overrides upstream `Folia` and supplies localized Halo home labels without patching locale files. */
 function applyHaloI18nOverrides(): void {
-    try {
-        i18n.addResourceBundle('zh-CN', 'translation', { home: { foliaTab: '我的歌单' } }, true, true);
-        i18n.addResourceBundle('zh-TW', 'translation', { home: { foliaTab: '我的歌單' } }, true, true);
-        i18n.addResourceBundle('en', 'translation', { home: { foliaTab: 'My Playlists' } }, true, true);
-    } catch {
-        // ignore i18n resource merge error in restricted test setups
+    const overrides: Record<string, {
+        foliaTab: string;
+        featuredTab: string;
+        featuredFallbackTitle: string;
+        featuredEmpty: string;
+    }> = {
+        'zh-CN': {
+            foliaTab: '我的歌单',
+            featuredTab: '精选',
+            featuredFallbackTitle: '精选歌单',
+            featuredEmpty: '暂无站长精选歌单',
+        },
+        'zh-TW': {
+            foliaTab: '我的歌單',
+            featuredTab: '精選',
+            featuredFallbackTitle: '精選歌單',
+            featuredEmpty: '暫無站長精選歌單',
+        },
+        en: {
+            foliaTab: 'My Playlists',
+            featuredTab: 'Featured',
+            featuredFallbackTitle: 'Featured Playlist',
+            featuredEmpty: 'No featured playlists yet',
+        },
+        in: {
+            foliaTab: 'Playlist Saya',
+            featuredTab: 'Pilihan',
+            featuredFallbackTitle: 'Playlist Pilihan',
+            featuredEmpty: 'Belum ada playlist pilihan',
+        },
+        vi: {
+            foliaTab: 'Danh sách phát của tôi',
+            featuredTab: 'Nổi bật',
+            featuredFallbackTitle: 'Danh sách phát nổi bật',
+            featuredEmpty: 'Chưa có danh sách phát nổi bật',
+        },
+    };
+    for (const [locale, home] of Object.entries(overrides)) {
+        try {
+            i18n.addResourceBundle(locale, 'translation', { home }, true, true);
+        } catch {
+            // ignore i18n resource merge error in restricted test setups
+        }
     }
 }
 

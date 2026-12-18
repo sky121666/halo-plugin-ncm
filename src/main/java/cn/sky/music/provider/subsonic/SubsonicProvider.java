@@ -323,20 +323,27 @@ public class SubsonicProvider implements
                 List<LyricTrack> tracks = new ArrayList<>();
                 for (JsonNode sl : r.path("lyricsList").path("structuredLyrics")) {
                     String lang = sl.path("lang").asText("und");
+                    long offset = sl.path("offset").asLong(0L);
+                    String role = switch (sl.path("kind").asText("")) {
+                        case "translation" -> "translation";
+                        case "pronunciation" -> "romanization";
+                        default -> "main";
+                    };
                     boolean synced = sl.path("synced").asBoolean(false);
                     StringBuilder content = new StringBuilder();
                     StringBuilder plain = new StringBuilder();
                     for (JsonNode line : sl.path("line")) {
                         String val = line.path("value").asText("");
                         if (synced && line.has("start")) {
-                            content.append(formatLrcTimestamp(line.path("start").asLong())).append(val).append('\n');
+                            long adjusted = Math.max(0L, line.path("start").asLong() - offset);
+                            content.append(formatLrcTimestamp(adjusted)).append(val).append('\n');
                         } else {
                             content.append(val).append('\n');
                         }
                         plain.append(val).append('\n');
                     }
                     if (!plain.toString().isBlank()) {
-                        tracks.add(new LyricTrack(lang, "main", synced ? "lrc" : "plain", "1",
+                        tracks.add(new LyricTrack(lang, role, synced ? "lrc" : "plain", "1",
                             synced ? "ms" : "line", content.toString(), plain.toString().trim()));
                     }
                 }
@@ -813,7 +820,9 @@ public class SubsonicProvider implements
         String endpoint = isCover ? "getCoverArt" : "stream";
         List<Param> params = new ArrayList<>();
         params.add(new Param("id", ref.itemId()));
-        if (isCover && sizeVariant != null && sizeVariant.matches("^\\d{2,4}$")) {
+        if (!isCover) {
+            params.add(new Param("format", "raw"));
+        } else if (sizeVariant != null && sizeVariant.matches("^\\d{2,4}$")) {
             params.add(new Param("size", sizeVariant));
         }
         String url = buildRestUrl(ctx, endpoint, buildAuthParams(ctx, params));
@@ -959,7 +968,11 @@ public class SubsonicProvider implements
             int code = envelope.path("error").path("code").asInt(0);
             MusicErrorCode error = switch (code) {
                 case 40, 44 -> MusicErrorCode.REBIND_REQUIRED;
-                case 41, 42, 50, 60 -> MusicErrorCode.FORBIDDEN;
+                case 41 -> throw new MusicException(MusicErrorCode.UNSUPPORTED_OPERATION,
+                    "LDAP 用户不支持令牌认证 (41)，请改用 API Key 或联系服务器管理员");
+                case 42 -> throw new MusicException(MusicErrorCode.UNSUPPORTED_OPERATION,
+                    "服务器不支持当前认证方式 (42)，请切换登录方式或联系服务器管理员");
+                case 50, 60 -> MusicErrorCode.FORBIDDEN;
                 case 70 -> MusicErrorCode.NOT_FOUND;
                 default -> MusicErrorCode.PROTOCOL_ERROR;
             };

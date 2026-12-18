@@ -14,6 +14,7 @@ import cn.sky.music.spi.model.MediaModels.PlayStatus;
 import cn.sky.music.spi.model.MediaModels.SameOriginMediaRef;
 import cn.sky.music.spi.model.MusicModels.ListeningRankRange;
 import cn.sky.music.spi.model.MusicModels.PersonalFmRequest;
+import cn.sky.music.spi.model.MusicModels.SearchScope;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import reactor.core.publisher.Mono;
@@ -40,6 +42,141 @@ class KugouWebAccountTest {
     private static final CallerContext OTHER_USER = CallerContext.user("other", "other-binding", null, null, null,
         Map.of("userid", "202", "token", "other-fixture-token"), Map.of("mid", "other-mid"));
     private static final CallerContext GUEST = CallerContext.guest(Map.of());
+
+    @ParameterizedTest
+    @CsvSource({
+        "82001,PROTOCOL_ERROR", "82002,PROTOCOL_ERROR", "82003,PROTOCOL_ERROR",
+        "82004,UPSTREAM_UNAVAILABLE", "82005,UPSTREAM_UNAVAILABLE", "82006,PROTOCOL_ERROR",
+        "82007,NOT_FOUND", "82008,UPSTREAM_UNAVAILABLE", "82009,REBIND_REQUIRED",
+        "82010,UPSTREAM_UNAVAILABLE", "82011,NOT_FOUND"
+    })
+    void cloudUrlClassifiesNestedErrorsAfterMembershipCheck(int code, MusicErrorCode expected) {
+        try (var crypto = fixedEncryptionKey()) {
+            var provider = new KugouProvider(req -> switch (path(req)) {
+                case "/v1/get_list" -> Mono.just(encrypted("""
+                    {"status":1,"data":{"total":1,"info":[{"fileid":71,"hash":"%s","name":"曲目"}]}}
+                    """.formatted(HASH)));
+                case "/bsstrackercdngz/v2/query_musicclound_url" -> ok("""
+                    {"status":0,"error_code":9,"data":{"errcode":%d}}
+                    """.formatted(code));
+                default -> throw new AssertionError(path(req));
+            }, Instant::now);
+            assertThatThrownBy(() -> provider.resolveCloudPlay(USER, "cloud:" + HASH + ":71", "original").block())
+                .isInstanceOfSatisfying(MusicException.class, error -> {
+                    assertThat(error.errorCode()).isEqualTo(expected);
+                    assertThat(error.upstreamCode()).isEqualTo(code);
+                });
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"error_code\":20010,\"errcode\":20017}",
+        "{\"error_code\":20028,\"data\":{\"error_code\":20018}}",
+        "{\"error_code\":9,\"errcode\":34139,\"data\":{\"error_code\":8,\"errcode\":152}}"
+    })
+    void expiryWinsAcrossBothLevelsAndDislikeIsNeverReplayed(String reply) {
+        var calls = new ArrayList<String>();
+        var provider = new KugouProvider(req -> {
+            calls.add(path(req));
+            return ok(reply);
+        }, Instant::now);
+        assertThatThrownBy(() -> provider.dislikeDailyTrack(USER, HASH).block())
+            .isInstanceOfSatisfying(MusicException.class, e ->
+                assertThat(e.errorCode()).isEqualTo(MusicErrorCode.REBIND_REQUIRED));
+        assertThat(calls).containsExactly("/v2/personal_recommend");
+    }
+
+    @Test
+    void parameterErrorDoesNotInvalidateTheAccount() {
+        var provider = new KugouProvider(req -> ok("{\"status\":0,\"error_code\":20010}"), Instant::now);
+        assertThatThrownBy(() -> provider.getProfile(USER).block())
+            .isInstanceOfSatisfying(MusicException.class, e ->
+                assertThat(e.errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "20020,AUTH_EXPIRED", "20021,AUTH_EXPIRED", "34182,AUTH_EXPIRED",
+        "20014,RATE_LIMITED", "20015,RATE_LIMITED", "30706,RATE_LIMITED", "30799,RATE_LIMITED",
+        "34105,FORBIDDEN", "34351,FORBIDDEN", "34373,FORBIDDEN", "34175,INVALID_ARGUMENT"
+    })
+    void smsSendAndLoginClassifyNestedRefusals(int code, MusicErrorCode expected) {
+        var provider = new KugouProvider(req -> ok("""
+            {"status":1,"error_code":9,"data":{"errcode":%d}}
+            """.formatted(code)), Instant::now);
+        var input = Map.of("phone", "13800138000", "code", "123456");
+        for (var attempt : List.of(provider.startAuth("sms", null, null, input, Map.of()),
+            provider.confirmAuth("sms", null, null, input, Map.of(), Map.of()))) {
+            assertThatThrownBy(attempt::block).isInstanceOfSatisfying(MusicException.class, e -> {
+                assertThat(e.errorCode()).isEqualTo(expected);
+                assertThat(e.getMessage()).contains(Integer.toString(code));
+                if (code == 34175) assertThat(e.getMessage()).contains("userid");
+            });
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"data\":{\"status\":1}}", "{\"status\":1,\"data\":{\"error_code\":9}}",
+        "{\"status\":1,\"data\":{\"status\":0}}", "{\"status\":true}"})
+    void smsRequiresExplicitSuccess(String reply) {
+        var provider = new KugouProvider(req -> ok(reply), Instant::now);
+        assertThatThrownBy(() -> provider.startAuth("sms", null, null, Map.of("phone", "13800138000"), Map.of()).block())
+            .isInstanceOfSatisfying(MusicException.class, e ->
+                assertThat(e.errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR));
+    }
+
+    @Test
+    void multiAccountLoginIncludesSelectedUserId() {
+        var provider = new KugouProvider(req -> Mono.fromCallable(() -> {
+            assertThat(JSON.readTree(req.body()).path("userid").asText()).isEqualTo("7788");
+            return response("{\"status\":1,\"data\":{\"userid\":7788,\"token\":\"fixture\"}}");
+        }), Instant::now);
+        var result = provider.confirmAuth("sms", null, null,
+            Map.of("phone", "13800138000", "code", "123456", "userid", "7788"), Map.of(), Map.of()).block();
+        assertThat(result.accountId()).isEqualTo("7788");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "5,bad behavior,0,FORBIDDEN", "5,failed 31205,0,FORBIDDEN", "5,failed:31206,0,FORBIDDEN",
+        "5,failed,31207,FORBIDDEN", "0,File not found,0,NOT_FOUND", "0,Hash not found,0,NOT_FOUND",
+        "0,failed,20030,QUOTA_EXCEEDED", "0,failed,20017,AUTH_REQUIRED", "0,failed,20018,AUTH_REQUIRED",
+        "0,failed,20028,RATE_LIMITED", "0,failed,34139,RATE_LIMITED"
+    })
+    void terminalPlaybackRefusalsStopAllFallbacks(int status, String text, int code, MusicErrorCode expected) {
+        var calls = new ArrayList<String>();
+        var provider = new KugouProvider(req -> {
+            if (path(req).equals("/v3/search/song")) {
+                return ok("""
+                    {"status":1,"data":{"total":1,"lists":[
+                      {"FileHash":"%s","AlbumID":966846,"MixSongID":32100650,"SongName":"曲目"}]}}
+                    """.formatted(HASH));
+            }
+            calls.add(req.url());
+            return ok("""
+                {"status":%d,"error":"%s","data":{"errcode":%d}}
+                """.formatted(status, text, code));
+        }, Instant::now);
+        provider.search(GUEST, "曲目", SearchScope.TRACK, 0, 1).block();
+        assertThatThrownBy(() -> provider.resolvePlay(GUEST, HASH, "hires").block())
+            .isInstanceOfSatisfying(MusicException.class, e -> assertThat(e.errorCode()).isEqualTo(expected));
+        assertThat(calls).singleElement().asString().contains("/v5/url", "album_id=966846", "IsFreePart=0");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5,crash,UPSTREAM_UNAVAILABLE", "5,failed,UPSTREAM_UNAVAILABLE",
+        "0,M4a not found,NOT_FOUND", "0,Bad key,PROTOCOL_ERROR"})
+    void emptyPlaybackFallbackDoesNotEraseDiagnostic(int status, String text, MusicErrorCode expected) {
+        var first = new AtomicBoolean(true);
+        var provider = new KugouProvider(req -> ok(first.getAndSet(false)
+            ? "{\"status\":%d,\"error\":\"%s\"}".formatted(status, text) : "{\"status\":0}"), Instant::now);
+        assertThatThrownBy(() -> provider.resolvePlay(GUEST, HASH, "hires").block())
+            .isInstanceOfSatisfying(MusicException.class, e -> {
+                assertThat(e.errorCode()).isEqualTo(expected);
+                assertThat(e.getMessage()).contains(text);
+            });
+    }
 
     @Test
     void albumSubscriptionUsesTheCatalogAuthorAndTheBoundAccountsLocalRowToRemove() {
@@ -379,11 +516,13 @@ class KugouWebAccountTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {152, 20028, 200101})
+    @ValueSource(ints = {152, 20017, 20018, 20028, 34139, 200101})
     void privateReadsPreserveUpstreamRejectionsWithAnEmptyLookingList(int businessCode) {
         var expected = switch (businessCode) {
-            case 152 -> MusicErrorCode.REBIND_REQUIRED;
-            case 20028 -> MusicErrorCode.FORBIDDEN;
+            case 152, 20017, 20018 -> MusicErrorCode.REBIND_REQUIRED;
+            // KuGouMusicApi ERRORCODES.md identifies 20028 as global frequency/risk control,
+            // like 34139, so retry later instead of reporting a resource permission denial.
+            case 20028, 34139 -> MusicErrorCode.RATE_LIMITED;
             default -> MusicErrorCode.PROTOCOL_ERROR;
         };
         try (var crypto = fixedEncryptionKey()) {
@@ -550,6 +689,7 @@ class KugouWebAccountTest {
                 assertThat(body.path("mid").asText()).isEqualTo("fixture-mid");
                 if (body.path("action").asText().equals("garbage")) {
                     assertThat(body.path("hash").asText()).isEqualTo(HASH);
+                    assertThat(body.has("songid")).isFalse();
                     return response("{\"status\":0,\"error_code\":99,\"data\":{\"song_list\":[]}}");
                 }
                 assertThat(body.path("action").asText()).isEqualTo("play");

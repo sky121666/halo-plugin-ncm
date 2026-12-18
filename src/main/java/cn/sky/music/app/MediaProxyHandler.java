@@ -196,7 +196,13 @@ public class MediaProxyHandler {
                                         return http.executeStream(httpReq, streamResp ->
                                             buildBoundedImageResponse(up.maxBytes(), streamResp, nativeRef.provider()))
                                             .flatMap(response -> auth.revocable()
-                                                ? access.revalidateMediaTicket(ticket, ref, caller).thenReturn(response)
+                                                ? guard.refreshCaller(caller)
+                                                    .flatMap(liveCaller -> access.revalidateMediaTicket(ticket, ref, liveCaller))
+                                                    .switchIfEmpty(Mono.error(new MusicException(
+                                                        MusicErrorCode.FORBIDDEN, "Cover authorization revalidation returned empty")))
+                                                    .timeout(revocationPollInterval, Mono.error(new MusicException(
+                                                        MusicErrorCode.TIMEOUT, "Cover authorization revalidation timed out")))
+                                                    .thenReturn(response)
                                                 : Mono.just(response))
                                             .doFinally(sig -> releaseOnce.run());
                                     }
@@ -349,7 +355,8 @@ public class MediaProxyHandler {
         // 已接受的流忽略票据到期。复核完成后再安排下次计时，慢请求不积压；
         // 单次复核超时、出错或未返回授权均终止正文，独立的硬时限始终生效。
         Flux<Boolean> revocationWatcher = Mono.delay(revocationPollInterval)
-            .flatMap(tick -> access.revalidateMediaStream(ticket, ref, caller)
+            .flatMap(tick -> guard.refreshCaller(caller)
+                .flatMap(liveCaller -> access.revalidateMediaStream(ticket, ref, liveCaller))
                 .timeout(revocationPollInterval))
             .hasElement()
             .repeat()

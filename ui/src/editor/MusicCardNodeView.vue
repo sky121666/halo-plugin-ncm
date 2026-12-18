@@ -49,26 +49,31 @@ const activeProvider = ref('')
 const activeScope = ref<ResourceKind>('TRACK')
 const busy = ref(false)
 const hits = ref<OmniHit[]>([])
+const hitsKey = ref('')
 const activeHitIdx = ref(0)
 const searched = ref(false)
 let searchTimer: number | null = null
+let omniSeq = 0
 
-const form = ref<{
-  provider: string
-  serverId: string
-  kind: ResourceKind
-  itemId: string
-  title: string
-  subtitle: string
-  coverUrl: string
-}>({
-  provider: String(props.node.attrs.provider || ''),
-  serverId: String(props.node.attrs.serverId || ''),
-  kind: (props.node.attrs.kind as ResourceKind) || 'TRACK',
-  itemId: String(props.node.attrs.itemId || ''),
-  title: String(props.node.attrs.title || ''),
-  subtitle: String(props.node.attrs.subtitle || ''),
-  coverUrl: String(props.node.attrs.coverUrl || ''),
+const hydratedMeta = reactive({
+  encodedRef: '',
+  title: '',
+  subtitle: '',
+  coverUrl: '',
+})
+let hydrateSeq = 0
+let suppressServerReset = false
+let activeServerRequestSeq = 0
+const serverInFlight: Partial<Record<string, Promise<void>>> = {}
+
+const decodedAttrRef = computed(() => {
+  const encoded = String(props.node.attrs.encodedRef || '').trim()
+  if (!encoded) return null
+  try {
+    return decodeResourceRef(encoded)
+  } catch {
+    return null
+  }
 })
 
 const kindOptions = [
@@ -89,6 +94,34 @@ const searchableProviders = computed(() =>
     (p) => p.capabilities.includes('SEARCH') && (p.effective.canPublicRead || p.effective.bound),
   ),
 )
+
+function buildFormFromNode() {
+  const decoded = decodedAttrRef.value
+  const attrs = props.node.attrs
+  const encoded = String(attrs.encodedRef || '')
+  const useHydrated = Boolean(encoded && hydratedMeta.encodedRef === encoded)
+  const fallbackProvider = enabledProviders.value[0]?.id ?? providers.value[0]?.id ?? ''
+  return {
+    provider: String(decoded?.provider || attrs.provider || fallbackProvider || ''),
+    serverId: String(decoded?.serverId ?? attrs.serverId ?? ''),
+    kind: (decoded?.kind || (attrs.kind as ResourceKind) || 'TRACK') as ResourceKind,
+    itemId: String(decoded?.itemId || attrs.itemId || ''),
+    title: String(attrs.title || (useHydrated ? hydratedMeta.title : '') || ''),
+    subtitle: String(attrs.subtitle || (useHydrated ? hydratedMeta.subtitle : '') || ''),
+    coverUrl: String(attrs.coverUrl || (useHydrated ? hydratedMeta.coverUrl : '') || ''),
+  }
+}
+
+const form = ref<{
+  provider: string
+  serverId: string
+  kind: ResourceKind
+  itemId: string
+  title: string
+  subtitle: string
+  coverUrl: string
+}>(buildFormFromNode())
+
 const selectedProvider = computed(() =>
   providers.value.find((p) => p.id === form.value.provider),
 )
@@ -102,60 +135,136 @@ const serverOptions = computed(() =>
 
 const isUrlInput = computed(() => /https?:\/\/|music\.163\.com|y\.qq\.com|kugou\.com/i.test(omniQuery.value))
 
+const metaMatch = computed(() =>
+  Boolean(props.node.attrs.encodedRef && hydratedMeta.encodedRef === String(props.node.attrs.encodedRef || '')),
+)
+const displayKind = computed<ResourceKind>(
+  () => decodedAttrRef.value?.kind || (props.node.attrs.kind as ResourceKind) || 'TRACK',
+)
+const displayItemId = computed(() =>
+  String(decodedAttrRef.value?.itemId || props.node.attrs.itemId || '').trim(),
+)
+const displayProviderId = computed(() =>
+  String(decodedAttrRef.value?.provider || props.node.attrs.provider || '').trim(),
+)
 const displayTitle = computed(
   () =>
-    String(props.node.attrs.title || form.value.title || '').trim() ||
-    (props.node.attrs.itemId
-      ? `${formatResourceKind(props.node.attrs.kind)} ${props.node.attrs.itemId}`
+    String(props.node.attrs.title || (metaMatch.value ? hydratedMeta.title : '') || '').trim() ||
+    (displayItemId.value
+      ? `${formatResourceKind(displayKind.value)} ${displayItemId.value}`
       : '音乐卡片'),
 )
-const displaySubtitle = computed(() => String(props.node.attrs.subtitle || form.value.subtitle || '').trim())
-const displayCover = computed(() => String(props.node.attrs.coverUrl || form.value.coverUrl || '').trim())
-const displayProvider = computed(() => {
-  const pid = String(props.node.attrs.provider || form.value.provider || '')
-  return providers.value.find((p) => p.id === pid)
-})
+const displaySubtitle = computed(() =>
+  String(props.node.attrs.subtitle || (metaMatch.value ? hydratedMeta.subtitle : '') || '').trim(),
+)
+const displayCover = computed(() =>
+  String(props.node.attrs.coverUrl || (metaMatch.value ? hydratedMeta.coverUrl : '') || '').trim(),
+)
+const displayProvider = computed(() =>
+  providers.value.find((p) => p.id === displayProviderId.value),
+)
+
+function currentOmniKey() {
+  return `${omniQuery.value.trim()}\u0000${activeProvider.value}\u0000${activeScope.value}`
+}
+
+function invalidateOmni() {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  omniSeq += 1
+  hits.value = []
+  hitsKey.value = ''
+  activeHitIdx.value = 0
+  searched.value = false
+  busy.value = false
+}
+
+function setFormPreservingServer(next: typeof form.value) {
+  suppressServerReset = true
+  try {
+    form.value = next
+  } finally {
+    suppressServerReset = false
+  }
+}
+
+function syncFormFromNode() {
+  setFormPreservingServer(buildFormFromNode())
+}
+
+function applyDefaultServerIfNeeded(pid: string) {
+  if (form.value.provider !== pid) return
+  const list = serverCache[pid]
+  if (!list || list.length === 0) return
+  const current = form.value.serverId
+  if (current && list.some((s) => s.serverId === current)) return
+  form.value.serverId = list[0]!.serverId
+}
 
 async function ensureUcServers(pid: string) {
-  if (!pid || serverCache[pid]) return
+  if (!pid) return
+  if (serverCache[pid]) {
+    applyDefaultServerIfNeeded(pid)
+    return
+  }
   const p = providers.value.find((x) => x.id === pid)
   if (!p || p.serverModel !== 'ADMIN_MANAGED_SERVER') return
-  try {
-    const { data } = await musicUcApi.listUcAvailableServers({ p: pid })
-    serverCache[pid] = data.items ?? []
-    const first = serverCache[pid]?.[0]
-    if (!form.value.serverId && first) form.value.serverId = first.serverId
-  } catch {
-    serverCache[pid] = []
+  const seq = ++activeServerRequestSeq
+  let pending = serverInFlight[pid]
+  if (!pending) {
+    pending = musicUcApi
+      .listUcAvailableServers({ p: pid })
+      .then(({ data }) => {
+        serverCache[pid] = data.items ?? []
+      })
+      .catch(() => {
+        serverCache[pid] = []
+      })
+      .finally(() => {
+        delete serverInFlight[pid]
+      })
+    serverInFlight[pid] = pending
+  }
+  await pending
+  if (form.value.provider === pid && seq === activeServerRequestSeq) {
+    applyDefaultServerIfNeeded(pid)
   }
 }
 
 async function hydrateExisting() {
+  const seq = ++hydrateSeq
   const encoded = String(props.node.attrs.encodedRef || '')
-  if (encoded) {
+  if (!encoded) {
+    hydratedMeta.encodedRef = ''
+    hydratedMeta.title = ''
+    hydratedMeta.subtitle = ''
+    hydratedMeta.coverUrl = ''
+    return
+  }
+  if (hydratedMeta.encodedRef !== encoded) {
+    hydratedMeta.encodedRef = ''
+    hydratedMeta.title = ''
+    hydratedMeta.subtitle = ''
+    hydratedMeta.coverUrl = ''
+  }
+  if (!props.node.attrs.coverUrl || !props.node.attrs.title) {
     try {
-      const parsed = decodeResourceRef(encoded)
-      form.value.provider = parsed.provider
-      form.value.serverId = parsed.serverId ?? ''
-      form.value.kind = parsed.kind
-      form.value.itemId = parsed.itemId
+      const { data } = await musicFrontstageApi.frontstageCard({ ref: encoded })
+      if (seq !== hydrateSeq || String(props.node.attrs.encodedRef || '') !== encoded) return
+      const card = data as unknown as Record<string, unknown>
+      hydratedMeta.encodedRef = encoded
+      hydratedMeta.title = typeof card.title === 'string' ? card.title : ''
+      hydratedMeta.subtitle = typeof card.subtitle === 'string' ? card.subtitle : ''
+      hydratedMeta.coverUrl = typeof card.coverUrl === 'string' ? card.coverUrl : ''
+      if (!editing.value) {
+        if (hydratedMeta.title && !form.value.title) form.value.title = hydratedMeta.title
+        if (hydratedMeta.subtitle && !form.value.subtitle) form.value.subtitle = hydratedMeta.subtitle
+        if (hydratedMeta.coverUrl && !form.value.coverUrl) form.value.coverUrl = hydratedMeta.coverUrl
+      }
     } catch {
       // ignore
-    }
-    if (!props.node.attrs.coverUrl || !props.node.attrs.title) {
-      try {
-        const { data } = await musicFrontstageApi.frontstageCard({ ref: encoded })
-        const card = data as unknown as Record<string, unknown>
-        if (typeof card.title === 'string' && card.title && !form.value.title) form.value.title = card.title
-        if (typeof card.subtitle === 'string' && card.subtitle && !form.value.subtitle) {
-          form.value.subtitle = card.subtitle
-        }
-        if (typeof card.coverUrl === 'string' && card.coverUrl && !form.value.coverUrl) {
-          form.value.coverUrl = card.coverUrl
-        }
-      } catch {
-        // ignore
-      }
     }
   }
 }
@@ -165,7 +274,9 @@ async function loadProviders() {
     const { data } = await musicPublicApi.listMusicProviders()
     providers.value = (data.items ?? []).slice().sort((a, b) => a.order - b.order)
     const fallback = enabledProviders.value[0] ?? providers.value[0]
-    if (!form.value.provider && fallback) form.value.provider = fallback.id
+    if (!form.value.provider && fallback) {
+      setFormPreservingServer({ ...form.value, provider: fallback.id })
+    }
     if (!activeProvider.value) {
       activeProvider.value = (searchableProviders.value[0] ?? fallback)?.id ?? ''
     }
@@ -176,24 +287,37 @@ async function loadProviders() {
 }
 
 async function runOmni() {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer)
+    searchTimer = null
+  }
   const q = omniQuery.value.trim()
   if (!q) {
-    hits.value = []
-    searched.value = false
+    invalidateOmni()
     return
   }
+  const seq = ++omniSeq
+  const expectedProvider = activeProvider.value
+  const expectedScope = activeScope.value
+  const expectedKey = currentOmniKey()
+  hits.value = []
+  hitsKey.value = ''
+  activeHitIdx.value = 0
   busy.value = true
   searched.value = false
+  let didSearch = false
   try {
     if (isUrlInput.value) {
+      didSearch = true
       const { data } = await musicPublicApi.resolveMusicLink({
         ...MUSIC_WRITE_HEADER,
         musicResolveLinkRequest: {
           text: q,
-          providerId: activeProvider.value || undefined,
-          preferredKind: activeScope.value,
+          providerId: expectedProvider || undefined,
+          preferredKind: expectedScope,
         },
       })
+      if (seq !== omniSeq || expectedKey !== currentOmniKey()) return
       if (data.matched && data.providerId && data.itemId) {
         hits.value = [
           {
@@ -206,26 +330,35 @@ async function runOmni() {
             coverUrl: data.coverUrl ?? '',
           },
         ]
+        hitsKey.value = expectedKey
         activeHitIdx.value = 0
       } else {
         hits.value = []
+        hitsKey.value = ''
       }
-    } else if (activeProvider.value) {
+    } else if (expectedProvider) {
+      didSearch = true
       const { data } = await musicFrontstageApi.frontstageSearch({
-        provider: activeProvider.value,
+        provider: expectedProvider,
         q,
-        scope: activeScope.value,
+        scope: expectedScope,
         offset: 0,
         limit: 8,
       })
+      if (seq !== omniSeq || expectedKey !== currentOmniKey()) return
       const payload = data as unknown as Record<string, unknown>
       const key =
-        activeScope.value === 'PLAYLIST'
+        expectedScope === 'PLAYLIST'
           ? 'playlists'
-          : activeScope.value === 'ALBUM'
+          : expectedScope === 'ALBUM'
             ? 'albums'
             : 'tracks'
-      const rawList = Array.isArray(payload[key]) ? payload[key] : []
+      const bucket = payload[key]
+      const rawList = Array.isArray(bucket)
+        ? bucket
+        : bucket && typeof bucket === 'object' && Array.isArray((bucket as Record<string, unknown>).items)
+          ? ((bucket as Record<string, unknown>).items as unknown[])
+          : []
       hits.value = rawList
         .slice(0, 8)
         .map((row) => {
@@ -238,9 +371,9 @@ async function runOmni() {
                 .join(' / ')
             : ''
           return {
-            kind: activeScope.value,
+            kind: expectedScope,
             itemId: String(refObj.itemId ?? r.id ?? ''),
-            providerId: String(refObj.provider ?? activeProvider.value),
+            providerId: String(refObj.provider ?? expectedProvider),
             serverId: typeof refObj.serverId === 'string' && refObj.serverId ? refObj.serverId : null,
             title: String(r.title ?? ''),
             subtitle: artists || String(r.creatorName ?? ''),
@@ -248,25 +381,41 @@ async function runOmni() {
           }
         })
         .filter((x) => x.itemId)
+      hitsKey.value = expectedKey
       activeHitIdx.value = 0
     }
   } catch (e) {
+    if (seq !== omniSeq || expectedKey !== currentOmniKey()) return
     Toast.error(formatApiError(e, '检索失败'))
     hits.value = []
+    hitsKey.value = ''
   } finally {
-    busy.value = false
-    searched.value = true
+    if (seq === omniSeq) {
+      busy.value = false
+      searched.value = didSearch
+    }
   }
 }
 
 function scheduleOmni() {
-  if (searchTimer !== null) window.clearTimeout(searchTimer)
-  if (!omniQuery.value.trim()) {
-    hits.value = []
-    searched.value = false
-    return
-  }
-  searchTimer = window.setTimeout(() => void runOmni(), isUrlInput.value ? 80 : 280)
+  invalidateOmni()
+  if (!omniQuery.value.trim()) return
+  searchTimer = window.setTimeout(() => {
+    searchTimer = null
+    void runOmni()
+  }, isUrlInput.value ? 80 : 280)
+}
+
+function openEdit() {
+  syncFormFromNode()
+  invalidateOmni()
+  editing.value = true
+}
+
+function cancelEdit() {
+  invalidateOmni()
+  syncFormFromNode()
+  editing.value = false
 }
 
 function onOmniKeydown(e: KeyboardEvent) {
@@ -278,16 +427,17 @@ function onOmniKeydown(e: KeyboardEvent) {
     activeHitIdx.value = (activeHitIdx.value - 1 + hits.value.length) % hits.value.length
   } else if (e.key === 'Enter') {
     e.preventDefault()
-    const hit = hits.value[activeHitIdx.value]
+    const hit = hitsKey.value === currentOmniKey() ? hits.value[activeHitIdx.value] : undefined
     if (hit) pickHit(hit)
     else void runOmni()
   } else if (e.key === 'Escape' && (props.node.attrs.encodedRef || props.node.attrs.legacyId)) {
-    editing.value = false
+    cancelEdit()
   }
 }
 
 function pickHit(hit: OmniHit) {
-  form.value = {
+  if (hitsKey.value !== currentOmniKey()) return
+  setFormPreservingServer({
     provider: hit.providerId,
     serverId: hit.serverId ?? '',
     kind: hit.kind,
@@ -295,7 +445,7 @@ function pickHit(hit: OmniHit) {
     title: hit.title,
     subtitle: hit.subtitle,
     coverUrl: hit.coverUrl,
-  }
+  })
   apply()
 }
 
@@ -336,15 +486,40 @@ function apply() {
 
 watch(
   () => form.value.provider,
-  (pid) => {
-    form.value.serverId = ''
+  (pid, prev) => {
+    if (!suppressServerReset && pid !== prev) {
+      form.value.serverId = ''
+    }
     if (pid) void ensureUcServers(pid)
   },
+  { flush: 'sync' },
 )
 
 watch([activeProvider, activeScope], () => {
-  if (omniQuery.value.trim() && !isUrlInput.value) void runOmni()
+  invalidateOmni()
+  if (omniQuery.value.trim()) void runOmni()
 })
+
+watch(
+  () => [
+    props.node.attrs.encodedRef,
+    props.node.attrs.provider,
+    props.node.attrs.serverId,
+    props.node.attrs.kind,
+    props.node.attrs.itemId,
+    props.node.attrs.title,
+    props.node.attrs.subtitle,
+    props.node.attrs.coverUrl,
+    props.node.attrs.legacyType,
+    props.node.attrs.legacyId,
+  ],
+  ([nextRef], [prevRef]) => {
+    syncFormFromNode()
+    if (nextRef !== prevRef) {
+      void hydrateExisting()
+    }
+  },
+)
 
 onMounted(() => {
   void hydrateExisting()
@@ -376,16 +551,16 @@ onBeforeUnmount(() => {
         <div class="wb-stack wb-trunc" style="gap: 0.1rem">
           <span class="wb-trunc" style="font-size: 0.875rem; font-weight: 600">{{ displayTitle }}</span>
           <span class="wb-soft wb-trunc">
-            {{ displayProvider?.displayName || props.node.attrs.provider || '音乐' }}
+            {{ displayProvider?.displayName || displayProviderId || '音乐' }}
             <template v-if="displaySubtitle"> · {{ displaySubtitle }}</template>
           </span>
         </div>
       </div>
 
       <div class="wb-row">
-        <VTag>{{ formatResourceKind(props.node.attrs.kind || form.kind) }}</VTag>
+        <VTag>{{ formatResourceKind(displayKind) }}</VTag>
         <div class="wb-card-actions">
-          <button type="button" class="wb-icon-btn" title="编辑" aria-label="编辑卡片" @click="editing = true">
+          <button type="button" class="wb-icon-btn" title="编辑" aria-label="编辑卡片" @click="openEdit">
             <RiEditLine />
           </button>
           <button type="button" class="wb-icon-btn" title="移除" aria-label="移除卡片" @click="deleteNode">
@@ -517,7 +692,7 @@ onBeforeUnmount(() => {
             <VButton
               v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
               size="xs"
-              @click="editing = false"
+              @click="cancelEdit"
             >
               取消
             </VButton>

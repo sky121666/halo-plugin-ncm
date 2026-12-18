@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import reactor.core.publisher.Mono;
 
 class KugouPlaylistMutationsTest {
@@ -131,8 +133,16 @@ class KugouPlaylistMutationsTest {
         assertThat(removedIds).containsExactly(75L, 74L);
     }
 
-    @Test
-    void addingTracksUsesTheCurrentAccountsPlaylistAndRejectsAnUpstreamFailure() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{\"status\":0,\"error_code\":45059}|PROTOCOL_ERROR",
+        "{\"error_code\":0}|PROTOCOL_ERROR",
+        "{\"status\":1,\"data\":{\"status\":0}}|PROTOCOL_ERROR",
+        "{\"status\":1,\"error_code\":9,\"data\":{\"errcode\":20017}}|REBIND_REQUIRED",
+        "{\"status\":1,\"error_code\":9,\"errcode\":34139}|RATE_LIMITED"
+    })
+    void addingTracksUsesTheCurrentAccountsPlaylistAndRejectsAnUpstreamFailure(String reply, MusicErrorCode expected) {
+        var writes = new ArrayList<String>();
         var provider = new KugouProvider(req -> switch (path(req)) {
             case "/v7/get_all_list" -> ok("""
                 {"status":1,"data":{"info":[
@@ -143,14 +153,16 @@ class KugouPlaylistMutationsTest {
                 assertThat(payload.path("listid").asInt()).isEqualTo(7);
                 assertThat(payload.path("userid").asLong()).isEqualTo(101);
                 assertThat(payload.path("data").path(0).path("hash").asText()).isEqualTo(HASH);
-                return response("{\"status\":0,\"error_code\":45059}");
+                writes.add(path(req));
+                return response(reply);
             });
             default -> throw new AssertionError(path(req));
         }, Instant::now);
 
         assertThatThrownBy(() -> provider.addTracksToPlaylist(USER, "owned_gid", List.of(HASH)).block())
             .isInstanceOfSatisfying(MusicException.class, error -> assertThat(error.errorCode())
-                .isEqualTo(MusicErrorCode.PROTOCOL_ERROR));
+                .isEqualTo(expected));
+        assertThat(writes).containsExactly("/cloudlist.service/v6/add_song");
     }
 
     private static Mono<SafeHttpClient.Response> ok(String json) {

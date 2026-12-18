@@ -13,9 +13,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import reactor.core.publisher.Mono;
 
 final class NeteaseXeapi {
@@ -28,6 +31,12 @@ final class NeteaseXeapi {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private static final int MAX_KEYS = 256;
+    private static final Duration KEY_TTL = Duration.ofMinutes(30);
+
+    private record CachedKey(RegisteredKey key, Instant expiresAt) {}
+
+    private final ConcurrentHashMap<String, CachedKey> keys = new ConcurrentHashMap<>();
     private final SafeHttpClient http;
     private final MusicClock clock;
 
@@ -36,9 +45,47 @@ final class NeteaseXeapi {
         this.clock = clock;
     }
 
-    Mono<JsonNode> execute(String path, Map<String, String> form, String cookie, String appVersion) {
+    Mono<JsonNode> execute(String path, Map<String, String> form, String cookie, String appVersion, boolean readOnly) {
         String deviceId = extractCookieValue(cookie, "deviceId");
+        return Mono.defer(() -> {
+            CachedKey cached = deviceId == null ? null : keys.get(deviceId);
+            if (cached == null || !clock.now().isBefore(cached.expiresAt())) {
+                return fresh(deviceId, path, form, cookie, appVersion);
+            }
+            return send(cached.key(), deviceId, path, form, cookie, appVersion)
+                .onErrorResume(error -> {
+                    if (error instanceof MusicException ex && ex.errorCode() != MusicErrorCode.PROTOCOL_ERROR
+                        && ex.errorCode() != MusicErrorCode.UPSTREAM_UNAVAILABLE
+                        && ex.errorCode() != MusicErrorCode.TIMEOUT) {
+                        return Mono.error(error);
+                    }
+                    keys.remove(deviceId, cached);
+                    if (!readOnly) {
+                        return Mono.error(error);
+                    }
+                    return fresh(deviceId, path, form, cookie, appVersion);
+                });
+        });
+    }
+
+    private Mono<JsonNode> fresh(String deviceId, String path, Map<String, String> form, String cookie, String appVersion) {
         return registration(deviceId).flatMap(key -> {
+            CachedKey entry = new CachedKey(key, clock.now().plus(KEY_TTL));
+            return send(key, deviceId, path, form, cookie, appVersion)
+                .doOnNext(ignored -> remember(deviceId, entry));
+        });
+    }
+
+    private synchronized void remember(String deviceId, CachedKey entry) {
+        if (keys.size() >= MAX_KEYS && !keys.containsKey(deviceId)) {
+            keys.keySet().stream().findFirst().ifPresent(keys::remove);
+        }
+        keys.put(deviceId, entry);
+    }
+
+    private Mono<JsonNode> send(RegisteredKey key, String deviceId, String path, Map<String, String> form,
+        String cookie, String appVersion) {
+        return Mono.defer(() -> {
             Map<String, String> envelope = new LinkedHashMap<>();
             String content = formEncode(form);
             if (!content.isEmpty()) {

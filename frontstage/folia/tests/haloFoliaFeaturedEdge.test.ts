@@ -1,5 +1,10 @@
+// @vitest-environment jsdom
 // AGPL-3.0 · featured discovery store edge cases:
 // empty payloads, error retry, single-flight and stale-data behavior.
+import { createInstance } from 'i18next';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -110,5 +115,59 @@ describe('Featured discovery store edge cases', () => {
             hasFeatured: false, hasBoundProvider: false, activeSupportsExplore: false,
             defaultHomeTab: 'folia', showMyPlaylistsTab: false,
         })).toBe('keep');
+    });
+
+    it('localizes featured tab, fallback title and empty message when i18n switches languages', async () => {
+        vi.resetModules();
+        const i18n = createInstance();
+        await i18n.use(initReactI18next).init({
+            lng: 'zh-CN',
+            fallbackLng: 'zh-CN',
+            resources: {
+                'zh-CN': {
+                    translation: {
+                        home: {
+                            featuredTab: '精选',
+                            featuredFallbackTitle: '精选歌单',
+                            featuredEmpty: '暂无站长精选歌单',
+                        },
+                    },
+                },
+                en: {
+                    translation: {
+                        home: {
+                            featuredTab: 'Featured',
+                            featuredFallbackTitle: 'Featured Playlist',
+                            featuredEmpty: 'No featured playlists yet',
+                        },
+                    },
+                },
+            },
+        });
+        api.fetchHaloFeatured.mockResolvedValueOnce([
+            { encodedRef: 'ref-untitled', title: '', order: 1, published: true },
+        ]);
+        const store = await import('../../../src/halo/haloFeaturedStore');
+        await store.loadHaloFeaturedPlaylists();
+        const { useHaloFeaturedHome } = await import('../../../src/halo/useHaloFeaturedHome');
+
+        let latest!: ReturnType<typeof useHaloFeaturedHome>;
+        const Probe = () => {
+            latest = useHaloFeaturedHome();
+            return null;
+        };
+
+        renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(Probe)));
+        expect(latest.label).toBe('精选');
+        expect(latest.extraTab?.label).toBe('精选');
+        expect(latest.emptyMessage).toBe('暂无站长精选歌单');
+        expect(latest.items[0]?.name).toBe('精选歌单');
+
+        await i18n.changeLanguage('en');
+        renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(Probe)));
+        expect(latest.label).toBe('Featured');
+        expect(latest.extraTab?.label).toBe('Featured');
+        expect(latest.emptyMessage).toBe('No featured playlists yet');
+        expect(latest.items[0]?.name).toBe('Featured Playlist');
     });
 });

@@ -733,10 +733,10 @@ class NeteaseWebProviderTest {
         var fixture = new Fixture(registration(), encrypted("homepage/daily/song/config/get", """
             {"code":200,"data":{"categorys":[{"categoryId":4,"categoryName":"语种",
               "tagVOList":[{"tagId":17,"tagName":"华语"}]},{"categoryId":5,"tagVOList":[]}]}}
-            """), registration(), encrypted("homepage/category/daily/song/list", """
+            """), encrypted("homepage/category/daily/song/list", """
                 {"code":200,"data":{"dailySongs":[{"id":745,"name":"风格日推","artists":[{"id":51,"name":"歌手"}]}],
                  "tags":{"categoryId":4,"categoryName":"语种","tagVOList":[{"tagId":17,"tagName":"华语"}]}}}
-                """), registration(), encrypted("homepage/daily/song/tag/save", """
+                """), encrypted("homepage/daily/song/tag/save", """
                     {"code":200,"data":{"saveSuccess":false}}
                     """));
 
@@ -823,8 +823,12 @@ class NeteaseWebProviderTest {
     }
 
     private static Call registration() {
+        return registration("device");
+    }
+
+    private static Call registration(String deviceId) {
         return new Call(KEY_URL, false, request -> {
-            assertThat(request.headers().get("Cookie").getFirst()).isEqualTo("deviceId=device");
+            assertThat(request.headers().get("Cookie").getFirst()).isEqualTo("deviceId=" + deviceId);
             String nonce = form(request).get("nonce");
             String timestamp = "1700000000000";
             return """
@@ -889,5 +893,125 @@ class NeteaseWebProviderTest {
     private static void assertError(org.assertj.core.api.ThrowableAssert.ThrowingCallable operation, MusicErrorCode code) {
         assertThatThrownBy(operation).isInstanceOfSatisfying(MusicException.class,
             error -> assertThat(error.errorCode()).isEqualTo(code));
+    }
+
+    @Test
+    void rejectsQrWithoutMusicUAndUsesDistinctRequestIdsAtFixedTime() {
+        var ids = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+        var provider = new NeteaseProvider(req -> {
+            ids.add(NeteaseProvider.extractCookieValue(req.headers().get("Cookie").getFirst(), "requestId"));
+            return Mono.just(new SafeHttpClient.Response(200, Map.of("Set-Cookie", List.of("NMTID=n", "MUSIC_U= ")),
+                "{\"code\":803}".getBytes(StandardCharsets.UTF_8)));
+        }, () -> Instant.EPOCH);
+        IntStream.range(0, 16).parallel().forEach(i -> {
+            var result = provider.pollAuth("qr", null, null, Map.of("unikey", "k"), Map.of()).block();
+            assertThat(result.state().name()).isEqualTo("REJECTED");
+            assertThat(result.upstreamErrorKey()).isEqualTo("missing_cookie");
+            assertThat(result.credentialFields()).isEmpty();
+        });
+        assertThat(ids).hasSize(16);
+        assertError(() -> provider.confirmAuth("qr", null, null, Map.of(), Map.of("cookie", "NMTID=n"), Map.of()).block(),
+            MusicErrorCode.CONFLICT);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8821", "8810"})
+    void suggestsQrForLoginRestrictions(int code) {
+        var provider = new NeteaseProvider(req -> Mono.just(new SafeHttpClient.Response(200, Map.of(),
+            ("{\"code\":" + code + "}").getBytes(StandardCharsets.UTF_8))), Instant::now);
+        var input = Map.of("phone", "13800000000", "captcha", "1234");
+        for (boolean start : List.of(true, false)) {
+            assertThatThrownBy(() -> {
+                if (start) provider.startAuth("sms", null, null, input, Map.of()).block();
+                else provider.confirmAuth("sms", null, null, input, Map.of(), Map.of()).block();
+            }).isInstanceOfSatisfying(MusicException.class, error -> {
+                assertThat(error.errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN);
+                assertThat(error.getMessage()).contains("扫码", String.valueOf(code));
+            });
+        }
+    }
+
+    @Test
+    void playlistConflictDoesNotReplayWrite() {
+        var fixture = new Fixture(call("/weapi/w/nuser/account/get", ACCOUNT),
+            call("/weapi/v6/playlist/detail", """
+                {"code":200,"playlist":{"id":52,"privacy":0,"creator":{"userId":17}}}
+                """), call("/weapi/playlist/manipulate/tracks", """
+                {"status":200,"body":{"code":512}}
+                """));
+        assertThatThrownBy(() -> fixture.provider.addTracksToPlaylist(USER, "52", List.of("42")).block())
+            .isInstanceOfSatisfying(MusicException.class, error -> {
+                assertThat(error.errorCode()).isEqualTo(MusicErrorCode.CONFLICT);
+                assertThat(error.getMessage()).contains("512", "刷新");
+            });
+        fixture.assertExhausted();
+    }
+
+    @Test
+    void refreshesCachedKeyOnceOnBadPayloadAndExpiresAfterThirtyMinutes() {
+        String path = "homepage/daily/song/config/get";
+        Call ok = encrypted(path, "{\"code\":200,\"data\":{\"categorys\":[]}}");
+        Call bad = encrypted(path, "broken");
+        var fixture = new Fixture(registration(), ok, bad, registration(), bad, registration(), ok, registration(), ok);
+        var read = fixture.provider.getDailyStyleGroups(USER);
+        read.block();
+        assertError(read::block, MusicErrorCode.PROTOCOL_ERROR);
+        read.block();
+        fixture.advance(Duration.ofMinutes(30));
+        read.block();
+        fixture.assertExhausted();
+    }
+
+    @Test
+    void verifiedKeysAreScopedToTheDeviceAndFailedRegistrationsAreNotReused() {
+        Call ok = encrypted("homepage/daily/song/config/get", """
+            {"code":200,"data":{"categorys":[]}}
+            """);
+        var fixture = new Fixture(registration(), ok, new Call(KEY_URL, false, request -> """
+            {"code":200,"data":{"signature":"invalid","timestamp":"1700000000000"}}
+            """), registration("other"), ok, ok);
+        var other = CallerContext.user("tester", "other", null, null, null,
+            Map.of("cookie", "MUSIC_U=fixture"), Map.of("deviceId", "other"));
+        fixture.provider.getDailyStyleGroups(USER).block();
+        assertError(() -> fixture.provider.getDailyStyleGroups(other).block(), MusicErrorCode.PROTOCOL_ERROR);
+        fixture.provider.getDailyStyleGroups(other).block();
+        fixture.provider.getDailyStyleGroups(USER).block();
+        fixture.assertExhausted();
+    }
+
+    @Test
+    void xeapiWriteDoesNotReplayAfterCachedKeyFailureAndEvictsKey() {
+        var requests = new java.util.ArrayList<String>();
+        var saveCalls = new AtomicInteger();
+        var provider = new NeteaseProvider(request -> {
+            requests.add(request.url());
+            if (KEY_URL.equals(request.url())) {
+                String nonce = form(request).get("nonce");
+                String timestamp = "1700000000000";
+                String body = """
+                    {"code":200,"data":{"timestamp":"%s","signature":"%s","encryptedData":"%s"}}
+                    """.formatted(timestamp, NeteaseCrypto.xeapiKeySignature(timestamp, nonce), KEY_CIPHERTEXT);
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), body.getBytes(StandardCharsets.UTF_8)));
+            }
+            if ((XEAPI_BASE + "homepage/daily/song/tag/save").equals(request.url())) {
+                saveCalls.incrementAndGet();
+                return Mono.error(new MusicException(MusicErrorCode.TIMEOUT, "save timeout"));
+            }
+            assertThat(request.url()).isEqualTo(XEAPI_BASE + "homepage/daily/song/config/get");
+            return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                "{\"code\":200,\"data\":{\"categorys\":[]}}".getBytes(StandardCharsets.UTF_8)));
+        }, () -> Instant.parse("2026-12-10T00:00:00Z"));
+
+        provider.getDailyStyleGroups(USER).block();
+        assertError(() -> provider.setDailyStyle(USER, new DailyStyleSelection("1", List.of("2"))).block(),
+            MusicErrorCode.TIMEOUT);
+        assertThat(saveCalls.get()).isEqualTo(1);
+        provider.getDailyStyleGroups(USER).block();
+        assertThat(requests).containsExactly(
+            KEY_URL,
+            XEAPI_BASE + "homepage/daily/song/config/get",
+            XEAPI_BASE + "homepage/daily/song/tag/save",
+            KEY_URL,
+            XEAPI_BASE + "homepage/daily/song/config/get");
     }
 }

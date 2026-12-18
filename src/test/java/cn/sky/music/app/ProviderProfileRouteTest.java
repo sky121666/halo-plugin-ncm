@@ -70,9 +70,9 @@ class ProviderProfileRouteTest {
             """
             {"status":1,"data":{"user_info":{"userid":17,"nickname":"Fresh","is_vip":1}}}
             """, """
-            {"status":0,"error_code":20010}
+            {"status":0,"error_code":20018}
             """, """
-            {"status":0,"error_code":20028}
+            {"status":0,"error_code":20010}
             """, """
             {"status":1,"data":{}}
             """),

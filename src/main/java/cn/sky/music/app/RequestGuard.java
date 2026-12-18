@@ -120,7 +120,7 @@ public class RequestGuard {
                     .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.AUTH_REQUIRED, "Halo user no longer exists")))
                     .flatMap(user -> {
                         String ownerKey = AccountPoolService.deriveOwnerKey(user);
-                        if (Boolean.TRUE.equals(user.getSpec().getDisabled())) {
+                        if (user.getSpec() != null && Boolean.TRUE.equals(user.getSpec().getDisabled())) {
                             return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Halo user is disabled"));
                         }
                         Mono<Set<String>> liveRolesMono = resolveAuthoritativeRoles(username, user, authRoles);
@@ -136,6 +136,40 @@ public class RequestGuard {
                     });
             })
             .defaultIfEmpty(ResolvedCaller.anonymous());
+    }
+
+    /**
+     * 基于最初解析的身份快照实时回查 Halo {@link User} 与权威角色（不依赖 HTTP 请求或 SecurityContext），
+     * 用于已建立媒体长流传输期间的周期性授权复核。
+     */
+    public Mono<ResolvedCaller> refreshCaller(ResolvedCaller initial) {
+        if (initial == null || !initial.authenticated()) {
+            return Mono.just(ResolvedCaller.anonymous());
+        }
+        String username = initial.username();
+        if (username == null || username.isBlank() || "anonymousUser".equals(username)) {
+            return Mono.error(new MusicException(MusicErrorCode.AUTH_REQUIRED, "Halo user no longer exists"));
+        }
+        Set<String> fallbackRoles = initial.roles() == null || initial.roles().liveUserRoles() == null
+            ? Set.of()
+            : initial.roles().liveUserRoles();
+        return client.fetch(User.class, username)
+            .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.AUTH_REQUIRED, "Halo user no longer exists")))
+            .flatMap(user -> {
+                String ownerKey = AccountPoolService.deriveOwnerKey(user);
+                if (!ownerKey.equals(initial.ownerKey())) {
+                    return Mono.error(new MusicException(MusicErrorCode.AUTH_EXPIRED, "Halo user generation changed"));
+                }
+                if (user.getSpec() != null && Boolean.TRUE.equals(user.getSpec().getDisabled())) {
+                    return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN, "Halo user is disabled"));
+                }
+                return resolveAuthoritativeRoles(username, user, fallbackRoles).map(liveRoles -> {
+                    CallerRoles cr = initial.roles() != null && initial.roles().patToken()
+                        ? CallerRoles.pat(liveRoles, initial.roles().tokenRoles())
+                        : CallerRoles.session(liveRoles);
+                    return new ResolvedCaller(true, username, ownerKey, cr);
+                });
+            });
     }
 
     public Mono<ResolvedCaller> requireAuthenticated(ServerRequest req) {

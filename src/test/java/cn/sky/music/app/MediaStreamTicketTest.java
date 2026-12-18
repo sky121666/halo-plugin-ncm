@@ -19,6 +19,8 @@ import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.PoolAdmission;
+import cn.sky.music.core.pool.ProviderAccountPool;
+import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.core.security.SecretBox;
@@ -38,6 +40,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -63,7 +66,12 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import run.halo.app.core.extension.User;
 import run.halo.app.extension.ConfigMap;
+import run.halo.app.extension.Metadata;
 import run.halo.app.extension.ReactiveExtensionClient;
 
 /**
@@ -394,6 +402,48 @@ class MediaStreamTicketTest {
     }
 
     @Test
+    void stalledCoverRevalidationTimesOutAndReleasesCoverSlot() {
+        byte[] pngBytes = new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 };
+        streamResponse = new SafeHttpClient.StreamResponse(200,
+            Map.of(HttpHeaders.CONTENT_TYPE, List.of("image/png")),
+            Flux.just(pngBytes));
+
+        String ref = encoded(serverId, ResourceKind.PLAYLIST, PLAYLIST_ID);
+        var response = web.get().uri("/music/v1/catalog/" + ref + "?limit=1").exchange()
+            .expectStatus().isOk().expectBody(Map.class).returnResult().getResponseBody();
+        assertThat(response).isNotNull();
+        String coverUrl = ((String) ((Map<?, ?>) response.get("summary")).get("coverUrl")).split("#", 2)[0];
+
+        var cancelled = new AtomicInteger();
+        doReturn(Mono.never().doOnCancel(cancelled::incrementAndGet))
+            .when(access).revalidateMediaTicket(any(), any(), any());
+
+        // 超过默认单 IP 封面上限（16），验证每次超时都会立即归还封面并发槽位
+        for (int i = 0; i < 18; i++) {
+            var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(coverUrl));
+            StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
+                .expectSubscription()
+                .expectNoEvent(POLL.minusSeconds(1))
+                .thenAwait(Duration.ofSeconds(1))
+                .expectComplete().verify(Duration.ofSeconds(3));
+            assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
+        }
+        assertThat(cancelled).hasValue(18);
+
+        doReturn(Mono.empty()).when(access).revalidateMediaTicket(any(), any(), any());
+        var emptyExchange = MockServerWebExchange.from(MockServerHttpRequest.get(coverUrl));
+        mediaHandler.handle(emptyExchange).block(Duration.ofSeconds(3));
+        assertThat(emptyExchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        org.mockito.Mockito.doCallRealMethod().when(access).revalidateMediaTicket(any(), any(), any());
+        streamResponse = new SafeHttpClient.StreamResponse(200,
+            Map.of(HttpHeaders.CONTENT_TYPE, List.of("image/png")),
+            Flux.just(pngBytes));
+        web.get().uri(coverUrl).exchange().expectStatus().isOk()
+            .expectBody(byte[].class).isEqualTo(pngBytes);
+    }
+
+    @Test
     void hardCapEndsTheStreamEvenWithoutAnyAuthorizationChange() {
         var exchange = range(playUrl());
         StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange))
@@ -403,6 +453,101 @@ class MediaStreamTicketTest {
             .expectComplete().verify(Duration.ofSeconds(3));
         assertThat(chunks.currentSubscriberCount()).isZero();
         verifyNoInteractions(traffic);
+    }
+
+    @Test
+    void disablingHaloUserEndsAnEstablishedPersonalStreamWithinThePollInterval() {
+        var bound = setupPersonalUserStream(AudiencePolicy.Mode.AUTHENTICATED, Set.of());
+        var exchange = range(bound.url());
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(bound.auth())))
+            .expectSubscription()
+            .then(() -> emit("1234"))
+            .then(() -> {
+                User updated = fake.client().fetch(User.class, "alice").block();
+                assertThat(updated).isNotNull();
+                updated.getSpec().setDisabled(true);
+                fake.client().update(updated).block();
+            })
+            .expectNoEvent(POLL.minusSeconds(1))
+            .thenAwait(Duration.ofSeconds(1))
+            .expectComplete().verify(Duration.ofSeconds(3));
+        assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("1234");
+        assertThat(chunks.currentSubscriberCount()).isZero();
+        verify(traffic).record("subsonic", "AUDIO", 4);
+        verifyStreamFinished();
+    }
+
+    @Test
+    void revokingRequiredRoleEndsAnEstablishedPersonalStreamWithinThePollInterval() {
+        var bound = setupPersonalUserStream(AudiencePolicy.Mode.ROLE_ALLOWLIST, Set.of("music-member"));
+        var exchange = range(bound.url());
+        StepVerifier.withVirtualTime(() -> mediaHandler.handle(exchange)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(bound.auth())))
+            .expectSubscription()
+            .then(() -> emit("1234"))
+            .then(() -> {
+                User updated = fake.client().fetch(User.class, "alice").block();
+                assertThat(updated).isNotNull();
+                updated.getMetadata().setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[]"));
+                fake.client().update(updated).block();
+            })
+            .expectNoEvent(POLL.minusSeconds(1))
+            .thenAwait(Duration.ofSeconds(1))
+            .expectComplete().verify(Duration.ofSeconds(3));
+        assertThat(exchange.getResponse().getBodyAsString().block()).isEqualTo("1234");
+        assertThat(chunks.currentSubscriberCount()).isZero();
+        verify(traffic).record("subsonic", "AUDIO", 4);
+        verifyStreamFinished();
+    }
+
+    private record PersonalStreamSetup(UsernamePasswordAuthenticationToken auth, String url) {
+    }
+
+    private PersonalStreamSetup setupPersonalUserStream(AudiencePolicy.Mode bindMode, Set<String> bindRoles) {
+        User user = new User();
+        Metadata md = new Metadata();
+        md.setName("alice");
+        md.setCreationTimestamp(now.get());
+        md.setAnnotations(Map.of("rbac.authorization.halo.run/role-names", "[\"music-member\"]"));
+        user.setMetadata(md);
+        User.UserSpec userSpec = new User.UserSpec();
+        userSpec.setDisabled(false);
+        user.setSpec(userSpec);
+        fake.client().create(user).block();
+
+        String owner = AccountPoolService.deriveOwnerKey(user);
+        String secretName = "personal-secret-alice";
+        secretStore.createImmutable(new V1SecretStore.SecretMeta(
+                secretName, "subsonic", "cred", owner, serverId, now.get().plusSeconds(3600), false, "personal"),
+            Map.of("authType", "apiKey", "apiKey", "user-key")).block();
+
+        ProviderAccountPool pool = poolService.getOrCreatePool("subsonic").block();
+        assertThat(pool).isNotNull();
+        pool.getSpec().setEnabled(true);
+        pool.getSpec().setBindMode(bindMode);
+        pool.getSpec().setBindRoles(new java.util.LinkedHashSet<>(bindRoles));
+        ProviderAccountPool.Binding binding = new ProviderAccountPool.Binding();
+        binding.setSecretName(secretName);
+        binding.setBindingId("alice-b1");
+        binding.setServerId(serverId);
+        binding.setAuthzEpoch(1L);
+        pool.getSpec().getBindings().put(owner, binding);
+        fake.client().update(pool).block();
+
+        var authToken = new UsernamePasswordAuthenticationToken("alice", "n/a", List.of(
+            new SimpleGrantedAuthority("ROLE_authenticated"),
+            new SimpleGrantedAuthority("ROLE_music-member")));
+        var guard = new RequestGuard(fake.client(), null);
+        var resolvedAuth = guard.resolveCaller(null)
+            .flatMap(caller -> access.resolvePersonal("subsonic", caller, false))
+            .contextWrite(ReactiveSecurityContextHolder.withAuthentication(authToken))
+            .block();
+        assertThat(resolvedAuth).isNotNull();
+        ResourceRef mediaRef = new ResourceRef("subsonic", serverId, ResourceKind.MEDIA, TRACK_ID);
+        String url = "/music/v1/media/" + ResourceRefCodec.encode(mediaRef)
+            + "?ticket=" + access.issueMediaTicket(resolvedAuth, mediaRef);
+        return new PersonalStreamSetup(authToken, url);
     }
 
     private WebTestClient frontend(SafeHttpClient http) {

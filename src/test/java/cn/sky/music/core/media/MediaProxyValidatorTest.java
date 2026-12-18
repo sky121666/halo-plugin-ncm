@@ -15,10 +15,13 @@ class MediaProxyValidatorTest {
     void enforcesSingleRangeRfc9110AndRejectsMultiRangeOrZeroSuffix() {
         assertThat(MediaProxyValidator.validateClientRangeHeader(null)).isNull();
         assertThat(MediaProxyValidator.validateClientRangeHeader("bytes=0-1023")).isEqualTo("bytes=0-1023");
+        assertThat(MediaProxyValidator.validateClientRangeHeader("Bytes=0-15")).isEqualTo("bytes=0-15");
+        assertThat(MediaProxyValidator.validateClientRangeHeader("BYTES=512-")).isEqualTo("bytes=512-");
         assertThat(MediaProxyValidator.validateClientRangeHeader("bytes=512-")).isEqualTo("bytes=512-");
         assertThat(MediaProxyValidator.validateClientRangeHeader("bytes=-500")).isEqualTo("bytes=-500");
+        assertThat(MediaProxyValidator.validateClientRangeHeader("ByTeS=-16")).isEqualTo("bytes=-16");
 
-        for (String bad : new String[] {"bytes=0-10,20-30", "bytes=-0", "bytes=100-50", "items=0-5"}) {
+        for (String bad : new String[] {"bytes=0-10,20-30", "bytes=-0", "Bytes=-0", "bytes=100-50", "items=0-5"}) {
             assertThatThrownBy(() -> MediaProxyValidator.validateClientRangeHeader(bad))
                 .isInstanceOf(MusicException.class)
                 .extracting(e -> ((MusicException) e).errorCode())
@@ -26,6 +29,8 @@ class MediaProxyValidatorTest {
         }
 
         assertThatCode(() -> MediaProxyValidator.assertValidContentRange("bytes 0-99/100")).doesNotThrowAnyException();
+        assertThatCode(() -> MediaProxyValidator.assertValidContentRange("Bytes 0-99/100")).doesNotThrowAnyException();
+        assertThatCode(() -> MediaProxyValidator.assertValidContentRange("BYTES 0-99/*")).doesNotThrowAnyException();
         assertThatThrownBy(() -> MediaProxyValidator.assertValidContentRange("bytes 0-100/100"))
             .isInstanceOf(MusicException.class);
         assertThatThrownBy(() -> MediaProxyValidator.assertValidContentRange("bytes 50-10/100"))

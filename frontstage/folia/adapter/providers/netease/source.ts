@@ -12,10 +12,10 @@ export default {
         order: 10,
         name: '网易云',
         credit: {
-            name: 'NeteaseCloudMusicApiEnhanced',
+            name: 'NeteaseCloudMusicApi (MFC-Creations)',
             usage: '网易云音乐协议与加解密参考',
             license: 'MIT',
-            href: 'https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced',
+            href: 'https://github.com/MFC-Creations/NeteaseCloudMusicApi',
         },
     },
     badgeColor: '#E11D48',

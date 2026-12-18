@@ -61,10 +61,12 @@ public final class MusicHeadProcessors {
     @Component
     public static class CardHeadProcessor implements TemplateHeadProcessor {
         private final String assetVersion;
+        private final MusicSettings settings;
 
-        public CardHeadProcessor(PluginContext ctx) {
+        public CardHeadProcessor(PluginContext ctx, MusicSettings settings) {
             String ver = Objects.requireNonNullElse(ctx.getVersion(), "1");
             this.assetVersion = ver + "-" + computeAssetHash("static/card.css", "static/card.js");
+            this.settings = settings;
         }
 
         @Override
@@ -73,7 +75,7 @@ public final class MusicHeadProcessors {
             if (!ARTICLE_TEMPLATES.contains(tpl)) {
                 return Mono.empty();
             }
-            return Mono.fromRunnable(() -> {
+            return settings.frontstage().flatMap(front -> Mono.fromRunnable(() -> {
                 IModelFactory f = context.getModelFactory();
                 String v = "?v=" + assetVersion;
                 Map<String, String> css = new LinkedHashMap<>();
@@ -86,9 +88,10 @@ public final class MusicHeadProcessors {
                 js.put("defer", "defer");
                 js.put("data-music-card-api", "/music/v1/cards/");
                 js.put("data-legacy-card-api", "/music/card/");
+                js.put("data-music-page-enabled", String.valueOf(front.pageEnabled()));
                 model.add(f.createOpenElementTag("script", js, AttributeValueQuotes.DOUBLE, false));
                 model.add(f.createCloseElementTag("script"));
-            });
+            }));
         }
     }
 

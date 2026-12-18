@@ -1,12 +1,12 @@
 // 用上游代码生成对比测试样本（固定随机数）
 // 用法：
-//   git clone https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced /tmp/api-enhanced
-//   cd /tmp/api-enhanced && pnpm install
-//   node tools/gen-vectors.js /tmp/api-enhanced > src/test/resources/vectors.json
+//   git clone https://github.com/MFC-Creations/NeteaseCloudMusicApi /tmp/NeteaseCloudMusicApi
+//   cd /tmp/NeteaseCloudMusicApi && pnpm install
+//   node tools/gen-vectors.js /tmp/NeteaseCloudMusicApi > src/test/resources/vectors.json
 const path = require('path')
 const root = process.argv[2]
 if (!root) {
-  console.error('用法: node tools/gen-vectors.js <api-enhanced 目录>')
+  console.error('用法: node tools/gen-vectors.js <NeteaseCloudMusicApi 目录>')
   process.exit(1)
 }
 const nodeCrypto = require('crypto')

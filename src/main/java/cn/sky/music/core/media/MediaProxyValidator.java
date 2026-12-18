@@ -25,8 +25,8 @@ public final class MediaProxyValidator {
         "image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"
     );
 
-    private static final Pattern SINGLE_RANGE = Pattern.compile("^bytes=(?:(\\d+)-(\\d*)|-(\\d+))$");
-    private static final Pattern CONTENT_RANGE = Pattern.compile("^bytes (\\d+)-(\\d+)/(\\*|\\d+)$");
+    private static final Pattern SINGLE_RANGE = Pattern.compile("^bytes=(?:(\\d+)-(\\d*)|-(\\d+))$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CONTENT_RANGE = Pattern.compile("^bytes (\\d+)-(\\d+)/(\\*|\\d+)$", Pattern.CASE_INSENSITIVE);
 
     private MediaProxyValidator() {
     }

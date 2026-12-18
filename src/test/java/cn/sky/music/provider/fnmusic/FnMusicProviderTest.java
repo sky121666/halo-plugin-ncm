@@ -418,6 +418,11 @@ class FnMusicProviderTest {
         CallerContext second = CallerContext.user("same-user", "bind-b", UUID.randomUUID().toString(),
             "https://nas.example/b/music", null, Map.of("musicToken", "fixture-b"), Map.of());
         var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("same%2Bid&page=1&size=2")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":3,"list":[{},{}]}}
+                    """);
+            }
             if (req.url().endsWith("/track/artist-detail/list?artistGUID=same%2Bid&page=2&size=2")) {
                 assertThat(req.url()).startsWith("https://nas.example/a/music/api/v1/");
                 assertThat(req.serverId()).isEqualTo(first.serverId());
@@ -697,14 +702,24 @@ class FnMusicProviderTest {
             if (req.url().endsWith("/playlist/list")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"pl-1\",\"name\":\"自建歌单\",\"coverId\":\"playlist_c1\",\"trackCount\":1}],\"total\":1}}");
             }
-            if (req.url().contains("/track/list?page=1&size=1")) {
+            if (req.url().contains("/track/list?page=1&size=1&")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"tr-1\",\"title\":\"Song A\",\"coverId\":\"track_a\"}],\"total\":42}}");
             }
             if (req.url().contains("/favorite-track/list?page=1&size=1")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"tr-fav\",\"title\":\"Fav A\",\"album\":{\"guid\":\"al-1\",\"name\":\"Alb 1\",\"coverId\":\"album_f\"}}],\"total\":5}}");
             }
+            if (req.url().contains("/album/list?page=1&size=50")) {
+                return jsonOk("""
+                    {"code":0,"data":{"total":51,"list":[%s]}}
+                    """.formatted(String.join(",", java.util.Collections.nCopies(50, "{}"))));
+            }
             if (req.url().contains("/album/list?page=2&size=50")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"al-51\",\"name\":\"Page 2 Album\",\"coverId\":\"album_51\"}],\"total\":51}}");
+            }
+            if (req.url().contains("/track/list?page=1&size=10")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[{},{},{},{},{},{},{},{},{},{}]}}
+                    """);
             }
             if (req.url().contains("/track/list?page=2&size=10")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"tr-11\",\"title\":\"Song 11\",\"artists\":[{\"guid\":\"ar-1\",\"name\":\"Singer 1\"}],\"album\":{\"guid\":\"al-2\",\"name\":\"Alb 2\",\"coverId\":\"album_2\"},\"duration\":245000,\"accessStatus\":0},{\"guid\":\"tr-12\",\"title\":\"Missing File\",\"accessStatus\":1,\"duration\":1478}],\"total\":15}}");
@@ -852,6 +867,11 @@ class FnMusicProviderTest {
         List<SafeHttpClient.Request> requests = new ArrayList<>();
         SafeHttpClient stub = req -> {
             requests.add(req);
+            if (req.url().contains("/search/track?q=hi&page=1&size=10")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[{},{},{},{},{},{},{},{},{},{}]}}
+                    """);
+            }
             if (req.url().contains("/search/track?q=hi&page=2&size=10")) {
                 return jsonOk("{\"code\":0,\"data\":{\"list\":[{\"guid\":\"tr-s1\",\"title\":\"Found\",\"duration\":123000}],\"total\":25}}");
             }
@@ -963,5 +983,88 @@ class FnMusicProviderTest {
 
     private static String md5Hex(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes));
+    }
+
+    @Test
+    void acceptsLyricsTextAndIgnoresMetadataOnlyObjects() {
+        var provider = new FnMusicProvider(req -> jsonOk(req.url().endsWith("empty") ? """
+            {"code":0,"data":{"list":[{"guid":"meta","lyrics":{"id":42}}]}}
+            """ : """
+            {"code":0,"data":{"list":[{"guid":"song","lyrics":"[00:01]hello"}]}}
+            """), Instant::now);
+        assertThat(provider.getLyrics(personalContext(), "song").block().tracks())
+            .extracting(track -> track.fallbackText()).containsExactly("hello");
+        assertThat(provider.getLyrics(personalContext(), "empty").block().tracks()).isEmpty();
+    }
+
+    @Test
+    void followsPlaylistTotalAndRejectsRepeatedPages() {
+        for (boolean repeat : List.of(false, true)) {
+            var provider = new FnMusicProvider(req -> {
+                if (!req.url().contains("/playlist/list")) return jsonOk("""
+                    {"code":0,"data":{"total":0}}
+                    """);
+                String id = !repeat && req.url().endsWith("page=2&size=1") ? "b" : "a";
+                return jsonOk("""
+                    {"code":0,"data":{"total":2,"list":[{"guid":"%s"}]}}
+                    """.formatted(id));
+            }, Instant::now);
+            if (repeat) {
+                assertThatThrownBy(() -> provider.getUserPlaylists(personalContext()).block())
+                    .isInstanceOf(MusicException.class).hasMessageContaining("重复");
+            } else {
+                assertThat(provider.getUserPlaylists(personalContext()).block())
+                    .extracting(item -> item.ref().itemId()).endsWith("a", "b");
+            }
+        }
+    }
+
+    @Test
+    void continuesBeyondAServerPageCap() {
+        var provider = new FnMusicProvider(req -> {
+            int page = Integer.parseInt(req.url().split("page=")[1].split("&")[0]);
+            return jsonOk("""
+                {"code":0,"data":{"total":4,"list":[{"guid":"%d"}]}}
+                """.formatted(page));
+        }, Instant::now);
+        for (int offset = 0; offset < 4; offset++) {
+            var result = provider.search(personalContext(), "x", SearchScope.TRACK, offset, 3).block().tracks();
+            assertThat(result.items()).extracting(track -> track.ref().itemId()).containsExactly("" + (offset + 1));
+            assertThat(result.nextOffset()).isEqualTo(offset + 1);
+        }
+    }
+
+    @Test
+    void mapsInvalidArgumentsResponsesAndControlCharIdsToInvalidArgument() {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().contains("http400")) {
+                return Mono.just(new SafeHttpClient.Response(400, Map.of(), new byte[0]));
+            }
+            if (req.url().contains("non400code")) {
+                return jsonOk("""
+                    {"code":-1,"msg":"invalid arguments"}
+                    """);
+            }
+            return jsonOk("""
+                {"code":400,"msg":"invalid arguments"}
+                """);
+        }, Instant::now);
+
+        assertThatThrownBy(() -> provider.getTracks(ctx, List.of("0")).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
+        assertThatThrownBy(() -> provider.getAlbum(ctx, "not-a-guid").block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
+        assertThatThrownBy(() -> provider.getArtist(ctx, "non400code").block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
+        assertThatThrownBy(() -> provider.getPlaylist(ctx, "http400", 0, 10).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
+        assertThatThrownBy(() -> provider.getAlbum(ctx, "bad\nid").block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
     }
 }

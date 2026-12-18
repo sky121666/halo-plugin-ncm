@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.5-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.6-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -26,16 +26,16 @@
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
 
-### v1.0.5 更新与升级
+### v1.0.6 更新与升级
 
-> **升级前请备份 Halo 数据库，升级后刷新已打开的音乐页和文章页。** 从 v1.0.3 或更早版本升级时，请先阅读[个人资料库升级与回退说明](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/构建与发布.md#个人资料库升级与回退)。多实例站点请统一升级，避免新旧版本同时写入。
+> **升级前请备份 Halo 数据库，升级后刷新已打开的音乐页和文章页。** 从 v1.0.3 或更早版本升级时，请先阅读[个人资料库升级与回退说明](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.6/docs/构建与发布.md#个人资料库升级与回退)。多实例站点请统一升级，避免新旧版本同时写入。
 
-- **小播放器**　在文章页听歌时，首次展开才加载完整界面。暂停后拖动进度条会保持暂停，刷新后可从选定位置继续。弱网加载失败后可以手动重试。
-- **歌词与音源**　自动匹配歌词时跳过明确下架的候选，仍可手动检索。酷狗云盘播放链接提前失效时，下一次请求会重新取链。
-- **同步与恢复**　离线重开后先核对云端版本。其他设备已修改或清空偏好时，保留本机草稿，由你选择使用哪一份。资料库分批清理，单条记录失败后仍可继续处理其他记录。
-- **管理与操作**　切换绑定音源时，旧请求不会关闭新窗口。流量面板减少刷新时的跳动。小播放器和文章卡片响应系统的「减少动态效果」设置。
+- **多音源与协议**　对齐网易云 XEAPI 设备密钥缓存与扫码/歌单风控分类、QQ 音乐公开歌单补读/防丢曲/音质退避、酷狗多字段错误码/多账号识别与歌单写校验、OpenSubsonic 歌词偏移/原始音流与认证提示、飞牛无总页数续读与非法 ID 400 归类，并将网易云上游哨兵切换至 `MFC-Creations/NeteaseCloudMusicApi`。
+- **播放、歌词与前台**　同步上游音频启动/并发防重入、在线歌词匹配默认优先可用音源并隔离切换竞态、移动触控速记簿长按呼出、按键取消延迟提示框，修复 `/music` 英文界面精选标签与 SSR 重复描述。
+- **编辑器、卡片与后台**　修复富文本编辑器关键词搜索无候选、防抖切歌误插、取消/撤销表单错位与 NAS 服务器列表串写，保存的歌单/专辑卡片可正确还原；精选歌单快速添加清空旧预览并隔离曲目串显；新格式文章卡片同步暗色主题并在禁用音乐页时安全降级。
+- **安全与媒体代理**　音频与可撤销封面在长流和代理期间实时复核 Halo 用户禁用状态与最新角色权限并补齐超时/空信号保护，修复大小写 `Range` / `Content-Range` 单位兼容问题。
 
-[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.5) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.5/docs/Folia-Web-适配验收.md)
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.6) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.6/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.6/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.6/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.6/docs/Folia-Web-适配验收.md)
 
 ### 📀 歌单可用范围速览
 

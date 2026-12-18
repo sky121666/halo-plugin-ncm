@@ -560,7 +560,7 @@ class SelfReviewRegressionTest {
                         "picurl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg",
                         "creator":{"nick":"Sky","uin":"100"}
                       },
-                      "songlist":[]
+                      "songlist":[{"id":1,"mid":"001StubTrack01","name":"Stub"}]
                     }}}""".formatted(qqTitle.get(), qqTotal.get());
                 return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
             }

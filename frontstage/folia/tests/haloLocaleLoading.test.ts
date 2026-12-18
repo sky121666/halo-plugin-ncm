@@ -304,17 +304,40 @@ describe('failed bundle loads', () => {
     });
 });
 
-describe('Halo 我的歌单 override', () => {
-    it('survives a bundle that arrives after the override', async () => {
+describe('Halo i18n overrides', () => {
+    it('survive a bundle that arrives after the override', async () => {
         const { i18n, applyAppLanguagePreference } = await launch({ system: 'zh-CN' });
 
         // 和 src/halo/entry.ts 的 applyHaloI18nOverrides 同一组调用：用户还没打开过繁中，
-        // 所以这一步只往 store 里放了一棵只有 home.foliaTab 的小树。
-        i18n.addResourceBundle('zh-TW', 'translation', { home: { foliaTab: '我的歌單' } }, true, true);
-        await applyAppLanguagePreference('zh-TW');
+        // 所以这一步只往 store 里放了 Halo 的 home.* 键。
+        i18n.addResourceBundle('zh-TW', 'translation', {
+            home: {
+                foliaTab: '我的歌單',
+                featuredTab: '精選',
+                featuredFallbackTitle: '精選歌單',
+                featuredEmpty: '暫無站長精選歌單',
+            },
+        }, true, true);
+        i18n.addResourceBundle('en', 'translation', {
+            home: {
+                foliaTab: 'My Playlists',
+                featuredTab: 'Featured',
+                featuredFallbackTitle: 'Featured Playlist',
+                featuredEmpty: 'No featured playlists yet',
+            },
+        }, true, true);
 
+        await applyAppLanguagePreference('zh-TW');
         expect(i18n.t('home.foliaTab')).toBe('我的歌單');
+        expect(i18n.t('home.featuredTab')).toBe('精選');
+        expect(i18n.t('home.featuredEmpty')).toBe('暫無站長精選歌單');
         // 整包其余的键照常补齐，覆盖不是以「挡住整包」为代价。
         expect(i18n.t('home.other')).toBe('zh-TW home other');
+
+        await applyAppLanguagePreference('en');
+        expect(i18n.t('home.foliaTab')).toBe('My Playlists');
+        expect(i18n.t('home.featuredTab')).toBe('Featured');
+        expect(i18n.t('home.featuredFallbackTitle')).toBe('Featured Playlist');
+        expect(i18n.t('home.featuredEmpty')).toBe('No featured playlists yet');
     });
 });

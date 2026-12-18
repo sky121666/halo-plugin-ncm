@@ -61,7 +61,8 @@
 }
 /* 支持 color-mix 的浏览器：颜色跟着正文文字颜色走，主题切换暗色时自动适配 */
 @supports (color: color-mix(in srgb, red 50%, transparent)) {
-  .ncm-card[data-ncm-card] {
+  .ncm-card[data-ncm-card],
+  .ncm-card[data-music-card] {
     --ncm-card-bg: color-mix(in srgb, currentColor 4%, transparent);
     --ncm-card-muted: color-mix(in srgb, currentColor 60%, transparent);
     --ncm-card-line: color-mix(in srgb, currentColor 12%, transparent);
@@ -75,16 +76,21 @@
 }
 .ncm-card[data-ncm-card] *,
 .ncm-card[data-ncm-card] *::before,
-.ncm-card[data-ncm-card] *::after {
+.ncm-card[data-ncm-card] *::after,
+.ncm-card[data-music-card] *,
+.ncm-card[data-music-card] *::before,
+.ncm-card[data-music-card] *::after {
   box-sizing: inherit;
 }
 
 /* 还没渲染（或加载失败）时显示的原始链接 */
-.ncm-card[data-ncm-card] > a {
+.ncm-card[data-ncm-card] > a,
+.ncm-card[data-music-card] > a {
   color: var(--ncm-card-accent);
   word-break: break-word;
 }
-.ncm-card[data-ncm-card].is-loading > a {
+.ncm-card[data-ncm-card].is-loading > a,
+.ncm-card[data-music-card].is-loading > a {
   opacity: 0.7;
 }
 .ncm-card[data-ncm-card] .ncm-pc__note {
@@ -316,21 +322,33 @@
 
 /* 暗色：跟随系统，或主题在 html / body 上加的常见暗色标记 */
 @media (prefers-color-scheme: dark) {
-  .ncm-card[data-ncm-card] {
+  .ncm-card[data-ncm-card],
+  .ncm-card[data-music-card] {
     --ncm-card-accent: #f05a5a;
     --ncm-card-shadow: none;
   }
 }
 html.dark .ncm-card[data-ncm-card],
+html.dark .ncm-card[data-music-card],
 html[data-theme='dark'] .ncm-card[data-ncm-card],
+html[data-theme='dark'] .ncm-card[data-music-card],
 html[data-color-scheme='dark'] .ncm-card[data-ncm-card],
-body.dark .ncm-card[data-ncm-card] {
+html[data-color-scheme='dark'] .ncm-card[data-music-card],
+html[data-ncm-site-color-scheme='dark'] .ncm-card[data-ncm-card],
+html[data-ncm-site-color-scheme='dark'] .ncm-card[data-music-card],
+body.dark .ncm-card[data-ncm-card],
+body.dark .ncm-card[data-music-card] {
   --ncm-card-accent: #f05a5a;
   --ncm-card-shadow: none;
 }
 html.light .ncm-card[data-ncm-card],
+html.light .ncm-card[data-music-card],
 html[data-theme='light'] .ncm-card[data-ncm-card],
-html[data-color-scheme='light'] .ncm-card[data-ncm-card] {
+html[data-theme='light'] .ncm-card[data-music-card],
+html[data-color-scheme='light'] .ncm-card[data-ncm-card],
+html[data-color-scheme='light'] .ncm-card[data-music-card],
+html[data-ncm-site-color-scheme='light'] .ncm-card[data-ncm-card],
+html[data-ncm-site-color-scheme='light'] .ncm-card[data-music-card] {
   --ncm-card-accent: #ec4141;
   --ncm-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
 }

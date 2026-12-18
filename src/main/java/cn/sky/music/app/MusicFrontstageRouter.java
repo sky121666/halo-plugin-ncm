@@ -103,6 +103,9 @@ public class MusicFrontstageRouter {
     private static final Set<String> TIMED_LYRIC_FORMATS = Set.of("lrc", "enhanced-lrc", "yrc", "qrc", "krc");
     private static final int LEGACY_CARD_TRACK_LIMIT = 50;
     private static final Pattern ICON_LINK_PATTERN = Pattern.compile("<link\\s+rel=\"(?:icon|apple-touch-icon)\"[^>]*/?>\\s*");
+    private static final Pattern META_DESCRIPTION_PATTERN = Pattern.compile(
+        "<meta\\s+(?:[^>]*?\\s)?name=[\"']description[\"'][^>]*/?>\\s*",
+        Pattern.CASE_INSENSITIVE);
     /** QQ 歌单的全局公开目录 ID（tid）；个人歌单目录（dirId）只出现在绑定上下文内。 */
     private static final Pattern PUBLIC_QQ_PLAYLIST_TID = Pattern.compile("[1-9][0-9]{0,18}");
 
@@ -1032,6 +1035,9 @@ public class MusicFrontstageRouter {
         String safeTitle = escapeHtml(cfg.pageTitle());
         String headTags = buildHeadTags(cfg);
         String stripped = ICON_LINK_PATTERN.matcher(raw).replaceAll("");
+        if (!cfg.pageSubtitle().isBlank()) {
+            stripped = META_DESCRIPTION_PATTERN.matcher(stripped).replaceAll("");
+        }
         if (stripped.contains("<title>Folia</title>")) {
             stripped = stripped.replace("<title>Folia</title>", "<title>" + safeTitle + "</title>")
                 .replace("<!-- __MUSIC_FOLIA_HEAD__ -->", headTags);

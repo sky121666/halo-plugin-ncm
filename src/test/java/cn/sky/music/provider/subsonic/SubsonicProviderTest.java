@@ -228,7 +228,7 @@ class SubsonicProviderTest {
         ResourceRef media = new ResourceRef(SubsonicProvider.ID, serverId, ResourceKind.MEDIA, "song-1");
 
         var request = provider.buildMediaRequest(ctx, media, "bytes=50-", "\"test-tag\"", null).block();
-        assertThat(request.url()).startsWith(ctx.serverBaseUrl() + "/rest/stream.view?").endsWith("&id=song-1");
+        assertThat(request.url()).startsWith(ctx.serverBaseUrl() + "/rest/stream.view?").endsWith("&id=song-1&format=raw");
         assertThat(request.headers()).containsEntry("Range", List.of("bytes=50-"))
             .containsEntry("If-Range", List.of("\"test-tag\""));
         assertThatThrownBy(() -> provider.setTrackLiked(ctx, "song-1", true).block())
@@ -514,5 +514,34 @@ class SubsonicProviderTest {
             .isInstanceOf(MusicException.class)
             .extracting(e -> ((MusicException) e).errorCode())
             .isEqualTo(MusicErrorCode.GONE);
+    }
+
+    @Test
+    void appliesLyricOffsetsAndRoles() {
+        var provider = new SubsonicProvider(req -> response(200, """
+            {"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[
+              {"kind":"other","synced":true,"offset":300,"line":[{"start":100,"value":"a"},{"start":900,"value":"b"}]},
+              {"kind":"translation","synced":true,"offset":-200,"line":[{"start":900,"value":"c"}]},
+              {"kind":"pronunciation","line":[{"value":"d"}]}]}}}
+            """), Instant::now);
+        var tracks = provider.getLyrics(personalContext(), "song").block().tracks();
+        assertThat(tracks).extracting(track -> track.role()).containsExactly("main", "translation", "romanization");
+        assertThat(tracks).extracting(track -> track.content())
+            .containsExactly("[00:00.000]a\n[00:00.600]b\n", "[00:01.100]c\n", "d\n");
+    }
+
+    @Test
+    void reportsUnsupportedAuthenticationMethods() {
+        for (int code : List.of(41, 42)) {
+            var provider = new SubsonicProvider(req -> response(200, """
+                {"subsonic-response":{"status":"failed","error":{"code":%d}}}
+                """.formatted(code)), Instant::now);
+            assertThatThrownBy(() -> provider.confirmAuth("password", "nas", "https://nas.example",
+                Map.of("username", "u", "password", "p"), Map.of(), Map.of()).block())
+                .isInstanceOfSatisfying(MusicException.class, error -> {
+                    assertThat(error.errorCode()).isEqualTo(MusicErrorCode.UNSUPPORTED_OPERATION);
+                    assertThat(error.getMessage()).contains(String.valueOf(code), code == 41 ? "LDAP" : "切换");
+                });
+        }
     }
 }
