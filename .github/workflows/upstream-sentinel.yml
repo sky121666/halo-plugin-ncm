@@ -47,16 +47,16 @@ jobs:
           pinned_folia = manifest["upstream"]["revision"]
 
           repos = [
-              ("netease (NeteaseCloudMusicApi, MIT)", "MFC-Creations/NeteaseCloudMusicApi", "v4.42.1", "release"),
-              ("qq (qq-music-api, MIT)", "yakult-green-tea/qq-music-api", "v3.3.9", "release"),
-              ("kugou (KuGouMusicApi, MIT)", "MakcRe/KuGouMusicApi", "v1.6.3", "release"),
-              ("subsonic (open-subsonic-api)", "opensubsonic/open-subsonic-api", "track-main", "commit"),
-              ("frontstage (folia-major, AGPL-3.0)", "chthollyphile/folia-major", pinned_folia[:12], "release+commit"),
+              ("netease (NeteaseCloudMusicApi, MIT)", "MFC-Creations/NeteaseCloudMusicApi", "v4.42.1", "v4.42.1", "release"),
+              ("qq (qq-music-api, MIT)", "yakult-green-tea/qq-music-api", "v3.3.9", "v3.3.9", "release"),
+              ("kugou (KuGouMusicApi, MIT)", "MakcRe/KuGouMusicApi", "v1.6.3", "v1.6.3", "release"),
+              ("subsonic (open-subsonic-api)", "opensubsonic/open-subsonic-api", "c980eb641098", "c980eb641098", "commit"),
+              ("frontstage (folia-major, AGPL-3.0)", "chthollyphile/folia-major", f"{pinned_folia[:12]} (已审 v0.8.4)", "v0.8.4", "release_info_commit"),
           ]
 
           rows = []
           changed = False
-          for label, slug, pinned, mode in repos:
+          for label, slug, display_baseline, expected, mode in repos:
               latest_rel = "-"
               latest_sha = "-"
               note = "ok"
@@ -67,7 +67,7 @@ jobs:
               elif meta.get("archived") is True:
                   note = "ARCHIVED"
                   changed = True
-              if "release" in mode:
+              if mode in ("release", "release_info_commit"):
                   rel = fetch_json(f"https://api.github.com/repos/{slug}/releases/latest")
                   if "_error" in rel:
                       latest_rel = rel["_error"]
@@ -76,15 +76,15 @@ jobs:
                           changed = True
                   else:
                       latest_rel = rel.get("tag_name") or "-"
-                      if mode == "release" and latest_rel not in ("-", pinned):
+                      if latest_rel not in ("-", expected):
                           changed = True
                           if note == "ok":
                               note = "UPDATE"
-              if "commit" in mode:
+              if mode in ("commit", "release_info_commit"):
                   cm = fetch_json(f"https://api.github.com/repos/{slug}/commits?per_page=1")
                   if isinstance(cm, list) and cm:
                       latest_sha = (cm[0].get("sha") or "")[:12]
-                      if slug == "chthollyphile/folia-major" and latest_sha and latest_sha != pinned:
+                      if mode == "commit" and latest_sha and latest_sha != expected:
                           changed = True
                           if note == "ok":
                               note = "UPDATE"
@@ -93,12 +93,24 @@ jobs:
                       if note == "ok":
                           note = "ERROR"
                           changed = True
-              rows.append(f"| {label} | `{slug}` | `{pinned}` | `{latest_rel}` | `{latest_sha}` | **{note}** |")
+              rows.append(f"| {label} | `{slug}` | `{display_baseline}` | `{latest_rel}` | `{latest_sha}` | **{note}** |")
 
           # Read-only commit SHA watch on fnmusic PROTOCOL.md (metadata only, never copies AGPL code)
+          audited_fn_proto = "01c2e0a43370"
           fn_proto = fetch_json("https://api.github.com/repos/chthollyphile/folia-major/commits?path=sources/fnmusic/PROTOCOL.md&per_page=1")
-          fn_sha = fn_proto[0]["sha"][:12] if isinstance(fn_proto, list) and fn_proto else "unavailable"
-          fn_date = fn_proto[0]["commit"]["committer"]["date"] if isinstance(fn_proto, list) and fn_proto else "-"
+          if isinstance(fn_proto, list) and fn_proto:
+              fn_sha = (fn_proto[0].get("sha") or "")[:12] or "unavailable"
+              fn_date = fn_proto[0]["commit"]["committer"]["date"]
+              if fn_sha == audited_fn_proto:
+                  fn_note = "ok"
+              else:
+                  fn_note = "UPDATE"
+                  changed = True
+          else:
+              fn_sha = fn_proto.get("_error", "unavailable") if isinstance(fn_proto, dict) else "unavailable"
+              fn_date = "-"
+              fn_note = "ERROR"
+              changed = True
 
           body = "\n".join([
               "## 每周上游协议与前端只读巡检摘要",
@@ -110,7 +122,7 @@ jobs:
               "| --- | --- | --- | --- | --- | --- |",
               *rows,
               "",
-              f"- `fnmusic/PROTOCOL.md` 最近提交：`{fn_sha}` ({fn_date})",
+              f"- `fnmusic/PROTOCOL.md`：已审基线 `{audited_fn_proto}`，最新 `{fn_sha}` ({fn_date}) · **{fn_note}**",
               "",
               "### 人工升级前核对清单",
               "- [ ] 核对上游变更日志与许可证无变化",
