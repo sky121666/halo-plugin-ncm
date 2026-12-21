@@ -81,7 +81,7 @@ function openMusicPage() {
       <VTabbar
         :active-id="activeTab"
         :items="tabs"
-        type="outline"
+        variant="outline"
         @update:active-id="selectTab"
       />
     </nav>

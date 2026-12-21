@@ -384,78 +384,80 @@ async function submitShowcase() {
         @submit="submitCreate"
         @submit-invalid="advancedOpen = true"
       >
-        <FormKit
-          v-model="createForm.displayName"
-          type="text"
-          name="displayName"
-          label="名称"
-          placeholder="家用音乐库"
-          validation="length:0,60"
-        />
-        <FormKit
-          v-model="createForm.baseUrl"
-          type="url"
-          name="baseUrl"
-          label="服务地址"
-          placeholder="https://music.example.com"
-          help="创建后不可改"
-          validation="url"
-        />
-        <FormKit
-          v-if="supportsRelay"
-          v-model="createForm.fnId"
-          type="text"
-          name="fnId"
-          label="中继短 ID"
-          placeholder="可选 · 填写后可留空地址"
-        />
-        <div
-          @click.capture="userTouchedAllowLan = true"
-          @keydown.space.capture="userTouchedAllowLan = true"
-          @keydown.enter.capture="userTouchedAllowLan = true"
-        >
-          <FormKit v-model="createForm.allowLan" type="switch" name="allowLan" label="允许内网" />
-        </div>
-        <StringListInput
-          v-if="createForm.allowLan"
-          v-model="createForm.allowedLanCidrs"
-          label="内网 CIDR"
-          placeholder="192.168.1.0/24"
-          required
-          :disabled="busy"
-        />
-
-        <div class="wb-advanced-box">
-          <button
-            type="button"
-            class="wb-advanced-btn"
-            :aria-expanded="advancedOpen"
-            @click="advancedOpen = !advancedOpen"
+        <div class="wb-form-stack">
+          <FormKit
+            v-model="createForm.displayName"
+            type="text"
+            name="displayName"
+            label="名称"
+            placeholder="家用音乐库"
+            validation="length:0,60"
+          />
+          <FormKit
+            v-model="createForm.baseUrl"
+            type="url"
+            name="baseUrl"
+            label="服务地址"
+            placeholder="https://music.example.com"
+            help="创建后不可改"
+            validation="url"
+          />
+          <FormKit
+            v-if="supportsRelay"
+            v-model="createForm.fnId"
+            type="text"
+            name="fnId"
+            label="中继短 ID"
+            placeholder="可选 · 填写后可留空地址"
+          />
+          <div
+            @click.capture="userTouchedAllowLan = true"
+            @keydown.space.capture="userTouchedAllowLan = true"
+            @keydown.enter.capture="userTouchedAllowLan = true"
           >
-            <span>高级设置</span>
-            <span class="wb-row wb-soft wb-num">
-              <span>
-                {{ createForm.maxConcurrentStreams || '8' }} 并发 ·
-                {{ createForm.spkiPins.length > 0 ? `${createForm.spkiPins.length} Pin` : '未设 Pin' }}
+            <FormKit v-model="createForm.allowLan" type="switch" name="allowLan" label="允许内网" />
+          </div>
+          <StringListInput
+            v-if="createForm.allowLan"
+            v-model="createForm.allowedLanCidrs"
+            label="内网 CIDR"
+            placeholder="192.168.1.0/24"
+            required
+            :disabled="busy"
+          />
+
+          <div class="wb-advanced-box">
+            <button
+              type="button"
+              class="wb-advanced-btn"
+              :aria-expanded="advancedOpen"
+              @click="advancedOpen = !advancedOpen"
+            >
+              <span>高级设置</span>
+              <span class="wb-row wb-soft wb-num">
+                <span>
+                  {{ createForm.maxConcurrentStreams || '8' }} 并发 ·
+                  {{ createForm.spkiPins.length > 0 ? `${createForm.spkiPins.length} Pin` : '未设 Pin' }}
+                </span>
+                <RiArrowDownSLine
+                  class="wb-advanced-chevron"
+                  :class="{ 'wb-advanced-chevron--open': advancedOpen }"
+                  aria-hidden="true"
+                />
               </span>
-              <RiArrowDownSLine
-                class="wb-advanced-chevron"
-                :class="{ 'wb-advanced-chevron--open': advancedOpen }"
-                aria-hidden="true"
+            </button>
+            <div v-show="advancedOpen" class="wb-advanced-body">
+              <FormKit
+                v-model="createForm.maxConcurrentStreams"
+                type="number"
+                name="maxConcurrentStreams"
+                label="音频转发并发上限"
+                min="1"
+                max="64"
+                validation="required|number|min:1|max:64"
               />
-            </span>
-          </button>
-          <div v-show="advancedOpen" class="wb-advanced-body">
-            <FormKit
-              v-model="createForm.maxConcurrentStreams"
-              type="number"
-              name="maxConcurrentStreams"
-              label="音频转发并发上限"
-              min="1"
-              max="64"
-              validation="required|number|min:1|max:64"
-            />
-            <DualPinEditor v-model="createForm.spkiPins" :disabled="busy" />
+              <DualPinEditor v-model="createForm.spkiPins" :disabled="busy" />
+            </div>
           </div>
         </div>
       </FormKit>
@@ -463,7 +465,8 @@ async function submitShowcase() {
     <template #footer>
       <VSpace>
         <VButton
-          type="secondary"
+          color="neutral"
+          variant="solid"
           :loading="busy"
           :disabled="!createProvider"
           @click="submitForm('wb-create-server-form')"
@@ -495,57 +498,59 @@ async function submitShowcase() {
         :config="{ validationVisibility: 'submit' }"
         @submit="submitEdit"
       >
-        <div class="wb-grid-2">
-          <FormKit
-            v-model="editForm.displayName"
-            type="text"
-            name="displayName"
-            label="名称"
-            validation="required|length:1,60"
-          />
-          <FormKit
-            v-model="editForm.maxConcurrentStreams"
-            type="number"
-            name="maxConcurrentStreams"
-            label="音频转发并发上限"
-            min="1"
-            max="64"
-            validation="required|number|min:1|max:64"
-          />
-        </div>
-        <FormKit v-model="editForm.allowLan" type="switch" name="allowLan" label="允许内网" />
-        <StringListInput
-          v-if="editForm.allowLan"
-          v-model="editForm.allowedLanCidrs"
-          label="内网 CIDR"
-          placeholder="192.168.1.0/24"
-          required
-          :disabled="busy"
-        />
-        <div class="wb-advanced-box">
-          <button
-            type="button"
-            class="wb-advanced-btn"
-            :aria-expanded="editAdvancedOpen"
-            @click="editAdvancedOpen = !editAdvancedOpen"
-          >
-            <span>高级连接设置</span>
-            <RiArrowDownSLine
-              class="wb-advanced-chevron"
-              :class="{ 'wb-advanced-chevron--open': editAdvancedOpen }"
-              aria-hidden="true"
+        <div class="wb-form-stack">
+          <div class="wb-grid-2">
+            <FormKit
+              v-model="editForm.displayName"
+              type="text"
+              name="displayName"
+              label="名称"
+              validation="required|length:1,60"
             />
-          </button>
-          <div v-show="editAdvancedOpen" class="wb-advanced-body">
-            <p class="wb-soft">服务器 ID {{ props.editTarget.server.serverId }}</p>
-            <DualPinEditor v-model="editForm.spkiPins" :disabled="busy" />
+            <FormKit
+              v-model="editForm.maxConcurrentStreams"
+              type="number"
+              name="maxConcurrentStreams"
+              label="音频转发并发上限"
+              min="1"
+              max="64"
+              validation="required|number|min:1|max:64"
+            />
+          </div>
+          <FormKit v-model="editForm.allowLan" type="switch" name="allowLan" label="允许内网" />
+          <StringListInput
+            v-if="editForm.allowLan"
+            v-model="editForm.allowedLanCidrs"
+            label="内网 CIDR"
+            placeholder="192.168.1.0/24"
+            required
+            :disabled="busy"
+          />
+          <div class="wb-advanced-box">
+            <button
+              type="button"
+              class="wb-advanced-btn"
+              :aria-expanded="editAdvancedOpen"
+              @click="editAdvancedOpen = !editAdvancedOpen"
+            >
+              <span>高级连接设置</span>
+              <RiArrowDownSLine
+                class="wb-advanced-chevron"
+                :class="{ 'wb-advanced-chevron--open': editAdvancedOpen }"
+                aria-hidden="true"
+              />
+            </button>
+            <div v-show="editAdvancedOpen" class="wb-advanced-body">
+              <p class="wb-soft">服务器 ID {{ props.editTarget.server.serverId }}</p>
+              <DualPinEditor v-model="editForm.spkiPins" :disabled="busy" />
+            </div>
           </div>
         </div>
       </FormKit>
     </div>
     <template #footer>
       <VSpace>
-        <VButton type="secondary" :loading="busy" @click="submitForm('wb-edit-server-form')">
+        <VButton color="neutral" variant="solid" :loading="busy" @click="submitForm('wb-edit-server-form')">
           保存
         </VButton>
         <VButton @click="emit('update:editTarget', null)">取消</VButton>
@@ -568,40 +573,43 @@ async function submitShowcase() {
         :config="{ validationVisibility: 'submit' }"
         @submit="submitShowcase"
       >
-        <FormKit
-          v-if="showcaseFlowOptions.length > 1"
-          v-model="showcaseForm.flowId"
-          type="select"
-          name="flowId"
-          label="方式"
-          :options="showcaseFlowOptions"
-          validation="required"
-        />
-        <template v-if="selectedFlow">
+        <div class="wb-form-stack">
           <FormKit
-            v-for="field in selectedFlow.fields"
-            :key="field"
-            v-model="showcaseForm.credentials[field]"
-            :type="isSensitiveField(field) ? 'password' : 'text'"
-            :name="field"
-            :label="formatFieldLabel(field)"
+            v-if="showcaseFlowOptions.length > 1"
+            v-model="showcaseForm.flowId"
+            type="select"
+            name="flowId"
+            label="方式"
+            :options="showcaseFlowOptions"
             validation="required"
-            autocomplete="off"
           />
-        </template>
-        <FormKit
-          v-model="showcaseForm.ack"
-          type="switch"
-          name="ack"
-          label="已使用独立只读账号并确认版权与带宽风险"
-          validation="accepted"
-        />
+          <template v-if="selectedFlow">
+            <FormKit
+              v-for="field in selectedFlow.fields"
+              :key="field"
+              v-model="showcaseForm.credentials[field]"
+              :type="isSensitiveField(field) ? 'password' : 'text'"
+              :name="field"
+              :label="formatFieldLabel(field)"
+              validation="required"
+              autocomplete="off"
+            />
+          </template>
+          <FormKit
+            v-model="showcaseForm.ack"
+            type="switch"
+            name="ack"
+            label="已使用独立只读账号并确认版权与带宽风险"
+            validation="accepted"
+          />
+        </div>
       </FormKit>
     </div>
     <template #footer>
       <VSpace>
         <VButton
-          type="secondary"
+          color="neutral"
+          variant="solid"
           :loading="busy"
           :disabled="!selectedFlow"
           @click="submitForm('wb-showcase-form')"

@@ -123,20 +123,22 @@ async function submit() {
         :actions="false"
         @submit="submit"
       >
-        <FormKit v-model="form.deny" type="switch" name="deny" label="同时禁止再次连接" />
-        <FormKit
-          v-model="form.reason"
-          type="text"
-          name="reason"
-          label="处理说明"
-          placeholder="可选，供其他管理员查看"
-          validation="length:0,120"
-        />
+        <div class="wb-form-stack">
+          <FormKit v-model="form.deny" type="switch" name="deny" label="同时禁止再次连接" />
+          <FormKit
+            v-model="form.reason"
+            type="text"
+            name="reason"
+            label="处理说明"
+            placeholder="可选，供其他管理员查看"
+            validation="length:0,120"
+          />
+        </div>
       </FormKit>
     </div>
     <template #footer>
       <VSpace>
-        <VButton type="danger" :loading="busy" @click="submitForm('wb-pool-action-form')">
+        <VButton color="danger" :loading="busy" @click="submitForm('wb-pool-action-form')">
           {{ form.deny ? '确认并拉黑' : '确认' }}
         </VButton>
         <VButton @click="handleVisibleChange(false)">取消</VButton>

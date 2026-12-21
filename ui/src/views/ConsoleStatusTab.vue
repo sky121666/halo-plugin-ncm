@@ -119,7 +119,7 @@ onMounted(() => void loadStatus())
   <div class="music-scope wb-canvas wb-canvas--narrow">
     <VAlert
       v-if="loadError"
-      type="error"
+      color="danger"
       title="加载失败"
       :description="loadError"
       closable
@@ -163,7 +163,7 @@ onMounted(() => void loadStatus())
         </div>
       </div>
 
-      <VCard :body-class="['wb-flush']">
+      <VCard flush>
         <template #header>
           <div class="wb-head">
             <span class="wb-title">运行概览</span>
@@ -193,7 +193,7 @@ onMounted(() => void loadStatus())
           <VDescriptionItem v-if="aiStatus" label="AI 范围">
             <VSpace spacing="xs">
               <span>{{ formatAudienceMode(aiStatus.audience) }}</span>
-              <VTag v-for="r in aiStatus.allowedRoles" :key="r">{{ r }}</VTag>
+              <VTag v-for="r in aiStatus.allowedRoles" :key="r" size="sm">{{ r }}</VTag>
             </VSpace>
           </VDescriptionItem>
           <VDescriptionItem v-if="libSyncStatus" label="资料库存储">

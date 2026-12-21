@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { VDropdown } from '@halo-dev/components'
-import { computed, onBeforeUnmount, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import type { MusicProviderView } from '@/api'
+
+const SHOW_DELAY_MS = 450
+const HIDE_DELAY_MS = 300
+const VIEWPORT_PADDING = 12
+const GAP_PX = 8
 
 const props = defineProps<{
   provider: Pick<
@@ -42,88 +46,219 @@ const delivery = computed(() => {
   return null
 })
 
-// 触屏点按也可能合成鼠标事件，避免同时触发延迟悬停和即时点按。
-const hoverTriggers: 'hover'[] = window.matchMedia?.('(hover: none)').matches ? [] : ['hover']
+const tooltipId = useId()
+const buttonRef = ref<HTMLButtonElement | null>(null)
+const tooltipRef = ref<HTMLDivElement | null>(null)
+const shown = ref(false)
+const tooltipStyle = ref<Record<string, string>>({
+  top: '0px',
+  left: '0px',
+  visibility: 'hidden',
+})
 
-type DropdownToggle = (options?: { skipDelay?: boolean }) => void
+let showTimer: number | null = null
+let hideTimer: number | null = null
+let listenersBound = false
 
-const dropdown = shallowRef<{ hide: DropdownToggle }>()
-let opening = false
+function canHover() {
+  return !window.matchMedia?.('(hover: none)').matches
+}
 
-function reveal(event: FocusEvent | MouseEvent, show: DropdownToggle, shown: boolean) {
-  // WebKit 点按按钮不一定转移焦点，显式聚焦让上一条说明同步收起。
-  const button = event.currentTarget as HTMLButtonElement
-  if (event.type === 'click' && button !== document.activeElement) {
-    button.focus({ preventScroll: true })
+function clearShowTimer() {
+  if (showTimer !== null) {
+    window.clearTimeout(showTimer)
+    showTimer = null
+  }
+}
+
+function clearHideTimer() {
+  if (hideTimer !== null) {
+    window.clearTimeout(hideTimer)
+    hideTimer = null
+  }
+}
+
+function clearTimers() {
+  clearShowTimer()
+  clearHideTimer()
+}
+
+function updatePosition() {
+  const trigger = buttonRef.value
+  const popper = tooltipRef.value
+  if (!trigger || !popper) return
+  const triggerRect = trigger.getBoundingClientRect()
+  const popperRect = popper.getBoundingClientRect()
+  const vw = window.innerWidth || document.documentElement.clientWidth
+  const vh = window.innerHeight || document.documentElement.clientHeight
+
+  let left = triggerRect.left + (triggerRect.width - popperRect.width) / 2
+  left = Math.max(VIEWPORT_PADDING, Math.min(left, vw - popperRect.width - VIEWPORT_PADDING))
+
+  let top = triggerRect.top - popperRect.height - GAP_PX
+  if (top < VIEWPORT_PADDING) {
+    top = Math.min(triggerRect.bottom + GAP_PX, vh - popperRect.height - VIEWPORT_PADDING)
+  }
+  top = Math.max(VIEWPORT_PADDING, top)
+
+  tooltipStyle.value = {
+    top: `${Math.round(top)}px`,
+    left: `${Math.round(left)}px`,
+    visibility: 'visible',
+  }
+}
+
+function showNow() {
+  clearTimers()
+  if (shown.value) return
+  shown.value = true
+}
+
+function hideNow() {
+  clearTimers()
+  if (!shown.value) return
+  shown.value = false
+}
+
+function scheduleShow() {
+  if (!canHover()) return
+  clearHideTimer()
+  if (shown.value || showTimer !== null) return
+  showTimer = window.setTimeout(() => {
+    showTimer = null
+    shown.value = true
+  }, SHOW_DELAY_MS)
+}
+
+function scheduleHide() {
+  clearShowTimer()
+  if (!shown.value) return
+  clearHideTimer()
+  hideTimer = window.setTimeout(() => {
+    hideTimer = null
+    shown.value = false
+  }, HIDE_DELAY_MS)
+}
+
+function onButtonMouseEnter() {
+  scheduleShow()
+}
+
+function onButtonMouseLeave() {
+  if (!canHover()) return
+  scheduleHide()
+}
+
+function onTooltipMouseEnter() {
+  clearHideTimer()
+}
+
+function onTooltipMouseLeave() {
+  if (!canHover()) return
+  scheduleHide()
+}
+
+function onButtonFocus() {
+  showNow()
+}
+
+function onButtonBlur() {
+  hideNow()
+}
+
+function onButtonClick() {
+  if (!shown.value) {
+    showNow()
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !shown.value) return
+  event.stopPropagation()
+  hideNow()
+}
+
+function onOutsideClick(event: MouseEvent) {
+  if (!shown.value) return
+  const target = event.target as Node | null
+  if (target && (buttonRef.value?.contains(target) || tooltipRef.value?.contains(target))) {
     return
   }
-  // 同一按压连续产生 focus、click 时，只向 Floating Vue 登记一次弹层。
-  if (opening) return
-  opening = !shown
-  show({ skipDelay: true })
+  hideNow()
 }
 
-function dismiss(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  event.stopPropagation()
-  dropdown.value?.hide({ skipDelay: true })
+function bindListeners() {
+  if (listenersBound) return
+  listenersBound = true
+  document.addEventListener('keydown', onKeydown, true)
+  document.addEventListener('click', onOutsideClick, true)
+  window.addEventListener('scroll', updatePosition, true)
+  window.addEventListener('resize', updatePosition)
 }
 
-function onShown() {
-  opening = false
-  // 纯悬停不抢键盘焦点，此时 Escape 也应先关闭说明。
-  document.addEventListener('keydown', dismiss, true)
+function unbindListeners() {
+  if (!listenersBound) return
+  listenersBound = false
+  document.removeEventListener('keydown', onKeydown, true)
+  document.removeEventListener('click', onOutsideClick, true)
+  window.removeEventListener('scroll', updatePosition, true)
+  window.removeEventListener('resize', updatePosition)
 }
 
-function onHidden() {
-  document.removeEventListener('keydown', dismiss, true)
-}
+watch(shown, async (isShown) => {
+  if (isShown) {
+    bindListeners()
+    await nextTick()
+    if (shown.value) updatePosition()
+  } else {
+    unbindListeners()
+    tooltipStyle.value = { top: '0px', left: '0px', visibility: 'hidden' }
+  }
+})
 
-onBeforeUnmount(onHidden)
+watch(delivery, (next) => {
+  if (!next) hideNow()
+})
+
+onBeforeUnmount(() => {
+  clearTimers()
+  unbindListeners()
+})
 </script>
 
 <template>
-  <VDropdown
+  <button
     v-if="delivery"
-    ref="dropdown"
-    theme="tooltip"
-    placement="top"
-    :triggers="hoverTriggers"
-    :hide-triggers="hoverTriggers"
-    :popper-triggers="hoverTriggers"
-    :delay="{ show: 450, hide: 300 }"
-    :overflow-padding="12"
-    auto-hide
-    no-auto-focus
-    @apply-show="onShown"
-    @apply-hide="onHidden"
-    @hide="opening = false"
+    ref="buttonRef"
+    type="button"
+    class="wb-audio-delivery"
+    :aria-label="`${provider.displayName}音频传输，${delivery.label}`"
+    :aria-expanded="shown"
+    :aria-describedby="shown ? tooltipId : undefined"
+    @mouseenter="onButtonMouseEnter"
+    @mouseleave="onButtonMouseLeave"
+    @focus="onButtonFocus"
+    @blur="onButtonBlur"
+    @click.stop="onButtonClick"
   >
-    <template #default="{ hide, show, shown }">
-      <button
-        type="button"
-        class="wb-audio-delivery"
-        :aria-label="`${provider.displayName}音频传输，${delivery.label}`"
-        :aria-expanded="shown"
-        @focus="reveal($event, show, shown)"
-        @blur="hide({ skipDelay: true })"
-        @click.stop="reveal($event, show, shown)"
-      >
-        {{ delivery.label }}
-      </button>
-    </template>
-    <template #popper>
+    {{ delivery.label }}
+  </button>
+  <Teleport to="body">
+    <div
+      v-if="shown && delivery"
+      :id="tooltipId"
+      ref="tooltipRef"
+      class="wb-audio-tooltip"
+      :style="tooltipStyle"
+      @mouseenter="onTooltipMouseEnter"
+      @mouseleave="onTooltipMouseLeave"
+    >
       <span class="wb-audio-detail" role="tooltip">{{ delivery.detail }}</span>
-    </template>
-  </VDropdown>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
-/* Halo 的 tooltip 主题默认禁止指针事件，仅恢复本组件的触发按钮和说明。 */
-.wb-audio-delivery,
-.wb-audio-detail {
-  pointer-events: auto;
-}
 .wb-audio-delivery {
   display: inline-flex;
   align-items: center;
@@ -150,6 +285,17 @@ onBeforeUnmount(onHidden)
   outline: 2px solid var(--w-accent);
   outline-offset: 2px;
 }
+.wb-audio-tooltip {
+  position: fixed;
+  z-index: 90;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--ui-radius-md, 6px);
+  background: var(--ui-color-inverse, #18181b);
+  color: var(--ui-color-foreground-inverse, #fafafa);
+  font-size: 0.75rem;
+  box-shadow: var(--ui-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.2));
+  pointer-events: auto;
+}
 .wb-audio-detail {
   display: block;
   max-width: min(16rem, calc(100vw - 4rem));
@@ -157,10 +303,5 @@ onBeforeUnmount(onHidden)
   white-space: normal;
   text-align: left;
   text-wrap: pretty;
-}
-@media (pointer: coarse) {
-  .wb-audio-delivery {
-    min-height: 32px;
-  }
 }
 </style>

@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
-![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.27.0-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.6-2563EB?style=flat-square)
+![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.7-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -25,6 +25,16 @@
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
+
+### v1.0.7 更新与升级
+
+> **本版本要求 Halo >=2.28.1。** Halo 2.28.0 存在宿主编辑器节点清空回归，请先升级 Halo 再安装本插件。升级前请备份 Halo 数据库，升级后刷新已打开的音乐页和文章页。
+
+- **Halo 2.28.1 适配**　后台、个人中心、编辑器扩展全面切换 Halo 2.28 组件、设计令牌和 FormKit 2.10，适配深色模式、受控弹窗、表单间距与悬停说明气泡。
+- **OpenAPI 客户端**　按 Halo 2.28.1 实际 OpenAPI 文档重新生成管理端客户端，补齐品牌接口和多语言参数，并修复音源列表请求的取消信号传递。
+- **兼容性门禁**　最低版本提升至 Halo 2.28.1，保留 Halo 2.27 站点使用 v1.0.6 的升级路径。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.7) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.7/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.7/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.7/docs/站点管理.md#歌单加载与播放排障) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.7/docs/Folia-Web-适配验收.md)
 
 ### v1.0.6 更新与升级
 
@@ -67,7 +77,7 @@ OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/pro
 └────────────────────────────────────┬──────────────────────────────────────┘
                                      ▼
 ┌───────────────────────────────────────────────────────────────────────────┐
-│  统一后端内核 (Halo 2.27 · Java 21 · MIT)                                 │
+│  统一后端内核 (Halo 2.28 · Java 21 · MIT)                                 │
 │  • 统一契约: /music/v1/**  |  api / uc / console.api.music.5ee.net        │
 │  • 安全防线: SecretBox (AES-256-GCM + HKDF 密钥环) · 同源短票据媒体代理   │
 │  • 合规隔离: 游客匿名零借号 · SSRF 禁私网/元数据 · 单 Range 音频 · 限流   │
@@ -93,7 +103,7 @@ OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/pro
 | **API 与写校验头** | 旧网易云 API（`v0.1.1` 注册表共 459 项）· `X-NCM-Request` | 统一 `/music/v1/**` & `v1alpha1` · `X-Music-Request: 1` | 自定义调用方按新 OpenAPI 契约适配 |
 | **主题 Finder / RBAC** | `ncmFinder` · 旧角色模板 | `musicFinder` · `plugin-music-v1-role-*` | 自定义主题改用 `musicFinder`；非超管按需重授角色 |
 | **默认权限策略** | 较宽松 | 绑号 / AI / 云同步默认 `ADMIN_ONLY`；悬浮播放器默认关闭 | 升级后按站点需求在「设置」中开启 |
-| **运行环境** | Halo 2.22+ | **Halo >= 2.27.0**（JDK 21）；AI 需可选 `ai-foundation >=1.4.0 & <2.0.0` | 升级前确认 Halo 版本达标 |
+| **运行环境** | Halo 2.22+ | **Halo >= 2.28.1**（Halo 2.28.0 存在宿主编辑器节点清空回归；Halo 2.27 站点请安装 v1.0.6；JDK 21）；AI 需可选 `ai-foundation >=1.4.0 & <2.0.0` | 升级前确认 Halo 版本达标 |
 
 **✅ 向下兼容保留**：历史文章 `<div data-ncm-card>` 继续只读渲染；旧链接 `/music/{song|playlist|album}/{id}` 自动 `301` 跳转；兼容主题侧 `window.NcmThemePlayer` 旧控制接口。
 

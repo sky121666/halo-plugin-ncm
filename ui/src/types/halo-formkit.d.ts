@@ -1,4 +1,4 @@
-import '@formkit/inputs'
+import type { FormKitInputs } from '@formkit/inputs'
 
 declare module '@formkit/inputs' {
   interface FormKitInputProps<Props extends FormKitInputs<Props>> {

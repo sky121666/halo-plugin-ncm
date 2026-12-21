@@ -43,14 +43,15 @@ vi.mock('@halo-dev/components', () => {
     VDialog: {
       name: 'VDialog',
       props: ['visible', 'description', 'onConfirm'],
+      emits: ['update:visible', 'close'],
       template: `<div v-if="visible">
         <button class="confirm" @click="confirm">{{ description }}</button>
-        <button class="dismiss" @click="$emit('close')">取消</button>
+        <button class="dismiss" @click="$emit('update:visible', false)">取消</button>
       </div>`,
       methods: {
-        async confirm(this: { onConfirm: () => Promise<void>; $emit: (event: string) => void }) {
+        async confirm(this: { onConfirm: () => Promise<void>; $emit: (event: string, value?: boolean) => void }) {
           await this.onConfirm()
-          this.$emit('close')
+          this.$emit('update:visible', false)
         },
       },
     },

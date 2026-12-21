@@ -35,10 +35,11 @@ vi.mock('@halo-dev/components', async () => {
           h('header', slots.actions?.()),
     }),
     VButton: defineComponent({
+      props: ['label'],
       setup:
-        (_, { slots }) =>
+        (props, { slots }) =>
         () =>
-          h('button', slots.default?.()),
+          h('button', props.label ? { 'aria-label': props.label } : {}, slots.default?.()),
     }),
     VAvatar: { render: () => h('img') },
     VAlert: block,

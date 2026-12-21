@@ -55,7 +55,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 
 /**
  * {@code /apis/console.api.music.5ee.net/v1alpha1/**} 控制台音源策略、名额、NAS、Showcase、账号审计、
- * 黑名单与精选歌单/预检管理接口（全表 4 段无重叠，通过 Halo 2.27 JVM RBAC 核验）。
+ * 黑名单与精选歌单/预检管理接口（全表 4 段无重叠，通过 Halo 2.28 JVM RBAC 核验）。
  */
 @Component
 public class MusicConsoleEndpoint implements CustomEndpoint {

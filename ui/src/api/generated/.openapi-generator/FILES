@@ -11,17 +11,14 @@ common.ts
 configuration.ts
 git_push.sh
 index.ts
-models/add-operation.ts
-models/copy-operation.ts
 models/index.ts
-models/json-patch-inner.ts
-models/move-operation.ts
 models/music-account-binding-audit-view.ts
 models/music-accounts-audit-response.ts
 models/music-admin-cancel-reservation-request.ts
 models/music-ai-action-response.ts
 models/music-ai-status-response.ts
 models/music-auth-flow-view.ts
+models/music-branding-response.ts
 models/music-cancel-result-response.ts
 models/music-config-defaults-view.ts
 models/music-delete-config-response.ts
@@ -104,6 +101,3 @@ models/music-uc-unbind-response.ts
 models/music-user-config-update-request.ts
 models/music-user-config-view.ts
 models/page-result.ts
-models/remove-operation.ts
-models/replace-operation.ts
-models/test-operation.ts

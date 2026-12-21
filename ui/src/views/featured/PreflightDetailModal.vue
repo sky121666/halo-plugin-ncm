@@ -125,12 +125,13 @@ function pct(part: number, total: number): string {
               <span v-if="iss.artist" class="wb-soft"> — {{ iss.artist }}</span>
             </span>
             <VTag
-              :theme="
+              size="sm"
+              :color="
                 iss.status === 'UNAVAILABLE'
                   ? 'danger'
                   : iss.status === 'TRIAL'
-                    ? 'secondary'
-                    : 'default'
+                    ? 'warning'
+                    : 'neutral'
               "
             >
               {{ formatIssueStatus(iss.status) }}
@@ -145,7 +146,7 @@ function pct(part: number, total: number): string {
       <VSpace>
         <VButton
           v-if="props.item && props.job?.state === 'RUNNING'"
-          type="danger"
+          color="danger"
           size="sm"
           @click="emit('cancel', props.item.id)"
         >
@@ -153,7 +154,8 @@ function pct(part: number, total: number): string {
         </VButton>
         <VButton
           v-else-if="props.item && props.canPreflight"
-          type="secondary"
+          color="neutral"
+          variant="solid"
           size="sm"
           :loading="props.busy"
           @click="emit('start', props.item)"

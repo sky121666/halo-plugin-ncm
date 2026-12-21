@@ -88,7 +88,7 @@ async function loadAll() {
   loadError.value = ''
   statuses.value = {}
   try {
-    const { data } = await musicPublicApi.listMusicProviders({ signal })
+    const { data } = await musicPublicApi.listMusicProviders({}, { signal })
     if (signal.aborted) return
     const list = (data.items ?? [])
       .filter((p) => p.enabled && p.authFlows.length > 0)
@@ -226,16 +226,14 @@ onMounted(() => void loadAll())
     </template>
     <template #actions>
       <VSpace spacing="xs">
-        <button
-          type="button"
-          class="wb-icon-btn"
-          title="刷新"
-          aria-label="刷新连接状态"
+        <VButton
+          size="sm"
+          label="刷新连接状态"
           :disabled="loading"
           @click="loadAll"
         >
-          <RiRefreshLine />
-        </button>
+          <template #icon><RiRefreshLine /></template>
+        </VButton>
         <VButton v-if="branding.pageEnabled" size="sm" @click="openMusicPage">
           <template #icon><RiExternalLinkLine /></template>
           音乐页
@@ -247,7 +245,7 @@ onMounted(() => void loadAll())
   <div class="music-scope wb-canvas wb-canvas--narrow">
     <VAlert
       v-if="loadError"
-      type="error"
+      color="danger"
       title="加载失败"
       :description="loadError"
       closable
@@ -319,7 +317,8 @@ onMounted(() => void loadAll())
           <VButton
             v-else-if="canConnect(p)"
             size="xs"
-            type="secondary"
+            color="neutral"
+            variant="solid"
             @click="activeProvider = p"
           >
             连接
@@ -339,7 +338,7 @@ onMounted(() => void loadAll())
         >
           <span v-if="bindingWarning(p)" role="status">{{ bindingWarning(p) }}</span>
           <span v-else>{{ formatDateTime(statuses[p.id]!.binding!.boundAt) }}</span>
-          <VButton v-if="canConnect(p)" size="xs" type="secondary" @click="activeProvider = p">
+          <VButton v-if="canConnect(p)" size="xs" color="neutral" variant="solid" @click="activeProvider = p">
             重新连接
           </VButton>
           <span v-else-if="!bindingWarning(p)">{{ p.effective.canWrite ? '可写曲库' : '只读' }}</span>

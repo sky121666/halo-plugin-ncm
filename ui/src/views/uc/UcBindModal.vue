@@ -402,16 +402,18 @@ onBeforeUnmount(abandonSession)
           :config="{ validationVisibility: 'submit' }"
           @submit="confirmBinding"
         >
-          <FormKit
-            v-for="field in confirmFields"
-            :key="field"
-            v-model="inputFields[field]"
-            :type="isSensitiveField(field) ? 'password' : 'text'"
-            :name="field"
-            :label="formatFieldLabel(field)"
-            validation="required"
-            autocomplete="one-time-code"
-          />
+          <div class="wb-form-stack">
+            <FormKit
+              v-for="field in confirmFields"
+              :key="field"
+              v-model="inputFields[field]"
+              :type="isSensitiveField(field) ? 'password' : 'text'"
+              :name="field"
+              :label="formatFieldLabel(field)"
+              validation="required"
+              autocomplete="one-time-code"
+            />
+          </div>
         </FormKit>
       </template>
 
@@ -424,42 +426,44 @@ onBeforeUnmount(abandonSession)
         :config="{ validationVisibility: 'submit' }"
         @submit="startBinding"
       >
-        <FormKit
-          v-if="flowOptions.length > 1"
-          v-model="selectedFlowId"
-          type="select"
-          name="flowId"
-          label="方式"
-          :options="flowOptions"
-          validation="required"
-        />
-        <FormKit
-          v-if="needsServer"
-          v-model="serverId"
-          type="select"
-          name="serverId"
-          label="服务器"
-          :options="serverOptions"
-          validation="required"
-          :disabled="serversLoading || busy"
-        />
-        <FormKit
-          v-for="field in startFields"
-          :key="field"
-          v-model="inputFields[field]"
-          :type="isSensitiveField(field) ? 'password' : 'text'"
-          :name="field"
-          :label="formatFieldLabel(field)"
-          validation="required"
-          autocomplete="off"
-        />
-        <FormKit
-          v-model="riskAck"
-          type="switch"
-          name="riskAck"
-          label="仅连接本人账号，同意站点加密保存登录信息"
-          validation="accepted"
-        />
+        <div class="wb-form-stack">
+          <FormKit
+            v-if="flowOptions.length > 1"
+            v-model="selectedFlowId"
+            type="select"
+            name="flowId"
+            label="方式"
+            :options="flowOptions"
+            validation="required"
+          />
+          <FormKit
+            v-if="needsServer"
+            v-model="serverId"
+            type="select"
+            name="serverId"
+            label="服务器"
+            :options="serverOptions"
+            validation="required"
+            :disabled="serversLoading || busy"
+          />
+          <FormKit
+            v-for="field in startFields"
+            :key="field"
+            v-model="inputFields[field]"
+            :type="isSensitiveField(field) ? 'password' : 'text'"
+            :name="field"
+            :label="formatFieldLabel(field)"
+            validation="required"
+            autocomplete="off"
+          />
+          <FormKit
+            v-model="riskAck"
+            type="switch"
+            name="riskAck"
+            label="仅连接本人账号，同意站点加密保存登录信息"
+            validation="accepted"
+          />
+        </div>
       </FormKit>
     </div>
 
@@ -469,7 +473,8 @@ onBeforeUnmount(abandonSession)
           <VButton
             v-if="isQr && qrEnded"
             size="sm"
-            type="secondary"
+            color="neutral"
+            variant="solid"
             :loading="busy"
             @click="startBinding"
           >
@@ -478,7 +483,8 @@ onBeforeUnmount(abandonSession)
           <VButton
             v-else-if="!isQr"
             size="sm"
-            type="secondary"
+            color="neutral"
+            variant="solid"
             :loading="busy"
             @click="submitForm('wb-uc-confirm-form')"
           >
@@ -489,7 +495,8 @@ onBeforeUnmount(abandonSession)
         <template v-else-if="!(needsServer && !serversLoading && servers.length === 0)">
           <VButton
             size="sm"
-            type="secondary"
+            color="neutral"
+            variant="solid"
             :loading="busy"
             @click="submitForm('wb-uc-bind-form')"
           >
@@ -498,7 +505,7 @@ onBeforeUnmount(abandonSession)
           <VButton size="sm" @click="cancelAndClose">取消</VButton>
         </template>
         <template v-else>
-          <VButton v-if="serverLoadFailed" size="sm" type="secondary" @click="serverRetry++">
+          <VButton v-if="serverLoadFailed" size="sm" color="neutral" variant="solid" @click="serverRetry++">
             重试
           </VButton>
           <VButton size="sm" @click="cancelAndClose">关闭</VButton>

@@ -235,79 +235,81 @@ async function submit() {
         :config="{ validationVisibility: 'submit' }"
         @submit="submit"
       >
-        <template v-if="!isEdit">
-          <div class="wb-grid-2">
+        <div class="wb-form-stack">
+          <template v-if="!isEdit">
+            <div class="wb-grid-2">
+              <FormKit
+                v-model="form.providerId"
+                type="select"
+                name="providerId"
+                label="音源"
+                :options="providerOptions"
+                validation="required"
+              />
+              <FormKit
+                v-model="form.playlistId"
+                type="text"
+                name="playlistId"
+                label="歌单 ID"
+                validation="required"
+              >
+                <template #suffix>
+                  <VButton
+                    size="xs"
+                    :loading="resolving"
+                    :disabled="!form.playlistId.trim()"
+                    @click.prevent="lookupPlaylistMeta"
+                  >
+                    读取信息
+                  </VButton>
+                </template>
+              </FormKit>
+            </div>
             <FormKit
-              v-model="form.providerId"
+              v-if="selectedProvider?.serverModel === 'ADMIN_MANAGED_SERVER'"
+              v-model="form.serverId"
               type="select"
-              name="providerId"
-              label="音源"
-              :options="providerOptions"
+              name="serverId"
+              label="托管服务器"
+              :options="serverOptions"
+              placeholder="请先注册服务器"
               validation="required"
             />
+          </template>
+          <FormKit
+            v-model="form.title"
+            type="text"
+            name="title"
+            label="标题"
+            :placeholder="isEdit ? '' : '留空自动获取'"
+            :validation="isEdit ? 'required|length:1,120' : 'length:0,120'"
+          />
+          <FormKit
+            v-model="form.description"
+            type="textarea"
+            name="description"
+            label="简介"
+            placeholder="可选"
+            validation="length:0,300"
+          />
+          <div class="wb-row wb-row--between">
+            <div class="wb-row">
+              <FormKit v-model="form.published" type="switch" name="published" label="发布" />
+              <InfoTip text="公开歌单仅使用纯游客或只读展柜身份试听，建议运行预检确认可播率。" label="发布说明" />
+            </div>
             <FormKit
-              v-model="form.playlistId"
-              type="text"
-              name="playlistId"
-              label="歌单 ID"
-              validation="required"
-            >
-              <template #suffix>
-                <VButton
-                  size="xs"
-                  :loading="resolving"
-                  :disabled="!form.playlistId.trim()"
-                  @click.prevent="lookupPlaylistMeta"
-                >
-                  读取信息
-                </VButton>
-              </template>
-            </FormKit>
+              v-model="form.guestDefaultPlayer"
+              type="switch"
+              name="guestDefaultPlayer"
+              label="默认播放器"
+            />
           </div>
-          <FormKit
-            v-if="selectedProvider?.serverModel === 'ADMIN_MANAGED_SERVER'"
-            v-model="form.serverId"
-            type="select"
-            name="serverId"
-            label="托管服务器"
-            :options="serverOptions"
-            placeholder="请先注册服务器"
-            validation="required"
-          />
-        </template>
-        <FormKit
-          v-model="form.title"
-          type="text"
-          name="title"
-          label="标题"
-          :placeholder="isEdit ? '' : '留空自动获取'"
-          :validation="isEdit ? 'required|length:1,120' : 'length:0,120'"
-        />
-        <FormKit
-          v-model="form.description"
-          type="textarea"
-          name="description"
-          label="简介"
-          placeholder="可选"
-          validation="length:0,300"
-        />
-        <div class="wb-row wb-row--between">
-          <div class="wb-row">
-            <FormKit v-model="form.published" type="switch" name="published" label="发布" />
-            <InfoTip text="公开歌单仅使用纯游客或只读展柜身份试听，建议运行预检确认可播率。" label="发布说明" />
-          </div>
-          <FormKit
-            v-model="form.guestDefaultPlayer"
-            type="switch"
-            name="guestDefaultPlayer"
-            label="默认播放器"
-          />
         </div>
       </FormKit>
     </div>
     <template #footer>
       <VSpace>
-        <VButton type="secondary" :loading="busy" @click="submitForm('wb-featured-form')">
+        <VButton color="neutral" variant="solid" :loading="busy" @click="submitForm('wb-featured-form')">
           {{ isEdit ? '保存' : '加入' }}
         </VButton>
         <VButton @click="emit('update:open', false)">取消</VButton>

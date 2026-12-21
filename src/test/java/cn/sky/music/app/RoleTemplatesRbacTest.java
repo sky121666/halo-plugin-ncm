@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
 /**
- * 校验 {@code extensions/role-templates.yaml} 严格遵循 Halo v2.27.0 RBAC 契约：
+ * 校验 {@code extensions/role-templates.yaml} 严格遵循 Halo v2.28.0 RBAC 契约：
  * <ol>
  *   <li>每条带 {@code resourceNames} 的 {@code PolicyRule} 长度固定为 1（避免 {@code resourceNameMatches} 首项不匹配即返回 false）；</li>
  *   <li>严禁裸 {@code GET/DELETE /providers/{p}/binding} 宽规则（防止 {@code qq} 前缀误放行 {@code qq/poll}）；</li>
@@ -86,7 +86,7 @@ class RoleTemplatesRbacTest {
 
                     if (resourceNames != null) {
                         assertThat(resourceNames)
-                            .as("Single pattern per PolicyRule (Halo 2.27 resourceNameMatches): %s", rule)
+                            .as("Single pattern per PolicyRule (Halo 2.28 resourceNameMatches): %s", rule)
                             .hasSize(1);
                     }
                     if (resources != null && resources.contains("providers/binding")) {
@@ -127,7 +127,7 @@ class RoleTemplatesRbacTest {
         assertThat(matchesHaloResourceName("*/poll", "qq/status")).isFalse();
         assertThat(matchesHaloResourceName("*/status", "qq")).isFalse();
 
-        // 模拟 Halo v2.27.0 RequestInfoFactory (seg1/seg3, seg2/seg4) 验证新增资料库路由精确放行且无越权重叠
+        // 模拟 Halo v2.28.0 RequestInfoFactory (seg1/seg3, seg2/seg4) 验证新增资料库路由精确放行且无越权重叠
         List<Map<String, Object>> authRules = loadRoleRules("plugin-music-v1-role-authenticated");
         assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/status/me")).isTrue();
         assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "update", "library/status/me")).isFalse();

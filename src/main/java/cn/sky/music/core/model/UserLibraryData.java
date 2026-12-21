@@ -14,7 +14,7 @@ import run.halo.app.extension.Metadata;
 /**
  * 个人资料库分片 Extension 共用存储结构与命名/标签辅助方法。
  * <p>
- * 仅使用标准 Java / Lombok POJO 字段，确保在 Halo 2.27（Jackson 3）与单测替身（Jackson 2）下往返序列化一致。
+ * 仅使用标准 Java / Lombok POJO 字段，确保在 Halo 2.28（Jackson 3）与单测替身（Jackson 2）下往返序列化一致。
  */
 public final class UserLibraryData {
 

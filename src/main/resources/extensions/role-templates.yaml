@@ -1,4 +1,4 @@
-# Halo v2.27.0 RBAC 角色模板（v1.0.0）
+# Halo v2.28.0 RBAC 角色模板（v1.0.0）
 # 约束：RbacRequestEvaluation.resourceNameMatches 遇首个不匹配即返回 false，
 # 故所有带 resourceNames 的 PolicyRule 均固定为单模式（长度 = 1）。
 apiVersion: v1alpha1
@@ -236,7 +236,7 @@ rules:
     resources: [ "providers/me" ]
     resourceNames: [ "*/playback-report" ]
     verbs: [ "create" ]
-  # UC 个人资料库云端存储（按 Halo v2.27.0 RequestInfoFactory 的 seg1/seg3 与 seg2/seg4 映射；服务端复查 librarySync 受众，DELETE 始终允许本人自助清除）
+  # UC 个人资料库云端存储（按 Halo v2.28.0 RequestInfoFactory 的 seg1/seg3 与 seg2/seg4 映射；服务端复查 librarySync 受众，DELETE 始终允许本人自助清除）
   # GET /library/status/me -> resource=library/me, name=status
   - apiGroups: [ "uc.api.music.5ee.net" ]
     resources: [ "library/me" ]
@@ -274,6 +274,7 @@ metadata:
   annotations:
     rbac.authorization.halo.run/module: "网抑云"
     rbac.authorization.halo.run/display-name: "精选歌单管理"
+    rbac.authorization.halo.run/description: "管理站点精选歌单、排序、元信息同步与游客可播率预检"
     rbac.authorization.halo.run/ui-permissions: '["plugin:music:featured:manage"]'
 rules:
   - apiGroups: [ "console.api.music.5ee.net" ]
@@ -305,6 +306,7 @@ metadata:
   annotations:
     rbac.authorization.halo.run/module: "网抑云"
     rbac.authorization.halo.run/display-name: "音源与账号池管理"
+    rbac.authorization.halo.run/description: "管理音源访问策略、名额配额、托管服务器、只读展柜、账号池审计与转发流量"
     rbac.authorization.halo.run/ui-permissions: '["plugin:music:providers:manage"]'
 rules:
   - apiGroups: [ "console.api.music.5ee.net" ]

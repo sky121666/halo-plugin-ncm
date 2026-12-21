@@ -350,7 +350,7 @@ onBeforeUnmount(() => {
           <VTabbar
             :active-id="tab"
             :items="drawerTabs"
-            type="outline"
+            variant="outline"
             @update:active-id="(id) => (tab = id as 'accounts' | 'metrics')"
           />
         </div>
@@ -474,7 +474,7 @@ onBeforeUnmount(() => {
                   </div>
                   <VButton
                     size="xs"
-                    type="danger"
+                    color="danger"
                     @click="openAction(r)"
                   >
                     取消
@@ -549,7 +549,10 @@ onBeforeUnmount(() => {
               <VDescriptionItem label="能力">
                 <div class="wb-tags">
                   <template v-for="c in props.provider.capabilities" :key="c">
-                    <VTag v-if="c !== 'MEDIA_PROXY' || !props.provider.trackDelivery">
+                    <VTag
+                      v-if="c !== 'MEDIA_PROXY' || !props.provider.trackDelivery"
+                      size="sm"
+                    >
                       {{ formatCapability(c) }}
                     </VTag>
                   </template>
@@ -590,6 +593,7 @@ onBeforeUnmount(() => {
             confirm-text="移出"
             cancel-text="取消"
             :on-confirm="dialog?.unblock?.confirm"
+            @update:visible="(v: boolean) => { if (!v) closeDialog() }"
             @close="closeDialog"
           />
         </Teleport>

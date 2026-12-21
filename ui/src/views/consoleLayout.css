@@ -1,27 +1,29 @@
 /*
- * 网抑云工具化工作台样式（MIT · visual-first-ui）
- * - 零覆写冲突：不使用强制权重声明，不破坏 Halo 宿主 FormKit 输入样式
- * - 表面层级递进替代嵌套双边框，color-mix() 原生适配浅/深色模式
+ * 网抑云工具化工作台样式（MIT · Halo 2.28 Design Tokens）
+ * - 统一归入 @layer halo-plugins.plugin-ncm，零 !important，不压制宿主组件与工具层
+ * - 直接消费 --ui-color-* / --ui-radius-* / --ui-shadow-* 语义令牌，完整适配浅色、深色与多主题预设
  * - 角色化动效曲线（退场快于入场）、触发边锚定、同心连续圆角、CJK 排版开关
  */
 
+@layer halo-plugins.plugin-ncm {
 .music-scope {
-  --w-bg: var(--halo-color-bg, var(--color-surface, canvas));
-  --w-subtle: color-mix(in srgb, currentColor 3%, transparent);
-  --w-hover: color-mix(in srgb, currentColor 5.5%, transparent);
-  --w-active: color-mix(in srgb, currentColor 9%, transparent);
-  --w-line: color-mix(in srgb, currentColor 10%, transparent);
-  --w-line-strong: color-mix(in srgb, currentColor 18%, transparent);
-  --w-muted: color-mix(in srgb, currentColor 70%, transparent);
-  --w-soft: color-mix(in srgb, currentColor 64%, transparent);
-  --w-accent: var(--color-primary, #4c6ef5);
-  --w-accent-soft: color-mix(in srgb, var(--w-accent) 12%, transparent);
-  --w-ok: #10b981;
-  --w-warn: #f59e0b;
-  --w-danger: #ef4444;
-  --w-r-lg: 12px;
-  --w-r-md: 8px;
-  --w-r-sm: 6px;
+  --w-bg: var(--ui-color-surface);
+  --w-bg-elevated: var(--ui-color-surface-elevated);
+  --w-subtle: var(--ui-color-surface-subtle);
+  --w-hover: var(--ui-color-surface-hover);
+  --w-active: var(--ui-color-surface-pressed);
+  --w-line: var(--ui-color-border);
+  --w-line-strong: var(--ui-color-border-strong);
+  --w-muted: var(--ui-color-foreground-secondary);
+  --w-soft: var(--ui-color-foreground-muted);
+  --w-accent: var(--ui-color-primary);
+  --w-accent-soft: var(--ui-color-primary-soft);
+  --w-ok: var(--ui-color-success);
+  --w-warn: var(--ui-color-warning);
+  --w-danger: var(--ui-color-danger);
+  --w-r-lg: var(--ui-radius-xl, 12px);
+  --w-r-md: var(--ui-radius-lg, 8px);
+  --w-r-sm: var(--ui-radius-md, 6px);
 
   --ease-out: cubic-bezier(0, 0, 0.58, 1);
   --ease-out-strong: cubic-bezier(0.22, 1, 0.36, 1);
@@ -32,6 +34,7 @@
   --dur-md: 230ms;
 
   box-sizing: border-box;
+  color: var(--ui-color-foreground);
   scrollbar-gutter: stable;
   text-autospace: normal;
   text-spacing-trim: trim-start;
@@ -83,58 +86,6 @@
 .wb-tab-nav {
   align-self: flex-start;
   max-width: 100%;
-}
-
-/* Halo 2.27 的卡片默认是白底，文字却跟随宿主。深色画布上让两者使用同一套配色。 */
-.music-scope .card-wrapper {
-  background-color: var(--w-bg);
-  --tw-ring-color: var(--w-line);
-}
-
-.music-scope .card-wrapper .card-body.wb-flush {
-  padding: 0;
-}
-
-.music-scope .card-wrapper .card-header {
-  width: 100%;
-  border-bottom-color: var(--w-line);
-}
-
-.music-scope .description-wrapper > .description-item-wrapper {
-  background-color: var(--w-bg);
-}
-
-.music-scope .description-wrapper > .description-item-wrapper ~ .description-item-wrapper {
-  border-color: var(--w-line);
-}
-
-.music-scope .description-item-wrapper :is(.description-item__label, .description-item__content) {
-  color: inherit;
-}
-
-.music-scope .btn.btn-default {
-  border-color: var(--w-line-strong);
-  transition-property: opacity, border-color;
-}
-
-.music-scope .btn.btn-default .btn-icon {
-  color: inherit;
-}
-
-/* Halo 默认按钮悬停时强制使用浅色底。用与画布同色系的填充层保持文字对比度。 */
-.music-scope .btn.btn-default:is(:hover, :active) {
-  --w-button-fill: color-mix(in srgb, currentColor 6%, var(--w-bg));
-  background-image: linear-gradient(var(--w-button-fill), var(--w-button-fill));
-}
-
-.music-scope .btn.btn-default:active:not(:disabled) {
-  --w-button-fill: color-mix(in srgb, currentColor 10%, var(--w-bg));
-}
-
-@media (hover: hover) {
-  .music-scope .description-wrapper > .description-item-wrapper:hover {
-    background-color: var(--w-subtle);
-  }
 }
 
 .wb-kbd {
@@ -618,9 +569,9 @@
   gap: 0.75rem;
   padding: 0.45rem 0.5rem 0.45rem 0.875rem;
   border-radius: 999px;
-  background: var(--w-bg);
+  background: var(--w-bg-elevated, var(--w-bg));
   border: 1px solid var(--w-line-strong);
-  box-shadow: 0 10px 30px color-mix(in srgb, #000 18%, transparent);
+  box-shadow: var(--ui-shadow-lg, 0 10px 30px color-mix(in srgb, #000 18%, transparent));
   z-index: 30;
 }
 
@@ -642,7 +593,7 @@
 .wb-drawer-mask {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, #000 32%, transparent);
+  background: var(--ui-color-scrim, color-mix(in srgb, #000 32%, transparent));
   z-index: 60;
   display: flex;
   justify-content: flex-end;
@@ -651,9 +602,9 @@
 .wb-drawer {
   width: min(500px, calc(100vw - 1rem));
   height: 100%;
-  background: var(--w-bg);
+  background: var(--w-bg-elevated, var(--w-bg));
   border-left: 1px solid var(--w-line-strong);
-  box-shadow: -12px 0 36px color-mix(in srgb, #000 18%, transparent);
+  box-shadow: var(--ui-shadow-xl, -12px 0 36px color-mix(in srgb, #000 18%, transparent));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -783,6 +734,11 @@
   color: inherit;
   font-size: 0.75rem;
   cursor: pointer;
+}
+
+.wb-select-sm option {
+  background-color: var(--w-bg);
+  color: var(--ui-color-foreground);
 }
 
 .wb-preview-strip {
@@ -1007,7 +963,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--ui-color-primary-foreground, #fff);
 }
 
 /* 7. 编辑器 Omni Picker & 扫码区 & 列表 */
@@ -1015,7 +971,7 @@
   margin: 0.5rem 0;
   border: 1px solid var(--w-line-strong);
   border-radius: var(--w-r-lg);
-  background: var(--w-bg);
+  background: var(--w-bg-elevated, var(--w-bg));
   overflow: hidden;
   transition: border-color var(--dur-xs) var(--ease-in);
 }
@@ -1101,6 +1057,13 @@
   overflow-y: auto;
 }
 
+.wb-form-stack,
+.music-scope .formkit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
 .wb-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1108,9 +1071,8 @@
   align-items: start;
 }
 
-.music-scope .wb-modal-body .wb-grid-2 > .formkit-outer {
-  margin-top: 0;
-  margin-bottom: 0;
+.music-scope :is(.wb-form-stack, .wb-grid-2, .wb-advanced-body) > .formkit-outer {
+  margin: 0;
 }
 
 .wb-field-group {
@@ -1185,7 +1147,7 @@
   background: var(--w-bg);
   border-color: var(--w-line-strong);
   color: inherit;
-  box-shadow: 0 1px 2px color-mix(in srgb, #000 8%, transparent);
+  box-shadow: var(--ui-shadow-xs, 0 1px 2px color-mix(in srgb, #000 8%, transparent));
 }
 
 .wb-advanced-box {
@@ -1330,12 +1292,12 @@
   padding: 0.45rem 0.625rem;
   border-radius: var(--w-r-sm);
   border: 1px solid var(--w-line-strong);
-  background: var(--w-bg);
+  background: var(--w-bg-elevated, var(--w-bg));
   color: inherit;
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 1.45;
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
+  box-shadow: var(--ui-shadow-lg, 0 8px 24px color-mix(in srgb, #000 18%, transparent));
   z-index: 80;
   text-wrap: pretty;
 }
@@ -1412,4 +1374,5 @@
     transition-duration: 0.01ms;
     scroll-behavior: auto;
   }
+}
 }

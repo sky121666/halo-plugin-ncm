@@ -555,14 +555,14 @@ onBeforeUnmount(stopPolling)
 <template>
   <VAlert
     v-if="loadError"
-    type="error"
+    color="danger"
     title="加载失败"
     :description="loadError"
     closable
     @close="loadError = ''"
   />
 
-  <VCard :body-class="['wb-flush']">
+  <VCard flush>
     <template #header>
       <div class="wb-head">
         <span class="wb-title">
@@ -603,7 +603,8 @@ onBeforeUnmount(stopPolling)
       <VButton
         v-if="quickInput.trim()"
         size="xs"
-        type="secondary"
+        color="neutral"
+        variant="solid"
         :loading="resolving"
         @click="resolveQuick"
       >
@@ -654,7 +655,8 @@ onBeforeUnmount(stopPolling)
           </VButton>
           <VButton
             size="xs"
-            type="secondary"
+            color="neutral"
+            variant="solid"
             :disabled="!quickCanCommit"
             :loading="busy"
             @click="commitQuick"
@@ -754,7 +756,7 @@ onBeforeUnmount(stopPolling)
         <div class="wb-stack wb-trunc" style="flex: 1; gap: 0.1rem">
           <div class="wb-row">
             <span class="wb-trunc" style="font-size: 0.875rem; font-weight: 500">{{ item.title }}</span>
-            <VTag v-if="item.usesShowcase">展柜</VTag>
+            <VTag v-if="item.usesShowcase" size="sm">展柜</VTag>
           </div>
           <span class="wb-soft wb-num wb-trunc">
             {{ providerOf(item.providerId)?.displayName || item.providerId }}

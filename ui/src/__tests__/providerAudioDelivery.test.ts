@@ -2,13 +2,6 @@ import { mount, type DOMWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ProviderAudioDelivery from '../views/providers/ProviderAudioDelivery.vue'
 
-// Halo re-exports this widget. Load its actual dependency without pulling in the entire console.
-vi.mock('@halo-dev/components', async () => {
-  const { createRequire } = await import('node:module')
-  const fromHalo = createRequire(import.meta.resolve('@halo-dev/components'))
-  return { VDropdown: fromHalo('floating-vue').Dropdown }
-})
-
 type Provider = InstanceType<typeof ProviderAudioDelivery>['$props']['provider']
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -192,11 +185,12 @@ describe('音频传输标签', () => {
   it('点按时获得焦点仍能展开，移开焦点后收起', async () => {
     const button = render({ trackDelivery: 'DIRECT' }).get('button')
     button.element.focus()
+    const id = button.attributes('aria-describedby')!
     await button.trigger('click')
     await vi.waitFor(() => expect(button.attributes('aria-expanded')).toBe('true'))
     button.element.blur()
     await vi.waitFor(() => expect(button.attributes('aria-expanded')).toBe('false'))
-    expect(document.body.classList.contains('v-popper--some-open--tooltip')).toBe(false)
+    expect(document.getElementById(id)).toBeNull()
   })
 
   it('只在说明可见时截获 Escape，第二次可关闭所在抽屉', async () => {

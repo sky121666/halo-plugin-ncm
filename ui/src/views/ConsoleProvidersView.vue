@@ -56,12 +56,14 @@ import ProviderServerModals, {
 } from './providers/ProviderServerModals.vue'
 import ProviderTraffic from './providers/ProviderTraffic.vue'
 
-// Halo 2.27 的 VSwitch 把外部属性放在容器上，内部按钮的 aria-checked 固定为 false。
+// 兼容 Halo 2.28 的 VSwitch：无论外部属性落在根节点还是内层开关，均同步可访问名称与状态。
 function vSwitchState(
   container: HTMLElement,
   { value }: DirectiveBinding<{ label: string; checked: boolean }>,
 ) {
-  const control = container.querySelector('[role="switch"]')
+  const control = container.matches('[role="switch"]')
+    ? container
+    : container.querySelector('[role="switch"]')
   control?.setAttribute('aria-label', value.label)
   control?.setAttribute('aria-checked', String(value.checked))
 }
@@ -644,14 +646,14 @@ onMounted(() => {
 <template>
   <VAlert
     v-if="loadError"
-    type="error"
+    color="danger"
     title="加载失败"
     :description="loadError"
     closable
     @close="loadError = ''"
   />
 
-  <VCard :body-class="['wb-flush']">
+  <VCard flush>
     <template #header>
       <div class="wb-head">
         <span class="wb-title">
@@ -913,14 +915,14 @@ onMounted(() => {
   </VCard>
 
   <!-- 顶层托管服务器卡片：全页唯一入口，1 次点击直达注册 / 编辑 / 展柜 -->
-  <VCard v-if="managedProviders.length > 0" :body-class="['wb-flush']">
+  <VCard v-if="managedProviders.length > 0" flush>
     <template #header>
       <div class="wb-head">
         <span class="wb-title">
           托管服务器
           <span class="wb-soft wb-num">{{ activeManagedServerTotal }}</span>
         </span>
-        <VButton size="xs" type="secondary" @click="openCreateServer()">
+        <VButton size="xs" color="neutral" variant="solid" @click="openCreateServer()">
           <template #icon><RiAddLine /></template>
           注册服务器
         </VButton>
@@ -977,17 +979,19 @@ onMounted(() => {
               item.provider.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE' &&
               item.showcase?.active
             "
-            theme="primary"
+            size="sm"
+            color="primary"
           >
             展柜
           </VTag>
           <VTag
             v-if="isLanAccessIncomplete(item.server)"
-            theme="danger"
+            size="sm"
+            color="danger"
           >
             内网未放行
           </VTag>
-          <VTag v-if="item.server.retired">已退役</VTag>
+          <VTag v-if="item.server.retired" size="sm">已退役</VTag>
           <VDropdown v-if="!item.server.retired">
             <button type="button" class="wb-icon-btn" aria-label="服务器操作">
               <RiMore2Fill />
@@ -1035,7 +1039,7 @@ onMounted(() => {
       <span class="wb-muted wb-num">{{ dirtyIds.length }} 项待应用</span>
       <VSpace spacing="xs">
         <VButton size="xs" :disabled="saving" @click="resetDrafts">撤销</VButton>
-        <VButton size="xs" type="secondary" :disabled="loading" :loading="saving" @click="requestApply">应用</VButton>
+        <VButton size="xs" color="neutral" variant="solid" :disabled="loading" :loading="saving" @click="requestApply">应用</VButton>
       </VSpace>
     </div>
   </Transition>
@@ -1063,7 +1067,7 @@ onMounted(() => {
     </FormKit>
     <template #footer>
       <VSpace>
-        <VButton type="secondary" @click="submitForm('wb-role-select-form')">确定</VButton>
+        <VButton color="neutral" variant="solid" @click="submitForm('wb-role-select-form')">确定</VButton>
         <VButton @click="roleModal.open = false">取消</VButton>
       </VSpace>
     </template>

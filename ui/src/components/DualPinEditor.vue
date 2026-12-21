@@ -111,7 +111,7 @@ async function copyPin(idx: number, val: string) {
             @keydown.esc.prevent="cancelEdit"
           />
           <div class="wb-row wb-row--end">
-            <VButton size="xs" type="secondary" @click="commitEdit">确定</VButton>
+            <VButton size="xs" color="neutral" variant="solid" @click="commitEdit">确定</VButton>
             <VButton size="xs" @click="cancelEdit">取消</VButton>
           </div>
         </template>
@@ -119,7 +119,7 @@ async function copyPin(idx: number, val: string) {
           <div class="wb-row wb-row--between">
             <div class="wb-row">
               <span class="wb-dot wb-dot--ok" />
-              <VTag theme="primary">主用</VTag>
+              <VTag size="sm" color="primary">主用</VTag>
             </div>
             <div class="wb-row">
               <button
@@ -175,7 +175,7 @@ async function copyPin(idx: number, val: string) {
             @keydown.esc.prevent="cancelEdit"
           />
           <div class="wb-row wb-row--end">
-            <VButton size="xs" type="secondary" @click="commitEdit">确定</VButton>
+            <VButton size="xs" color="neutral" variant="solid" @click="commitEdit">确定</VButton>
             <VButton size="xs" @click="cancelEdit">取消</VButton>
           </div>
         </template>
@@ -183,7 +183,7 @@ async function copyPin(idx: number, val: string) {
           <div class="wb-row wb-row--between">
             <div class="wb-row">
               <span class="wb-dot" />
-              <VTag>预置</VTag>
+              <VTag size="sm">预置</VTag>
             </div>
             <div class="wb-row">
               <button

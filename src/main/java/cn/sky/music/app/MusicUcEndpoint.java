@@ -85,7 +85,7 @@ import run.halo.app.extension.ReactiveExtensionClient;
 /**
  * {@code /apis/uc.api.music.5ee.net/v1alpha1/**} 个人中心绑号与个人曲库接口。
  * <p>
- * 严格遵循 Halo v2.27.0 4 段无重叠路由规范：已移除裸 {@code GET/DELETE /providers/{p}/binding}，
+ * 严格遵循 Halo v2.28.0 4 段无重叠路由规范：已移除裸 {@code GET/DELETE /providers/{p}/binding}，
  * 全部统一为 {@code /providers/{p}/binding/{status,start,poll,confirm,cancel,unbind,risk-ack,reset-device}}。
  */
 @Component

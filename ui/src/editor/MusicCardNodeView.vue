@@ -558,7 +558,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="wb-row">
-        <VTag>{{ formatResourceKind(displayKind) }}</VTag>
+        <VTag size="sm">{{ formatResourceKind(displayKind) }}</VTag>
         <div class="wb-card-actions">
           <button type="button" class="wb-icon-btn" title="编辑" aria-label="编辑卡片" @click="openEdit">
             <RiEditLine />
@@ -628,7 +628,7 @@ onBeforeUnmount(() => {
               <span class="wb-trunc" style="font-size: 0.8125rem; font-weight: 500">{{ hit.title }}</span>
               <span v-if="hit.subtitle" class="wb-soft wb-trunc">{{ hit.subtitle }}</span>
             </div>
-            <VTag>{{ formatResourceKind(hit.kind) }}</VTag>
+            <VTag size="sm">{{ formatResourceKind(hit.kind) }}</VTag>
           </button>
         </div>
         <div v-else-if="busy" class="wb-quiet-empty" style="padding: 0.75rem">检索中…</div>
@@ -644,59 +644,61 @@ onBeforeUnmount(() => {
           :config="{ validationVisibility: 'submit' }"
           @submit="apply"
         >
-          <div class="wb-grid-2">
+          <div class="wb-form-stack">
+            <div class="wb-grid-2">
+              <FormKit
+                v-model="form.provider"
+                type="select"
+                name="provider"
+                label="音源"
+                :options="providerOptions"
+                validation="required"
+              />
+              <FormKit
+                v-model="form.kind"
+                type="select"
+                name="kind"
+                label="类型"
+                :options="kindOptions"
+                validation="required"
+              />
+            </div>
             <FormKit
-              v-model="form.provider"
+              v-if="needsServerId"
+              v-model="form.serverId"
               type="select"
-              name="provider"
-              label="音源"
-              :options="providerOptions"
+              name="serverId"
+              label="服务器"
+              :options="serverOptions"
               validation="required"
             />
-            <FormKit
-              v-model="form.kind"
-              type="select"
-              name="kind"
-              label="类型"
-              :options="kindOptions"
-              validation="required"
-            />
+            <div class="wb-grid-2">
+              <FormKit
+                v-model="form.itemId"
+                type="text"
+                name="itemId"
+                label="资源 ID"
+                validation="required"
+              />
+              <FormKit
+                v-model="form.title"
+                type="text"
+                name="title"
+                label="标题"
+                placeholder="可选"
+              />
+            </div>
+            <VSpace spacing="xs" class="wb-row wb-row--end">
+              <VButton size="xs" color="neutral" variant="solid" @click="submitForm(formId)">插入</VButton>
+              <VButton
+                v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
+                size="xs"
+                @click="cancelEdit"
+              >
+                取消
+              </VButton>
+            </VSpace>
           </div>
-          <FormKit
-            v-if="needsServerId"
-            v-model="form.serverId"
-            type="select"
-            name="serverId"
-            label="服务器"
-            :options="serverOptions"
-            validation="required"
-          />
-          <div class="wb-grid-2">
-            <FormKit
-              v-model="form.itemId"
-              type="text"
-              name="itemId"
-              label="资源 ID"
-              validation="required"
-            />
-            <FormKit
-              v-model="form.title"
-              type="text"
-              name="title"
-              label="标题"
-              placeholder="可选"
-            />
-          </div>
-          <VSpace spacing="xs" class="wb-row wb-row--end">
-            <VButton size="xs" type="secondary" @click="submitForm(formId)">插入</VButton>
-            <VButton
-              v-if="props.node.attrs.encodedRef || props.node.attrs.legacyId"
-              size="xs"
-              @click="cancelEdit"
-            >
-              取消
-            </VButton>
-          </VSpace>
         </FormKit>
       </div>
     </template>
