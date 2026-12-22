@@ -408,7 +408,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                 if (!refresh || binding == null || binding.getStatus() != ProviderAccountPool.BindingStatus.ACTIVE
                     || !Operation.PROFILE.supportedBy(provider)
                     || !MusicAccessService.canReadLibrary(spec, caller)) {
-                    return Mono.just(bindingSummary(provider, caller, pool, null));
+                    // 调用方请求了验活但本次无权或无法执行，不能把本地 ACTIVE 摘要当作成功。
+                    return Mono.just(bindingSummary(provider, caller, pool, refresh));
                 }
                 // The status still describes a binding if the upstream is unavailable. Never use
                 // saved profile fields to authenticate a personal library read.
@@ -424,17 +425,23 @@ public class MusicUcEndpoint implements CustomEndpoint {
                             .then(Mono.empty());
                     })
                     .flatMap(auth -> profiles.read(req, auth, true))
-                    .map(profile -> false).defaultIfEmpty(true)
-                    .onErrorReturn(MusicException.class, true)
-                    .flatMap(unavailable -> poolService.getOrCreatePool(p).map(current ->
-                        bindingSummary(provider, caller, current, unavailable ? binding.getBindingId() : null)));
+                    .map(profile -> true).defaultIfEmpty(false)
+                    .onErrorReturn(MusicException.class, false)
+                    .flatMap(verified -> poolService.getOrCreatePool(p).map(current -> {
+                        // 本次结果只适用于发起请求时的绑定，不能沿用到后来换绑的账号。
+                        var latest = current.getSpec().getBindings().get(caller.ownerKey());
+                        boolean unavailable = !verified || latest == null
+                            || !Objects.equals(binding.getBindingId(), latest.getBindingId())
+                            || !MusicAccessService.canReadLibrary(current.getSpec(), caller);
+                        return bindingSummary(provider, caller, current, unavailable);
+                    }));
             });
         }).flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
             .onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
     }
 
     private Map<String, Object> bindingSummary(
-        MusicProvider provider, RequestGuard.ResolvedCaller caller, ProviderAccountPool pool, String unavailableBindingId
+        MusicProvider provider, RequestGuard.ResolvedCaller caller, ProviderAccountPool pool, boolean profileUnavailable
     ) {
         String p = provider.descriptor().id();
         var spec = pool.getSpec();
@@ -465,8 +472,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                 "flowId", r.getFlowId(),
                 "slotDeadline", r.expiresAt()));
         }
-        if (b != null && b.getStatus() == ProviderAccountPool.BindingStatus.ACTIVE
-            && unavailableBindingId != null && unavailableBindingId.equals(b.getBindingId())) {
+        if (profileUnavailable && b != null && b.getStatus() == ProviderAccountPool.BindingStatus.ACTIVE) {
             out.put("profileUnavailable", true);
         }
         return out;
@@ -489,13 +495,23 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     if (flowId == null || flowId.isBlank()) {
                         return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "flowId is required"));
                     }
+                    var flowKind = provider.descriptor().authFlows().stream()
+                        .filter(flow -> flow.id().equalsIgnoreCase(flowId))
+                        .map(MusicProvider.AuthFlowDescriptor::kind)
+                        .findFirst().orElse(null);
+                    if (body.containsKey("expectedBindingId") && (flowKind != MusicProvider.AuthFlowKind.COOKIE
+                        || !(body.get("expectedBindingId") instanceof String id) || id.isBlank())) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                            "expectedBindingId must identify an active binding for a Cookie update"));
+                    }
                     String serverId = str(body, "serverId");
                     Map<String, String> input = toStringMap(body.get("input"));
                     return enforceUserRateLimit(caller, "bind-start:" + p)
                         .then(resolveServerBaseUrl(provider, serverId))
                         .flatMap(baseUrl -> poolService.reserve(new ReserveRequest(
                                 p, caller.ownerKey(), caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS,
-                                flowId, serverId, AccountPoolService.DEFAULT_RESERVATION_TTL), auth)
+                                flowId, serverId, AccountPoolService.DEFAULT_RESERVATION_TTL,
+                                flowKind, str(body, "expectedBindingId")), auth)
                             .flatMap(res -> loadExistingDevice(p, caller.ownerKey(), res.reusedDeviceSecretName())
                                 .flatMap(devFields -> auth.startReservedAuth(res.opId(), res.slotDeadline(), flowId,
                                     serverId, baseUrl.isEmpty() ? null : baseUrl, input, devFields)
@@ -657,13 +673,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                         .then(poolService.inspectCommitOutcome(p, caller.ownerKey(), opId, null))
                         .flatMap(outcome -> {
                             if (outcome == AccountPoolService.RecoveryOutcome.ALREADY_COMMITTED) {
-                                return poolService.getOrCreatePool(p).flatMap(pool -> {
-                                    Binding existing = pool.getSpec().getBindings().get(caller.ownerKey());
-                                    if (existing != null) {
-                                        return bindingJsonResponse(provider, pool.getSpec(), caller, existing);
-                                    }
-                                    return Mono.error(new MusicException(MusicErrorCode.GONE, "Committed binding no longer active"));
-                                });
+                                return poolService.getOrCreatePool(p)
+                                    .flatMap(pool -> bindingJsonResponse(provider, pool.getSpec(), caller, opId));
                             }
                             // 按服务端预留的通道判断托管风险，不能由确认请求自行选择或降级。
                             return poolService.getOrCreatePool(p).flatMap(pool -> {
@@ -708,6 +719,8 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                                     .flatMap(baseUrl -> auth.confirmAuth(res.getFlowId(), res.getServerId(),
                                                         baseUrl.isEmpty() ? null : baseUrl, input, sessFields, devFields))))
                                             .flatMap(confirmed -> {
+                                                AccountPoolService.checkCredentialUpdate(res,
+                                                    freshPool.getSpec().getBindings().get(caller.ownerKey()), confirmed.accountId());
                                                 // Step 2: 写入已登记名称的不可变加密 Secret（含 cred 与首次 device）
                                                 var credMeta = new V1SecretStore.SecretMeta(
                                                     res.getCandidateCredSecretName(), p, "cred", caller.ownerKey(),
@@ -735,11 +748,11 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                                             confirmed.accountId(), ps));
                                                     }));
                                             })
-                                            .flatMap(b -> (notifications == null
+                                            .flatMap(committed -> (notifications == null
                                                     ? Mono.empty()
                                                     : notifications.ensureSubscribed(caller.username()).onErrorComplete())
                                                 .then(poolService.getOrCreatePool(p))
-                                                .flatMap(updatedPool -> bindingJsonResponse(provider, updatedPool.getSpec(), caller, b)));
+                                                .flatMap(updatedPool -> bindingJsonResponse(provider, updatedPool.getSpec(), caller, opId)));
                                     }));
                             });
                         });
@@ -1428,8 +1441,16 @@ public class MusicUcEndpoint implements CustomEndpoint {
         MusicProvider provider,
         ProviderAccountPool.Spec spec,
         RequestGuard.ResolvedCaller caller,
-        Binding b
+        String opId
     ) {
+        // 旧操作仍可能留在提交记录中。初次确认和超时重试都只能返回本次操作创建的绑定。
+        Binding b = spec.getBindings().get(caller.ownerKey());
+        if (b == null) {
+            return Mono.error(new MusicException(MusicErrorCode.GONE, "Committed binding no longer active"));
+        }
+        if (!opId.equals(b.getLastCommitOpId())) {
+            return Mono.error(new MusicException(MusicErrorCode.CONFLICT, "Committed binding has been replaced"));
+        }
         return HttpSupport.okJson(Map.of(
             "bindingId", b.getBindingId(),
             "provider", provider.descriptor().id(),

@@ -26,6 +26,7 @@ import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.MusicProvider.AuthCapability;
+import cn.sky.music.spi.MusicProvider.AuthFlowKind;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -174,8 +175,14 @@ public class AccountPoolService {
         AudiencePolicy.RoleContains roleContains,
         String flowId,
         String serverId,
-        Duration ttl
+        Duration ttl,
+        AuthFlowKind flowKind,
+        String expectedBindingId
     ) {
+        public ReserveRequest(String providerId, String ownerKey, AudiencePolicy.CallerRoles caller,
+            AudiencePolicy.RoleContains roleContains, String flowId, String serverId, Duration ttl) {
+            this(providerId, ownerKey, caller, roleContains, flowId, serverId, ttl, null, null);
+        }
     }
 
     public record ReserveResult(
@@ -215,6 +222,17 @@ public class AccountPoolService {
 
             Binding existingBinding = spec.getBindings().get(req.ownerKey());
             Reservation prevRes = spec.getReservations().get(req.ownerKey());
+            if (req.flowKind() == AuthFlowKind.COOKIE) {
+                if (req.expectedBindingId() != null) {
+                    requireUpdateTarget(existingBinding, req.expectedBindingId());
+                    if (prevRes != null) {
+                        throw new MusicException(MusicErrorCode.CONFLICT, "Another binding is in progress");
+                    }
+                } else if (existingBinding != null && existingBinding.getStatus() != BindingStatus.REBIND_REQUIRED) {
+                    // 未带目标的导入只适用于初次连接或已失效登录，不能抢占有效或恢复中的账号。
+                    throw new MusicException(MusicErrorCode.CONFLICT, "Binding changed; refresh before updating Cookie");
+                }
+            }
 
             ReservationKind kind = existingBinding != null ? ReservationKind.REBIND : ReservationKind.NEW;
             String targetBindingId = existingBinding != null ? existingBinding.getBindingId() : null;
@@ -245,6 +263,7 @@ public class AccountPoolService {
             next.setOpId(opId);
             next.setKind(kind);
             next.setTargetBindingId(targetBindingId);
+            next.setCredentialUpdate(req.expectedBindingId() != null);
             next.setFlowId(req.flowId());
             next.setServerId(req.serverId());
             next.setOwnerNodeId(nodeId);
@@ -331,6 +350,9 @@ public class AccountPoolService {
             }
             assertBindEligible(spec, req.ownerKey(), req.caller(), req.roleContains(), res.getServerId());
 
+            if (res.isCredentialUpdate()) {
+                requireUpdateTarget(spec.getBindings().get(req.ownerKey()), res.getTargetBindingId());
+            }
             ConfirmDispatch existing = res.getConfirmDispatch();
             if (existing != null) {
                 if (now.isBefore(existing.getExpiresAt())) {
@@ -366,6 +388,22 @@ public class AccountPoolService {
             admission.assertAdmissible(spec);
             return MutateResult.ok(attemptId);
         });
+    }
+
+    private static void requireUpdateTarget(Binding current, String expectedBindingId) {
+        if (current == null || current.getStatus() != BindingStatus.ACTIVE || current.getRefreshLease() != null
+            || !Objects.equals(expectedBindingId, current.getBindingId())) {
+            throw new MusicException(MusicErrorCode.CONFLICT, "Binding changed or refresh is in progress");
+        }
+    }
+
+    /** 写入候选凭据前核对上游账号；在最终提交的每次 CAS 尝试中重新检查当前绑定。 */
+    public static void checkCredentialUpdate(Reservation res, Binding current, String accountId) {
+        if (!res.isCredentialUpdate()) return;
+        requireUpdateTarget(current, res.getTargetBindingId());
+        if (accountId == null || accountId.isBlank() || !accountId.equals(current.getAccountId())) {
+            throw new MusicException(MusicErrorCode.CONFLICT, "Credential update requires the same account");
+        }
     }
 
     public record CommitRequest(
@@ -433,6 +471,7 @@ public class AccountPoolService {
                     throw new MusicException(MusicErrorCode.CONFLICT,
                         "REBIND target binding no longer matches current binding");
                 }
+                checkCredentialUpdate(res, current, req.accountId());
             } else if (current != null) {
                 throw new MusicException(MusicErrorCode.CONFLICT, "Owner already has an active binding");
             }

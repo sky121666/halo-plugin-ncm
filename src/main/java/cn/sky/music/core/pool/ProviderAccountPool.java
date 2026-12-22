@@ -200,6 +200,8 @@ public class ProviderAccountPool extends AbstractExtension {
         private String opId;
         private ReservationKind kind;
         private String targetBindingId;
+        /** 仅更新原账号的凭据；确认时不可降级为普通换绑。 */
+        private boolean credentialUpdate;
         private String flowId;
         private String serverId;
         private String ownerNodeId;

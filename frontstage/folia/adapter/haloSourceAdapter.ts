@@ -524,6 +524,7 @@ export function createHaloOnlineProvider(
                         opId: createdOpId,
                         riskToken,
                         input,
+                        previousBindingId: latestBindingId,
                     }, ownerKey);
                     latestBound = true;
                     latestBindingId = confirmed.bindingId ?? latestBindingId;

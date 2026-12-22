@@ -176,20 +176,91 @@ const netease: MusicProviderView = {
   ],
 }
 
-async function cookieModal() {
+async function cookieModal(update = false) {
   api.issueUcRiskAck.mockResolvedValue({ data: { riskToken: 'ack' } })
   api.startUcBinding.mockResolvedValue({
-    data: { opId: 'op', flowId: 'cookie', immediateConfirmReady: true },
+    data: { opId: 'op', flowId: 'cookie', kind: update ? 'REBIND' : 'NEW', immediateConfirmReady: true },
   })
   api.cancelUcBinding.mockResolvedValue({ data: { canceled: true } })
-  api.confirmUcBinding.mockResolvedValue({ data: {} })
+  api.confirmUcBinding.mockResolvedValue({
+    data: { bindingId: 'next', provider: 'netease', status: 'ACTIVE', accountId: '17' },
+  })
   const modal = mount(UcBindModal, {
-    props: { provider: netease },
+    props: update
+      ? {
+          provider: { ...netease, authFlows: netease.authFlows.filter((f) => f.kind === 'COOKIE') },
+          initialFlowId: 'cookie',
+          expectedBindingId: 'first',
+        }
+      : { provider: netease },
     global: { components: { FormKit } },
   })
-  await modal.get('input[name="flowId"]').setValue('cookie')
+  if (!update) await modal.get('input[name="flowId"]').setValue('cookie')
   return modal
 }
+
+it('updates the active account with a separate acknowledgement and no unbind step', async () => {
+  const modal = await cookieModal(true)
+  try {
+    expect(modal.find('input[name="flowId"]').exists()).toBe(false)
+    expect(modal.text()).toContain('验证并更新')
+    expect(modal.text()).toContain('当前账号')
+    await modal.get('input[name="cookie"]').setValue('MUSIC_U=fixture')
+    await modal.get('form').trigger('submit')
+    expect(api.startUcBinding).not.toHaveBeenCalled()
+    await modal.get('input[name="riskAck"]').trigger('click')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.startUcBinding).toHaveBeenCalledWith({
+      p: 'netease',
+      xMusicExpectedOwner: 'sample-owner',
+      musicUcBindingStartRequest: { flowId: 'cookie', expectedBindingId: 'first' },
+    })
+    expect(api.confirmUcBinding).toHaveBeenCalledOnce()
+    expect(ui.success).toHaveBeenCalledWith('Cookie 已更新')
+    expect(modal.emitted('bound')).toEqual([['netease']])
+  } finally {
+    modal.unmount()
+  }
+})
+
+it.each(['wrong-session', 'conflict', 'missing-binding', 'blank-binding', 'old-binding'] as const)(
+  'does not report a successful Cookie update for %s',
+  async (scenario) => {
+    const modal = await cookieModal(true)
+    try {
+      if (scenario === 'wrong-session') {
+        api.startUcBinding.mockResolvedValueOnce({
+          data: { opId: 'op', flowId: 'cookie', kind: 'NEW', immediateConfirmReady: true },
+        })
+      } else if (scenario === 'conflict') {
+        api.confirmUcBinding.mockRejectedValueOnce({
+          isAxiosError: true, response: { status: 409, data: { error: 'conflict', message: 'private' } },
+        })
+      } else {
+        api.confirmUcBinding.mockResolvedValueOnce({
+          data: {
+            provider: 'netease', status: 'ACTIVE',
+            bindingId: scenario === 'old-binding' ? 'first' : scenario === 'blank-binding' ? '  ' : '',
+          },
+        })
+      }
+      await modal.get('input[name="riskAck"]').trigger('click')
+      await modal.get('input[name="cookie"]').setValue('MUSIC_U=private')
+      await modal.get('form').trigger('submit')
+      await flushPromises()
+      expect(api.confirmUcBinding).toHaveBeenCalledTimes(scenario === 'wrong-session' ? 0 : 1)
+      const hint = scenario === 'conflict' ? '当前账号' : '刷新'
+      expect(ui.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(hint))
+      expect(ui.error.mock.calls[0]![0]).not.toContain('private')
+      expect(ui.success).not.toHaveBeenCalled()
+      expect(modal.emitted('bound')).toBeFalsy()
+      expect(modal.get<HTMLInputElement>('input[name="cookie"]').element.value).toBe('')
+    } finally {
+      modal.unmount()
+    }
+  },
+)
 
 it('masks Cookie input, requires consent and sends only the session fields at confirmation', async () => {
   const modal = await cookieModal()

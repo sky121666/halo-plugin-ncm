@@ -47,6 +47,8 @@ export interface HaloBindingPollDto {
 
 export interface HaloBindingConfirmDto {
     bindingId?: string;
+    provider?: string;
+    status?: string;
     accountId?: string;
     serverId?: string | null;
 }
@@ -328,10 +330,10 @@ export async function pollHaloBinding(providerId: string, opId: string, ownerKey
 
 export async function confirmHaloBinding(
     providerId: string,
-    params: { opId: string; riskToken?: string; input?: Record<string, string> },
+    params: { opId: string; riskToken?: string; input?: Record<string, string>; previousBindingId?: string | null },
     ownerKey?: string,
 ): Promise<HaloBindingConfirmDto> {
-    return await haloFetchJson<HaloBindingConfirmDto>(`${ucProviderBase(providerId)}/binding/confirm`, {
+    const confirmed = await haloFetchJson<HaloBindingConfirmDto>(`${ucProviderBase(providerId)}/binding/confirm`, {
         method: 'POST', headers: bindingOwnerHeaders(ownerKey), mode: 'same-origin', redirect: 'manual', cache: 'no-store',
         body: JSON.stringify({
             opId: params.opId,
@@ -339,6 +341,13 @@ export async function confirmHaloBinding(
             input: params.input && Object.keys(params.input).length > 0 ? params.input : {},
         }),
     });
+    // Never hand the previous binding to the profile refresh on an incomplete Cookie response.
+    if (params.input?.cookie && (confirmed?.status !== 'ACTIVE' || confirmed.provider !== providerId
+        || typeof confirmed.bindingId !== 'string' || !confirmed.bindingId.trim()
+        || confirmed.bindingId === params.previousBindingId)) {
+        throw new HaloApiError(502, 'INVALID_RESPONSE', '未能确认 Cookie 绑定状态');
+    }
+    return confirmed;
 }
 
 const DEFAULT_QR_HELPER_PATH = '/plugins/plugin-ncm/assets/static/mini-player/qr.js';

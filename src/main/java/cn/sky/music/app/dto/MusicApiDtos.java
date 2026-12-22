@@ -659,6 +659,7 @@ public final class MusicApiDtos {
     @Schema(name = "MusicUcBindingStartRequest")
     public record UcBindingStartRequest(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String flowId,
+        @Schema(description = "更新本人有效绑定的 Cookie 时传入当前绑定 ID，仅允许同一音源账号") String expectedBindingId,
         String serverId,
         Map<String, String> input
     ) {

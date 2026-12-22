@@ -41,11 +41,17 @@ const router = useRouter()
 const { branding, hasCustomIcon } = useMusicBranding()
 const iconFailed = ref(false)
 const providers = ref<MusicProviderView[]>([])
-const statuses = ref<Record<string, MusicUcBindingStatusView | null>>({})
+type BindingStatus = MusicUcBindingStatusView & { profileChecked: boolean }
+const statuses = ref<Record<string, BindingStatus | null>>({})
 let currentLoad: AbortController | undefined
 const loading = ref(false)
 const loadError = ref('')
-const activeProvider = ref<MusicProviderView | null>(null)
+const dialog = ref<{
+  provider: MusicProviderView
+  initialFlowId?: string
+  expectedBindingId?: string
+} | null>(null)
+const verifying = ref(new Set<string>())
 
 function broadcastAuthChange(providerId: string, action: 'bound' | 'unbound') {
   const payload = { kind: 'auth-change', providerId, action, at: Date.now() }
@@ -73,33 +79,69 @@ function canConnect(p: MusicProviderView) {
   )
 }
 
-function validityBadge(p: MusicProviderView): { label: string; color: 'success' | 'warning' | 'danger' } {
-  const status = statuses.value[p.id]
-  if (status?.denied) return { label: '已限制', color: 'danger' }
-  if (status?.binding?.status === 'REBIND_REQUIRED') return { label: '已失效', color: 'danger' }
-  if (status?.binding?.status === 'PENDING_RECOVERY') return { label: '恢复中', color: 'warning' }
-  if (status?.profileUnavailable) return { label: '暂无法验证', color: 'warning' }
-  if (!p.effective.canReadLibrary) return { label: '不可用', color: 'warning' }
-  return { label: '有效', color: 'success' }
+function openConnection(p: MusicProviderView) {
+  if (!canConnect(p)) return
+  dialog.value = { provider: p, initialFlowId: statuses.value[p.id]?.binding?.authFlowId }
 }
 
-function cardTone(p: MusicProviderView): 'danger' | 'warn' | '' {
+function cookieUpdateFlow(p: MusicProviderView) {
   const status = statuses.value[p.id]
-  if (!status?.bound) return ''
-  if (status.denied || status.binding?.status === 'REBIND_REQUIRED') return 'danger'
   if (
-    status.binding?.status === 'PENDING_RECOVERY' ||
-    status.profileUnavailable ||
-    !p.effective.canReadLibrary
-  ) {
-    return 'warn'
+    !status?.bound || status.denied || status.activeReservation || !p.effective.canBind ||
+    status.binding?.status !== 'ACTIVE' || !status.binding.bindingId?.trim() ||
+    status.binding.bindingId !== p.effective.bindingId
+  ) return
+  return p.authFlows.find((flow) => flow.kind === 'COOKIE')
+}
+
+function openCookieUpdate(p: MusicProviderView) {
+  const flow = cookieUpdateFlow(p)
+  const expectedBindingId = statuses.value[p.id]?.binding?.bindingId
+  if (!flow || !expectedBindingId) return
+  dialog.value = {
+    provider: { ...p, authFlows: [flow] },
+    initialFlowId: flow.id,
+    expectedBindingId,
   }
-  return ''
+}
+
+function bindingState(p: MusicProviderView) {
+  const status = statuses.value[p.id]
+  if (status?.denied) return 'denied'
+  if (status?.bound === false) return 'unbound'
+  if (status?.binding?.status === 'REBIND_REQUIRED') return 'expired'
+  if (status?.binding?.status === 'PENDING_RECOVERY') return 'recovering'
+  if (!p.effective.canReadLibrary) return 'unreadable'
+  if (
+    !status?.bound || status.binding?.status !== 'ACTIVE' ||
+    !status.binding.bindingId?.trim() || status.profileUnavailable
+  ) return 'unavailable'
+  if (!status.profileChecked) return 'unchecked'
+  return 'active'
+}
+
+const badges = {
+  denied: { label: '已限制', color: 'danger' },
+  unbound: { label: '未连接', color: 'warning' },
+  expired: { label: '已失效', color: 'danger' },
+  recovering: { label: '恢复中', color: 'warning' },
+  unchecked: { label: '未验证', color: 'warning' },
+  unavailable: { label: '暂无法验证', color: 'warning' },
+  unreadable: { label: '不可用', color: 'warning' },
+  active: { label: '有效', color: 'success' },
+} as const
+
+function cardTone(p: MusicProviderView): 'danger' | 'warn' | '' {
+  if (!statuses.value[p.id]?.bound) return ''
+  const color = badges[bindingState(p)].color
+  return color === 'success' ? '' : color === 'danger' ? 'danger' : 'warn'
 }
 
 function canVerifyBinding(p: MusicProviderView) {
+  const status = statuses.value[p.id]
   return Boolean(
-    statuses.value[p.id]?.bound &&
+    status?.bound && !status.denied && status.binding?.status === 'ACTIVE' &&
+    status.binding.bindingId?.trim() &&
     p.effective.canReadLibrary &&
     p.operations?.includes('PROFILE'),
   )
@@ -118,23 +160,35 @@ function bindingCapabilityLabel(p: MusicProviderView) {
 }
 
 async function verifyBinding(p: MusicProviderView) {
-  if (!canVerifyBinding(p)) return
+  if (!canVerifyBinding(p) || verifying.value.has(p.id)) return
+  const signal = currentLoad?.signal
+  const bindingId = statuses.value[p.id]?.binding?.bindingId
+  verifying.value.add(p.id)
   try {
     const { data } = await musicUcApi.getUcBindingStatus({
       p: p.id,
       xMusicExpectedOwner: p.effective.ownerKey,
       refreshProfile: true,
-    })
-    statuses.value[p.id] = data
-    if (data.binding?.status === 'REBIND_REQUIRED') {
-      Toast.error?.(`${p.displayName} 登录已失效，请重新连接`)
-    } else if (data.profileUnavailable) {
-      Toast.warning?.(`${p.displayName} 暂无法验证，已保留当前绑定`)
-    } else {
-      Toast.success?.(`${p.displayName} 登录有效`)
+    }, { signal })
+    if (signal?.aborted) return
+    // 请求期间换绑时，旧请求不能替新账号确认登录状态。
+    statuses.value[p.id] = {
+      ...data,
+      profileChecked: true,
+      profileUnavailable: data.profileUnavailable || data.binding?.bindingId !== bindingId,
+    }
+    switch (bindingState(p)) {
+      case 'denied': return Toast.error(`${p.displayName} 无访问权限`)
+      case 'unbound': return Toast.warning(`${p.displayName} 已解绑`)
+      case 'expired': return Toast.error(`${p.displayName} 登录已失效，请重新连接`)
+      case 'recovering': return Toast.warning(`${p.displayName} 登录恢复中，请稍后再试`)
+      case 'active': return Toast.success(`${p.displayName} 登录有效`)
+      default: return Toast.warning(`${p.displayName} 暂无法验证，请稍后再试`)
     }
   } catch (e) {
-    Toast.error?.(formatApiError(e, '验证失败，请稍后重试'))
+    if (!signal?.aborted) Toast.error(formatApiError(e, '验证失败，请稍后重试'))
+  } finally {
+    if (!signal?.aborted) verifying.value.delete(p.id)
   }
 }
 
@@ -154,6 +208,7 @@ function bindingWarning(p: MusicProviderView) {
 
 async function loadAll() {
   currentLoad?.abort()
+  verifying.value.clear()
   currentLoad = new AbortController()
   const { signal } = currentLoad
   loading.value = true
@@ -179,7 +234,9 @@ async function loadAll() {
             },
             { signal },
           )
-          if (!signal.aborted) statuses.value[p.id] = response.data
+          if (!signal.aborted) {
+            statuses.value[p.id] = { ...response.data, profileChecked: Boolean(checkProfile) }
+          }
         } catch {
           if (!signal.aborted) statuses.value[p.id] = null
         }
@@ -189,7 +246,7 @@ async function loadAll() {
     const q = typeof route.query.provider === 'string' ? route.query.provider : ''
     if (q) {
       const target = list.find((p) => p.id === q && canConnect(p))
-      if (target) activeProvider.value = target
+      if (target) openConnection(target)
     }
   } catch (e) {
     if (signal.aborted) return
@@ -207,7 +264,7 @@ async function handleBound(providerId: string) {
   await loadAll()
 }
 
-async function releaseReservation(providerId: string, opId: string) {
+function releaseReservation(provider: MusicProviderView, opId: string) {
   Dialog.warning({
     title: '释放连接占位',
     description: '这次连接将结束。需要连接时请重新开始。',
@@ -216,12 +273,14 @@ async function releaseReservation(providerId: string, opId: string) {
     cancelText: '取消',
     onConfirm: async () => {
       try {
-        await musicUcApi.cancelUcBinding({
+        const { data } = await musicUcApi.cancelUcBinding({
           ...MUSIC_WRITE_HEADER,
-          p: providerId,
+          p: provider.id,
+          xMusicExpectedOwner: provider.effective.ownerKey,
           musicUcBindingCancelRequest: { opId },
         })
-        Toast.success('已释放连接占位')
+        if (data.canceled && data.opId === opId) Toast.success('已释放连接占位')
+        else Toast.warning('连接状态已变化，请查看最新状态')
         await loadAll()
       } catch (e) {
         Toast.error(formatApiError(e, '释放失败，请重试'))
@@ -375,10 +434,10 @@ onMounted(() => void loadAll())
                 <VTag
                   v-if="statuses[p.id]?.bound"
                   size="sm"
-                  :color="validityBadge(p).color"
+                  :color="badges[bindingState(p)].color"
                   dot
                 >
-                  {{ validityBadge(p).label }}
+                  {{ badges[bindingState(p)].label }}
                 </VTag>
               </div>
               <span v-if="statuses[p.id] === null" class="wb-soft" role="status">状态读取失败</span>
@@ -401,9 +460,13 @@ onMounted(() => void loadAll())
               <VDropdownItem
                 v-if="canVerifyBinding(p)"
                 v-close-popper
+                :disabled="verifying.has(p.id)"
                 @click="verifyBinding(p)"
               >
                 验证有效性
+              </VDropdownItem>
+              <VDropdownItem v-if="cookieUpdateFlow(p)" v-close-popper @click="openCookieUpdate(p)">
+                更新 Cookie
               </VDropdownItem>
               <VDropdownItem v-close-popper @click="resetDevice(p)">重置设备</VDropdownItem>
               <VDropdownDivider />
@@ -416,7 +479,7 @@ onMounted(() => void loadAll())
             size="xs"
             color="neutral"
             variant="solid"
-            @click="activeProvider = p"
+            @click="openConnection(p)"
           >
             连接
           </VButton>
@@ -441,14 +504,14 @@ onMounted(() => void loadAll())
             {{ bindingWarning(p) }}
           </span>
           <span v-else>{{ bindingMetaLabel(p) }}</span>
-          <VButton v-if="canConnect(p)" size="xs" color="neutral" variant="solid" @click="activeProvider = p">
+          <VButton v-if="canConnect(p)" size="xs" color="neutral" variant="solid" @click="openConnection(p)">
             重新连接
           </VButton>
           <span v-else-if="!bindingWarning(p)">{{ bindingCapabilityLabel(p) }}</span>
         </div>
 
         <div
-          v-else-if="statuses[p.id]?.activeReservation"
+          v-if="statuses[p.id]?.activeReservation"
           class="wb-row wb-row--between wb-soft wb-account-foot"
         >
           <span class="wb-num">
@@ -456,7 +519,7 @@ onMounted(() => void loadAll())
           </span>
           <VButton
             size="xs"
-            @click="releaseReservation(p.id, statuses[p.id]!.activeReservation!.opId)"
+            @click="releaseReservation(p, statuses[p.id]!.activeReservation!.opId)"
           >
             释放
           </VButton>
@@ -465,9 +528,10 @@ onMounted(() => void loadAll())
     </div>
 
     <UcBindModal
-      :provider="activeProvider"
-      :initial-flow-id="activeProvider ? statuses[activeProvider.id]?.binding?.authFlowId : null"
-      @close="activeProvider = null"
+      :provider="dialog?.provider ?? null"
+      :initial-flow-id="dialog?.initialFlowId"
+      :expected-binding-id="dialog?.expectedBindingId"
+      @close="dialog = null"
       @bound="handleBound"
     />
   </div>

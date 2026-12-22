@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
 
+import 'fake-indexeddb/auto';
 import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LoginDetails } from '../../../src/components/login/window/LoginMessage';
 import { LoginScreen } from '../../../src/components/login/window/LoginScreen';
-import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
+import { rowStatus } from '../../../src/components/login/platformRows';
+import { rowLeadsTo } from '../../../src/components/login/window/loginView';
+import { fetchHaloProviders, type HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
 import { setHaloProviderDescriptors, type HaloAuthFlowDto } from '../../../src/halo/haloAuthFlows';
 import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
 import { getHaloSourcePolicy } from '../../../src/halo/haloSourcePolicy';
-import type { LibraryLoginCompletion } from '../../../src/library/core/account/account.contract';
-import { omniAccountAuthPort, windowAccountClock } from '../../../src/library/core/account/providerAccountDeps.service';
+import { omniAccountAuthPort, readProviderAccount, submitProviderLoginForm, windowAccountClock } from '../../../src/library/core/account/providerAccountDeps.service';
 import { createProviderAccountController } from '../../../src/library/core/account/providerAccountController.service';
 import { omni } from '../../../src/services/onlineMusic/omni';
+import { clearProviderAccountSnapshot, loadProviderAccountSnapshot } from '../../../src/services/onlineMusic/providerAccountCache';
 import { registerOnlineMusicProvider, unregisterOnlineMusicProvider } from '../../../src/services/onlineMusic/providerRegistry';
+import { useOnlineProviderAccountStore } from '../../../src/stores/useOnlineProviderAccountStore';
 
 vi.mock('react-i18next', async importOriginal => ({
     ...await importOriginal<typeof import('react-i18next')>(),
@@ -31,6 +35,12 @@ const wechat = channel('wechat', '微信');
 const ptlogin = channel('ptlogin', 'QQ 网页');
 const netease = channel('qr', '网易云扫码');
 const cookieFlow = { ...netease, id: 'cookie', kind: 'COOKIE', label: '导入 Cookie', fields: ['cookie'] };
+const neteaseFlows = [
+    netease,
+    { ...netease, id: 'sms', kind: 'SMS', label: '手机短信验证码', fields: ['phone', 'countryCode', 'captcha'] },
+    { ...netease, id: 'password', kind: 'PASSWORD', label: '手机号密码', fields: ['phone', 'countryCode', 'password'] },
+    cookieFlow,
+];
 const cookieStart = { opId, flowId: cookieFlow.id, immediateConfirmReady: true };
 const sessionCookie = 'MUSIC_U=fixture-private-session==; __csrf=fixture-token';
 const pastedCookie = `Cookie: extra=omit; ${sessionCookie}; tracking=omit`;
@@ -60,6 +70,7 @@ describe('Halo and delegated Folia QR login', () => {
     let writeText: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>;
     let controller: ReturnType<typeof createProviderAccountController> | undefined;
     const log = vi.fn();
+    const initialAccountState = useOnlineProviderAccountStore.getState();
 
     beforeEach(() => {
         vi.useFakeTimers();
@@ -87,6 +98,7 @@ describe('Halo and delegated Folia QR login', () => {
         controller = undefined;
         unregisterOnlineMusicProvider('qq');
         unregisterOnlineMusicProvider('netease');
+        useOnlineProviderAccountStore.setState(initialAccountState);
         setHaloProviderDescriptors([]);
         config.remove();
         container.remove();
@@ -97,12 +109,17 @@ describe('Halo and delegated Folia QR login', () => {
 
     function show(providerId: string, open = true) {
         function draw(isOpen: boolean) {
+            const rows = omni.getProviderSummaries();
+            const row = rows.find(item => item.providerId === providerId);
             root.render(createElement(StrictMode, null, createElement(LoginScreen, {
-                isOpen, onClose: () => draw(false), rows: [], activeProviderId: null,
-                chosen: { providerId, lead: 'sign-in' }, login: null,
+                isOpen, onClose: () => draw(false), rows, activeProviderId: providerId,
+                chosen: { providerId, lead: (row && rowLeadsTo(rowStatus(row))) ?? 'sign-in' }, login: null,
                 onChoose: silent, onStart: silent, onSelectMethod: silent, onReopenBrowser: silent,
                 onRestartService: silent, onSwitch: silent, onSignOut: silent, onSync: silent,
-                onSubmitForm: async (): Promise<LibraryLoginCompletion> => ({ sessionId: 1, providerId, outcome: 'refresh-failed' }),
+                onSubmitForm: (id, values) => {
+                    if (!controller) throw new Error('Unexpected login handoff');
+                    return controller.submitFormLogin(id, values);
+                },
                 buildReport: async () => '',
             })));
         }
@@ -132,19 +149,61 @@ describe('Halo and delegated Folia QR login', () => {
         return input;
     }
 
-    it('can switch from a rate-limited QR to a masked, explicitly confirmed Cookie import', async () => {
-        setHaloProviderDescriptors([descriptor('netease', [netease, cookieFlow])]);
+    it.each(['completed', 'refresh-failed'] as const)('reads the new account after QR → Cookie login (%s) and restores it on reload', async outcome => {
+        vi.useRealTimers();
+        if (!HTMLElement.prototype.scrollIntoView) {
+            HTMLElement.prototype.scrollIntoView = silent;
+            onTestFinished(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); });
+        }
+        onTestFinished(() => clearProviderAccountSnapshot('netease'));
+        const source = descriptor('netease', [netease, cookieFlow]);
+        source.operations = ['AUTH', 'PROFILE', 'USER_PLAYLISTS'];
+        const active = {
+            ...source,
+            effective: { ...source.effective, bound: true, bindingId: 'new-binding', canReadLibrary: true, bindingStatus: 'ACTIVE', authFlowId: 'cookie' },
+        };
+        const reads: string[] = [];
+        let nickname = 'Fresh profile';
+        let failFirstProfile = outcome === 'refresh-failed';
+        let confirmed = false;
+        const playlist = { title: 'Private list', ref: { provider: 'netease', kind: 'PLAYLIST', itemId: '42', serverId: null } };
         const posts: Array<{ path: string; data: object; owner: string | null }> = [];
         vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-            if (url.endsWith(providersPath)) return announcement('netease', [netease, cookieFlow]);
+            if (url.endsWith(providersPath)) return Response.json({ ownerKey, items: [confirmed ? active : source] });
+            if (url.includes('/me/')) {
+                const endpoint = new URL(url, location.href);
+                const view = endpoint.pathname.split('/').pop()!;
+                reads.push(view);
+                expect(endpoint.searchParams.get('expectedBindingId')).toBe(active.effective.bindingId);
+                expect(new Headers(init?.headers).get('X-Music-Expected-Owner')).toBe(ownerKey);
+                if (view === 'profile') {
+                    if (failFirstProfile) {
+                        failFirstProfile = false;
+                        return Response.json({ error: 'unavailable' }, { status: 503 });
+                    }
+                    return Response.json({ accountId: '17', nickname });
+                }
+                if (view === 'playlists') return Response.json({ items: [playlist] });
+                throw new Error('Unexpected personal request');
+            }
             const data = JSON.parse(String(init?.body ?? '{}'));
             if (data.flowId === 'qr') return Response.json({ error: 'rate_limited' }, { status: 429 });
             const path = url.split('/').pop()!;
             posts.push({ path, data, owner: new Headers(init?.headers).get('X-Music-Expected-Owner') });
             if (path === 'risk-ack') return Response.json({ riskToken: 'ack' });
             if (path === 'start') return Response.json(cookieStart);
-            return Response.json({ bindingId: 'valid' });
+            if (path !== 'confirm') throw new Error('Unexpected binding request');
+            confirmed = true;
+            return Response.json({ provider: 'netease', bindingId: 'new-binding', accountId: '17', status: 'ACTIVE' });
         }));
+        // The registry is rebuilt from the site after a bind and at page startup.
+        async function reloadProviders() {
+            const items = await fetchHaloProviders();
+            setHaloProviderDescriptors(items);
+            registerOnlineMusicProvider(createHaloOnlineProvider(items[0]!));
+        }
+        setHaloProviderDescriptors([source]);
+        const app = native('netease', createHaloOnlineProvider(source, { onBindingChanged: reloadProviders }));
         await show('netease');
         expect(document.body.textContent).toContain('切换到 Cookie');
         await click('Cookie');
@@ -154,14 +213,50 @@ describe('Halo and delegated Folia QR login', () => {
         expect(posts).toEqual([]);
         await act(async () => document.querySelector<HTMLButtonElement>('form [role="switch"]')!.click());
         await click('验证并导入');
+        await act(async () => {
+            await vi.waitFor(() => expect(app.getSnapshot().lastLoginCompletion).toMatchObject({ providerId: 'netease', outcome }));
+        });
         expect(posts).toEqual([
             { path: 'risk-ack', data: {}, owner: null },
             { path: 'start', data: { flowId: 'cookie', input: {} }, owner: ownerKey },
             { path: 'confirm', data: { opId, riskToken: 'ack', input: { cookie: sessionCookie } }, owner: ownerKey },
         ]);
         expect(input.value).toBe('');
-        expect(document.body.textContent).not.toContain('fixture-private-session');
-        expect(JSON.stringify([sessionStorage, localStorage])).not.toContain('fixture-private-session');
+        if (outcome === 'completed') {
+            expect(reads).toEqual(['profile', 'playlists']);
+            expect(document.body.textContent).not.toContain('读取账号资料失败');
+            expect(useOnlineProviderAccountStore.getState().accounts.netease).toMatchObject({
+                status: 'authenticated', user: { id: '17', nickname }, collections: [{ name: playlist.title }],
+            });
+        } else {
+            expect(reads).toEqual(['profile']);
+            expect(document.body.textContent).toContain('读取账号资料失败');
+            expect(useOnlineProviderAccountStore.getState().accounts.netease?.user).toBeNull();
+        }
+        const privateValues = /fixture-private-session|fixture-token/;
+        expect(document.body.textContent).not.toMatch(privateValues);
+        expect(JSON.stringify([sessionStorage, localStorage, log.mock.calls, app.getSnapshot()])).not.toMatch(privateValues);
+
+        await act(async () => root.unmount());
+        app.dispose();
+        controller = undefined;
+        unregisterOnlineMusicProvider('netease');
+        useOnlineProviderAccountStore.setState(initialAccountState);
+        setHaloProviderDescriptors(null);
+        root = createRoot(container);
+        nickname = 'Reloaded profile';
+        active.effective.bindingId = 'latest-binding';
+        reads.length = 0;
+        await reloadProviders();
+        await expect(omni.readAccount('netease', 'start')).resolves.toBe('read');
+        await show('netease');
+        expect(document.body.textContent).toContain(nickname);
+        expect(document.querySelector('input[aria-label="Cookie"]')).toBeNull();
+        expect(reads).toEqual(['profile', 'playlists']);
+        expect(posts).toHaveLength(3);
+        const snapshot = await loadProviderAccountSnapshot('netease');
+        expect(snapshot).toMatchObject({ user: { id: '17', nickname }, collections: [{ name: playlist.title }] });
+        expect(JSON.stringify(snapshot)).not.toMatch(privateValues);
     });
 
     it('stops rate-limited polling and releases the QR reservation before switching to Cookie', async () => {
@@ -235,7 +330,8 @@ describe('Halo and delegated Folia QR login', () => {
         const events: object[] = [];
         vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
             events.push(JSON.parse(String(init?.body ?? '{}')));
-            return url.endsWith('/binding/start') ? Response.json(cookieStart) : Response.json({ bindingId: 'valid' });
+            return url.endsWith('/binding/start') ? Response.json(cookieStart)
+                : Response.json({ provider: 'netease', bindingId: 'valid', status: 'ACTIVE' });
         }));
         await expect(submit({ flowId: 'cookie', cookie: pastedCookie })).rejects.toThrow('consent');
         expect(events).toEqual([]);
@@ -244,6 +340,31 @@ describe('Halo and delegated Folia QR login', () => {
             { flowId: 'cookie', input: {} },
             { opId, input: { cookie: sessionCookie }, riskToken: 'ack' },
         ]);
+    });
+
+    it.each([
+        { provider: 'netease', status: 'ACTIVE' },
+        { provider: 'netease', bindingId: '  ', status: 'ACTIVE' },
+        { provider: 'netease', bindingId: 'other', status: 'REBIND_REQUIRED' },
+        { provider: 'netease', bindingId: 'pending', status: 'PENDING_RECOVERY' },
+        { provider: 'netease', bindingId: 'old', status: 'ACTIVE' },
+        { provider: 'qq', bindingId: 'new', status: 'ACTIVE' },
+    ])('rejects a 200 response without a new active Cookie binding for this source (%j)', async confirmation => {
+        const source = descriptor('netease', [cookieFlow]);
+        Object.assign(source.effective, { bindingId: 'old', bound: true, bindingStatus: 'REBIND_REQUIRED' });
+        const onBindingChanged = vi.fn();
+        const submit = createHaloOnlineProvider(source, { onBindingChanged }).auth!.submitLoginForm!;
+        const events: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            const path = url.split('/').pop()!;
+            events.push(path);
+            if (path === 'start') return Response.json(cookieStart);
+            if (path === 'cancel') return Response.json({ canceled: true });
+            return Response.json(confirmation);
+        }));
+        await expect(submit({ flowId: 'cookie', cookie: pastedCookie, riskToken: 'ack' })).rejects.toThrow();
+        expect(onBindingChanged).not.toHaveBeenCalled();
+        expect(events).toEqual(['start', 'confirm', 'cancel']);
     });
 
     it.each([
@@ -275,20 +396,78 @@ describe('Halo and delegated Folia QR login', () => {
         if (status !== 403) expect(document.body.textContent).not.toContain('已失效');
     });
 
-    it('defaults to the Cookie tab and shows the expiry notice when a Cookie binding requires rebind', async () => {
-        const expired = descriptor('netease', [netease, cookieFlow]);
+    it.each(['cookie', 'password', 'sms'])('opens the expired %s flow without starting a QR request', async flowId => {
+        const expired = descriptor('netease', neteaseFlows);
         expired.effective.bound = true;
         expired.effective.bindingStatus = 'REBIND_REQUIRED';
-        expired.effective.authFlowId = 'cookie';
+        expired.effective.authFlowId = flowId;
         setHaloProviderDescriptors([expired]);
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
         await show('netease');
-        expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Cookie');
-        expect(document.querySelector('input[aria-label="Cookie"]')).not.toBeNull();
-        expect(document.body.textContent).toContain('当前登录状态已失效');
+        const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+        expect(selectedTab()).toBe({ cookie: 'Cookie', password: '密码', sms: '验证码' }[flowId]);
+        if (flowId === 'cookie') {
+            const input = await fillCookie(pastedCookie);
+            expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toContain('可信站点');
+            expect(document.querySelector('form [role="status"]')?.textContent).toContain('当前登录状态已失效');
+            await click('密码');
+            expect(selectedTab()).toBe('密码');
+            expect(document.body.textContent).not.toContain('重新导入新的 Cookie');
+            await click('Cookie');
+            expect(document.querySelector<HTMLInputElement>('input[aria-label="Cookie"]')?.value).toBe('');
+        }
+        expect(fetch).not.toHaveBeenCalled();
     });
 
-    function native(id: string) {
-        const source = createHaloOnlineProvider(descriptor(id));
+    it.each(['reopen', 'owner', 'provider'])('does not start a previous QR choice on %s', async change => {
+        const expired = descriptor('netease', neteaseFlows);
+        Object.assign(expired.effective, { bound: true, bindingStatus: 'REBIND_REQUIRED', authFlowId: 'sms' });
+        setHaloProviderDescriptors([expired, descriptor('kugou', [channel('qr', '扫码')])]);
+        const events: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            const action = url.split('/').pop()!;
+            events.push(action);
+            return Response.json(action === 'cancel' ? { canceled: true } : { opId, qrImageDataUrl });
+        }));
+        if (change === 'provider') {
+            await show('kugou');
+        } else {
+            await show('netease');
+            await click('扫码');
+        }
+        expect(events).toEqual(['start']);
+        if (change === 'owner') {
+            await act(async () => setHaloProviderDescriptors([{
+                ...expired, effective: { ...expired.effective, ownerKey: 'next-owner' },
+            }]));
+        } else {
+            if (change === 'reopen') await closeWindow();
+            await show('netease');
+        }
+        expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('验证码');
+        await advance(5_000);
+        expect(events).toEqual(['start', 'cancel']);
+    });
+
+    it('clears the Cookie field and consent when changing owners on the same form', async () => {
+        const expired = descriptor('netease', neteaseFlows);
+        Object.assign(expired.effective, { bound: true, bindingStatus: 'REBIND_REQUIRED', authFlowId: 'cookie' });
+        setHaloProviderDescriptors([expired]);
+        const fetch = vi.fn();
+        vi.stubGlobal('fetch', fetch);
+        await show('netease');
+        await fillCookie(pastedCookie);
+        await act(async () => document.querySelector<HTMLButtonElement>('form [role="switch"]')!.click());
+        await act(async () => setHaloProviderDescriptors([{
+            ...expired, effective: { ...expired.effective, ownerKey: 'next-owner' },
+        }]));
+        expect(document.querySelector<HTMLInputElement>('input[aria-label="Cookie"]')?.value).toBe('');
+        expect(document.querySelector('form [role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    function native(id: string, source = createHaloOnlineProvider(descriptor(id))) {
         registerOnlineMusicProvider(source);
         controller = createProviderAccountController({
             auth: omniAccountAuthPort,
@@ -298,7 +477,7 @@ describe('Halo and delegated Folia QR login', () => {
                 invalidateActiveRequests: silent, subscribe: () => silent,
             },
             providerAccounts: {
-                refresh: async () => false, submitLoginForm: async () => {},
+                refresh: readProviderAccount, submitLoginForm: submitProviderLoginForm,
                 logout: async () => {}, confirmLogout: async () => false,
             },
             switchCleanup: { leaveProvider: silent, holdsSongsOf: () => false, dropSongsOf: silent },

@@ -19,6 +19,7 @@ import { formatFieldLabel, formatPollState, isSensitiveField } from '../musicLab
 const props = defineProps<{
   provider: MusicProviderView | null
   initialFlowId?: string | null
+  expectedBindingId?: string
 }>()
 
 const emit = defineEmits<{
@@ -64,6 +65,7 @@ const isQr = computed(() => currentFlow.value?.kind === 'QR')
 const qrEnded = computed(() => ['EXPIRED', 'REJECTED', 'CHANNEL_UNAVAILABLE'].includes(pollState.value?.state ?? ''))
 const isSms = computed(() => currentFlow.value?.kind === 'SMS')
 const isCookie = computed(() => currentFlow.value?.kind === 'COOKIE')
+const updatingCookie = computed(() => isCookie.value && Boolean(props.expectedBindingId))
 const needsServer = computed(
   () => isManaged.value || Boolean(currentFlow.value?.requiresUpstreamServer),
 )
@@ -205,6 +207,9 @@ function offerCookieOnQrLimit(error: unknown) {
 function cookieError(error: unknown) {
   // 不展示可能包含登录凭据的上游错误原文。
   const response = isAxiosError(error) ? error.response : undefined
+  if (response?.status === 409 && updatingCookie.value) {
+    return '请确认 Cookie 属于当前账号，刷新连接状态后再试'
+  }
   if (response?.status === 429) return '请求过于频繁，请稍后重试'
   if (response?.status === 403) {
     return response.data?.error === 'rebind_required'
@@ -264,6 +269,7 @@ async function startBinding() {
       xMusicExpectedOwner: p.effective.ownerKey,
       musicUcBindingStartRequest: {
         flowId: flow.id,
+        expectedBindingId: updatingCookie.value ? props.expectedBindingId : undefined,
         serverId: needsServer.value ? serverId.value.trim() : undefined,
         input: Object.keys(input).length > 0 ? input : undefined,
       },
@@ -275,7 +281,8 @@ async function startBinding() {
     activeStart.value = { ...data, providerId: p.id }
     pollState.value = null
 
-    if (cookie && (data.flowId !== flow.id || !data.immediateConfirmReady)) {
+    if (cookie && (typeof data.opId !== 'string' || !data.opId.trim() || data.flowId !== flow.id || data.immediateConfirmReady !== true ||
+      (updatingCookie.value && data.kind !== 'REBIND'))) {
       abandonSession()
       Toast.error('暂时无法导入 Cookie，请刷新后重试')
       return
@@ -297,7 +304,7 @@ async function startBinding() {
     if (startedOn !== sessionVersion || offerCookieOnQrLimit(e)) return
     riskToken.value = ''
     clearCredentialInputsOnly()
-    Toast.error(formatApiError(e, '发起失败'))
+    Toast.error(cookie ? cookieError(e) : formatApiError(e, '发起失败'))
   } finally {
     if (startedOn === sessionVersion) busy.value = false
   }
@@ -373,7 +380,7 @@ async function confirmBinding(cookie?: string) {
   }
   busy.value = true
   try {
-    await musicUcApi.confirmUcBinding({
+    const { data } = await musicUcApi.confirmUcBinding({
       ...MUSIC_WRITE_HEADER,
       p: p.id,
       xMusicExpectedOwner: p.effective.ownerKey,
@@ -385,19 +392,32 @@ async function confirmBinding(cookie?: string) {
     })
     // 切源会重置会话并使本代请求失效；迟到的响应不能再弹提示或关闭新弹窗。
     if (startedOn !== sessionVersion) return
+    if (cookie && (
+      typeof data?.bindingId !== 'string' || !data.bindingId.trim() ||
+      data.provider !== p.id || data.status !== 'ACTIVE' ||
+      data.bindingId === (props.expectedBindingId ?? p.effective.bindingId)
+    )) {
+      abandonSession()
+      Toast.error('未能确认登录结果，请刷新连接状态')
+      return
+    }
     const pid = p.id
     resetSession()
     riskAck.value = false
-    Toast.success('绑定成功')
+    Toast.success(updatingCookie.value ? 'Cookie 已更新' : '绑定成功')
     emit('bound', pid)
     emit('close')
   } catch (e) {
     if (startedOn !== sessionVersion || offerCookieOnQrLimit(e)) return
     const failedOpId = activeStart.value?.opId
     if (failedOpId) {
-      void cancelBindingOp(p.id, failedOpId)
+      const cancel = cancelBindingOp(p.id, failedOpId)
       activeStart.value = null
       riskToken.value = ''
+      if (updatingCookie.value) {
+        await cancel
+        if (startedOn !== sessionVersion) return
+      }
     }
     clearCredentialInputsOnly()
     Toast.error(cookie ? cookieError(e) : formatApiError(e, '绑定失败'))
@@ -412,7 +432,7 @@ function cancelAndClose() {
 }
 
 watch(
-  () => props.provider?.id,
+  [() => props.provider?.id, () => props.expectedBindingId],
   () => {
     riskAck.value = false
     const flows = props.provider?.authFlows ?? []
@@ -449,11 +469,11 @@ onBeforeUnmount(abandonSession)
 <template>
   <VModal
     :visible="Boolean(props.provider)"
-    :width="420"
-    :title="props.provider ? `连接 ${props.provider.displayName}` : '连接账号'"
+    width="min(420px, calc(100vw - 2rem))"
+    :title="updatingCookie ? '更新 Cookie' : props.provider ? `连接 ${props.provider.displayName}` : '连接账号'"
     @update:visible="(v: boolean) => { if (!v) cancelAndClose() }"
   >
-    <div v-if="props.provider" class="music-scope wb-modal-body">
+    <div v-if="props.provider" class="music-scope wb-modal-body wb-bind-body">
       <VEmpty v-if="serverLoadFailed" title="服务器列表加载失败" />
       <VEmpty
         v-else-if="needsServer && !serversLoading && servers.length === 0"
@@ -475,7 +495,9 @@ onBeforeUnmount(abandonSession)
           </span>
         </div>
 
-        <VLoading v-else-if="isCookie" />
+        <div v-else-if="isCookie" role="status" class="wb-row wb-muted">
+          <VLoading />正在验证账号…
+        </div>
         <FormKit
           v-else
           id="wb-uc-confirm-form"
@@ -541,7 +563,8 @@ onBeforeUnmount(abandonSession)
             @paste="rejectMultilineCookie"
           />
           <p v-if="isCookie" class="wb-callout">
-            仅在可信站点粘贴含 MUSIC_U 的单行 Cookie，勿分享。
+            <template v-if="updatingCookie">只限当前账号，验证失败保留原绑定。</template>
+            请在可信站点粘贴含 MUSIC_U 的单行 Cookie，勿分享。
           </p>
           <FormKit
             v-model="riskAck"
@@ -555,7 +578,7 @@ onBeforeUnmount(abandonSession)
     </div>
 
     <template #footer>
-      <VSpace>
+      <VSpace class="wb-bind-actions">
         <template v-if="activeStart">
           <VButton
             v-if="isQr && qrEnded"
@@ -587,7 +610,7 @@ onBeforeUnmount(abandonSession)
             :loading="busy"
             @click="submitForm('wb-uc-bind-form')"
           >
-            {{ isQr ? '获取二维码' : isSms ? '发送验证码' : isCookie ? '验证并导入' : '连接' }}
+            {{ isQr ? '获取二维码' : isSms ? '发送验证码' : updatingCookie ? '验证并更新' : isCookie ? '验证并导入' : '连接' }}
           </VButton>
           <VButton size="sm" @click="cancelAndClose">取消</VButton>
         </template>

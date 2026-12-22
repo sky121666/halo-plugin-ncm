@@ -12,6 +12,7 @@ const http = vi.hoisted(() => ({
   send: vi.fn<(req: AxiosRequestConfig) => Promise<{ data: unknown }>>(),
   query: {} as Record<string, string>,
 }))
+const confirmRelease = vi.hoisted(() => vi.fn<(options: { onConfirm: () => Promise<void> }) => void>())
 
 vi.mock('@halo-dev/api-client', () => ({
   axiosInstance: {
@@ -26,8 +27,8 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('../views/uc/UcBindModal.vue', () => ({
   default: {
-    props: ['provider', 'initialFlowId'],
-    template: '<aside v-if="provider" :data-flow="initialFlowId || \'\'">{{ provider.id }}</aside>',
+    props: ['provider', 'initialFlowId', 'expectedBindingId'],
+    template: '<aside v-if="provider" :data-flow="initialFlowId || \'\'" :data-target="expectedBindingId">{{ provider.id }}</aside>',
   },
 }))
 vi.mock('@halo-dev/components', async () => {
@@ -84,7 +85,7 @@ vi.mock('@halo-dev/components', async () => {
     }),
     vClosePopper: {},
     Toast: toast,
-    Dialog: {},
+    Dialog: { warning: confirmRelease },
   }
 })
 
@@ -193,7 +194,101 @@ it('only suggests reimport for a rejected binding with permission and a Cookie f
   await view.get('[aria-label="刷新连接状态"]').trigger('click')
   await flushPromises()
   expect(view.get('article').text()).toContain('资料暂未更新')
-  expect(view.get('article').text()).not.toContain('Cookie')
+  expect(view.get('article').text()).not.toContain('重新导入 Cookie')
+  expect(view.get('article').text()).not.toContain('重新连接')
+})
+
+it.each([
+  ['ACTIVE', status(), 'success', '登录有效', '有效'],
+  ['PENDING_RECOVERY', status('PENDING_RECOVERY'), 'warning', '恢复中', '恢复中'],
+  ['UNBOUND', { bound: false, denied: false }, 'warning', '已解绑', '未连接'],
+  ['DENIED', { ...status(), denied: true }, 'error', '无访问权限', '已限制'],
+  ['REBIND_REQUIRED', status('REBIND_REQUIRED'), 'error', '登录已失效', '已失效'],
+  ['UNAVAILABLE', { ...status(), profileUnavailable: true }, 'warning', '暂无法验证', '暂无法验证'],
+  ['INCOMPLETE', { bound: true, denied: false }, 'warning', '暂无法验证', '暂无法验证'],
+] as const)('reports the current verification result for %s', async (_, next, kind, message, card) => {
+  await enter()
+  read = async () => next
+  await view.findAll('button').find((b) => b.text() === '验证有效性')!.trigger('click')
+  await flushPromises()
+  expect(toast[kind]).toHaveBeenCalledWith(expect.stringContaining(message))
+  expect(toast.success).toHaveBeenCalledTimes(kind === 'success' ? 1 : 0)
+  expect(view.get('article').text()).toContain(card)
+})
+
+it('ignores a verification which returns after a newer account refresh', async () => {
+  await enter()
+  let resolve!: (value: unknown) => void
+  read = () => new Promise((done) => { resolve = done })
+  const verify = view.findAll('button').find((b) => b.text() === '验证有效性')!
+  await verify.trigger('click')
+  await flushPromises()
+  read = async () => status('REBIND_REQUIRED')
+  await view.get('[aria-label="刷新连接状态"]').trigger('click')
+  await flushPromises()
+  resolve(status())
+  await flushPromises()
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(view.get('.v-tag').text()).toBe('已失效')
+})
+
+it('offers a deliberate same-account Cookie update for the current binding without unbinding', async () => {
+  const account = source('netease')
+  account.authFlows.push({ id: 'cookie', kind: 'COOKIE' })
+  sources = [account, source('qq')]
+  http.query.provider = 'netease'
+  await enter()
+  expect(view.find('aside').exists()).toBe(false)
+  const buttons = view.findAll('button').filter((b) => b.text() === '更新 Cookie')
+  expect(buttons).toHaveLength(1)
+  await buttons[0]!.trigger('click')
+  const dialog = view.get('aside')
+  expect(dialog.text()).toBe('netease')
+  expect(dialog.attributes('data-target')).toBe('first')
+  expect(dialog.attributes('data-flow')).toBe('cookie')
+  expect(requests().some((url) => url?.includes('/unbind'))).toBe(false)
+})
+
+it.each([
+  ['denied', { ...status(), denied: true }],
+  ['unbound', { bound: false }],
+  ['pending', status('PENDING_RECOVERY')],
+  ['expired', status('REBIND_REQUIRED')],
+  ['reserved', { ...status(), activeReservation: { opId: 'other' } }],
+  ['no permission', status()],
+] as const)('does not offer Cookie updates for %s', async (reason, next) => {
+  const account = source('netease')
+  account.authFlows.push({ id: 'cookie', kind: 'COOKIE' })
+  account.effective.canBind = reason !== 'no permission'
+  sources = [account]
+  read = async () => next
+  await enter()
+  expect(view.text()).not.toContain('更新 Cookie')
+})
+
+it.each([true, false])('lets a bound user release an interrupted update without unbinding (canceled=%s)', async (canceled) => {
+  const account = source('netease')
+  account.authFlows.push({ id: 'cookie', kind: 'COOKIE' })
+  sources = [account]
+  read = async () => ({
+    ...status(), activeReservation: { opId: 'stale', slotDeadline: '2026-12-22T01:02:00Z' },
+  })
+  await enter()
+  expect(view.text()).toContain('占位截止')
+  expect(view.text()).not.toContain('更新 Cookie')
+  await view.findAll('button').find((b) => b.text() === '释放')!.trigger('click')
+  expect(confirmRelease).toHaveBeenCalledOnce()
+  http.send.mockResolvedValueOnce({ data: { canceled, opId: 'stale' } })
+  read = async () => status()
+  await confirmRelease.mock.calls[0]![0].onConfirm()
+  await flushPromises()
+  const cancel = http.send.mock.calls.find(([r]) => r.url?.endsWith('/binding/cancel'))![0]
+  expect(cancel.headers).toMatchObject({ 'X-Music-Expected-Owner': 'member' })
+  expect(JSON.parse(cancel.data)).toEqual({ opId: 'stale' })
+  expect(requests().some((u) => u?.endsWith('/unbind'))).toBe(false)
+  expect(toast.success).toHaveBeenCalledTimes(canceled ? 1 : 0)
+  expect(view.text()).toContain('更新 Cookie')
+  expect(view.text()).not.toContain('占位截止')
 })
 
 it('does not probe profiles without library access, a binding or PROFILE support', async () => {
@@ -210,6 +305,19 @@ it('does not probe profiles without library access, a binding or PROFILE support
   ).toBe(false)
   expect(view.get('article').text()).toContain('曲库不可用')
   expect(view.get('article').get('.v-tag').attributes('data-color')).toBe('warning')
+  const local = view.findAll('article')[2]!
+  expect(local.get('.v-tag').text()).toBe('未验证')
+  expect(local.text()).not.toContain('验证有效性')
+})
+
+it('does not claim a new binding is verified when the provider list was signed out', async () => {
+  sources[0]!.effective.bound = false
+  await enter()
+  expect(requests()).toContain(bindingUrl)
+  expect(view.get('.v-tag').text()).toBe('未验证')
+  await view.findAll('button').find((b) => b.text() === '验证有效性')!.trigger('click')
+  await flushPromises()
+  expect(view.get('.v-tag').text()).toBe('有效')
 })
 
 it('retains the nickname on transient errors and does not prompt for a new login', async () => {

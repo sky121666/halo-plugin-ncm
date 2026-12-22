@@ -82,7 +82,7 @@ const GLASS_FIELD_CLASS = [
 ].join(' ');
 
 const RAW_INPUT_CLASS = [
-    'h-full min-w-0 flex-1 bg-transparent text-[13.5px] text-[color:var(--st-t1)]',
+    'h-full min-w-0 flex-1 bg-transparent text-[16px] sm:text-[13.5px] text-[color:var(--st-t1)]',
     'outline-none placeholder:text-[color:var(--st-t3)]',
     'disabled:cursor-not-allowed disabled:opacity-50',
 ].join(' ');
@@ -180,9 +180,9 @@ const FlowTabs: React.FC<{
                         disabled={disabled}
                         onClick={() => { if (!selected) onChange(flow.id); }}
                         className={[
-                            'relative inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-[9px] transition-colors duration-150',
+                            'relative inline-flex h-10 sm:h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-[9px] transition-colors duration-150',
                             'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--login-pc)]',
-                            fill ? 'min-w-0 flex-1 px-2' : (compact ? 'px-2.5' : 'px-3'),
+                            fill ? 'min-w-max flex-1 px-1 sm:min-w-0 sm:px-2' : (compact ? 'px-2 sm:px-2.5' : 'px-3'),
                             compact ? 'text-[12px]' : 'text-[12.5px]',
                             selected
                                 ? 'font-medium text-[color:var(--st-t1)]'
@@ -261,6 +261,7 @@ export function useHaloLoginPane(params: {
     const { enabled, isOpen, done, providerId, providerLabel, tileAnchorRef, onComplete } = params;
     const reduced = useKitReducedMotion();
     const riskLabelId = useId();
+    const cookieHintId = useId();
 
     const descVersion = useSyncExternalStore(
         subscribeHaloProviderDescriptors,
@@ -313,17 +314,14 @@ export function useHaloLoginPane(params: {
     }, [channelRead]);
 
     const needsRebind = desc?.effective?.bindingStatus === 'REBIND_REQUIRED';
-    const [selectedFlowId, setSelectedFlowId] = useState('');
-    const currentFlow: HaloAuthFlowDto | null = useMemo(() => {
-        if (flows.length === 0) return null;
-        if (selectedFlowId) {
-            return flows.find(f => f.id === selectedFlowId) ?? flows[0]!;
-        }
-        if (needsRebind && desc?.effective?.authFlowId === 'cookie') {
-            return flows.find(f => f.kind === 'COOKIE') ?? flows[0]!;
-        }
-        return flows[0]!;
-    }, [flows, selectedFlowId, needsRebind, desc?.effective?.authFlowId]);
+    const previousFlowId = needsRebind ? desc?.effective?.authFlowId : null;
+    const initialFlow = flows.find(flow => flow.id === previousFlowId) ?? flows[0] ?? null;
+    // LoginScreen stays mounted. Ignore the previous choice on the very first render of
+    // a new opening or account, before the auto-QR effect can start a reservation.
+    const flowScope = useMemo(() => ({ active, providerId, ownerKey }), [active, providerId, ownerKey]);
+    const [selection, setSelection] = useState<{ scope: typeof flowScope; id: string } | null>(null);
+    const selectedFlowId = selection?.scope === flowScope ? selection.id : null;
+    const currentFlow = flows.find(flow => flow.id === selectedFlowId) ?? initialFlow;
 
     const needsServer = Boolean(desc && currentFlow && flowRequiresServer(desc, currentFlow));
     const isQr = currentFlow?.kind === 'QR';
@@ -395,6 +393,7 @@ export function useHaloLoginPane(params: {
     const clearTransientState = useCallback((nextFlow: HaloAuthFlowDto | null) => {
         releaseActiveOp();
         setValues(nextFlow ? defaultFlowFieldValues(nextFlow) : {});
+        if (cookieInput.current) cookieInput.current.value = '';
         setHasCookie(false);
         setRevealed({});
         setQrPhase('idle');
@@ -422,13 +421,8 @@ export function useHaloLoginPane(params: {
             setServerId('');
             return;
         }
-        const firstFlow = qrLogin ? null
-            : (desc?.effective?.bindingStatus === 'REBIND_REQUIRED' && desc?.effective?.authFlowId === 'cookie'
-                ? desc?.authFlows?.find(f => f.kind === 'COOKIE')
-                : undefined)
-                ?? desc?.authFlows?.[0]
-                ?? null;
-        setSelectedFlowId(firstFlow?.id ?? '');
+        const firstFlow = qrLogin ? null : initialFlow;
+        setSelection(firstFlow ? { scope: flowScope, id: firstFlow.id } : null);
         setRiskAck(false);
         clearTransientState(firstFlow);
         if (desc?.serverModel === 'ADMIN_MANAGED_SERVER' && canBind) {
@@ -453,7 +447,7 @@ export function useHaloLoginPane(params: {
             setServerId('');
             setServersLoading(false);
         }
-    }, [active, done, providerId, ownerKey, desc?.id, desc?.serverModel, qrLogin, canBind, clearTransientState]);
+    }, [active, done, providerId, flowScope, desc?.id, desc?.serverModel, qrLogin, canBind, clearTransientState]);
 
     useEffect(() => () => {
         turnRef.current += 1;
@@ -510,9 +504,9 @@ export function useHaloLoginPane(params: {
         turnRef.current += 1;
         const nextFlow = flows.find(f => f.id === flowId) ?? null;
         if (isCookie || nextFlow?.kind === 'COOKIE') setRiskAck(false);
-        setSelectedFlowId(flowId);
+        setSelection({ scope: flowScope, id: flowId });
         clearTransientState(nextFlow);
-    }, [currentFlow?.id, isCookie, flows, submitting, sendingSms, clearTransientState]);
+    }, [currentFlow?.id, isCookie, flows, flowScope, submitting, sendingSms, clearTransientState]);
 
     const startQrFlow = useCallback(async (pid: OnlineProviderId, flow: HaloAuthFlowDto, srvId?: string) => {
         const myTurn = ++turnRef.current;
@@ -873,6 +867,7 @@ export function useHaloLoginPane(params: {
                 opId: createdOpId!,
                 riskToken,
                 input,
+                previousBindingId: desc?.effective?.bindingId,
             }, ownerKey);
             if (turnRef.current !== myTurn) return;
             await finalizeConfirmed(providerId, confirmed.bindingId ?? '', myTurn);
@@ -904,7 +899,7 @@ export function useHaloLoginPane(params: {
         } finally {
             if (turnRef.current === myTurn) setSubmitting(false);
         }
-    }, [providerId, ownerKey, currentFlow, submitting, sendingSms, needsServer, serverId, needsConsent, riskAck, values,
+    }, [providerId, ownerKey, currentFlow, desc?.effective?.bindingId, submitting, sendingSms, needsServer, serverId, needsConsent, riskAck, values,
         isCookie, cookieCopy, policy, isSms, smsOpId, smsCooldownUntil, releaseActiveOp, finalizeConfirmed]);
 
     if (!active || !providerId) return null;
@@ -935,7 +930,7 @@ export function useHaloLoginPane(params: {
                 value={serverId}
                 disabled={disabled || serversLoading}
                 onChange={e => { setServerId(e.target.value); setFormError(null); }}
-                className="h-full min-w-0 flex-1 appearance-none bg-transparent pr-6 text-[13.5px] text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                className="h-full min-w-0 flex-1 appearance-none bg-transparent pr-6 text-[16px] sm:text-[13.5px] text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed disabled:opacity-50"
             >
                 {serversLoading && <option value="">加载服务器…</option>}
                 {servers.map(s => (
@@ -1235,10 +1230,10 @@ export function useHaloLoginPane(params: {
         scanned: false,
         confirmed: submitting,
         message: (
-            <div className="flex min-h-[224px] w-full flex-1 items-center justify-center sm:-mt-5">
+            <div className="flex min-h-[224px] min-w-0 w-full flex-1 items-center justify-center sm:-mt-5">
                 <form
                     onSubmit={ev => { void handleFormSubmit(ev); }}
-                    className="flex w-full max-w-[344px] flex-col gap-3"
+                    className="flex min-w-0 w-full max-w-[344px] flex-col gap-3"
                 >
                     <button type="submit" hidden aria-hidden="true" disabled={!canSubmitForm} />
 
@@ -1276,8 +1271,8 @@ export function useHaloLoginPane(params: {
                         </div>
                     ) : (
                         <div key={currentFlow.id} className="login-in flex flex-col gap-2.5 pt-0.5">
-                            {needsRebind && (
-                                <p className="rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-2 text-xs leading-[18px] text-[color:var(--st-err)]">
+                            {needsRebind && isCookie && (
+                                <p role="status" className="rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-2 text-xs leading-[18px] text-[color:var(--st-err)]">
                                     {cookieCopy.reimportNotice}
                                 </p>
                             )}
@@ -1285,12 +1280,13 @@ export function useHaloLoginPane(params: {
 
                             {isCookie && (
                                 <>
-                                    <p className="px-1 text-xs leading-[18px] text-[color:var(--st-t2)]">{cookieCopy.hint}</p>
+                                    <p id={cookieHintId} className="px-1 text-xs leading-[18px] text-[color:var(--st-t2)]">{cookieCopy.hint}</p>
                                     <div className={GLASS_FIELD_CLASS}>
                                         <input
                                             ref={cookieInput}
                                             type="password"
                                             aria-label="Cookie"
+                                            aria-describedby={cookieHintId}
                                             autoComplete="off"
                                             spellCheck={false}
                                             disabled={submitting}
@@ -1327,7 +1323,7 @@ export function useHaloLoginPane(params: {
                                             disabled={submitting || sendingSms}
                                             spellCheck={false}
                                             autoComplete="tel-country-code"
-                                            className="w-8 bg-transparent text-center text-[13.5px] tabular-nums text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed"
+                                            className="w-9 sm:w-8 bg-transparent text-center text-[16px] sm:text-[13.5px] tabular-nums text-[color:var(--st-t1)] outline-none disabled:cursor-not-allowed"
                                         />
                                     </div>
                                     <span aria-hidden="true" className="h-4 w-px shrink-0 bg-[var(--st-line2)]" />
@@ -1420,7 +1416,7 @@ export function useHaloLoginPane(params: {
                             {needsConsent && (
                                 <div className="flex items-center justify-between gap-3 px-0.5 pt-1">
                                     <span id={riskLabelId} className="inline-flex items-center gap-1.5 text-xs text-[color:var(--st-t2)]">
-                                        <ShieldCheck size={13} className="text-[color:var(--st-t3)]" />
+                                        <ShieldCheck size={13} className="shrink-0 text-[color:var(--st-t3)]" />
                                         {isCookie ? cookieCopy.consent : '仅连接本人账号，同意站点加密保存登录信息'}
                                     </span>
                                     <Toggle
@@ -1433,7 +1429,7 @@ export function useHaloLoginPane(params: {
                             )}
 
                             {formError && (
-                                <p className="rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-2 text-xs leading-[18px] text-[color:var(--st-err)] [overflow-wrap:anywhere]">
+                                <p role="alert" className="rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-2 text-xs leading-[18px] text-[color:var(--st-err)] [overflow-wrap:anywhere]">
                                     {formError}
                                 </p>
                             )}

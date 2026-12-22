@@ -21,6 +21,12 @@
  */
 export interface MusicUcBindingStartRequest {
     /**
+     * 更新本人有效绑定的 Cookie 时传入当前绑定 ID，仅允许同一音源账号
+     * @type {string}
+     * @memberof MusicUcBindingStartRequest
+     */
+    'expectedBindingId'?: string;
+    /**
      * 
      * @type {string}
      * @memberof MusicUcBindingStartRequest

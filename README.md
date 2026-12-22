@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.8-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.9-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -25,6 +25,16 @@
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
+
+### v1.0.9 更新与升级
+
+> **要求 Halo >=2.28.1。** Halo 2.27 请继续使用 [v1.0.6](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.6)。升级前请备份数据库，多实例站点请统一升级。升级后刷新个人中心和音乐页。
+
+- **更新网易云 Cookie**　在个人中心的网易云音乐卡片中选择「账号操作」→「更新 Cookie」，无需先解绑。只接受当前账号的新凭据，验证失败保留原绑定。
+- **账号验证**　恢复中、已解绑和访问受限时会分别提示对应状态。跳过验证或暂时无法读取资料时，不再显示「登录有效」。
+- **失效重连**　优先选中上次的登录方式，减少重复扫码。手机端增大输入字号和按钮触控区域。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.9) · [账号连接与站点管理](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.9/docs/站点管理.md) · [账号失效通知与巡检](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.9/docs/站点管理.md#账号失效通知与巡检)
 
 ### v1.0.8 更新与升级
 

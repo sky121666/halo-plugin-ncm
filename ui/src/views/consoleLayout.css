@@ -834,12 +834,13 @@
 /* 4. Connected Accounts 卡片网格（UC 个人中心） */
 .wb-accounts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 0.75rem;
   align-items: stretch;
 }
 
 .wb-account-card {
+  min-width: 0;
   padding: 0.875rem 1rem;
   border-radius: var(--w-r-lg);
   background: var(--w-bg);
@@ -876,6 +877,7 @@
 }
 
 .wb-account-foot {
+  overflow-wrap: anywhere;
   padding-top: 0.625rem;
   border-top: 1px solid var(--w-line);
 }
@@ -1121,8 +1123,8 @@
 }
 
 .wb-qr-frame {
-  width: 184px;
-  height: 184px;
+  width: min(184px, 100%);
+  aspect-ratio: 1;
   padding: 10px;
   border-radius: var(--w-r-md);
   background: #fff;
@@ -1143,6 +1145,33 @@
   gap: 0.75rem;
   max-height: 70vh;
   overflow-y: auto;
+}
+
+.wb-bind-body {
+  max-height: min(70dvh, calc(100dvh - 10rem));
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.wb-bind-body :is(.wb-form-stack, .formkit-outer, .formkit-wrapper, .formkit-inner) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 480px) {
+  .wb-bind-body .formkit-outer {
+    --ui-control-font-size-md: max(1rem, 16px);
+    --ui-control-height-md: 2.5rem;
+  }
+  .wb-bind-actions,
+  .wb-account-card {
+    --ui-control-height-xs: 2.5rem;
+    --ui-control-height-sm: 2.5rem;
+  }
+  .wb-account-card .wb-icon-btn {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
 }
 
 .wb-form-stack,

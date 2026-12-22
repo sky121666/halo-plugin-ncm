@@ -208,7 +208,10 @@ class QqProfileRouteTest {
         pool.getSpec().setBindMode(AudiencePolicy.Mode.DISABLED);
         fake.client().update(pool).block();
         alice.get().uri(CHECK).exchange().expectStatus().isOk()
-            .expectBody().jsonPath("$.binding.profile.nickname").isEqualTo("Saved");
+            .expectBody().jsonPath("$.binding.profile.nickname").isEqualTo("Saved")
+            .jsonPath("$.profileUnavailable").isEqualTo(true);
+        alice.get().uri(STATUS).exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.profileUnavailable").doesNotExist();
         alice.get().uri(PROFILE).exchange().expectStatus().isForbidden();
         assertThat(calls).isEmpty();
     }
@@ -221,9 +224,22 @@ class QqProfileRouteTest {
         });
         alice.get().uri(CHECK).exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.binding.bindingId").isEqualTo("replacement")
+            .jsonPath("$.profileUnavailable").isEqualTo(true)
             .jsonPath("$.binding.status").isEqualTo("ACTIVE");
         assertThat(calls).containsExactly("profile");
         assertThat(current().getCredentialVersion()).isOne();
+    }
+
+    @Test
+    void evenASuccessfulProfileReadDoesNotVerifyAReplacementBinding() {
+        upstream = req -> pools.getOrCreatePool("qq").flatMap(pool -> {
+            pool.getSpec().getBindings().get(owner).setBindingId("replacement");
+            return fake.client().update(pool).then(reply(200, GOOD_PROFILE));
+        });
+        alice.get().uri(CHECK).exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.binding.bindingId").isEqualTo("replacement")
+            .jsonPath("$.binding.profile.nickname").isEqualTo("Saved")
+            .jsonPath("$.profileUnavailable").isEqualTo(true);
     }
 
     @Test
@@ -251,7 +267,7 @@ class QqProfileRouteTest {
         };
         var pending = CompletableFuture.runAsync(() -> alice.get().uri(CHECK).exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.binding.bindingId").isEqualTo("new")
-            .jsonPath("$.profileUnavailable").doesNotExist());
+            .jsonPath("$.profileUnavailable").isEqualTo(true));
         dispatched.get(2, TimeUnit.SECONDS);
         assertThat(pools.unbindSelf("qq", owner, "first", true).block()).isTrue();
         bind("new", true);
@@ -260,6 +276,13 @@ class QqProfileRouteTest {
         assertThat(current().getCredentialVersion()).isOne();
         assertThat(current().getStatus()).isEqualTo(BindingStatus.ACTIVE);
         assertThat(calls).containsExactly("profile", "renew");
+        // 旧请求未检查新账号。新账号自己的下一次验活仍能成功。
+        upstream = req -> reply(200, GOOD_PROFILE);
+        alice.get().uri(CHECK).exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.binding.bindingId").isEqualTo("new")
+            .jsonPath("$.binding.profile.nickname").isEqualTo("Fresh")
+            .jsonPath("$.profileUnavailable").doesNotExist();
+        assertThat(calls).containsExactly("profile", "renew", "profile", "vip");
     }
 
     @Test

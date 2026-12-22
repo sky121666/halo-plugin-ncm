@@ -8,6 +8,7 @@ import cn.sky.music.core.ProviderRegistry;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.PoolAdmission;
 import cn.sky.music.core.pool.ProviderAccountPool;
+import cn.sky.music.core.pool.ProviderAccountPool.BindingStatus;
 import cn.sky.music.core.security.AudiencePolicy;
 import cn.sky.music.core.security.MediaTicketService;
 import cn.sky.music.core.security.RateLimiter;
@@ -41,6 +42,7 @@ class NeteaseCookieBindingTest {
         {"code":200,"account":{"id":17},"profile":{"userId":17,"nickname":"Member"}}
         """;
     private static final String COOKIE = "MUSIC_U=fixture+/==; __csrf=test-only";
+    private final FakeExtensionClient fake = new FakeExtensionClient();
     private final List<SafeHttpClient.Request> requests = new ArrayList<>();
     private Mono<SafeHttpClient.Response> upstream;
     private V1SecretStore secrets;
@@ -50,7 +52,7 @@ class NeteaseCookieBindingTest {
 
     @BeforeEach
     void setUp() {
-        var client = new FakeExtensionClient().client();
+        var client = fake.client();
         MusicProvider.MusicClock clock = () -> Instant.parse("2026-12-22T00:00:00Z");
         secrets = new V1SecretStore(client, SecretBox.fromMasterKeys("test", Map.of("test", new byte[32])));
         pools = new AccountPoolService(client, secrets, clock, PoolAdmission.defaults(), "node");
@@ -86,10 +88,24 @@ class NeteaseCookieBindingTest {
     }
 
     private String start() {
-        var start = member.post().uri(BASE + "start").bodyValue(Map.of("flowId", "cookie"))
-            .exchange().expectStatus().isOk().expectBody(JSON).returnResult().getResponseBody();
+        return start(null);
+    }
+
+    private String start(String expectedBindingId) {
+        var start = begin(expectedBindingId).expectStatus().isOk().expectBody(JSON).returnResult().getResponseBody();
         assertThat(start).containsEntry("immediateConfirmReady", true).containsEntry("flowId", "cookie");
+        if (expectedBindingId != null) assertThat(start).containsEntry("kind", "REBIND");
         return (String) start.get("opId");
+    }
+
+    private WebTestClient.ResponseSpec begin(String expectedBindingId) {
+        return member.post().uri(BASE + "start").bodyValue(expectedBindingId == null
+            ? Map.of("flowId", "cookie")
+            : Map.of("flowId", "cookie", "expectedBindingId", expectedBindingId)).exchange();
+    }
+
+    private void cancel(String opId) {
+        member.post().uri(BASE + "cancel").bodyValue(Map.of("opId", opId)).exchange().expectStatus().isOk();
     }
 
     private String riskAck() {
@@ -118,6 +134,10 @@ class NeteaseCookieBindingTest {
         Schema<?> descriptor = models.get("MusicAuthFlowView");
         Schema<?> kind = descriptor.getProperties().get("kind");
         assertThat(kind.getEnum()).extracting(Object::toString).contains("COOKIE");
+        Schema<?> request = ModelConverters.getInstance().readAll(MusicApiDtos.UcBindingStartRequest.class)
+            .get("MusicUcBindingStartRequest");
+        assertThat(request.getProperties().get("expectedBindingId").getType()).isEqualTo("string");
+        assertThat(request.getRequired()).contains("flowId").doesNotContain("expectedBindingId");
     }
 
     @Test
@@ -141,7 +161,7 @@ class NeteaseCookieBindingTest {
         assertThat(binding.getVerifiedAt()).isNotNull();
         assertThat(secrets.read(binding.getSecretName(), "netease", "cred", owner).block().fields())
             .isEqualTo(Map.of("cookie", COOKIE));
-        confirm(start(), risk, COOKIE).expectStatus().isEqualTo(409);
+        confirm(start(binding.getBindingId()), risk, COOKIE).expectStatus().isEqualTo(409);
         assertThat(requests).singleElement().satisfies(req -> {
             assertThat(req.url()).isEqualTo("https://music.163.com/weapi/w/nuser/account/get");
             assertThat(req.headers().get("Cookie").getFirst()).contains(COOKIE)
@@ -159,21 +179,140 @@ class NeteaseCookieBindingTest {
         confirm(start(), riskAck(), "MUSIC_U=fixture").expectStatus().isOk();
         var previous = spec().getBindings().get(owner);
         reply(429, "rate limited");
-        confirm(start(), riskAck(), COOKIE).expectStatus().isEqualTo(429)
+        String limited = start(previous.getBindingId());
+        confirm(limited, riskAck(), COOKIE).expectStatus().isEqualTo(429)
             .expectBody().jsonPath("$.error").isEqualTo("rate_limited");
+        cancel(limited);
         member.get().uri(BASE + "status?refreshProfile=true").exchange().expectStatus().isOk().expectBody()
             .jsonPath("$.binding.status").isEqualTo("ACTIVE").jsonPath("$.profileUnavailable").isEqualTo(true);
         reply(200, "{\"code\":301,\"message\":\"fixture\"}");
-        confirm(start(), riskAck(), COOKIE).expectStatus().isForbidden().expectBody()
+        String rejected = start(previous.getBindingId());
+        confirm(rejected, riskAck(), COOKIE).expectStatus().isForbidden().expectBody()
             .jsonPath("$.error").isEqualTo("rebind_required")
             .jsonPath("$.message").value(message -> assertThat(message.toString()).contains("重新导入").doesNotContain("fixture"));
+        cancel(rejected);
         assertThat(spec().getBindings().get(owner).getSecretName()).isEqualTo(previous.getSecretName());
         assertThat(spec().getBindings().get(owner).getStatus()).isEqualTo(ProviderAccountPool.BindingStatus.ACTIVE);
         member.get().uri(BASE + "status?refreshProfile=true").exchange().expectStatus().isOk().expectBody()
             .jsonPath("$.binding.status").isEqualTo("REBIND_REQUIRED");
         reply(200, VALID);
+        begin(previous.getBindingId()).expectStatus().isEqualTo(409);
         confirm(start(), riskAck(), COOKIE).expectStatus().isOk().expectBody().jsonPath("$.status").isEqualTo("ACTIVE");
         assertThat(spec().getBindings().get(owner).getSecretName()).isNotEqualTo(previous.getSecretName());
+    }
+
+    @Test
+    void confirmRetryMustReturnOnlyTheBindingCreatedByThatOperation() {
+        reply(200, VALID);
+        String first = start();
+        String ack = riskAck();
+        confirm(first, ack, COOKIE).expectStatus().isOk();
+        String originalId = spec().getBindings().get(owner).getBindingId();
+        confirm(first, ack, COOKIE).expectStatus().isOk().expectBody()
+            .jsonPath("$.bindingId").isEqualTo(originalId);
+        assertThat(requests).hasSize(1);
+
+        String next = start(originalId);
+        confirm(next, riskAck(), "MUSIC_U=updated").expectStatus().isOk();
+        var current = spec().getBindings().get(owner);
+        assertThat(current.getBindingId()).isNotEqualTo(originalId);
+        confirm(first, ack, COOKIE).expectStatus().isEqualTo(409).expectBody()
+            .jsonPath("$.error").isEqualTo("conflict")
+            .jsonPath("$.bindingId").doesNotExist();
+        assertThat(spec().getBindings().get(owner)).isEqualTo(current);
+        assertThat(pools.unbindSelf("netease", owner, current.getBindingId(), true).block()).isTrue();
+        confirm(next, "", COOKIE).expectStatus().isEqualTo(410);
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void onlyTheCurrentAccountCanUpdateAnActiveBindingWithoutUnbinding() {
+        reply(200, VALID);
+        confirm(start(), riskAck(), "MUSIC_U=original").expectStatus().isOk();
+        var original = spec().getBindings().get(owner);
+        var bindingId = original.getBindingId();
+        String wrong = start(bindingId);
+        var candidate = spec().getReservations().get(owner).getCandidateCredSecretName();
+        reply(200, VALID.replace("17", "19"));
+        confirm(wrong, riskAck(), COOKIE).expectStatus().isEqualTo(409)
+            .expectBody().jsonPath("$.error").isEqualTo("conflict");
+        assertThat(secrets.read(candidate, "netease", "cred", owner).block()).isNull();
+        assertThat(spec().getBindings().get(owner)).isEqualTo(original);
+        cancel(wrong);
+
+        reply(200, VALID);
+        confirm(start(bindingId), riskAck(), COOKIE).expectStatus().isOk()
+            .expectBody().jsonPath("$.accountId").isEqualTo("17").jsonPath("$.status").isEqualTo("ACTIVE");
+        var current = spec().getBindings().get(owner);
+        assertThat(current.getBindingId()).isNotEqualTo(bindingId);
+        assertThat(current.getDeviceSecretName()).isEqualTo(original.getDeviceSecretName());
+        assertThat(secrets.read(current.getSecretName(), "netease", "cred", owner).block().fields())
+            .isEqualTo(Map.of("cookie", COOKIE));
+        begin(bindingId).expectStatus().isEqualTo(409);
+        assertThat(spec().getReservations()).isEmpty();
+        member.get().uri(BASE + "status?refreshProfile=true").exchange().expectStatus().isOk()
+            .expectBody().jsonPath("$.binding.bindingId").isEqualTo(current.getBindingId())
+            .jsonPath("$.profileUnavailable").doesNotExist();
+        assertThat(requests.getLast().headers().get("Cookie").getFirst()).contains(COOKIE).doesNotContain("original");
+    }
+
+    @Test
+    void staleOrConcurrentCookieStartsCannotReplaceAnExistingReservation() {
+        begin("missing").expectStatus().isEqualTo(409);
+        reply(200, VALID);
+        confirm(start(), riskAck(), COOKIE).expectStatus().isOk();
+        var id = spec().getBindings().get(owner).getBindingId();
+        begin(null).expectStatus().isEqualTo(409);
+        begin("stale").expectStatus().isEqualTo(409);
+        begin(" ").expectStatus().isBadRequest();
+        member.post().uri(BASE + "start").bodyValue(Map.of("flowId", "password", "expectedBindingId", id))
+            .exchange().expectStatus().isBadRequest();
+        var op = start(id);
+        begin(id).expectStatus().isEqualTo(409);
+        assertThat(spec().getReservations().get(owner).getOpId()).isEqualTo(op);
+        assertThat(requests).hasSize(1);
+        confirm(op, riskAck(), COOKIE).expectStatus().isOk();
+    }
+
+    @Test
+    void updateCannotTakeOverAnotherFlowAndRechecksPermissionsBeforeContactingTheProvider() {
+        reply(200, VALID);
+        confirm(start(), riskAck(), COOKIE).expectStatus().isOk();
+        var original = spec().getBindings().get(owner);
+        var id = original.getBindingId();
+        var other = member.post().uri(BASE + "start").bodyValue(Map.of("flowId", "password"))
+            .exchange().expectStatus().isOk().expectBody(JSON).returnResult().getResponseBody();
+        begin(id).expectStatus().isEqualTo(409);
+        assertThat(spec().getReservations().get(owner).getOpId()).isEqualTo(other.get("opId"));
+        cancel((String) other.get("opId"));
+
+        var update = start(id);
+        var pool = pools.getOrCreatePool("netease").block();
+        pool.getSpec().setBindMode(AudiencePolicy.Mode.DISABLED);
+        fake.client().update(pool).block();
+        confirm(update, riskAck(), COOKIE).expectStatus().isForbidden();
+        assertThat(requests).hasSize(1);
+        assertThat(spec().getBindings().get(owner)).isEqualTo(original);
+    }
+
+    @Test
+    void recoveryStartingDuringCookieValidationPreventsTheLateCommit() {
+        reply(200, VALID);
+        confirm(start(), riskAck(), "MUSIC_U=original").expectStatus().isOk();
+        var original = spec().getBindings().get(owner);
+        var update = start(original.getBindingId());
+        var response = upstream;
+        upstream = pools.getOrCreatePool("netease").flatMap(pool -> {
+            pool.getSpec().getBindings().get(owner).setStatus(BindingStatus.PENDING_RECOVERY);
+            return fake.client().update(pool).then(response);
+        });
+        confirm(update, riskAck(), COOKIE).expectStatus().isEqualTo(409);
+        cancel(update);
+        begin(original.getBindingId()).expectStatus().isEqualTo(409);
+        begin(null).expectStatus().isEqualTo(409);
+        var current = spec().getBindings().get(owner);
+        assertThat(current.getStatus()).isEqualTo(BindingStatus.PENDING_RECOVERY);
+        assertThat(current.getSecretName()).isEqualTo(original.getSecretName());
     }
 
     @Test
