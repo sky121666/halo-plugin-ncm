@@ -50,7 +50,7 @@ jobs:
               ("netease (NeteaseCloudMusicApi, MIT)", "MFC-Creations/NeteaseCloudMusicApi", "v4.42.1", "v4.42.1", "release"),
               ("qq (qq-music-api, MIT)", "yakult-green-tea/qq-music-api", "v3.3.9", "v3.3.9", "release"),
               ("kugou (KuGouMusicApi, MIT)", "MakcRe/KuGouMusicApi", "v1.6.3", "v1.6.3", "release"),
-              ("subsonic (open-subsonic-api)", "opensubsonic/open-subsonic-api", "c980eb641098", "c980eb641098", "commit"),
+              ("subsonic (OpenSubsonic)", "opensubsonic/opensubsonic.github.io", "916f0804861c", "916f0804861c", "commit"),
               ("frontstage (folia-major, AGPL-3.0)", "chthollyphile/folia-major", f"{pinned_folia[:12]} (已审 v0.8.4)", "v0.8.4", "release_info_commit"),
           ]
 
