@@ -1,7 +1,8 @@
 // AGPL-3.0 · Low-noise multi-method provider login pane integrated into Folia's native LoginWindow
-// Supports QR, 2-step SMS, PASSWORD, and ADMIN_MANAGED_SERVER forms dynamically from backend authFlows.
+// Uses backend authFlows for QR, 2-step SMS, passwords, Cookie imports and managed servers.
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { ChevronDown, Eye, EyeOff, Key, KeyRound, Loader2, QrCode, RefreshCw, Server, ShieldCheck, Smartphone, type LucideIcon } from 'lucide-react';
 import type { LibraryLoginCompletion } from '../library/core/account/account.contract';
@@ -13,6 +14,7 @@ import { Toggle } from '../components/modal/settings/kit';
 import { kitTransition, useKitReducedMotion } from '../components/modal/settings/kit/motion';
 import { getHaloRuntimeConfig, HaloApiError } from './haloApi';
 import { getHaloSourcePolicy } from './haloSourcePolicy';
+import { cookieLoginCopy, cookieLoginError } from './haloCookieLogin';
 import { HaloWebLoginDiagnostics } from './HaloWebLoginDiagnostics';
 import {
     createHaloWebLoginAttempt,
@@ -126,6 +128,8 @@ export function resolveFlowTabIcon(flow: Pick<HaloAuthFlowDto, 'id' | 'kind'>): 
             return Smartphone;
         case 'PASSWORD':
             return KeyRound;
+        case 'COOKIE':
+            return Key;
         case 'SERVER_FORM':
             return /key|token/i.test(flow.id) ? Key : KeyRound;
         default:
@@ -274,7 +278,12 @@ export function useHaloLoginPane(params: {
     const canBind = Boolean(desc?.effective?.canBind);
     const isAuthenticated = cfg.authenticated || Boolean(desc?.effective?.ownerKey && desc.effective.ownerKey !== 'guest');
 
-    const qrLogin = providerId ? getHaloSourcePolicy(providerId)?.qrLogin : undefined;
+    const policy = providerId ? getHaloSourcePolicy(providerId) : undefined;
+    const qrLogin = policy?.qrLogin;
+    const { i18n } = useTranslation();
+    const cookieCopy = cookieLoginCopy(i18n?.language);
+    const cookieInput = useRef<HTMLInputElement>(null);
+    const [hasCookie, setHasCookie] = useState(false);
     const [channelReadRetry, setChannelReadRetry] = useState(0);
     const channelRead = useMemo(() => active && qrLogin && canBind && isAuthenticated
         ? { policy: qrLogin, apiBase: cfg.apiBase, ownerKey } : null,
@@ -285,6 +294,7 @@ export function useHaloLoginPane(params: {
     const currentChannels = channelAvailability?.read === channelRead ? channelAvailability : null;
     const announcedFlows = currentChannels?.flows;
     const flows = qrLogin ? announcedFlows ?? NO_FLOWS : desc?.authFlows ?? NO_FLOWS;
+    const offersCookie = Boolean(policy?.cookieLogin && flows.some(flow => flow.kind === 'COOKIE'));
 
     useEffect(() => {
         if (!channelRead) return;
@@ -302,15 +312,24 @@ export function useHaloLoginPane(params: {
         return () => controller.abort();
     }, [channelRead]);
 
+    const needsRebind = desc?.effective?.bindingStatus === 'REBIND_REQUIRED';
     const [selectedFlowId, setSelectedFlowId] = useState('');
     const currentFlow: HaloAuthFlowDto | null = useMemo(() => {
         if (flows.length === 0) return null;
-        return flows.find(f => f.id === selectedFlowId) ?? flows[0]!;
-    }, [flows, selectedFlowId]);
+        if (selectedFlowId) {
+            return flows.find(f => f.id === selectedFlowId) ?? flows[0]!;
+        }
+        if (needsRebind && desc?.effective?.authFlowId === 'cookie') {
+            return flows.find(f => f.kind === 'COOKIE') ?? flows[0]!;
+        }
+        return flows[0]!;
+    }, [flows, selectedFlowId, needsRebind, desc?.effective?.authFlowId]);
 
     const needsServer = Boolean(desc && currentFlow && flowRequiresServer(desc, currentFlow));
     const isQr = currentFlow?.kind === 'QR';
     const isSms = currentFlow?.kind === 'SMS';
+    const isCookie = currentFlow?.kind === 'COOKIE';
+    const needsConsent = isCookie || Boolean(currentFlow?.requiresUpstreamServer);
 
     const [servers, setServers] = useState<HaloUcNasServerDto[]>([]);
     const [serversLoading, setServersLoading] = useState(false);
@@ -376,6 +395,7 @@ export function useHaloLoginPane(params: {
     const clearTransientState = useCallback((nextFlow: HaloAuthFlowDto | null) => {
         releaseActiveOp();
         setValues(nextFlow ? defaultFlowFieldValues(nextFlow) : {});
+        setHasCookie(false);
         setRevealed({});
         setQrPhase('idle');
         setQrImage('');
@@ -402,7 +422,12 @@ export function useHaloLoginPane(params: {
             setServerId('');
             return;
         }
-        const firstFlow = qrLogin ? null : desc?.authFlows?.[0] ?? null;
+        const firstFlow = qrLogin ? null
+            : (desc?.effective?.bindingStatus === 'REBIND_REQUIRED' && desc?.effective?.authFlowId === 'cookie'
+                ? desc?.authFlows?.find(f => f.kind === 'COOKIE')
+                : undefined)
+                ?? desc?.authFlows?.[0]
+                ?? null;
         setSelectedFlowId(firstFlow?.id ?? '');
         setRiskAck(false);
         clearTransientState(firstFlow);
@@ -484,9 +509,10 @@ export function useHaloLoginPane(params: {
         if (flowId === currentFlow?.id || submitting || sendingSms) return;
         turnRef.current += 1;
         const nextFlow = flows.find(f => f.id === flowId) ?? null;
+        if (isCookie || nextFlow?.kind === 'COOKIE') setRiskAck(false);
         setSelectedFlowId(flowId);
         clearTransientState(nextFlow);
-    }, [currentFlow?.id, flows, submitting, sendingSms, clearTransientState]);
+    }, [currentFlow?.id, isCookie, flows, submitting, sendingSms, clearTransientState]);
 
     const startQrFlow = useCallback(async (pid: OnlineProviderId, flow: HaloAuthFlowDto, srvId?: string) => {
         const myTurn = ++turnRef.current;
@@ -637,7 +663,8 @@ export function useHaloLoginPane(params: {
                                 releaseActiveOp();
                                 setQrPhase('error');
                                 setQrFailedKind(classifyFailureKind(err));
-                                setQrHint(formatHaloLoginErrorMessage(err, '确认失败'));
+                                setQrHint(err instanceof HaloApiError && err.status === 429 && offersCookie
+                                    ? cookieCopy.qrLimited : formatHaloLoginErrorMessage(err, '确认失败'));
                             }
                             return;
                         }
@@ -660,6 +687,14 @@ export function useHaloLoginPane(params: {
                         if (err instanceof HaloApiError && err.status === 410) {
                             activeOpRef.current = null;
                             expire();
+                            return;
+                        }
+                        if (err instanceof HaloApiError && err.status === 429 && offersCookie) {
+                            releaseActiveOp();
+                            setQrImage('');
+                            setQrPhase('error');
+                            setQrFailedKind(classifyFailureKind(err));
+                            setQrHint(cookieCopy.qrLimited);
                             return;
                         }
                         if (err instanceof HaloApiError && (err.status === 401 || err.status === 403)) {
@@ -688,9 +723,10 @@ export function useHaloLoginPane(params: {
             releaseActiveOp();
             setQrPhase('error');
             setQrFailedKind(classifyFailureKind(err));
-            setQrHint(formatHaloLoginErrorMessage(err, '获取二维码失败'));
+            setQrHint(err instanceof HaloApiError && err.status === 429 && offersCookie
+                ? cookieCopy.qrLimited : formatHaloLoginErrorMessage(err, '获取二维码失败'));
         }
-    }, [announcedFlows, finalizeConfirmed, ownerKey, releaseActiveOp, stopPolling]);
+    }, [announcedFlows, finalizeConfirmed, ownerKey, releaseActiveOp, stopPolling, offersCookie, cookieCopy]);
 
     useEffect(() => {
         if (!active || done || !providerId || !canBind || !currentFlow || currentFlow.kind !== 'QR') return;
@@ -772,13 +808,22 @@ export function useHaloLoginPane(params: {
             setFormError('请选择服务器');
             return;
         }
-        if (currentFlow.requiresUpstreamServer && !riskAck) {
-            setFormError('请先同意站点加密保存登录信息');
+        if (needsConsent && !riskAck) {
+            setFormError(isCookie ? cookieCopy.consent : '请先同意站点加密保存登录信息');
             return;
         }
-        const allFields = currentFlow.fields ?? [];
         const input: Record<string, string> = {};
-        for (const f of allFields) {
+        if (isCookie) {
+            const cookie = policy?.cookieLogin?.normalize(cookieInput.current?.value ?? '');
+            if (cookieInput.current) cookieInput.current.value = '';
+            setHasCookie(false);
+            if (!cookie) {
+                setFormError(cookieCopy.invalid);
+                return;
+            }
+            input.cookie = cookie;
+        }
+        for (const f of isCookie ? [] : currentFlow.fields ?? []) {
             const val = normalizeHaloAuthFieldValue(f, values[f] ?? '');
             if (!val) {
                 setFormError(`请填写${formatHaloAuthFieldLabel(f)}`);
@@ -797,40 +842,43 @@ export function useHaloLoginPane(params: {
         let createdOpId: string | null = isSms ? smsOpId : null;
         try {
             let riskToken: string | undefined;
-            if (currentFlow.requiresUpstreamServer) {
+            if (needsConsent) {
                 riskToken = await issueHaloRiskAck(providerId);
                 if (turnRef.current !== myTurn) return;
             }
             if (!isSms) {
                 releaseActiveOp();
+                // A switch away from QR can leave its start or cancellation in flight.
+                await Promise.all([pendingQrStartRef.current, pendingCancelRef.current]);
+                if (turnRef.current !== myTurn) return;
                 const started = await startHaloBinding(providerId, {
                     flowId: currentFlow.id,
                     serverId: needsServer ? serverId : undefined,
-                    input,
-                });
+                    input: isCookie ? undefined : input,
+                }, ownerKey);
                 if (turnRef.current !== myTurn) {
-                    if (started.opId) void cancelHaloBinding(providerId, started.opId);
+                    if (started.opId) void cancelHaloBinding(providerId, started.opId, ownerKey);
                     return;
                 }
                 if (!started.opId) {
                     throw new HaloApiError(500, 'INVALID_RESPONSE', '未返回登录会话');
                 }
                 createdOpId = started.opId;
-                activeOpRef.current = { providerId, opId: started.opId };
+                activeOpRef.current = { providerId, opId: started.opId, ownerKey };
+                if (isCookie && (started.flowId !== currentFlow.id || !started.immediateConfirmReady)) {
+                    throw new HaloApiError(502, 'INVALID_RESPONSE', cookieCopy.unavailable);
+                }
             }
             const confirmed = await confirmHaloBinding(providerId, {
                 opId: createdOpId!,
                 riskToken,
                 input,
-            });
+            }, ownerKey);
             if (turnRef.current !== myTurn) return;
             await finalizeConfirmed(providerId, confirmed.bindingId ?? '', myTurn);
         } catch (err) {
             if (turnRef.current !== myTurn) return;
-            if (createdOpId) {
-                activeOpRef.current = null;
-                void cancelHaloBinding(providerId, createdOpId);
-            }
+            if (createdOpId) releaseActiveOp();
             setValues(prev => {
                 const next = { ...prev };
                 for (const k of Object.keys(next)) {
@@ -848,13 +896,16 @@ export function useHaloLoginPane(params: {
                         ? `${errMsg}（倒计时结束后可重新获取验证码）`
                         : `${errMsg}，请重新获取验证码`,
                 );
+            } else if (isCookie) {
+                setFormError(cookieLoginError(err, cookieCopy));
             } else {
                 setFormError(formatHaloLoginErrorMessage(err, '登录失败'));
             }
         } finally {
             if (turnRef.current === myTurn) setSubmitting(false);
         }
-    }, [providerId, currentFlow, submitting, sendingSms, needsServer, serverId, riskAck, values, isSms, smsOpId, smsCooldownUntil, releaseActiveOp, finalizeConfirmed]);
+    }, [providerId, ownerKey, currentFlow, submitting, sendingSms, needsServer, serverId, needsConsent, riskAck, values,
+        isCookie, cookieCopy, policy, isSms, smsOpId, smsCooldownUntil, releaseActiveOp, finalizeConfirmed]);
 
     if (!active || !providerId) return null;
 
@@ -1146,8 +1197,8 @@ export function useHaloLoginPane(params: {
         };
     }
 
-    // 6. SMS / password / server form
-    const allFields = currentFlow.fields ?? [];
+    // 6. Leave the pasted Cookie in the masked input, outside the shared form state.
+    const allFields = isCookie ? [] : currentFlow.fields ?? [];
     const countryField = allFields.find(isHaloCountryCodeField);
     const phoneField = allFields.find(isHaloPhoneField);
     const pairPhoneRow = Boolean(countryField && phoneField);
@@ -1161,7 +1212,8 @@ export function useHaloLoginPane(params: {
     const canSubmitForm = !submitting
         && !sendingSms
         && (!needsServer || Boolean(serverId))
-        && (!currentFlow.requiresUpstreamServer || riskAck)
+        && (!needsConsent || riskAck)
+        && (!isCookie || hasCookie)
         && (!isSms || Boolean(smsOpId))
         && allFields.every(f => Boolean(normalizeHaloAuthFieldValue(f, values[f] ?? '')));
 
@@ -1224,7 +1276,43 @@ export function useHaloLoginPane(params: {
                         </div>
                     ) : (
                         <div key={currentFlow.id} className="login-in flex flex-col gap-2.5 pt-0.5">
+                            {needsRebind && (
+                                <p className="rounded-xl border border-[color:var(--st-err)]/30 bg-[color-mix(in_srgb,var(--st-err)_10%,transparent)] px-3 py-2 text-xs leading-[18px] text-[color:var(--st-err)]">
+                                    {cookieCopy.reimportNotice}
+                                </p>
+                            )}
                             {needsServer && renderServerSelect(submitting || sendingSms)}
+
+                            {isCookie && (
+                                <>
+                                    <p className="px-1 text-xs leading-[18px] text-[color:var(--st-t2)]">{cookieCopy.hint}</p>
+                                    <div className={GLASS_FIELD_CLASS}>
+                                        <input
+                                            ref={cookieInput}
+                                            type="password"
+                                            aria-label="Cookie"
+                                            autoComplete="off"
+                                            spellCheck={false}
+                                            disabled={submitting}
+                                            placeholder={policy?.cookieLogin ? policy.cookieLogin.requiredField + '=…' : 'Cookie'}
+                                            className={`${RAW_INPUT_CLASS} px-3`}
+                                            onChange={e => {
+                                                setHasCookie(Boolean(e.target.value.trim()));
+                                                setFormError(null);
+                                            }}
+                                            onPaste={e => {
+                                                // Password inputs would silently join multiple lines before onChange.
+                                                if (/[\r\n]/.test(e.clipboardData.getData('text/plain'))) {
+                                                    e.preventDefault();
+                                                    e.currentTarget.value = '';
+                                                    setHasCookie(false);
+                                                    setFormError(cookieCopy.invalid);
+                                                }
+                                            }}
+                                        />
+                                    </div>
+                                </>
+                            )}
 
                             {pairPhoneRow && countryField && phoneField && (
                                 <div className={GLASS_FIELD_CLASS}>
@@ -1329,11 +1417,11 @@ export function useHaloLoginPane(params: {
                                 </div>
                             ))}
 
-                            {currentFlow.requiresUpstreamServer && (
+                            {needsConsent && (
                                 <div className="flex items-center justify-between gap-3 px-0.5 pt-1">
                                     <span id={riskLabelId} className="inline-flex items-center gap-1.5 text-xs text-[color:var(--st-t2)]">
                                         <ShieldCheck size={13} className="text-[color:var(--st-t3)]" />
-                                        仅连接本人账号，同意站点加密保存登录信息
+                                        {isCookie ? cookieCopy.consent : '仅连接本人账号，同意站点加密保存登录信息'}
                                     </span>
                                     <Toggle
                                         checked={riskAck}
@@ -1362,7 +1450,7 @@ export function useHaloLoginPane(params: {
                                     buttonRef={tileAnchorRef}
                                     ready={canSubmitForm}
                                     busy={submitting}
-                                    label={submitting ? '登录中…' : '登录'}
+                                    label={isCookie ? (submitting ? cookieCopy.busy : cookieCopy.submit) : submitting ? '登录中…' : '登录'}
                                     onClick={() => { void handleFormSubmit(); }}
                                 />
                             </div>

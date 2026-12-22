@@ -15,6 +15,9 @@ models/index.ts
 models/music-account-binding-audit-view.ts
 models/music-accounts-audit-response.ts
 models/music-admin-cancel-reservation-request.ts
+models/music-admin-test-notification-response.ts
+models/music-admin-verify-binding-request.ts
+models/music-admin-verify-binding-response.ts
 models/music-ai-action-response.ts
 models/music-ai-status-response.ts
 models/music-auth-flow-view.ts

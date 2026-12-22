@@ -177,6 +177,19 @@ public class MusicSettings {
         }
     }
 
+    public record Notifications(
+        boolean expiryNotificationsEnabled,
+        int backgroundProbeIntervalHours
+    ) {
+        public static final Notifications DEFAULT = new Notifications(true, 0);
+
+        public Notifications {
+            backgroundProbeIntervalHours = backgroundProbeIntervalHours <= 0
+                ? 0
+                : clamp(backgroundProbeIntervalHours, 12, 72);
+        }
+    }
+
     private final ReactiveSettingFetcher fetcher;
     private final ReactiveExtensionClient extensionClient;
 
@@ -483,6 +496,28 @@ public class MusicSettings {
             }
         }
         return Set.copyOf(out);
+    }
+
+    public Mono<Notifications> notifications() {
+        if (fetcher == null) return Mono.just(Notifications.DEFAULT);
+        return fetcher.getSettingValue("notifications")
+            .map(n -> new Notifications(
+                n.path("expiryNotificationsEnabled").asBoolean(true),
+                parseNonNegativeInt(n.path("backgroundProbeIntervalHours"), 0)))
+            .defaultIfEmpty(Notifications.DEFAULT)
+            .onErrorReturn(Notifications.DEFAULT);
+    }
+
+    private static int parseNonNegativeInt(JsonNode node, int fallback) {
+        if (node == null || node.isMissingNode() || node.isNull()) return fallback;
+        if (node.isNumber()) return Math.max(0, node.asInt(fallback));
+        String raw = node.asString("").trim();
+        if (raw.isEmpty()) return fallback;
+        try {
+            return Math.max(0, Integer.parseInt(raw));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     private static int clamp(int v, int min, int max) {

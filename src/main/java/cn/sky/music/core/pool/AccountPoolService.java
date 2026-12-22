@@ -472,8 +472,10 @@ public class AccountPoolService {
             created.setAuthzEpoch(nextAuthzEpoch);
             created.setStatus(BindingStatus.ACTIVE);
             created.setProfile(req.profile());
+            created.setAuthFlowId(res.getFlowId());
             created.setBoundAt(now);
             created.setRefreshedAt(now);
+            created.setVerifiedAt(now);
             spec.getBindings().put(req.ownerKey(), created);
 
             // 退役 session Secret 与旧 binding 凭据（按最后引用计数安全处理 deviceSecret）
@@ -504,45 +506,86 @@ public class AccountPoolService {
         String expectedBindingId,
         ProfileSummary nextProfile
     ) {
-        if (providerId == null || ownerKey == null || expectedBindingId == null || nextProfile == null) {
+        return updateBindingProfileAndVerify(providerId, ownerKey, expectedBindingId, nextProfile, false, null);
+    }
+
+    /** 记录一次上游验证成功，并在摘要变更或达到最小间隔时写入 {@code verifiedAt}。 */
+    public Mono<Boolean> recordBindingVerified(
+        String providerId,
+        String ownerKey,
+        String expectedBindingId,
+        ProfileSummary nextProfile,
+        Duration minVerifyInterval
+    ) {
+        return updateBindingProfileAndVerify(providerId, ownerKey, expectedBindingId, nextProfile, true, minVerifyInterval);
+    }
+
+    private Mono<Boolean> updateBindingProfileAndVerify(
+        String providerId,
+        String ownerKey,
+        String expectedBindingId,
+        ProfileSummary nextProfile,
+        boolean touchVerifiedAt,
+        Duration minVerifyInterval
+    ) {
+        if (providerId == null || ownerKey == null || expectedBindingId == null) {
             return Mono.just(false);
         }
-        String rawNick = nextProfile.getNickname() == null ? "" : nextProfile.getNickname().trim();
-        String rawAvatar = nextProfile.getAvatarUrl() == null ? "" : nextProfile.getAvatarUrl().trim();
+        String rawNick = nextProfile == null || nextProfile.getNickname() == null ? "" : nextProfile.getNickname().trim();
+        String rawAvatar = nextProfile == null || nextProfile.getAvatarUrl() == null ? "" : nextProfile.getAvatarUrl().trim();
         // Never persist ephemeral same-origin media tickets back into storage
         if (rawAvatar.startsWith("/music/v1/media/")) {
             rawAvatar = "";
         }
-        if (rawNick.isEmpty() && rawAvatar.isEmpty()) {
+        if (!touchVerifiedAt && rawNick.isEmpty() && rawAvatar.isEmpty()) {
             return Mono.just(false);
         }
         final String candidateNick = rawNick;
         final String candidateAvatar = rawAvatar;
         return getOrCreatePool(providerId).flatMap(pool -> {
             Binding cur = pool.getSpec().getBindings().get(ownerKey);
-            if (!needsProfileSync(cur, expectedBindingId, candidateNick, candidateAvatar)) {
+            Instant now = clock.now();
+            boolean profileDirty = needsProfileSync(cur, expectedBindingId, candidateNick, candidateAvatar);
+            boolean verifyDirty = touchVerifiedAt && needsVerifiedTouch(cur, expectedBindingId, now, minVerifyInterval);
+            if (!profileDirty && !verifyDirty) {
                 return Mono.just(false);
             }
             return updatePoolWithRetry(providerId, spec -> {
                 Binding target = spec.getBindings().get(ownerKey);
-                if (!needsProfileSync(target, expectedBindingId, candidateNick, candidateAvatar)) {
-                    return false;
+                Instant writeNow = clock.now();
+                boolean changed = false;
+                if (needsProfileSync(target, expectedBindingId, candidateNick, candidateAvatar)) {
+                    ProfileSummary merged = target.getProfile() != null ? target.getProfile() : new ProfileSummary();
+                    String prevNick = merged.getNickname() == null ? "" : merged.getNickname();
+                    String prevAvatar = merged.getAvatarUrl() == null ? "" : merged.getAvatarUrl();
+                    if (!candidateNick.isEmpty() && !isFallbackNickname(providerId, target.getAccountId(), candidateNick)) {
+                        merged.setNickname(candidateNick);
+                    } else if (prevNick.isBlank() && !candidateNick.isEmpty()) {
+                        merged.setNickname(candidateNick);
+                    }
+                    if (!candidateAvatar.isEmpty()) {
+                        merged.setAvatarUrl(candidateAvatar);
+                    }
+                    target.setProfile(merged);
+                    changed = !Objects.equals(prevNick, merged.getNickname()) || !Objects.equals(prevAvatar, merged.getAvatarUrl());
                 }
-                ProfileSummary merged = target.getProfile() != null ? target.getProfile() : new ProfileSummary();
-                String prevNick = merged.getNickname() == null ? "" : merged.getNickname();
-                String prevAvatar = merged.getAvatarUrl() == null ? "" : merged.getAvatarUrl();
-                if (!candidateNick.isEmpty() && !isFallbackNickname(providerId, target.getAccountId(), candidateNick)) {
-                    merged.setNickname(candidateNick);
-                } else if (prevNick.isBlank() && !candidateNick.isEmpty()) {
-                    merged.setNickname(candidateNick);
+                if (touchVerifiedAt && needsVerifiedTouch(target, expectedBindingId, writeNow, minVerifyInterval)) {
+                    target.setVerifiedAt(writeNow);
+                    changed = true;
                 }
-                if (!candidateAvatar.isEmpty()) {
-                    merged.setAvatarUrl(candidateAvatar);
-                }
-                target.setProfile(merged);
-                return !Objects.equals(prevNick, merged.getNickname()) || !Objects.equals(prevAvatar, merged.getAvatarUrl());
+                return changed;
             });
         });
+    }
+
+    private static boolean needsVerifiedTouch(Binding b, String expectedBindingId, Instant now, Duration minInterval) {
+        if (b == null || !Objects.equals(expectedBindingId, b.getBindingId()) || b.getStatus() != BindingStatus.ACTIVE) {
+            return false;
+        }
+        if (b.getVerifiedAt() == null || minInterval == null || minInterval.isZero() || minInterval.isNegative()) {
+            return true;
+        }
+        return !now.isBefore(b.getVerifiedAt().plus(minInterval));
     }
 
     private static boolean needsProfileSync(
@@ -754,16 +797,17 @@ public class AccountPoolService {
         return true;
     }
 
-    /** 明确拒绝且无法续期时保留绑定和摘要，允许本人直接重新连接。 */
-    public Mono<Void> requireRebindIfCurrent(String providerId, String ownerKey, Binding rejected) {
+    /** 明确拒绝且无法续期时保留绑定和摘要，允许本人直接重新连接；仅在首次转为 {@code REBIND_REQUIRED} 时返回 {@code true}。 */
+    public Mono<Boolean> requireRebindIfCurrent(String providerId, String ownerKey, Binding rejected) {
         return updatePoolWithRetry(providerId, spec -> {
             Binding current = spec.getBindings().get(ownerKey);
             if (current != null && sameVersion(current, rejected)
                 && current.getStatus() == BindingStatus.ACTIVE && current.getRefreshLease() == null) {
                 current.setStatus(BindingStatus.REBIND_REQUIRED);
+                return true;
             }
-            return null;
-        }).then();
+            return false;
+        });
     }
 
     private static boolean sameVersion(Binding current, Binding expected) {
@@ -842,6 +886,7 @@ public class AccountPoolService {
             b.setLastRefreshOpId(req.opId());
             b.setStatus(BindingStatus.ACTIVE);
             b.setRefreshedAt(now);
+            b.setVerifiedAt(now);
             b.setRefreshLease(null);
 
             enqueueDeleteIfUnreferenced(spec, oldSecret, SecretKind.CRED, now, now.plus(DEFAULT_DELETE_GRACE));
@@ -850,8 +895,8 @@ public class AccountPoolService {
         });
     }
 
-    /** 续期失败或上游超时时，按精确 {@code bindingId + opId + attemptId + leaseEpoch} 写回状态。 */
-    public Mono<Void> markRefreshFailed(
+    /** 续期失败或上游超时时，按精确 {@code bindingId + opId + attemptId + leaseEpoch} 写回状态；仅首次转为 {@code REBIND_REQUIRED} 时返回 {@code true}。 */
+    public Mono<Boolean> markRefreshFailed(
         String providerId,
         String ownerKey,
         String bindingId,
@@ -864,21 +909,23 @@ public class AccountPoolService {
             Instant now = clock.now();
             Binding b = spec.getBindings().get(ownerKey);
             if (b == null || !bindingId.equals(b.getBindingId()) || b.getRefreshLease() == null) {
-                return null;
+                return false;
             }
             RefreshLease lease = b.getRefreshLease();
             if (!opId.equals(lease.getOpId()) || !attemptId.equals(lease.getAttemptId())
                 || lease.getLeaseEpoch() != leaseEpoch) {
-                return null;
+                return false;
             }
+            boolean transitionedToRebind = nextStatus == BindingStatus.REBIND_REQUIRED
+                && b.getStatus() != BindingStatus.REBIND_REQUIRED;
             String cand = lease.getCandidateCredSecretName();
             b.setRefreshLease(null);
             b.setStatus(nextStatus);
             enqueueDeleteIfUnreferenced(spec, cand, SecretKind.CRED,
                 now, maxInstant(now.plus(DEFAULT_DELETE_GRACE), lease.getExpiresAt().plus(DEFAULT_DELETE_GRACE)));
             recordTerminal(spec, opId, ownerKey, TerminalState.EXPIRED, bindingId, now);
-            return null;
-        }).then();
+            return transitionedToRebind;
+        });
     }
 
     /**

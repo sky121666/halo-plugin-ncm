@@ -57,6 +57,9 @@ export interface HaloProviderDescriptorDto {
         canWrite: boolean;
         ownerKey?: string;
         bindingId?: string | null;
+        bindingStatus?: string;
+        authFlowId?: string | null;
+        verifiedAt?: string | null;
         authzEpoch?: number;
         serverId?: string | null;
     };

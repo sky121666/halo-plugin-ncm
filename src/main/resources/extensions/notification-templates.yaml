@@ -1,0 +1,83 @@
+apiVersion: notification.halo.run/v1alpha1
+kind: ReasonType
+metadata:
+  name: plugin-ncm-binding-expired
+  labels:
+    plugin.halo.run/plugin-name: plugin-ncm
+spec:
+  displayName: "音乐账号登录失效"
+  description: "当已绑定的音乐平台账号（如网易云 Cookie）登录状态失效，需要重新导入或重连时发送消息与通知。"
+  properties:
+    - name: recipient
+      type: string
+      description: "接收通知的 Halo 用户名。"
+      optional: false
+    - name: providerId
+      type: string
+      description: "音源标识（如 netease）。"
+      optional: false
+    - name: providerName
+      type: string
+      description: "音源展示名称。"
+      optional: false
+    - name: accountDisplay
+      type: string
+      description: "已绑定账号昵称或 ID。"
+      optional: false
+    - name: authMethodLabel
+      type: string
+      description: "原登录方式说明。"
+      optional: false
+    - name: actionHint
+      type: string
+      description: "建议的恢复操作提示。"
+      optional: false
+    - name: detectedAt
+      type: string
+      description: "检测到失效的时间。"
+      optional: false
+    - name: reconnectUrl
+      type: string
+      description: "前往个人中心重新连接的链接。"
+      optional: false
+---
+apiVersion: notification.halo.run/v1alpha1
+kind: NotificationTemplate
+metadata:
+  name: template-plugin-ncm-binding-expired
+  labels:
+    plugin.halo.run/plugin-name: plugin-ncm
+spec:
+  reasonSelector:
+    reasonType: plugin-ncm-binding-expired
+    language: default
+  template:
+    title: "[(${providerName})] 登录状态已失效，请重新连接"
+    htmlBody: |
+      <div class="notification-content">
+        <div class="head">
+          <p class="honorific" th:text="|${subscriber.displayName} 你好：|"></p>
+        </div>
+        <div class="body">
+          <p th:text="|你在 ${site.title} 绑定的 ${providerName} 账号登录状态已失效：|"></p>
+          <ul>
+            <li>账号：<span th:text="${accountDisplay}"></span></li>
+            <li>原登录方式：<span th:text="${authMethodLabel}"></span></li>
+            <li>检测时间：<span th:text="${detectedAt}"></span></li>
+          </ul>
+          <p th:text="${actionHint}"></p>
+          <p>
+            <a th:href="${reconnectUrl}">前往个人中心重新连接</a>
+          </p>
+        </div>
+      </div>
+    rawBody: |
+      [(${subscriber.displayName})] 你好：
+
+      你在 [(${site.title})] 绑定的 [(${providerName})] 账号登录状态已失效：
+      - 账号：[(${accountDisplay})]
+      - 原登录方式：[(${authMethodLabel})]
+      - 检测时间：[(${detectedAt})]
+
+      [(${actionHint})]
+      前往个人中心重新连接：[(${reconnectUrl})]

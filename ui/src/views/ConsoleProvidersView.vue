@@ -980,7 +980,7 @@ onMounted(() => {
               item.showcase?.active
             "
             size="sm"
-            color="primary"
+            color="info"
           >
             展柜
           </VTag>
@@ -988,6 +988,7 @@ onMounted(() => {
             v-if="isLanAccessIncomplete(item.server)"
             size="sm"
             color="danger"
+            dot
           >
             内网未放行
           </VTag>

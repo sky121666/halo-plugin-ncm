@@ -324,3 +324,23 @@ spec:
           min: 128
           max: 4096
           validation: "required|number|min:128|max:4096"
+    - group: notifications
+      label: 通知
+      formSchema:
+        - $formkit: switch
+          name: expiryNotificationsEnabled
+          label: 失效通知
+          help: "经 Halo 通知中心提醒，个人可在「我的 → 通知配置」开关邮件"
+          value: true
+        - $formkit: select
+          name: backgroundProbeIntervalHours
+          label: 后台巡检
+          help: "建议关闭：VPS 固定机房 IP 定时外呼易触 429 风控，按使用检测即可"
+          value: "0"
+          options:
+            - label: 关闭（推荐）
+              value: "0"
+            - label: 每 12 小时（不建议 VPS）
+              value: "12"
+            - label: 每 24 小时（不建议 VPS）
+              value: "24"

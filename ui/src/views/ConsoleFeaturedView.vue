@@ -630,7 +630,7 @@ onBeforeUnmount(stopPolling)
           <span
             v-else
             class="wb-glyph wb-glyph--lg"
-            :style="{ backgroundColor: providerOf(quickPreview.providerId)?.badge.color || '#64748b' }"
+            :style="{ backgroundColor: providerOf(quickPreview.providerId)?.badge.color || 'var(--ui-color-neutral, #64748b)' }"
           >
             {{ providerOf(quickPreview.providerId)?.badge.glyph || '音' }}
           </span>
@@ -748,7 +748,7 @@ onBeforeUnmount(stopPolling)
         <span
           v-else
           class="wb-glyph wb-glyph--lg"
-          :style="{ backgroundColor: providerOf(item.providerId)?.badge.color || '#64748b' }"
+          :style="{ backgroundColor: providerOf(item.providerId)?.badge.color || 'var(--ui-color-neutral, #64748b)' }"
         >
           {{ providerOf(item.providerId)?.badge.glyph || '音' }}
         </span>

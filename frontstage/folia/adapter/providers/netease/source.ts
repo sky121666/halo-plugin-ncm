@@ -28,6 +28,24 @@ export default {
     },
     explore: { seedId: numericId },
     loginSelfCheck: true,
+    cookieLogin: {
+        requiredField: 'MUSIC_U',
+        normalize(raw) {
+            // Never forward unrelated browser state or let duplicate fields override an identity.
+            if (raw.length > 8192 || /[^\x20-\x7e]/.test(raw)) return;
+            const fields = new Map<string, string>();
+            for (const item of raw.trim().replace(/^cookie:\s*/i, '').split(';')) {
+                const [key, ...rest] = item.split('=');
+                const name = key?.trim();
+                if (name !== 'MUSIC_U' && name !== '__csrf') continue;
+                const value = rest.join('=').trim();
+                if (!value || value.length > 4096 || /[\s",\\]/.test(value) || fields.has(name)) return;
+                fields.set(name, value);
+            }
+            if (!fields.has('MUSIC_U')) return;
+            return Array.from(fields, ([key, value]) => key + '=' + value).join('; ');
+        },
+    },
     feeFromTrack: opaqueIds => {
         const fee = opaqueIds?.fee;
         const value = typeof fee === 'string' && /^\d+$/.test(fee) ? Number(fee) : NaN;

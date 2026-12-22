@@ -915,6 +915,16 @@ class NeteaseWebProviderTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"200,429", "429,301"})
+    void qrRateLimitsAreNotReportedAsRejectedLogins(int httpStatus, int code) {
+        var provider = new NeteaseProvider(req -> Mono.just(new SafeHttpClient.Response(httpStatus, Map.of(),
+            ("{\"code\":" + code + "}").getBytes(StandardCharsets.UTF_8))), Instant::now);
+        assertError(() -> provider.startAuth("qr", null, null, Map.of(), Map.of()).block(), MusicErrorCode.RATE_LIMITED);
+        assertError(() -> provider.pollAuth("qr", null, null, Map.of("unikey", "k"), Map.of()).block(),
+            MusicErrorCode.RATE_LIMITED);
+    }
+
+    @ParameterizedTest
     @CsvSource({"8821", "8810"})
     void suggestsQrForLoginRestrictions(int code) {
         var provider = new NeteaseProvider(req -> Mono.just(new SafeHttpClient.Response(200, Map.of(),

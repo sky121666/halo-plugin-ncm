@@ -16,13 +16,20 @@ import cn.sky.music.core.model.FeaturedPlaylist;
 import cn.sky.music.core.model.ServerDefinition;
 import cn.sky.music.core.pool.AccountPoolService;
 import cn.sky.music.core.pool.AccountPoolService.PolicyUpdate;
+import cn.sky.music.core.pool.ProviderAccountPool.Binding;
+import cn.sky.music.core.pool.ProviderAccountPool.BindingStatus;
 import cn.sky.music.core.pool.ProviderAccountPool.LibraryWriteMode;
+import cn.sky.music.core.pool.ProviderAccountPool.ProfileSummary;
 import cn.sky.music.core.security.AudiencePolicy;
+import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.core.security.SafeNetworkGuard;
 import cn.sky.music.core.security.V1SecretStore;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.MusicProvider.AuthCapability;
+import cn.sky.music.spi.MusicProvider.LibraryReadCapability;
+import cn.sky.music.spi.MusicProvider.Operation;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
 import cn.sky.music.spi.ResourceRefCodec;
@@ -74,6 +81,8 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
     private final SafeHttpClientImpl safeHttpClient;
     private final MusicSettings settings;
     private final @Nullable MediaTrafficService traffic;
+    private final @Nullable BindingNotificationService notifications;
+    private final @Nullable RateLimiter limiter;
 
     public MusicConsoleEndpoint(
         ProviderRegistry registry,
@@ -124,7 +133,6 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             safeHttpClient, settings, null);
     }
 
-    @Autowired
     public MusicConsoleEndpoint(
         ProviderRegistry registry,
         AccountPoolService poolService,
@@ -138,6 +146,47 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         @Nullable MusicSettings settings,
         MediaTrafficService traffic
     ) {
+        this(registry, poolService, secretStore, client, access, preflight, guard, clock,
+            safeHttpClient, settings, traffic, (BindingNotificationService) null, null);
+    }
+
+    @Autowired
+    public MusicConsoleEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        PreflightJobService preflight,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        @Nullable SafeHttpClientImpl safeHttpClient,
+        @Nullable MusicSettings settings,
+        MediaTrafficService traffic,
+        org.springframework.beans.factory.ObjectProvider<BindingNotificationService> notificationServiceProvider,
+        org.springframework.beans.factory.ObjectProvider<RateLimiter> limiterProvider
+    ) {
+        this(registry, poolService, secretStore, client, access, preflight, guard, clock,
+            safeHttpClient, settings, traffic,
+            notificationServiceProvider == null ? null : notificationServiceProvider.getIfAvailable(),
+            limiterProvider == null ? null : limiterProvider.getIfAvailable());
+    }
+
+    MusicConsoleEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        PreflightJobService preflight,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        @Nullable SafeHttpClientImpl safeHttpClient,
+        @Nullable MusicSettings settings,
+        @Nullable MediaTrafficService traffic,
+        @Nullable BindingNotificationService notifications,
+        @Nullable RateLimiter limiter
+    ) {
         this.registry = registry;
         this.poolService = poolService;
         this.secretStore = secretStore;
@@ -149,6 +198,8 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         this.safeHttpClient = safeHttpClient;
         this.settings = settings == null ? new MusicSettings(null) : settings;
         this.traffic = traffic;
+        this.notifications = notifications;
+        this.limiter = limiter;
     }
 
     @Override
@@ -209,6 +260,13 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                 jsonBody(writeHeader(pathParam(b.operationId("CancelConsoleReservation").tag(TAG).description("管理员取消指定绑号占位与本地扫码会话"), "p", "音源 ID")),
                     MusicApiDtos.AdminCancelReservationRequest.class, true),
                 MusicApiDtos.CancelResultResponse.class))
+            .POST("/providers/{p}/accounts/verify", this::verifyAccount, b -> okJson(
+                jsonBody(writeHeader(pathParam(b.operationId("VerifyConsoleBinding").tag(TAG).description("管理员按需单条验活账号绑定（不暴露明文凭据）"), "p", "音源 ID")),
+                    MusicApiDtos.AdminVerifyBindingRequest.class, true),
+                MusicApiDtos.AdminVerifyBindingResponse.class))
+            .POST("/notifications/test", this::sendTestNotification, b -> okJson(
+                writeHeader(b.operationId("SendConsoleTestNotification").tag(TAG).description("向当前管理员发送一条测试失效通知")),
+                MusicApiDtos.AdminTestNotificationResponse.class))
             .GET("/providers/{p}/denylist/list", this::listDenylist, b -> okJson(
                 pathParam(b.operationId("ListConsoleDenylist").tag(TAG).description("列出音源绑定黑名单"), "p", "音源 ID"),
                 MusicApiDtos.DenylistResponse.class))
@@ -668,8 +726,10 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     m.put("status", b.getStatus().name());
                     m.put("profile", access.withProxiedProfileAvatar(
                         provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()));
+                    m.put("authFlowId", b.getAuthFlowId());
                     m.put("boundAt", b.getBoundAt());
                     m.put("refreshedAt", b.getRefreshedAt());
+                    m.put("verifiedAt", b.getVerifiedAt());
                     bindings.add(m);
                 });
                 List<Map<String, Object>> reservations = new ArrayList<>();
@@ -1108,6 +1168,187 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             .flatMap(cfg -> UserLibraryService.consoleStatus(client, cfg))
             .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
             .onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> verifyAccount(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            String p = req.pathVariable("p");
+            MusicProvider provider = registry.require(p);
+            return guard.requireAuthenticated(req)
+                .doOnNext(caller -> enforceAdminRateLimit(caller, "verify:" + p, 10))
+                .zipWith(req.bodyToMono(MAP_TYPE).defaultIfEmpty(Map.of()))
+                .flatMap(t -> {
+                    Object rawId = t.getT2().get("bindingId");
+                    String bindingId = rawId == null ? "" : String.valueOf(rawId).trim();
+                    if (bindingId.isEmpty()) {
+                        return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "bindingId is required"));
+                    }
+                    return poolService.getOrCreatePool(p).flatMap(pool -> {
+                        var entry = pool.getSpec().getBindings().entrySet().stream()
+                            .filter(e -> e.getValue() != null && bindingId.equals(e.getValue().getBindingId()))
+                            .findFirst()
+                            .orElse(null);
+                        if (entry == null) {
+                            return Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Binding not found"));
+                        }
+                        String ownerKey = entry.getKey();
+                        Binding binding = entry.getValue();
+                        if (!Operation.PROFILE.supportedBy(provider)) {
+                            return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                bindingId, binding.getStatus(), "UNSUPPORTED", binding.getVerifiedAt(),
+                                false, "该音源暂不支持资料验活"));
+                        }
+                        var library = provider.capability(LibraryReadCapability.class).orElse(null);
+                        if (library == null) {
+                            return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                bindingId, binding.getStatus(), "UNSUPPORTED", binding.getVerifiedAt(),
+                                false, "该音源暂不支持资料验活"));
+                        }
+                        if (binding.getStatus() == BindingStatus.REBIND_REQUIRED) {
+                            return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                bindingId, BindingStatus.REBIND_REQUIRED, "INVALID", binding.getVerifiedAt(),
+                                false, "该绑定已处于失效状态，等待用户重新连接"));
+                        }
+                        boolean refreshable = provider.capability(AuthCapability.class)
+                            .filter(AuthCapability::supportsCredentialRefresh)
+                            .isPresent();
+                        return resolveAdminVerifyServerUrl(p, binding.getServerId())
+                            .flatMap(baseUrl -> secretStore.read(binding.getSecretName(), p, "cred", ownerKey)
+                                .map(V1SecretStore.DecryptedSecret::fields)
+                                .flatMap(credFields -> {
+                                    Mono<Map<String, String>> devMono = (binding.getDeviceSecretName() == null
+                                        || binding.getDeviceSecretName().isBlank())
+                                        ? Mono.just(Map.of())
+                                        : secretStore.read(binding.getDeviceSecretName(), p, "device", ownerKey)
+                                            .map(V1SecretStore.DecryptedSecret::fields)
+                                            .defaultIfEmpty(Map.of());
+                                    String resolvedUrl = baseUrl.isEmpty() ? null : baseUrl;
+                                    return devMono.flatMap(devFields -> {
+                                        var ctx = CallerContext.user(ownerKey, bindingId, binding.getServerId(),
+                                            resolvedUrl, null, credFields, devFields);
+                                        return library.getProfile(ctx).timeout(Duration.ofSeconds(8));
+                                    });
+                                })
+                                .map(java.util.Optional::of)
+                                .defaultIfEmpty(java.util.Optional.empty())
+                                .flatMap(optProfile -> {
+                                    if (optProfile.isEmpty()) {
+                                        if (refreshable) {
+                                            return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                                bindingId, binding.getStatus(), "UNAVAILABLE", binding.getVerifiedAt(),
+                                                false, "凭据暂不可读，请由用户在个人中心核验"));
+                                        }
+                                        return markInvalidAndNotify(provider, ownerKey, binding);
+                                    }
+                                    var profile = optProfile.get();
+                                    String expected = binding.getAccountId();
+                                    if (profile.accountId() == null || profile.accountId().isBlank()
+                                        || expected != null && !expected.isBlank() && !expected.equals(profile.accountId())) {
+                                        return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                            bindingId, binding.getStatus(), "UNAVAILABLE", binding.getVerifiedAt(),
+                                            false, "上游返回的账号信息不完整，已保留当前状态"));
+                                    }
+                                    ProfileSummary summary = new ProfileSummary();
+                                    summary.setNickname(profile.nickname());
+                                    summary.setAvatarUrl(profile.avatarUrl());
+                                    Instant verifiedAt = clock.now();
+                                    return poolService.recordBindingVerified(p, ownerKey, bindingId, summary, Duration.ZERO)
+                                        .thenReturn(new MusicApiDtos.AdminVerifyBindingResponse(
+                                            bindingId, BindingStatus.ACTIVE, "VALID", verifiedAt,
+                                            false, "账号登录状态有效"));
+                                })
+                                .onErrorResume(error -> {
+                                    if (error instanceof MusicException musicError
+                                        && musicError.errorCode() == MusicErrorCode.REBIND_REQUIRED) {
+                                        if (refreshable) {
+                                            return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                                bindingId, binding.getStatus(), "UNAVAILABLE", binding.getVerifiedAt(),
+                                                false, "该音源支持自动续期，请由用户打开音乐页或个人中心复核"));
+                                        }
+                                        return markInvalidAndNotify(provider, ownerKey, binding);
+                                    }
+                                    String msg = error instanceof MusicException musicError
+                                        && musicError.errorCode() == MusicErrorCode.RATE_LIMITED
+                                        ? "上游触发限流（429），已保留原状态，请稍后再试"
+                                        : "上游暂不可用，已保留原状态";
+                                    return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                        bindingId, binding.getStatus(), "UNAVAILABLE", binding.getVerifiedAt(),
+                                        false, msg));
+                                }))
+                            .switchIfEmpty(Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                                bindingId, binding.getStatus(), "UNAVAILABLE", binding.getVerifiedAt(),
+                                false, "对应托管服务器不可用或已退役，已保留原状态")));
+                    });
+                })
+                .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+    }
+
+    private Mono<String> resolveAdminVerifyServerUrl(String providerId, String serverId) {
+        if (serverId == null || serverId.isBlank()) {
+            return Mono.just("");
+        }
+        return client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
+            .filter(def -> def.getSpec() != null && !def.getSpec().isRetired()
+                && providerId.equals(def.getSpec().getProviderId())
+                && def.getSpec().getBaseUrl() != null && !def.getSpec().getBaseUrl().isBlank())
+            .map(def -> def.getSpec().getBaseUrl());
+    }
+
+    private Mono<MusicApiDtos.AdminVerifyBindingResponse> markInvalidAndNotify(
+        MusicProvider provider,
+        String ownerKey,
+        Binding binding
+    ) {
+        String bindingId = binding.getBindingId();
+        return poolService.requireRebindIfCurrent(provider.descriptor().id(), ownerKey, binding)
+            .flatMap(transitioned -> {
+                if (!transitioned || notifications == null) {
+                    return Mono.just(new MusicApiDtos.AdminVerifyBindingResponse(
+                        bindingId, BindingStatus.REBIND_REQUIRED, "INVALID", binding.getVerifiedAt(),
+                        false, "登录状态已失效，已标记需重新连接"));
+                }
+                return notifications.isExpiryNotificationsEnabled()
+                    .flatMap(enabled -> (enabled
+                            ? notifications.notifyBindingExpired(provider, ownerKey, binding)
+                            : Mono.<Void>empty())
+                        .thenReturn(new MusicApiDtos.AdminVerifyBindingResponse(
+                            bindingId, BindingStatus.REBIND_REQUIRED, "INVALID", binding.getVerifiedAt(),
+                            enabled,
+                            enabled ? "登录状态已失效，已标记需重连并向该用户发送 Halo 通知"
+                                : "登录状态已失效，已标记需重连（失效通知开关已关闭）")));
+            });
+    }
+
+    private Mono<ServerResponse> sendTestNotification(ServerRequest req) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .doOnNext(caller -> enforceAdminRateLimit(caller, "notify-test", 5))
+                .flatMap(caller -> settings.notifications().flatMap(cfg -> {
+                    if (notifications == null || !notifications.isAvailable()) {
+                        return Mono.just(new MusicApiDtos.AdminTestNotificationResponse(
+                            false, cfg.expiryNotificationsEnabled(), caller.username(),
+                            "Halo 通知服务当前不可用"));
+                    }
+                    return notifications.sendTestNotification(caller.username(), caller.ownerKey())
+                        .map(sent -> new MusicApiDtos.AdminTestNotificationResponse(
+                            sent, cfg.expiryNotificationsEnabled(), caller.username(),
+                            sent
+                                ? "已向你的账号发送测试通知，请前往个人中心「消息」或邮箱查看"
+                                : "测试通知发送失败，请检查 Halo 通知配置与日志"));
+                }))
+                .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+    }
+
+    private void enforceAdminRateLimit(RequestGuard.ResolvedCaller caller, String bucket, int maxPerMinute) {
+        if (limiter == null) return;
+        String key = "console:" + bucket + ":" + caller.ownerKey();
+        if (!limiter.tryAcquire(key, maxPerMinute)) {
+            throw new MusicException(MusicErrorCode.RATE_LIMITED, "操作过于频繁，请稍后再试");
+        }
     }
 
     private static AudiencePolicy.Mode parseMode(Object raw, AudiencePolicy.Mode def) {

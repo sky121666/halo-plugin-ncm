@@ -59,7 +59,10 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String ownerKey,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long authzEpoch,
         String bindingId,
-        String serverId
+        String serverId,
+        ProviderAccountPool.BindingStatus bindingStatus,
+        String authFlowId,
+        Instant verifiedAt
     ) {
     }
 
@@ -377,8 +380,10 @@ public final class MusicApiDtos {
         String serverId,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) ProviderAccountPool.BindingStatus status,
         ProfileSummaryView profile,
+        String authFlowId,
         Instant boundAt,
-        Instant refreshedAt
+        Instant refreshedAt,
+        Instant verifiedAt
     ) {
     }
 
@@ -415,6 +420,32 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String opId,
         Boolean deny,
         String reason
+    ) {
+    }
+
+    @Schema(name = "MusicAdminVerifyBindingRequest")
+    public record AdminVerifyBindingRequest(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String bindingId
+    ) {
+    }
+
+    @Schema(name = "MusicAdminVerifyBindingResponse")
+    public record AdminVerifyBindingResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String bindingId,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) ProviderAccountPool.BindingStatus status,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String outcome,
+        Instant verifiedAt,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean notified,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String message
+    ) {
+    }
+
+    @Schema(name = "MusicAdminTestNotificationResponse")
+    public record AdminTestNotificationResponse(
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean sent,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean notificationsEnabled,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String recipient,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String message
     ) {
     }
 
@@ -598,8 +629,10 @@ public final class MusicApiDtos {
         String serverId,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) ProviderAccountPool.BindingStatus status,
         ProfileSummaryView profile,
+        String authFlowId,
         Instant boundAt,
-        Instant refreshedAt
+        Instant refreshedAt,
+        Instant verifiedAt
     ) {
     }
 

@@ -1,0 +1,204 @@
+package cn.sky.music.app;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import cn.sky.music.app.dto.MusicApiDtos;
+import cn.sky.music.core.FakeExtensionClient;
+import cn.sky.music.core.ProviderRegistry;
+import cn.sky.music.core.pool.AccountPoolService;
+import cn.sky.music.core.pool.PoolAdmission;
+import cn.sky.music.core.pool.ProviderAccountPool;
+import cn.sky.music.core.security.AudiencePolicy;
+import cn.sky.music.core.security.MediaTicketService;
+import cn.sky.music.core.security.RateLimiter;
+import cn.sky.music.core.security.SecretBox;
+import cn.sky.music.core.security.V1SecretStore;
+import cn.sky.music.provider.netease.NeteaseProvider;
+import cn.sky.music.spi.MusicProvider;
+import cn.sky.music.spi.MusicProvider.SafeHttpClient;
+import io.swagger.v3.core.converter.ModelConverters;
+import io.swagger.v3.oas.models.media.Schema;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import reactor.core.publisher.Mono;
+import run.halo.app.core.extension.User;
+import run.halo.app.extension.Metadata;
+
+class NeteaseCookieBindingTest {
+    private static final ParameterizedTypeReference<Map<String, Object>> JSON = new ParameterizedTypeReference<>() {};
+    private static final String BASE = "/providers/netease/binding/";
+    private static final String VALID = """
+        {"code":200,"account":{"id":17},"profile":{"userId":17,"nickname":"Member"}}
+        """;
+    private static final String COOKIE = "MUSIC_U=fixture+/==; __csrf=test-only";
+    private final List<SafeHttpClient.Request> requests = new ArrayList<>();
+    private Mono<SafeHttpClient.Response> upstream;
+    private V1SecretStore secrets;
+    private AccountPoolService pools;
+    private WebTestClient member;
+    private String owner;
+
+    @BeforeEach
+    void setUp() {
+        var client = new FakeExtensionClient().client();
+        MusicProvider.MusicClock clock = () -> Instant.parse("2026-12-22T00:00:00Z");
+        secrets = new V1SecretStore(client, SecretBox.fromMasterKeys("test", Map.of("test", new byte[32])));
+        pools = new AccountPoolService(client, secrets, clock, PoolAdmission.defaults(), "node");
+        var pool = pools.getOrCreatePool("netease").block();
+        pool.getSpec().setBindMode(AudiencePolicy.Mode.AUTHENTICATED);
+        client.update(pool).block();
+        var provider = new NeteaseProvider(req -> {
+            requests.add(req);
+            return upstream;
+        }, clock);
+        var registry = new ProviderRegistry(List.of(provider));
+        var access = new MusicAccessService(registry, pools, secrets, client,
+            new MediaTicketService(MediaTicketService.randomKey(), clock), clock);
+        var uc = new MusicUcEndpoint(registry, pools, secrets, client, access, new RequestGuard(client, null),
+            clock, "node", new MusicSettings(null), new RateLimiter(1024, clock), new byte[32]);
+        var user = new User();
+        var metadata = new Metadata();
+        metadata.setName("member");
+        metadata.setCreationTimestamp(clock.now());
+        user.setMetadata(metadata);
+        user.setSpec(new User.UserSpec());
+        client.create(user).block();
+        owner = AccountPoolService.deriveOwnerKey(user);
+        var auth = new UsernamePasswordAuthenticationToken("member", "fixture",
+            List.of(new SimpleGrantedAuthority("ROLE_authenticated")));
+        member = WebTestClient.bindToRouterFunction(uc.endpoint()).webFilter((exchange, chain) -> chain.filter(exchange)
+            .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth))).configureClient()
+            .defaultHeader(RequestGuard.WRITE_HEADER, "1").defaultHeader(RequestGuard.EXPECTED_OWNER_HEADER, owner).build();
+    }
+
+    private ProviderAccountPool.Spec spec() {
+        return pools.getOrCreatePool("netease").block().getSpec();
+    }
+
+    private String start() {
+        var start = member.post().uri(BASE + "start").bodyValue(Map.of("flowId", "cookie"))
+            .exchange().expectStatus().isOk().expectBody(JSON).returnResult().getResponseBody();
+        assertThat(start).containsEntry("immediateConfirmReady", true).containsEntry("flowId", "cookie");
+        return (String) start.get("opId");
+    }
+
+    private String riskAck() {
+        return (String) member.post().uri(BASE + "risk-ack").exchange().expectStatus().isOk()
+            .expectBody(JSON).returnResult().getResponseBody().get("riskToken");
+    }
+
+    private WebTestClient.ResponseSpec confirm(String op, String risk, String cookie) {
+        return member.post().uri(BASE + "confirm").bodyValue(Map.of(
+            "opId", op, "riskToken", risk, "input", Map.of("cookie", cookie))).exchange();
+    }
+
+    private void reply(int status, String body) {
+        upstream = Mono.just(new SafeHttpClient.Response(status, Map.of(), body.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void advertisesCookieAsAnOptionalMethodAfterTheExistingLoginChoices() {
+        var flows = new NeteaseProvider(request -> Mono.error(new AssertionError()), Instant::now)
+            .descriptor().authFlows();
+        assertThat(flows).extracting(MusicProvider.AuthFlowDescriptor::id)
+            .containsExactly("qr", "sms", "password", "cookie");
+        assertThat(flows.getLast().fields()).containsExactly("cookie");
+        assertThat(flows.getLast().kind()).isEqualTo(MusicProvider.AuthFlowKind.COOKIE);
+        var models = ModelConverters.getInstance().readAll(MusicApiDtos.ProviderListResponse.class);
+        Schema<?> descriptor = models.get("MusicAuthFlowView");
+        Schema<?> kind = descriptor.getProperties().get("kind");
+        assertThat(kind.getEnum()).extracting(Object::toString).contains("COOKIE");
+    }
+
+    @Test
+    void verifiesOnlyWithProfileAndKeepsOnlySessionFieldsInTheOwnersSecret() {
+        String op = start();
+        assertThat(requests).isEmpty();
+        var reservation = spec().getReservations().get(owner);
+        assertThat(secrets.read(reservation.getSessionSecretName(), "netease", "session", owner).block().fields())
+            .doesNotContainKey("cookie");
+        reply(200, VALID);
+        String risk = riskAck();
+        confirm(op, "", COOKIE).expectStatus().isForbidden();
+        assertThat(requests).isEmpty();
+        var response = confirm(op, risk, "Cookie: other=discard; " + COOKIE + "; deviceId=injected; MUSIC_A=guest")
+            .expectStatus().isOk().expectHeader().valueEquals("Cache-Control", "private, no-store")
+            .expectBody(JSON).returnResult().getResponseBody();
+        assertThat(response).containsEntry("accountId", "17");
+        assertThat(response.toString()).doesNotContain("fixture", "test-only", "discard");
+        var binding = spec().getBindings().get(owner);
+        assertThat(binding.getAuthFlowId()).isEqualTo("cookie");
+        assertThat(binding.getVerifiedAt()).isNotNull();
+        assertThat(secrets.read(binding.getSecretName(), "netease", "cred", owner).block().fields())
+            .isEqualTo(Map.of("cookie", COOKIE));
+        confirm(start(), risk, COOKIE).expectStatus().isEqualTo(409);
+        assertThat(requests).singleElement().satisfies(req -> {
+            assertThat(req.url()).isEqualTo("https://music.163.com/weapi/w/nuser/account/get");
+            assertThat(req.headers().get("Cookie").getFirst()).contains(COOKIE)
+                .doesNotContain("discard", "injected", "MUSIC_A");
+        });
+        member.get().uri(BASE + "status?refreshProfile=true").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.binding.status").isEqualTo("ACTIVE")
+            .jsonPath("$.binding.authFlowId").isEqualTo("cookie")
+            .jsonPath("$.binding.verifiedAt").isNotEmpty();
+    }
+
+    @Test
+    void failedImportCannotReplaceABindingAndOnlyExplicitLogoutRequiresReimport() {
+        reply(200, VALID);
+        confirm(start(), riskAck(), "MUSIC_U=fixture").expectStatus().isOk();
+        var previous = spec().getBindings().get(owner);
+        reply(429, "rate limited");
+        confirm(start(), riskAck(), COOKIE).expectStatus().isEqualTo(429)
+            .expectBody().jsonPath("$.error").isEqualTo("rate_limited");
+        member.get().uri(BASE + "status?refreshProfile=true").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.binding.status").isEqualTo("ACTIVE").jsonPath("$.profileUnavailable").isEqualTo(true);
+        reply(200, "{\"code\":301,\"message\":\"fixture\"}");
+        confirm(start(), riskAck(), COOKIE).expectStatus().isForbidden().expectBody()
+            .jsonPath("$.error").isEqualTo("rebind_required")
+            .jsonPath("$.message").value(message -> assertThat(message.toString()).contains("重新导入").doesNotContain("fixture"));
+        assertThat(spec().getBindings().get(owner).getSecretName()).isEqualTo(previous.getSecretName());
+        assertThat(spec().getBindings().get(owner).getStatus()).isEqualTo(ProviderAccountPool.BindingStatus.ACTIVE);
+        member.get().uri(BASE + "status?refreshProfile=true").exchange().expectStatus().isOk().expectBody()
+            .jsonPath("$.binding.status").isEqualTo("REBIND_REQUIRED");
+        reply(200, VALID);
+        confirm(start(), riskAck(), COOKIE).expectStatus().isOk().expectBody().jsonPath("$.status").isEqualTo("ACTIVE");
+        assertThat(spec().getBindings().get(owner).getSecretName()).isNotEqualTo(previous.getSecretName());
+    }
+
+    @Test
+    void malformedOrAmbiguousInputIsRejectedWithoutContactingTheProvider() {
+        for (String input : List.of("", "MUSIC_A=fixture", "MUSIC_U=", "other_MUSIC_U=fixture",
+            "MUSIC_U=fixture; MUSIC_U=duplicate", "MUSIC_U=fixture; __csrf=x; __csrf=y",
+            "MUSIC_U=fixture\r\nX-Bad: test", "MUSIC_U=fixture; bad=x\n", "MUSIC_U=a b",
+            "MUSIC_U=" + "a".repeat(4097), "MUSIC_U=fixture; ignored=" + "b".repeat(8192))) {
+            confirm(start(), riskAck(), input).expectStatus().isBadRequest().expectBody()
+                .jsonPath("$.error").isEqualTo("invalid_argument")
+                .jsonPath("$.message").value(message -> assertThat(message.toString()).doesNotContain("fixture"));
+        }
+        assertThat(requests).isEmpty();
+        assertThat(spec().getBindings()).isEmpty();
+    }
+
+    @Test
+    void incompleteOrInconsistentProfilesCannotCreateCredentials() {
+        for (String response : List.of("{\"code\":200}", "{\"code\":200,\"account\":{\"id\":17},\"profile\":null}",
+            VALID.replace("\"userId\":17", "\"userId\":19"))) {
+            reply(200, response);
+            confirm(start(), riskAck(), COOKIE).expectStatus().isEqualTo(502);
+        }
+        upstream = Mono.empty();
+        confirm(start(), riskAck(), COOKIE).expectStatus().isEqualTo(502);
+        assertThat(spec().getBindings()).isEmpty();
+    }
+}

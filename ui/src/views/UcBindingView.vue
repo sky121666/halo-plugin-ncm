@@ -13,14 +13,16 @@ import {
   VLoading,
   VPageHeader,
   VSpace,
+  VTag,
   vClosePopper,
 } from '@halo-dev/components'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiLockLine from '~icons/ri/lock-line'
 import RiMore2Fill from '~icons/ri/more-2-fill'
 import RiMusic2Line from '~icons/ri/music-2-line'
+import RiNotification3Line from '~icons/ri/notification-3-line'
 import RiRefreshLine from '~icons/ri/refresh-line'
 import {
   formatApiError,
@@ -31,10 +33,11 @@ import {
   type MusicUcBindingStatusView,
 } from '@/api'
 import { useMusicBranding } from '@/composables/useMusicBranding'
-import { formatBindingStatus, formatDateTime } from './musicLabels'
+import { formatAuthFlowLabel, formatBindingStatus, formatDateTime } from './musicLabels'
 import UcBindModal from './uc/UcBindModal.vue'
 
 const route = useRoute()
+const router = useRouter()
 const { branding, hasCustomIcon } = useMusicBranding()
 const iconFailed = ref(false)
 const providers = ref<MusicProviderView[]>([])
@@ -70,10 +73,79 @@ function canConnect(p: MusicProviderView) {
   )
 }
 
+function validityBadge(p: MusicProviderView): { label: string; color: 'success' | 'warning' | 'danger' } {
+  const status = statuses.value[p.id]
+  if (status?.denied) return { label: '已限制', color: 'danger' }
+  if (status?.binding?.status === 'REBIND_REQUIRED') return { label: '已失效', color: 'danger' }
+  if (status?.binding?.status === 'PENDING_RECOVERY') return { label: '恢复中', color: 'warning' }
+  if (status?.profileUnavailable) return { label: '暂无法验证', color: 'warning' }
+  if (!p.effective.canReadLibrary) return { label: '不可用', color: 'warning' }
+  return { label: '有效', color: 'success' }
+}
+
+function cardTone(p: MusicProviderView): 'danger' | 'warn' | '' {
+  const status = statuses.value[p.id]
+  if (!status?.bound) return ''
+  if (status.denied || status.binding?.status === 'REBIND_REQUIRED') return 'danger'
+  if (
+    status.binding?.status === 'PENDING_RECOVERY' ||
+    status.profileUnavailable ||
+    !p.effective.canReadLibrary
+  ) {
+    return 'warn'
+  }
+  return ''
+}
+
+function canVerifyBinding(p: MusicProviderView) {
+  return Boolean(
+    statuses.value[p.id]?.bound &&
+    p.effective.canReadLibrary &&
+    p.operations?.includes('PROFILE'),
+  )
+}
+
+function bindingMetaLabel(p: MusicProviderView) {
+  const b = statuses.value[p.id]?.binding
+  if (!b) return ''
+  return b.verifiedAt ? `已验证 ${formatDateTime(b.verifiedAt)}` : formatDateTime(b.boundAt)
+}
+
+function bindingCapabilityLabel(p: MusicProviderView) {
+  const mode = p.effective.canWrite ? '可写曲库' : '只读'
+  const method = formatAuthFlowLabel(statuses.value[p.id]?.binding?.authFlowId)
+  return method ? `${method} · ${mode}` : mode
+}
+
+async function verifyBinding(p: MusicProviderView) {
+  if (!canVerifyBinding(p)) return
+  try {
+    const { data } = await musicUcApi.getUcBindingStatus({
+      p: p.id,
+      xMusicExpectedOwner: p.effective.ownerKey,
+      refreshProfile: true,
+    })
+    statuses.value[p.id] = data
+    if (data.binding?.status === 'REBIND_REQUIRED') {
+      Toast.error?.(`${p.displayName} 登录已失效，请重新连接`)
+    } else if (data.profileUnavailable) {
+      Toast.warning?.(`${p.displayName} 暂无法验证，已保留当前绑定`)
+    } else {
+      Toast.success?.(`${p.displayName} 登录有效`)
+    }
+  } catch (e) {
+    Toast.error?.(formatApiError(e, '验证失败，请稍后重试'))
+  }
+}
+
 function bindingWarning(p: MusicProviderView) {
   const status = statuses.value[p.id]
   if (status?.denied) return '已限制'
-  if (status?.binding?.status === 'REBIND_REQUIRED') return '登录已失效'
+  if (status?.binding?.status === 'REBIND_REQUIRED') {
+    return canConnect(p) && p.authFlows.some((flow) => flow.kind === 'COOKIE')
+      ? '登录已失效 · 可重新导入 Cookie'
+      : '登录已失效'
+  }
   if (status?.binding?.status !== 'ACTIVE') return formatBindingStatus(status?.binding?.status)
   if (status.profileUnavailable) return '资料暂未更新'
   if (!p.effective.canReadLibrary) return '曲库不可用'
@@ -209,6 +281,14 @@ function openMusicPage() {
   window.open('/music', '_blank', 'noopener,noreferrer')
 }
 
+function openNotificationPreferences() {
+  if (router?.hasRoute?.('Profile')) {
+    void router.push({ name: 'Profile', query: { tab: 'notification-preferences' } })
+    return
+  }
+  window.location.assign('/uc/profile?tab=notification-preferences')
+}
+
 onMounted(() => void loadAll())
 </script>
 
@@ -233,6 +313,10 @@ onMounted(() => void loadAll())
           @click="loadAll"
         >
           <template #icon><RiRefreshLine /></template>
+        </VButton>
+        <VButton size="sm" @click="openNotificationPreferences">
+          <template #icon><RiNotification3Line /></template>
+          通知配置
         </VButton>
         <VButton v-if="branding.pageEnabled" size="sm" @click="openMusicPage">
           <template #icon><RiExternalLinkLine /></template>
@@ -261,7 +345,11 @@ onMounted(() => void loadAll())
         v-for="p in providers"
         :key="p.id"
         class="wb-account-card"
-        :class="{ 'wb-account-card--locked': !statuses[p.id]?.bound && (!p.effective.canBind || statuses[p.id]?.denied) }"
+        :class="{
+          'wb-account-card--locked': !statuses[p.id]?.bound && (!p.effective.canBind || statuses[p.id]?.denied),
+          'wb-account-card--danger': cardTone(p) === 'danger',
+          'wb-account-card--warn': cardTone(p) === 'warn',
+        }"
       >
         <div class="wb-row wb-row--between">
           <div class="wb-row wb-trunc" style="flex: 1">
@@ -280,16 +368,18 @@ onMounted(() => void loadAll())
               <div class="wb-row">
                 <strong class="wb-trunc" style="font-size: 0.875rem">{{ p.displayName }}</strong>
                 <span
-                  v-if="statuses[p.id]?.bound"
-                  class="wb-dot"
-                  :class="bindingWarning(p) ? 'wb-dot--warn' : 'wb-dot--ok'"
-                  :title="bindingWarning(p) || formatBindingStatus(statuses[p.id]?.binding?.status)"
-                />
-                <span
-                  v-else-if="statuses[p.id]?.activeReservation"
+                  v-if="!statuses[p.id]?.bound && statuses[p.id]?.activeReservation"
                   class="wb-dot wb-dot--warn"
                   title="进行中占位"
                 />
+                <VTag
+                  v-if="statuses[p.id]?.bound"
+                  size="sm"
+                  :color="validityBadge(p).color"
+                  dot
+                >
+                  {{ validityBadge(p).label }}
+                </VTag>
               </div>
               <span v-if="statuses[p.id] === null" class="wb-soft" role="status">状态读取失败</span>
               <span v-else-if="!statuses[p.id]" class="wb-soft">读取中…</span>
@@ -308,6 +398,13 @@ onMounted(() => void loadAll())
               <RiMore2Fill />
             </button>
             <template #popper>
+              <VDropdownItem
+                v-if="canVerifyBinding(p)"
+                v-close-popper
+                @click="verifyBinding(p)"
+              >
+                验证有效性
+              </VDropdownItem>
               <VDropdownItem v-close-popper @click="resetDevice(p)">重置设备</VDropdownItem>
               <VDropdownDivider />
               <VDropdownItem v-close-popper type="danger" @click="unbind(p)">解绑</VDropdownItem>
@@ -334,19 +431,25 @@ onMounted(() => void loadAll())
         <!-- 底部极简元信息（仅已绑或有占位时显现） -->
         <div
           v-if="statuses[p.id]?.bound && statuses[p.id]?.binding"
-          class="wb-row wb-row--between wb-soft wb-num"
+          class="wb-row wb-row--between wb-soft wb-num wb-account-foot"
         >
-          <span v-if="bindingWarning(p)" role="status">{{ bindingWarning(p) }}</span>
-          <span v-else>{{ formatDateTime(statuses[p.id]!.binding!.boundAt) }}</span>
+          <span
+            v-if="bindingWarning(p)"
+            role="status"
+            :class="cardTone(p) === 'danger' ? 'wb-status-text--danger' : 'wb-status-text--warn'"
+          >
+            {{ bindingWarning(p) }}
+          </span>
+          <span v-else>{{ bindingMetaLabel(p) }}</span>
           <VButton v-if="canConnect(p)" size="xs" color="neutral" variant="solid" @click="activeProvider = p">
             重新连接
           </VButton>
-          <span v-else-if="!bindingWarning(p)">{{ p.effective.canWrite ? '可写曲库' : '只读' }}</span>
+          <span v-else-if="!bindingWarning(p)">{{ bindingCapabilityLabel(p) }}</span>
         </div>
 
         <div
           v-else-if="statuses[p.id]?.activeReservation"
-          class="wb-row wb-row--between wb-soft"
+          class="wb-row wb-row--between wb-soft wb-account-foot"
         >
           <span class="wb-num">
             占位截止 {{ formatDateTime(statuses[p.id]!.activeReservation!.slotDeadline) }}
@@ -363,6 +466,7 @@ onMounted(() => void loadAll())
 
     <UcBindModal
       :provider="activeProvider"
+      :initial-flow-id="activeProvider ? statuses[activeProvider.id]?.binding?.authFlowId : null"
       @close="activeProvider = null"
       @bound="handleBound"
     />

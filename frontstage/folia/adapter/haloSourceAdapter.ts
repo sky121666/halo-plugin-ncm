@@ -488,13 +488,21 @@ export function createHaloOnlineProvider(
                 }
                 const serverId = (values.serverId ?? '').trim() || undefined;
                 const input: Record<string, string> = {};
-                for (const key of flow.fields ?? []) {
-                    const val = (values[key] ?? '').trim();
-                    if (val) input[key] = val;
+                let riskToken = (values.riskToken ?? '').trim() || undefined;
+                if (flow.kind === 'COOKIE') {
+                    // A non-interactive caller must bring its own explicit acknowledgement.
+                    if (!riskToken) throw new OnlineProviderError('unsupported', 'Cookie consent required', providerId);
+                    const cookie = policy?.cookieLogin?.normalize(values.cookie ?? '');
+                    if (!cookie) throw new OnlineProviderError('unavailable', 'Invalid Cookie format', providerId);
+                    input.cookie = cookie;
+                } else {
+                    for (const key of flow.fields ?? []) {
+                        const val = (values[key] ?? '').trim();
+                        if (val) input[key] = val;
+                    }
                 }
                 let createdOpId: string | null = (values.opId ?? '').trim() || null;
                 try {
-                    let riskToken = (values.riskToken ?? '').trim() || undefined;
                     if (flow.requiresUpstreamServer && !riskToken) {
                         riskToken = await issueHaloRiskAck(providerId);
                     }
@@ -503,26 +511,30 @@ export function createHaloOnlineProvider(
                             flowId: flow.id,
                             serverId,
                             input,
-                        });
+                        }, ownerKey);
                         if (!started.opId) {
                             throw new OnlineProviderError('invalid-response', 'Missing binding opId', providerId);
                         }
                         createdOpId = started.opId;
+                        if (flow.kind === 'COOKIE' && (started.flowId !== flow.id || !started.immediateConfirmReady)) {
+                            throw new OnlineProviderError('invalid-response', 'Unexpected Cookie login session', providerId);
+                        }
                     }
                     const confirmed = await confirmHaloBinding(providerId, {
                         opId: createdOpId,
                         riskToken,
                         input,
-                    });
+                    }, ownerKey);
                     latestBound = true;
                     latestBindingId = confirmed.bindingId ?? latestBindingId;
                     await options.onBindingChanged?.('bound', providerId);
                     return confirmed;
                 } catch (err) {
                     if (createdOpId) {
-                        void cancelHaloBinding(providerId, createdOpId);
+                        void cancelHaloBinding(providerId, createdOpId, ownerKey);
                     }
-                    throw toOnlineProviderError(providerId, err);
+                    throw toOnlineProviderError(providerId, flow.kind === 'COOKIE'
+                        ? safeHaloQrLoginError(err, 'Cookie verification failed') : err);
                 }
             },
         };
@@ -696,6 +708,11 @@ export function createHaloOnlineProvider(
                         if (!current()) return expired();
                         round.attempt?.recordError('poll', err, startedAt);
                         if (Date.now() >= round.deadline || err instanceof HaloApiError && err.status === 410) return expire();
+                        if (err instanceof HaloApiError && err.status === 429 && policy?.cookieLogin
+                            && desc.authFlows.some(flow => flow.kind === 'COOKIE')) {
+                            await cancelSession(key);
+                            throw qrError(err, '扫码请求过于频繁，请稍后重试或切换到 Cookie。');
+                        }
                         if (err instanceof TypeError || err instanceof HaloApiError && (err.status >= 500 || err.status === 429)) {
                             return { state: 'error', transient: true };
                         }

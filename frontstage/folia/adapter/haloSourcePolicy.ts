@@ -63,6 +63,10 @@ export interface HaloSourcePolicy {
     explore?: { seedId: RegExp; personalSeedsOnly?: boolean };
     federatedSearchAccess?: SourceDeclaredAccess;
     loginSelfCheck?: boolean;
+    cookieLogin?: {
+        requiredField: string;
+        normalize(raw: string): string | undefined;
+    };
     qrLogin?: HaloQrLoginPolicy;
     feeFromTrack?(opaqueIds: Record<string, string> | undefined): number | undefined;
     needsAlbumCatalogLookup?(data: Record<string, JsonValue>): boolean;

@@ -70,7 +70,7 @@ vi.mock('@halo-dev/components', async () => {
 })
 
 const FormKit = defineComponent({
-  props: ['name', 'type'],
+  props: ['name', 'type', 'modelValue'],
   emits: ['submit', 'update:modelValue'],
   setup:
     (props, { emit, slots }) =>
@@ -86,7 +86,13 @@ const FormKit = defineComponent({
             },
             slots.default?.(),
           )
-        : h('input', { name: props.name, onClick: () => emit('update:modelValue', true) }),
+        : h('input', {
+            type: props.type,
+            name: props.name,
+            value: props.modelValue,
+            onClick: () => props.type === 'switch' && emit('update:modelValue', true),
+            onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
+          }),
 })
 
 const provider: MusicProviderView = {
@@ -151,6 +157,235 @@ async function inFlightConfirm() {
 
 afterEach(() => {
   vi.resetAllMocks()
+})
+
+const netease: MusicProviderView = {
+  ...provider,
+  id: 'netease',
+  displayName: '网易云音乐',
+  authFlows: [
+    ...provider.authFlows,
+    {
+      id: 'cookie',
+      kind: 'COOKIE',
+      label: '导入 Cookie',
+      fields: ['cookie'],
+      multiReplicaStateless: true,
+      requiresUpstreamServer: false,
+    },
+  ],
+}
+
+async function cookieModal() {
+  api.issueUcRiskAck.mockResolvedValue({ data: { riskToken: 'ack' } })
+  api.startUcBinding.mockResolvedValue({
+    data: { opId: 'op', flowId: 'cookie', immediateConfirmReady: true },
+  })
+  api.cancelUcBinding.mockResolvedValue({ data: { canceled: true } })
+  api.confirmUcBinding.mockResolvedValue({ data: {} })
+  const modal = mount(UcBindModal, {
+    props: { provider: netease },
+    global: { components: { FormKit } },
+  })
+  await modal.get('input[name="flowId"]').setValue('cookie')
+  return modal
+}
+
+it('masks Cookie input, requires consent and sends only the session fields at confirmation', async () => {
+  const modal = await cookieModal()
+  try {
+    const field = modal.get('input[name="cookie"]')
+    expect(field.attributes('type')).toBe('password')
+    expect(field.attributes('autocomplete')).toBe('off')
+    expect(modal.text()).toContain('可信')
+    await field.setValue('Cookie: unrelated=private; MUSIC_U=sample==; __csrf=csrf; ignore=1')
+    await modal.get('form').trigger('submit')
+    expect(api.issueUcRiskAck).not.toHaveBeenCalled()
+    await modal.get('input[name="riskAck"]').trigger('click')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.issueUcRiskAck).toHaveBeenCalledWith({ p: 'netease' })
+    expect(api.startUcBinding).toHaveBeenCalledWith({
+      p: 'netease',
+      xMusicExpectedOwner: 'sample-owner',
+      musicUcBindingStartRequest: { flowId: 'cookie' },
+    })
+    expect(api.confirmUcBinding).toHaveBeenCalledWith({
+      p: 'netease',
+      xMusicExpectedOwner: 'sample-owner',
+      musicUcBindingConfirmRequest: {
+        opId: 'op',
+        riskToken: 'ack',
+        input: { cookie: 'MUSIC_U=sample==; __csrf=csrf' },
+      },
+    })
+    expect(api.pollUcBinding).not.toHaveBeenCalled()
+    expect(modal.emitted('bound')).toEqual([['netease']])
+  } finally {
+    modal.unmount()
+  }
+})
+
+it('rejects missing, empty, duplicate and oversized session fields before contacting the server', async () => {
+  const modal = await cookieModal()
+  try {
+    await modal.get('input[name="riskAck"]').trigger('click')
+    const paste = new Event('paste', { cancelable: true, bubbles: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'MUSIC_U=a\r\nX: b' } })
+    modal.get('input[name="cookie"]').element.dispatchEvent(paste)
+    expect(paste.defaultPrevented).toBe(true)
+    for (const invalid of [
+      'foo=1',
+      'MUSIC_U=',
+      'MUSIC_U=a; MUSIC_U=b',
+      'MUSIC_U=a; __csrf=',
+      'MUSIC_U=a b',
+      'MUSIC_U=a,b',
+      'MUSIC_U=' + 'x'.repeat(4097),
+      'MUSIC_U=a; extra=' + 'x'.repeat(8192),
+    ]) {
+      await modal.get('input[name="cookie"]').setValue(invalid)
+      await modal.get('form').trigger('submit')
+      expect(ui.error).toHaveBeenLastCalledWith(expect.stringContaining('MUSIC_U'))
+    }
+    expect(api.issueUcRiskAck).not.toHaveBeenCalled()
+    expect(api.startUcBinding).not.toHaveBeenCalled()
+  } finally {
+    modal.unmount()
+  }
+})
+
+it.each([
+  [400, 'invalid_argument', '格式'],
+  [403, 'rebind_required', '重新导入'],
+  [403, 'forbidden', '权限'],
+  [429, 'rate_limited', '稍后重试'],
+  [503, 'upstream_unavailable', '稍后重试'],
+] as const)('clears the Cookie after %s %s and lets the owner retry', async (status, error, hint) => {
+  const modal = await cookieModal()
+  try {
+    api.confirmUcBinding.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status, data: { error, message: 'MUSIC_U=private' } },
+    })
+    await modal.get('input[name="riskAck"]').trigger('click')
+    await modal.get('input[name="cookie"]').setValue('MUSIC_U=private')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(ui.error).toHaveBeenCalledWith(expect.stringContaining(hint))
+    expect(ui.error.mock.calls[0]![0]).not.toContain('private')
+    expect(/失效|过期/.test(ui.error.mock.calls[0]![0])).toBe(error === 'rebind_required')
+    expect(api.cancelUcBinding).toHaveBeenCalledOnce()
+    expect(modal.emitted('bound')).toBeFalsy()
+    expect(modal.get<HTMLInputElement>('input[name="cookie"]').element.value).toBe('')
+    await modal.get('input[name="cookie"]').setValue('MUSIC_U=next')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.confirmUcBinding).toHaveBeenCalledTimes(2)
+    expect(modal.emitted('bound')).toEqual([['netease']])
+  } finally {
+    modal.unmount()
+  }
+})
+
+it('never submits a Cookie after switching to another flow during acknowledgement', async () => {
+  const modal = await cookieModal()
+  const pending = deferred<{ data: { riskToken: string } }>()
+  api.issueUcRiskAck.mockReturnValueOnce(pending.promise)
+  try {
+    await modal.get('input[name="riskAck"]').trigger('click')
+    await modal.get('input[name="cookie"]').setValue('MUSIC_U=sample')
+    await modal.get('form').trigger('submit')
+    await modal.get('input[name="flowId"]').setValue('qr')
+    pending.resolve({ data: { riskToken: 'ack' } })
+    await flushPromises()
+    expect(api.startUcBinding).not.toHaveBeenCalled()
+    expect(api.confirmUcBinding).not.toHaveBeenCalled()
+    await modal.get('input[name="flowId"]').setValue('cookie')
+    expect(modal.get<HTMLInputElement>('input[name="cookie"]').element.value).toBe('')
+  } finally {
+    modal.unmount()
+  }
+})
+
+it('pre-selects the Cookie flow when initialFlowId requests it', async () => {
+  const modal = mount(UcBindModal, {
+    props: { provider: netease, initialFlowId: 'cookie' },
+    global: { components: { FormKit } },
+  })
+  try {
+    expect(modal.find('input[name="cookie"]').exists()).toBe(true)
+    expect(modal.text()).toContain('验证并导入')
+  } finally {
+    modal.unmount()
+  }
+})
+
+it.each(['start', 'poll'])('offers Cookie import on a QR %s HTTP 429', async (stage) => {
+  vi.useFakeTimers()
+  api.issueUcRiskAck.mockResolvedValue({ data: { riskToken: 'ack' } })
+  const limited = { isAxiosError: true, response: { status: 429 } }
+  api.cancelUcBinding.mockResolvedValue({ data: {} })
+  if (stage === 'start') api.startUcBinding.mockRejectedValue(limited)
+  else {
+    api.startUcBinding.mockResolvedValue({ data: { opId: 'qr-op', qrImageDataUrl: 'fixture' } })
+    api.pollUcBinding.mockRejectedValue(limited)
+  }
+  const modal = mount(UcBindModal, {
+    props: { provider: netease },
+    global: { components: { FormKit } },
+  })
+  try {
+    await modal.get('input[name="riskAck"]').trigger('click')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(ui.error).toHaveBeenCalledWith(expect.stringContaining('导入 Cookie'))
+    expect(modal.find('input[name="flowId"]').exists()).toBe(true)
+    expect(api.pollUcBinding).toHaveBeenCalledTimes(stage === 'poll' ? 1 : 0)
+    expect(api.cancelUcBinding).toHaveBeenCalledTimes(stage === 'poll' ? 1 : 0)
+    expect(api.confirmUcBinding).not.toHaveBeenCalled()
+    await modal.get('input[name="flowId"]').setValue('cookie')
+    await modal.get('input[name="cookie"]').setValue('MUSIC_U=sample')
+    await modal.get('form').trigger('submit')
+    expect(api.issueUcRiskAck).toHaveBeenCalledOnce()
+    expect(ui.error).toHaveBeenLastCalledWith('请先勾选同意')
+  } finally {
+    vi.useRealTimers()
+    modal.unmount()
+  }
+})
+
+it('keeps SMS confirmation separate from Cookie credentials', async () => {
+  const sms = { ...netease.authFlows[0]!, id: 'sms', kind: 'SMS' as const, fields: ['phone', 'captcha'] }
+  api.issueUcRiskAck.mockResolvedValue({ data: { riskToken: 'ack' } })
+  api.startUcBinding.mockResolvedValue({ data: { opId: 'sms-op', immediateConfirmReady: true } })
+  api.confirmUcBinding.mockResolvedValue({ data: {} })
+  const modal = mount(UcBindModal, {
+    props: { provider: { ...netease, authFlows: [sms, ...netease.authFlows] } },
+    global: { components: { FormKit } },
+  })
+  try {
+    await modal.get('input[name="riskAck"]').trigger('click')
+    await modal.get('input[name="phone"]').setValue('123')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.confirmUcBinding).not.toHaveBeenCalled()
+    await modal.get('input[name="captcha"]').setValue('4567')
+    await modal.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.confirmUcBinding).toHaveBeenCalledWith({
+      p: 'netease',
+      xMusicExpectedOwner: 'sample-owner',
+      musicUcBindingConfirmRequest: {
+        opId: 'sms-op',
+        riskToken: 'ack',
+        input: { phone: '123', captcha: '4567' },
+      },
+    })
+  } finally {
+    modal.unmount()
+  }
 })
 
 it('drops a late success toast when the provider is switched mid-confirm', async () => {

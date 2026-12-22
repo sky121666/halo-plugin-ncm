@@ -3,6 +3,11 @@ import type { AxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import UcBindingView from '../views/UcBindingView.vue'
 
+const toast = vi.hoisted(() => ({
+  success: vi.fn<(message: string) => void>(),
+  warning: vi.fn<(message: string) => void>(),
+  error: vi.fn<(message: string) => void>(),
+}))
 const http = vi.hoisted(() => ({
   send: vi.fn<(req: AxiosRequestConfig) => Promise<{ data: unknown }>>(),
   query: {} as Record<string, string>,
@@ -15,9 +20,15 @@ vi.mock('@halo-dev/api-client', () => ({
     get: (url: string) => http.send({ method: 'GET', url }),
   },
 }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: http.query }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: http.query }),
+  useRouter: () => ({ hasRoute: () => true, push: vi.fn<(to: unknown) => void>() }),
+}))
 vi.mock('../views/uc/UcBindModal.vue', () => ({
-  default: { props: ['provider'], template: '<aside v-if="provider">{{ provider.id }}</aside>' },
+  default: {
+    props: ['provider', 'initialFlowId'],
+    template: '<aside v-if="provider" :data-flow="initialFlowId || \'\'">{{ provider.id }}</aside>',
+  },
 }))
 vi.mock('@halo-dev/components', async () => {
   const { defineComponent, h } = await import('vue')
@@ -46,11 +57,33 @@ vi.mock('@halo-dev/components', async () => {
     VLoading: block,
     VEmpty: block,
     VSpace: block,
-    VDropdown: block,
+    VTag: defineComponent({
+      props: { color: String, size: String, dot: Boolean },
+      setup:
+        (props, { slots }) =>
+        () =>
+          h(
+            'span',
+            { class: 'v-tag', 'data-color': props.color, 'data-dot': props.dot ? 'true' : undefined },
+            slots.default?.(),
+          ),
+    }),
+    VDropdown: defineComponent({
+      setup:
+        (_, { slots }) =>
+        () =>
+          h('div', [slots.default?.(), slots.popper?.()]),
+    }),
     VDropdownDivider: block,
-    VDropdownItem: block,
+    VDropdownItem: defineComponent({
+      emits: ['click'],
+      setup:
+        (_, { slots, emit }) =>
+        () =>
+          h('button', { type: 'button', onClick: () => emit('click') }, slots.default?.()),
+    }),
     vClosePopper: {},
-    Toast: {},
+    Toast: toast,
     Dialog: {},
   }
 })
@@ -62,7 +95,7 @@ const source = (id = 'qq', readable = true) => ({
   order: 1,
   capabilities: ['AUTH', 'LIBRARY_READ'],
   operations: ['AUTH', 'PROFILE'],
-  authFlows: [{ id: 'qr' }],
+  authFlows: [{ id: 'qr', kind: 'QR' }],
   badge: { glyph: 'Q', color: '#222' },
   effective: {
     ownerKey: 'member',
@@ -114,8 +147,10 @@ it('uses the SDK to check a readable binding once on entry and refresh without a
   const req = http.send.mock.calls.find(([req]) => req.url?.startsWith(bindingUrl))![0]
   expect(req.headers).toMatchObject({ 'X-Music-Expected-Owner': 'member' })
   expect(view.text()).toContain('Stored')
+  expect(view.text()).toContain('有效')
   expect(view.get('img').attributes('src')).toBe('/avatar.jpg')
-  expect(view.find('.wb-dot--ok').exists()).toBe(true)
+  expect(view.get('.v-tag').attributes('data-color')).toBe('success')
+  expect(view.get('.v-tag').attributes('data-dot')).toBe('true')
   read = async () => status('ACTIVE', 'Fresh')
   await view.get('[aria-label="刷新连接状态"]').trigger('click')
   await flushPromises()
@@ -128,7 +163,7 @@ it('offers reconnection in place and keeps account management available without 
   await enter()
   expect(view.text()).toContain('登录已失效')
   expect(view.text()).not.toContain('可写曲库')
-  expect(view.find('.wb-dot--ok').exists()).toBe(false)
+  expect(view.get('.v-tag').attributes('data-color')).toBe('danger')
   expect(view.find('[aria-label="账号操作"]').exists()).toBe(true)
   await view
     .findAll('button')
@@ -136,6 +171,29 @@ it('offers reconnection in place and keeps account management available without 
     .trigger('click')
   expect(view.get('aside').text()).toBe('qq')
   expect(requests().some((url) => url?.includes('/unbind'))).toBe(false)
+})
+
+it('only suggests reimport for a rejected binding with permission and a Cookie flow', async () => {
+  const account = source('netease')
+  account.authFlows.push({ id: 'cookie', kind: 'COOKIE' })
+  sources = [account, source('qq')]
+  read = async () => status('REBIND_REQUIRED')
+  await enter()
+  const cards = view.findAll('article')
+  expect(cards[0]!.text()).toContain('重新导入 Cookie')
+  expect(cards[0]!.text()).toContain('重新连接')
+  expect(cards[1]!.text()).not.toContain('Cookie')
+  account.effective.canBind = false
+  await view.get('[aria-label="刷新连接状态"]').trigger('click')
+  await flushPromises()
+  expect(view.get('article').text()).not.toContain('Cookie')
+  expect(view.get('article').text()).not.toContain('重新连接')
+  account.effective.canBind = true
+  read = async () => ({ ...status(), profileUnavailable: true })
+  await view.get('[aria-label="刷新连接状态"]').trigger('click')
+  await flushPromises()
+  expect(view.get('article').text()).toContain('资料暂未更新')
+  expect(view.get('article').text()).not.toContain('Cookie')
 })
 
 it('does not probe profiles without library access, a binding or PROFILE support', async () => {
@@ -151,7 +209,7 @@ it('does not probe profiles without library access, a binding or PROFILE support
     requests().some((url) => url?.includes('refreshProfile') || url?.includes('/me/profile')),
   ).toBe(false)
   expect(view.get('article').text()).toContain('曲库不可用')
-  expect(view.get('article').find('.wb-dot--ok').exists()).toBe(false)
+  expect(view.get('article').get('.v-tag').attributes('data-color')).toBe('warning')
 })
 
 it('retains the nickname on transient errors and does not prompt for a new login', async () => {
@@ -160,7 +218,7 @@ it('retains the nickname on transient errors and does not prompt for a new login
   expect(view.text()).toContain('Stored')
   expect(view.text()).toContain('资料暂未更新')
   expect(view.text()).not.toContain('重新连接')
-  expect(view.find('.wb-dot--ok').exists()).toBe(false)
+  expect(view.get('.v-tag').attributes('data-color')).toBe('warning')
 })
 
 it('forgets an old binding on a failed refresh and never auto-opens a bind dialog on error', async () => {
@@ -202,9 +260,11 @@ it('keeps the five provider cards independent when only one needs reconnection',
   await enter()
   const cards = view.findAll('article')
   expect(cards).toHaveLength(5)
-  expect(cards[0]!.find('.wb-dot--ok').exists()).toBe(true)
-  expect(cards[1]!.find('.wb-dot--ok').exists()).toBe(true)
+  expect(cards[0]!.get('.v-tag').attributes('data-color')).toBe('success')
+  expect(cards[1]!.get('.v-tag').attributes('data-color')).toBe('success')
+  expect(cards[2]!.get('.v-tag').attributes('data-color')).toBe('danger')
   expect(cards[2]!.text()).toContain('重新连接')
+  expect(cards[3]!.get('.v-tag').attributes('data-color')).toBe('warning')
   expect(cards[3]!.text()).toContain('资料暂未更新')
   expect(cards[3]!.text()).not.toContain('重新连接')
   expect(cards[4]!.text()).toContain('未连接')
@@ -228,4 +288,47 @@ it('hides the music page shortcut while the playback page is disabled', async ()
   } finally {
     await refreshMusicBranding()
   }
+})
+
+it('shows validity badge, auth method, verified time, manual verify action and passes initialFlowId', async () => {
+  const account = source('netease')
+  account.authFlows.push({ id: 'cookie', kind: 'COOKIE' })
+  sources = [account]
+  read = async () => ({
+    bound: true,
+    denied: false,
+    binding: {
+      status: 'ACTIVE',
+      bindingId: 'first',
+      authFlowId: 'cookie',
+      verifiedAt: '2026-12-22T01:02:00Z',
+      profile: { nickname: 'CookieUser', avatarUrl: '/avatar.jpg' },
+    },
+  })
+  await enter()
+  expect(view.get('.v-tag').text()).toBe('有效')
+  expect(view.text()).toContain('已验证')
+  expect(view.text()).toContain('Cookie · 可写曲库')
+
+  read = async () => ({
+    bound: true,
+    denied: false,
+    binding: {
+      status: 'REBIND_REQUIRED',
+      bindingId: 'first',
+      authFlowId: 'cookie',
+      verifiedAt: '2026-12-22T01:02:00Z',
+      profile: { nickname: 'CookieUser', avatarUrl: '/avatar.jpg' },
+    },
+  })
+  const verifyBtn = view.findAll('button').find((b) => b.text() === '验证有效性')
+  expect(verifyBtn).toBeTruthy()
+  await verifyBtn!.trigger('click')
+  await flushPromises()
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('登录已失效'))
+  expect(view.get('.v-tag').text()).toBe('已失效')
+
+  await view.findAll('button').find((b) => b.text() === '重新连接')!.trigger('click')
+  expect(view.get('aside').attributes('data-flow')).toBe('cookie')
+  expect(view.text()).toContain('通知配置')
 })

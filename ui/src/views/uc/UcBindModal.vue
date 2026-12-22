@@ -18,6 +18,7 @@ import { formatFieldLabel, formatPollState, isSensitiveField } from '../musicLab
 
 const props = defineProps<{
   provider: MusicProviderView | null
+  initialFlowId?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -62,6 +63,7 @@ const serverOptions = computed(() =>
 const isQr = computed(() => currentFlow.value?.kind === 'QR')
 const qrEnded = computed(() => ['EXPIRED', 'REJECTED', 'CHANNEL_UNAVAILABLE'].includes(pollState.value?.state ?? ''))
 const isSms = computed(() => currentFlow.value?.kind === 'SMS')
+const isCookie = computed(() => currentFlow.value?.kind === 'COOKIE')
 const needsServer = computed(
   () => isManaged.value || Boolean(currentFlow.value?.requiresUpstreamServer),
 )
@@ -163,6 +165,57 @@ async function cancelBindingOp(pid: string, opId: string) {
   }).catch(() => undefined)
 }
 
+// 只把登录所需字段交给本站。其余浏览器 Cookie 不参与绑定。
+function cookieForImport(raw: string) {
+  if (raw.length > 8192 || /[^\x20-\x7e]/.test(raw)) return
+  const fields = new Map<string, string>()
+  for (const pair of raw.trim().replace(/^cookie:\s*/i, '').split(';')) {
+    const [name, ...rest] = pair.trim().split('=')
+    const key = name?.trim()
+    if (key !== 'MUSIC_U' && key !== '__csrf') continue
+    const value = rest.join('=').trim()
+    if (!value || value.length > 4096 || /[\s",\\]/.test(value) || fields.has(key)) return
+    fields.set(key, value)
+  }
+  if (!fields.has('MUSIC_U')) return
+  return [...fields].map(([key, value]) => `${key}=${value}`).join('; ')
+}
+
+function rejectMultilineCookie(event: ClipboardEvent) {
+  // 密码框会自动删除换行符，需在粘贴时拦截，避免拼接多行请求头。
+  if (isCookie.value && /[\r\n]/.test(event.clipboardData?.getData('text/plain') ?? '')) {
+    event.preventDefault()
+    inputFields.cookie = ''
+    Toast.error('请仅粘贴单行 Cookie')
+  }
+}
+
+function offerCookieOnQrLimit(error: unknown) {
+  if (
+    !isQr.value ||
+    !isAxiosError(error) ||
+    error.response?.status !== 429 ||
+    !props.provider?.authFlows.some((flow) => flow.kind === 'COOKIE')
+  ) return false
+  abandonSession()
+  Toast.error('扫码请求过于频繁，请稍后重试，或选择「导入 Cookie」')
+  return true
+}
+
+function cookieError(error: unknown) {
+  // 不展示可能包含登录凭据的上游错误原文。
+  const response = isAxiosError(error) ? error.response : undefined
+  if (response?.status === 429) return '请求过于频繁，请稍后重试'
+  if (response?.status === 403) {
+    return response.data?.error === 'rebind_required'
+      ? 'Cookie 无效或已过期，请重新导入'
+      : '请检查当前账号的绑定权限'
+  }
+  if (response?.status === 401) return '请刷新页面并确认本站登录状态'
+  if (response?.status === 400) return '请检查 Cookie 格式，需包含 MUSIC_U'
+  return '暂时无法验证 Cookie，请稍后重试'
+}
+
 async function startBinding() {
   const p = props.provider
   const flow = currentFlow.value
@@ -175,8 +228,17 @@ async function startBinding() {
     Toast.error('请先勾选同意')
     return
   }
+  const cookie = isCookie.value ? cookieForImport(inputFields.cookie ?? '') : undefined
+  if (isCookie.value) {
+    inputFields.cookie = ''
+    if (!cookie) {
+      Toast.error('请粘贴包含 MUSIC_U 的单行 Cookie')
+      return
+    }
+  }
   const input: Record<string, string> = {}
   for (const f of startFields.value) {
+    if (f === 'cookie') continue
     const raw = (inputFields[f] ?? '').trim()
     const v = f.toLowerCase() === 'countrycode' ? (raw.replace(/^\+/, '').trim() || '86') : raw
     if (!v) {
@@ -191,10 +253,15 @@ async function startBinding() {
     const ackRes = await musicUcApi.issueUcRiskAck({ ...MUSIC_WRITE_HEADER, p: p.id })
     if (startedOn !== sessionVersion) return
     riskToken.value = ackRes.data.riskToken
+    if (cookie && !riskToken.value) {
+      Toast.error('未能确认登录信息托管授权，请刷新后重试')
+      return
+    }
 
     const { data } = await musicUcApi.startUcBinding({
       ...MUSIC_WRITE_HEADER,
       p: p.id,
+      xMusicExpectedOwner: p.effective.ownerKey,
       musicUcBindingStartRequest: {
         flowId: flow.id,
         serverId: needsServer.value ? serverId.value.trim() : undefined,
@@ -208,8 +275,13 @@ async function startBinding() {
     activeStart.value = { ...data, providerId: p.id }
     pollState.value = null
 
+    if (cookie && (data.flowId !== flow.id || !data.immediateConfirmReady)) {
+      abandonSession()
+      Toast.error('暂时无法导入 Cookie，请刷新后重试')
+      return
+    }
     if (data.immediateConfirmReady && !isSms.value && confirmFields.value.length === 0) {
-      await confirmBinding()
+      await confirmBinding(cookie)
       return
     }
     if (flow.kind === 'QR') {
@@ -222,7 +294,7 @@ async function startBinding() {
     }
     if (data.smsSent) Toast.success('验证码已发送')
   } catch (e) {
-    if (startedOn !== sessionVersion) return
+    if (startedOn !== sessionVersion || offerCookieOnQrLimit(e)) return
     riskToken.value = ''
     clearCredentialInputsOnly()
     Toast.error(formatApiError(e, '发起失败'))
@@ -279,19 +351,22 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
         end()
       }
     } catch (error) {
-      if (current() && isAxiosError(error) && error.response?.status === 410) expire()
+      if (!current() || offerCookieOnQrLimit(error)) return
+      if (isAxiosError(error) && error.response?.status === 410) expire()
     } finally {
       polling = false
     }
   }, 1800)
 }
 
-async function confirmBinding() {
+async function confirmBinding(cookie?: string) {
   const p = props.provider
   if (!p || !activeStart.value) return
   const startedOn = sessionVersion
   const input: Record<string, string> = {}
+  if (isCookie.value && cookie) input.cookie = cookie
   for (const f of currentFlow.value?.fields ?? []) {
+    if (f === 'cookie') continue
     const raw = (inputFields[f] ?? '').trim()
     const v = f.toLowerCase() === 'countrycode' ? (raw.replace(/^\+/, '').trim() || '86') : raw
     if (v) input[f] = v
@@ -301,6 +376,7 @@ async function confirmBinding() {
     await musicUcApi.confirmUcBinding({
       ...MUSIC_WRITE_HEADER,
       p: p.id,
+      xMusicExpectedOwner: p.effective.ownerKey,
       musicUcBindingConfirmRequest: {
         opId: activeStart.value.opId,
         riskToken: riskToken.value || undefined,
@@ -316,7 +392,7 @@ async function confirmBinding() {
     emit('bound', pid)
     emit('close')
   } catch (e) {
-    if (startedOn !== sessionVersion) return
+    if (startedOn !== sessionVersion || offerCookieOnQrLimit(e)) return
     const failedOpId = activeStart.value?.opId
     if (failedOpId) {
       void cancelBindingOp(p.id, failedOpId)
@@ -324,7 +400,7 @@ async function confirmBinding() {
       riskToken.value = ''
     }
     clearCredentialInputsOnly()
-    Toast.error(formatApiError(e, '绑定失败'))
+    Toast.error(cookie ? cookieError(e) : formatApiError(e, '绑定失败'))
   } finally {
     if (startedOn === sessionVersion) busy.value = false
   }
@@ -339,7 +415,11 @@ watch(
   () => props.provider?.id,
   () => {
     riskAck.value = false
-    selectedFlowId.value = props.provider?.authFlows[0]?.id ?? ''
+    const flows = props.provider?.authFlows ?? []
+    const preferred = props.initialFlowId && flows.some((f) => f.id === props.initialFlowId)
+      ? props.initialFlowId
+      : flows[0]?.id ?? ''
+    selectedFlowId.value = preferred
     abandonSession()
   },
   { immediate: true },
@@ -361,6 +441,7 @@ watch(
   { immediate: true },
 )
 
+watch(isCookie, () => { riskAck.value = false })
 watch(selectedFlowId, abandonSession)
 onBeforeUnmount(abandonSession)
 </script>
@@ -394,13 +475,14 @@ onBeforeUnmount(abandonSession)
           </span>
         </div>
 
+        <VLoading v-else-if="isCookie" />
         <FormKit
           v-else
           id="wb-uc-confirm-form"
           type="form"
           :actions="false"
           :config="{ validationVisibility: 'submit' }"
-          @submit="confirmBinding"
+          @submit="confirmBinding()"
         >
           <div class="wb-form-stack">
             <FormKit
@@ -453,9 +535,14 @@ onBeforeUnmount(abandonSession)
             :type="isSensitiveField(field) ? 'password' : 'text'"
             :name="field"
             :label="formatFieldLabel(field)"
+            :disabled="isCookie && busy"
             validation="required"
             autocomplete="off"
+            @paste="rejectMultilineCookie"
           />
+          <p v-if="isCookie" class="wb-callout">
+            仅在可信站点粘贴含 MUSIC_U 的单行 Cookie，勿分享。
+          </p>
           <FormKit
             v-model="riskAck"
             type="switch"
@@ -481,7 +568,7 @@ onBeforeUnmount(abandonSession)
             刷新二维码
           </VButton>
           <VButton
-            v-else-if="!isQr"
+            v-else-if="!isQr && !isCookie"
             size="sm"
             color="neutral"
             variant="solid"
@@ -500,7 +587,7 @@ onBeforeUnmount(abandonSession)
             :loading="busy"
             @click="submitForm('wb-uc-bind-form')"
           >
-            {{ isQr ? '获取二维码' : isSms ? '发送验证码' : '连接' }}
+            {{ isQr ? '获取二维码' : isSms ? '发送验证码' : isCookie ? '验证并导入' : '连接' }}
           </VButton>
           <VButton size="sm" @click="cancelAndClose">取消</VButton>
         </template>

@@ -15,6 +15,7 @@ import { buildSharePath, decodeResourceRef, encodeResourceRef } from '@/api/reso
 import {
   extractPrivateLanHostCidr,
   formatAudienceMode,
+  formatAuthFlowLabel,
   formatHostHint,
   formatIssueStatus,
   formatWriteMode,
@@ -61,6 +62,15 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(formatAudienceMode('ROLE_ALLOWLIST')).toBe('指定角色')
     expect(formatWriteMode('INHERIT_BIND')).toBe('跟随绑定')
     expect(formatIssueStatus('TRIAL')).toBe('试听')
+    expect(formatAuthFlowLabel('cookie')).toBe('Cookie')
+    expect(formatAuthFlowLabel('qr')).toBe('扫码')
+    expect(formatAuthFlowLabel('qqmusic')).toBe('QQ 音乐扫码')
+    expect(formatAuthFlowLabel('qq')).toBe('手机 QQ 扫码')
+    expect(formatAuthFlowLabel('wechat')).toBe('微信扫码')
+    expect(formatAuthFlowLabel('ptlogin')).toBe('QQ 网页扫码')
+    expect(formatAuthFlowLabel('sms')).toBe('验证码')
+    expect(formatAuthFlowLabel('password')).toBe('密码')
+    expect(formatAuthFlowLabel('apikey')).toBe('API Key')
     expect(formatHostHint('https://nas.example.com:4533/rest')).toBe('nas.example.com:4533')
     expect(isSensitiveField('password')).toBe(true)
     expect(isSensitiveField('apiKey')).toBe(true)

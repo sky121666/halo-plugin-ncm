@@ -258,8 +258,10 @@ public class ProviderAccountPool extends AbstractExtension {
         private BindingStatus status = BindingStatus.ACTIVE;
         private RefreshLease refreshLease;
         private ProfileSummary profile;
+        private String authFlowId;
         private Instant boundAt;
         private Instant refreshedAt;
+        private Instant verifiedAt;
     }
 
     @Data

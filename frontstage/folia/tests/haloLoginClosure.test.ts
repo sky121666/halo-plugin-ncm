@@ -8,6 +8,7 @@ import { LoginScreen } from '../../../src/components/login/window/LoginScreen';
 import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
 import { setHaloProviderDescriptors, type HaloAuthFlowDto } from '../../../src/halo/haloAuthFlows';
 import { createHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
+import { getHaloSourcePolicy } from '../../../src/halo/haloSourcePolicy';
 import type { LibraryLoginCompletion } from '../../../src/library/core/account/account.contract';
 import { omniAccountAuthPort, windowAccountClock } from '../../../src/library/core/account/providerAccountDeps.service';
 import { createProviderAccountController } from '../../../src/library/core/account/providerAccountController.service';
@@ -29,6 +30,10 @@ const qq = channel('qq', '手机 QQ');
 const wechat = channel('wechat', '微信');
 const ptlogin = channel('ptlogin', 'QQ 网页');
 const netease = channel('qr', '网易云扫码');
+const cookieFlow = { ...netease, id: 'cookie', kind: 'COOKIE', label: '导入 Cookie', fields: ['cookie'] };
+const cookieStart = { opId, flowId: cookieFlow.id, immediateConfirmReady: true };
+const sessionCookie = 'MUSIC_U=fixture-private-session==; __csrf=fixture-token';
+const pastedCookie = `Cookie: extra=omit; ${sessionCookie}; tracking=omit`;
 
 const descriptor = (id: string, authFlows = id === 'qq' ? [qq, wechat] : [netease]): HaloProviderDescriptorDto => ({
     id, authFlows, displayName: id, order: 10, enabled: true, badge: { glyph: 'Q', color: '#16A34A' },
@@ -115,6 +120,172 @@ describe('Halo and delegated Folia QR login', () => {
         expect(close).not.toBeNull();
         await act(async () => close!.click());
     }
+
+    async function fillCookie(value: string) {
+        const input = document.querySelector<HTMLInputElement>('input[aria-label="Cookie"]')!;
+        expect(input.type).toBe('password');
+        expect(input.autocomplete).toBe('off');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        return input;
+    }
+
+    it('can switch from a rate-limited QR to a masked, explicitly confirmed Cookie import', async () => {
+        setHaloProviderDescriptors([descriptor('netease', [netease, cookieFlow])]);
+        const posts: Array<{ path: string; data: object; owner: string | null }> = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            if (url.endsWith(providersPath)) return announcement('netease', [netease, cookieFlow]);
+            const data = JSON.parse(String(init?.body ?? '{}'));
+            if (data.flowId === 'qr') return Response.json({ error: 'rate_limited' }, { status: 429 });
+            const path = url.split('/').pop()!;
+            posts.push({ path, data, owner: new Headers(init?.headers).get('X-Music-Expected-Owner') });
+            if (path === 'risk-ack') return Response.json({ riskToken: 'ack' });
+            if (path === 'start') return Response.json(cookieStart);
+            return Response.json({ bindingId: 'valid' });
+        }));
+        await show('netease');
+        expect(document.body.textContent).toContain('切换到 Cookie');
+        await click('Cookie');
+        const input = await fillCookie(pastedCookie);
+        expect(document.querySelector('form button[aria-label="显示"]')).toBeNull();
+        await click('验证并导入');
+        expect(posts).toEqual([]);
+        await act(async () => document.querySelector<HTMLButtonElement>('form [role="switch"]')!.click());
+        await click('验证并导入');
+        expect(posts).toEqual([
+            { path: 'risk-ack', data: {}, owner: null },
+            { path: 'start', data: { flowId: 'cookie', input: {} }, owner: ownerKey },
+            { path: 'confirm', data: { opId, riskToken: 'ack', input: { cookie: sessionCookie } }, owner: ownerKey },
+        ]);
+        expect(input.value).toBe('');
+        expect(document.body.textContent).not.toContain('fixture-private-session');
+        expect(JSON.stringify([sessionStorage, localStorage])).not.toContain('fixture-private-session');
+    });
+
+    it('stops rate-limited polling and releases the QR reservation before switching to Cookie', async () => {
+        setHaloProviderDescriptors([descriptor('netease', [netease, cookieFlow])]);
+        const events: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            if (url.endsWith(providersPath)) return announcement('netease', [netease, cookieFlow]);
+            events.push(url.split('?')[0]!.split('/').pop()!);
+            if (url.endsWith('/binding/start')) return Response.json({ opId, qrImageDataUrl });
+            if (url.endsWith('/binding/cancel')) return Response.json({ canceled: true });
+            return Response.json({ error: 'rate_limited' }, { status: 429 });
+        }));
+        await show('netease');
+        await advance(10_000);
+        expect(events).toEqual(['start', 'poll', 'cancel']);
+        expect(document.body.textContent).toContain('切换到 Cookie');
+        await click('Cookie');
+        await fillCookie(pastedCookie);
+        await click('扫码');
+        await click('Cookie');
+        expect(document.querySelector<HTMLInputElement>('input[aria-label="Cookie"]')?.value).toBe('');
+    });
+
+    it('releases the native QR reservation immediately on a limited poll', async () => {
+        const auth = createHaloOnlineProvider(descriptor('netease', [netease, cookieFlow])).auth!;
+        const canceled: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            if (url.endsWith('/binding/start')) return Response.json({ opId, qrImageDataUrl });
+            if (url.endsWith('/binding/cancel')) {
+                canceled.push(JSON.parse(String(init?.body)).opId);
+                return Response.json({ canceled: true });
+            }
+            return Response.json({ error: 'rate_limited' }, { status: 429 });
+        }));
+        const key = await auth.startLogin!();
+        await expect(auth.checkLogin!(key)).rejects.toMatchObject({ httpStatus: 429 });
+        expect(canceled).toEqual([opId]);
+    });
+
+    it('rejects ambiguous, oversized, empty, or multi-line Cookie values before import', () => {
+        const normalize = getHaloSourcePolicy('netease')!.cookieLogin!.normalize;
+        expect(normalize(pastedCookie)).toBe(sessionCookie);
+        expect(normalize('cookie: MUSIC_U=value==')).toBe('MUSIC_U=value==');
+        for (const raw of [
+            'MUSIC_A=guest', 'MUSIC_U=', 'MUSIC_U=x; __csrf=', 'MUSIC_U=x; MUSIC_U=x',
+            'MUSIC_U=x; __csrf=x; __csrf=y', 'MUSIC_U=ab cd', 'MUSIC_U=x\r\nOther: header',
+            'MUSIC_U=' + 'x'.repeat(4097), 'MUSIC_U=x; extra=' + 'x'.repeat(8192),
+        ]) expect(normalize(raw)).toBeUndefined();
+    });
+
+    it('cancels a mismatched login session before submitting any Cookie', async () => {
+        setHaloProviderDescriptors([descriptor('netease', [cookieFlow])]);
+        const events: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            const path = url.split('/').pop()!;
+            events.push(path);
+            expect(String(init?.body)).not.toContain('fixture-private-session');
+            if (path === 'risk-ack') return Response.json({ riskToken: 'ack' });
+            if (path === 'start') return Response.json({ ...cookieStart, flowId: 'qr' });
+            return Response.json({ canceled: true });
+        }));
+        await show('netease');
+        await fillCookie(pastedCookie);
+        await act(async () => document.querySelector<HTMLButtonElement>('form [role="switch"]')!.click());
+        await click('验证并导入');
+        expect(events).toEqual(['risk-ack', 'start', 'cancel']);
+    });
+
+    it('requires explicit consent on the direct form path and filters Cookie before dispatch', async () => {
+        const submit = createHaloOnlineProvider(descriptor('netease', [cookieFlow])).auth!.submitLoginForm!;
+        const events: object[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            events.push(JSON.parse(String(init?.body ?? '{}')));
+            return url.endsWith('/binding/start') ? Response.json(cookieStart) : Response.json({ bindingId: 'valid' });
+        }));
+        await expect(submit({ flowId: 'cookie', cookie: pastedCookie })).rejects.toThrow('consent');
+        expect(events).toEqual([]);
+        await submit({ flowId: 'cookie', cookie: pastedCookie, riskToken: 'ack' });
+        expect(events).toEqual([
+            { flowId: 'cookie', input: {} },
+            { opId, input: { cookie: sessionCookie }, riskToken: 'ack' },
+        ]);
+    });
+
+    it.each([
+        [403, 'rebind_required', '重新导入'],
+        [429, 'rate_limited', '过于频繁'],
+        [503, 'upstream_unavailable', '稍后重试'],
+    ] as const)('keeps a failed Cookie confirmation private and retryable (%s)', async (status, error, message) => {
+        setHaloProviderDescriptors([descriptor('netease', [cookieFlow])]);
+        const events: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            const path = url.split('/').pop()!;
+            events.push(path);
+            if (path === 'risk-ack') return Response.json({ riskToken: 'ack' });
+            if (path === 'start') return Response.json(cookieStart);
+            if (path === 'cancel') return Response.json({ canceled: true });
+            return Response.json({ error, message: pastedCookie }, { status });
+        }));
+        await show('netease');
+        await act(async () => document.querySelector<HTMLButtonElement>('form [role="switch"]')!.click());
+        await fillCookie('MUSIC_A=guest');
+        await click('验证并导入');
+        expect(events).toEqual([]);
+        const input = await fillCookie(pastedCookie);
+        await click('验证并导入');
+        expect(events).toEqual(['risk-ack', 'start', 'confirm', 'cancel']);
+        expect(input.value).toBe('');
+        expect(document.body.textContent).toContain(message);
+        expect(document.body.textContent).not.toContain('fixture-private-session');
+        if (status !== 403) expect(document.body.textContent).not.toContain('已失效');
+    });
+
+    it('defaults to the Cookie tab and shows the expiry notice when a Cookie binding requires rebind', async () => {
+        const expired = descriptor('netease', [netease, cookieFlow]);
+        expired.effective.bound = true;
+        expired.effective.bindingStatus = 'REBIND_REQUIRED';
+        expired.effective.authFlowId = 'cookie';
+        setHaloProviderDescriptors([expired]);
+        await show('netease');
+        expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('Cookie');
+        expect(document.querySelector('input[aria-label="Cookie"]')).not.toBeNull();
+        expect(document.body.textContent).toContain('当前登录状态已失效');
+    });
 
     function native(id: string) {
         const source = createHaloOnlineProvider(descriptor(id));

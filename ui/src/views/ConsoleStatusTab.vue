@@ -13,6 +13,7 @@ import {
   VSpace,
   VTag,
 } from '@halo-dev/components'
+import { consoleApiClient } from '@halo-dev/api-client'
 import { isAxiosError } from 'axios'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -20,6 +21,8 @@ import RiArrowGoBackLine from '~icons/ri/arrow-go-back-line'
 import RiCodeSSlashLine from '~icons/ri/code-s-slash-line'
 import RiExternalLinkLine from '~icons/ri/external-link-line'
 import RiRefreshLine from '~icons/ri/refresh-line'
+import RiSendPlaneLine from '~icons/ri/send-plane-line'
+import RiSettings3Line from '~icons/ri/settings-3-line'
 import {
   formatApiError,
   formatBytes,
@@ -31,11 +34,13 @@ import {
   type MusicLibrarySyncConsoleStatusResponse,
   type MusicProviderView,
 } from '@/api'
+import InfoTip from '@/components/InfoTip.vue'
 import { formatAudienceMode } from './musicLabels'
 
 const router = useRouter()
 const loading = ref(false)
 const busy = ref(false)
+const testingNotification = ref(false)
 const loadError = ref('')
 const snapshotOpen = ref(false)
 
@@ -43,6 +48,10 @@ const aiStatus = ref<MusicAiStatusResponse | null>(null)
 const providers = ref<MusicProviderView[]>([])
 const siteDefaults = ref<MusicConfigDefaultsView | null>(null)
 const libSyncStatus = ref<MusicLibrarySyncConsoleStatusResponse | null>(null)
+const notifConfig = ref<{
+  expiryNotificationsEnabled: boolean
+  backgroundProbeIntervalHours: number
+} | null>(null)
 
 const enabledCount = computed(() => providers.value.filter((p) => p.enabled).length)
 const aiUsagePct = computed(() => {
@@ -64,16 +73,22 @@ async function loadStatus() {
   loading.value = true
   loadError.value = ''
   try {
-    const [aiRes, provRes, cfgRes, libRes] = await Promise.all([
+    const [aiRes, provRes, cfgRes, libRes, pluginCfgRes] = await Promise.all([
       musicPublicApi.getMusicAiStatus(),
       musicPublicApi.listMusicProviders(),
       musicPublicApi.getMusicConfigDefaults({ client: 'folia' }),
       musicConsoleApi.getConsoleLibrarySyncStatus().catch(() => null),
+      consoleApiClient.plugin.plugin.fetchPluginJsonConfig({ name: 'plugin-ncm' }).catch(() => null),
     ])
     aiStatus.value = aiRes.data
     providers.value = (provRes.data.items ?? []).slice().sort((a, b) => a.order - b.order)
     siteDefaults.value = cfgRes.data
     libSyncStatus.value = libRes?.data ?? null
+    const rawNotif = (pluginCfgRes?.data as { notifications?: { expiryNotificationsEnabled?: boolean; backgroundProbeIntervalHours?: string | number } } | null)?.notifications
+    notifConfig.value = {
+      expiryNotificationsEnabled: rawNotif?.expiryNotificationsEnabled !== false,
+      backgroundProbeIntervalHours: Number(rawNotif?.backgroundProbeIntervalHours ?? 0) || 0,
+    }
   } catch (e) {
     loadError.value = formatApiError(e, '加载失败')
   } finally {
@@ -112,6 +127,29 @@ function rollbackDefaults() {
   })
 }
 
+function openNotificationSettings() {
+  void router.push({ path: '/settings', query: { tab: 'notification' } })
+}
+
+async function sendTestNotification() {
+  if (testingNotification.value) return
+  testingNotification.value = true
+  try {
+    const { data } = await musicConsoleApi.sendConsoleTestNotification({
+      ...MUSIC_WRITE_HEADER,
+    })
+    if (data.sent) {
+      Toast.success(data.message || '已发送测试通知')
+    } else {
+      Toast.warning(data.message || '测试通知未发出')
+    }
+  } catch (e) {
+    Toast.error(formatApiError(e, '测试通知发送失败'))
+  } finally {
+    testingNotification.value = false
+  }
+}
+
 onMounted(() => void loadStatus())
 </script>
 
@@ -141,7 +179,12 @@ onMounted(() => void loadStatus())
               class="wb-dot"
               :class="aiStatus?.available ? 'wb-dot--ok' : aiStatus?.runtimePresent ? 'wb-dot--warn' : ''"
             />
-            <span class="wb-kpi-val">{{ aiStateText }}</span>
+            <span
+              class="wb-kpi-val"
+              :class="aiStatus?.available ? 'wb-status-text--ok' : aiStatus?.runtimePresent ? 'wb-status-text--warn' : ''"
+            >
+              {{ aiStateText }}
+            </span>
           </div>
         </div>
         <div class="wb-kpi">
@@ -199,19 +242,19 @@ onMounted(() => void loadStatus())
           <VDescriptionItem v-if="libSyncStatus" label="资料库存储">
             <div class="wb-row wb-row--between" style="width: 100%">
               <div class="wb-row">
-                <span
-                  class="wb-dot"
-                  :class="libSyncStatus.enabled ? 'wb-dot--ok' : ''"
-                />
-                <span>{{ libSyncStatus.enabled ? '已启用' : '已关闭' }}</span>
-                <span class="wb-soft">· {{ formatAudienceMode(libSyncStatus.audience) }}</span>
+                <VTag size="sm" :color="libSyncStatus.enabled ? 'success' : 'neutral'" dot>
+                  {{ libSyncStatus.enabled ? '已启用' : '已关闭' }}
+                </VTag>
+                <span class="wb-soft">{{ formatAudienceMode(libSyncStatus.audience) }}</span>
               </div>
-              <span class="wb-mono">
-                {{ libSyncStatus.activeUsers }} 用户 · {{ formatBytes(libSyncStatus.totalUsedBytes) }}
-                <span class="wb-soft">
-                  （上限 {{ libSyncStatus.maxPlaylistsPerUser }} 歌单 / {{ libSyncStatus.maxLibraryKiBPerUser }} KiB）
+              <div class="wb-row">
+                <span class="wb-mono">
+                  {{ libSyncStatus.activeUsers }} 用户 · {{ formatBytes(libSyncStatus.totalUsedBytes) }}
                 </span>
-              </span>
+                <InfoTip
+                  :text="`单用户上限 ${libSyncStatus.maxPlaylistsPerUser} 歌单 / ${libSyncStatus.maxLibraryKiBPerUser} KiB`"
+                />
+              </div>
             </div>
           </VDescriptionItem>
           <VDescriptionItem v-if="siteDefaults" label="站点偏好">
@@ -232,6 +275,43 @@ onMounted(() => void loadStatus())
                 >
                   <template #icon><RiArrowGoBackLine /></template>
                   回滚
+                </VButton>
+              </VSpace>
+            </div>
+          </VDescriptionItem>
+          <VDescriptionItem label="失效通知">
+            <div class="wb-row wb-row--between" style="width: 100%">
+              <div class="wb-row">
+                <VTag
+                  size="sm"
+                  :color="notifConfig?.expiryNotificationsEnabled !== false ? 'success' : 'neutral'"
+                  dot
+                >
+                  {{ notifConfig?.expiryNotificationsEnabled !== false ? '已启用' : '已关闭' }}
+                </VTag>
+                <VTag
+                  v-if="(notifConfig?.backgroundProbeIntervalHours ?? 0) > 0"
+                  size="sm"
+                  color="warning"
+                >
+                  每 {{ notifConfig!.backgroundProbeIntervalHours }}h 巡检
+                </VTag>
+                <span v-else class="wb-soft">按使用检测</span>
+                <InfoTip text="经 Halo 通知中心发送。VPS 固定机房 IP 易触发 429 风控，建议保持关闭后台巡检。" />
+              </div>
+              <VSpace spacing="xs">
+                <VButton
+                  size="xs"
+                  :loading="testingNotification"
+                  :disabled="testingNotification"
+                  @click="sendTestNotification"
+                >
+                  <template #icon><RiSendPlaneLine /></template>
+                  测试通知
+                </VButton>
+                <VButton size="xs" @click="openNotificationSettings">
+                  <template #icon><RiSettings3Line /></template>
+                  通知通道
                 </VButton>
               </VSpace>
             </div>

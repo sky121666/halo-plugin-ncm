@@ -280,7 +280,7 @@ function points(recent: number[]) {
 thead,
 .traffic-cloud {
   font-size: 0.75rem;
-  color: color-mix(in srgb, currentColor 72%, transparent);
+  color: var(--w-muted);
 }
 .traffic-note {
   margin: 0.5rem 0 0;
@@ -326,10 +326,10 @@ tbody .traffic-name {
   width: min(45%, 12rem);
   height: 1.375rem;
   flex-shrink: 0;
-  color: var(--w-accent);
+  color: var(--w-accent-text);
 }
 .traffic-name .traffic-idle {
-  color: var(--w-line-strong);
+  color: var(--w-soft);
 }
 @container (max-width: 34rem) {
   table {

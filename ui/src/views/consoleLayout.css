@@ -17,10 +17,22 @@
   --w-muted: var(--ui-color-foreground-secondary);
   --w-soft: var(--ui-color-foreground-muted);
   --w-accent: var(--ui-color-primary);
+  --w-accent-text: var(--ui-color-primary-strong, var(--ui-color-primary));
   --w-accent-soft: var(--ui-color-primary-soft);
   --w-ok: var(--ui-color-success);
+  --w-ok-text: var(--ui-color-success-strong, var(--ui-color-success));
   --w-warn: var(--ui-color-warning);
+  --w-warn-text: var(--ui-color-warning-strong, var(--ui-color-warning));
+  --w-warn-soft: var(--ui-color-warning-soft, color-mix(in oklab, var(--ui-color-warning) 12%, transparent));
   --w-danger: var(--ui-color-danger);
+  --w-danger-text: var(--ui-color-danger-strong, var(--ui-color-danger));
+  --w-danger-soft: var(--ui-color-danger-soft, color-mix(in oklab, var(--ui-color-danger) 12%, transparent));
+  --w-info-text: var(--ui-color-info-strong, var(--ui-color-info));
+  --w-info-soft: var(--ui-color-info-soft, color-mix(in oklab, var(--ui-color-info) 12%, transparent));
+  --w-input-border: var(--ui-color-input, var(--w-line-strong));
+  --w-ring: var(--ui-color-ring, var(--w-accent));
+  --w-code-bg: var(--ui-color-code-background, var(--w-subtle));
+  --w-code-fg: var(--ui-color-code-foreground, var(--ui-color-foreground));
   --w-r-lg: var(--ui-radius-xl, 12px);
   --w-r-md: var(--ui-radius-lg, 8px);
   --w-r-sm: var(--ui-radius-md, 6px);
@@ -34,6 +46,7 @@
   --dur-md: 230ms;
 
   box-sizing: border-box;
+  color-scheme: inherit;
   color: var(--ui-color-foreground);
   scrollbar-gutter: stable;
   text-autospace: normal;
@@ -72,7 +85,7 @@
 .wb-canvas {
   width: 100%;
   align-self: stretch;
-  padding: 1rem;
+  padding: var(--ui-page-padding-block, 1rem) var(--ui-page-padding-inline, 1rem);
   display: flex;
   flex-direction: column;
   gap: 0.875rem;
@@ -152,7 +165,7 @@
 }
 
 .wb-req {
-  color: var(--w-danger);
+  color: var(--w-danger-text);
 }
 
 .wb-trunc {
@@ -421,7 +434,8 @@
 
 .wb-cell-btn--role {
   background: var(--w-accent-soft);
-  color: var(--w-accent);
+  border-color: color-mix(in oklab, var(--w-accent-text) 24%, transparent);
+  color: var(--w-accent-text);
 }
 
 .wb-cell-na {
@@ -513,7 +527,7 @@
 
 .wb-stepper:focus-within,
 .music-scope :is(.wb-provider-btn, .wb-icon-btn, .wb-cell-btn, .btn, [role='switch']):focus-visible {
-  outline: 2px solid var(--w-accent);
+  outline: 2px solid var(--w-ring);
   outline-offset: 2px;
 }
 
@@ -546,7 +560,7 @@
 }
 
 .wb-icon-btn--star {
-  color: var(--w-warn);
+  color: var(--w-warn-text);
 }
 
 .wb-chevron {
@@ -701,18 +715,19 @@
   min-width: 0;
   height: 2rem;
   padding: 0 0.625rem;
-  border: 1px solid var(--w-line-strong);
+  border: 1px solid var(--w-input-border);
   border-radius: var(--w-r-sm);
-  background: transparent;
+  background: var(--w-bg);
   color: inherit;
   font-size: 0.8125rem;
-  transition: border-color var(--dur-xs) var(--ease-in);
+  transition: border-color var(--dur-xs) var(--ease-in), box-shadow var(--dur-xs) var(--ease-in);
 }
 
 .wb-input:focus {
   outline: none;
-  border-color: var(--w-accent);
-  transition: border-color var(--dur-sm) var(--ease-out);
+  border-color: var(--w-ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--w-ring) 22%, transparent);
+  transition: border-color var(--dur-sm) var(--ease-out), box-shadow var(--dur-sm) var(--ease-out);
 }
 
 .wb-input--ghost {
@@ -723,17 +738,23 @@
 
 .wb-input--ghost:focus {
   border-color: transparent;
+  box-shadow: none;
 }
 
 .wb-select-sm {
   height: 1.75rem;
   padding: 0 0.45rem;
-  border: 1px solid var(--w-line);
+  border: 1px solid var(--w-input-border);
   border-radius: var(--w-r-sm);
-  background: var(--w-subtle);
+  background: var(--w-bg);
   color: inherit;
   font-size: 0.75rem;
   cursor: pointer;
+}
+
+.wb-select-sm:focus-visible {
+  outline: 2px solid var(--w-ring);
+  outline-offset: 1px;
 }
 
 .wb-select-sm option {
@@ -815,6 +836,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 0.75rem;
+  align-items: stretch;
 }
 
 .wb-account-card {
@@ -822,21 +844,76 @@
   border-radius: var(--w-r-lg);
   background: var(--w-bg);
   border: 1px solid var(--w-line);
+  box-shadow: var(--ui-shadow-2xs);
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 0.75rem;
-  transition: border-color var(--dur-xs) var(--ease-in), background-color var(--dur-xs) var(--ease-in);
+  transition:
+    border-color var(--dur-xs) var(--ease-in),
+    background-color var(--dur-xs) var(--ease-in),
+    box-shadow var(--dur-xs) var(--ease-in);
 }
 
 @media (hover: hover) {
-  .wb-account-card:hover {
+  .wb-account-card:not(.wb-account-card--locked):hover {
     border-color: var(--w-line-strong);
+    box-shadow: var(--ui-shadow-sm);
   }
 }
 
 .wb-account-card--locked {
   opacity: 0.62;
   background: var(--w-subtle);
+}
+
+.wb-account-card--danger {
+  border-color: color-mix(in oklab, var(--w-danger) 42%, var(--w-line));
+}
+
+.wb-account-card--warn {
+  border-color: color-mix(in oklab, var(--w-warn) 42%, var(--w-line));
+}
+
+.wb-account-foot {
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--w-line);
+}
+
+.wb-status-text--ok {
+  color: var(--w-ok-text);
+}
+
+.wb-status-text--danger {
+  color: var(--w-danger-text);
+}
+
+.wb-status-text--warn {
+  color: var(--w-warn-text);
+}
+
+.wb-callout {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--w-r-md);
+  border: 1px solid color-mix(in oklab, var(--ui-color-info) 28%, transparent);
+  background: var(--w-info-soft);
+  color: var(--w-info-text);
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.wb-binding-row {
+  padding: 0.6rem 0.75rem;
+  align-items: center;
+}
+
+.wb-binding-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.4rem;
+  min-width: 0;
 }
 
 /* 5. KPI 概览条（运行状态） */
@@ -847,17 +924,27 @@
 }
 
 .wb-kpi {
-  padding: 0.75rem 0.875rem;
-  border-radius: var(--w-r-md);
-  background: var(--w-subtle);
+  padding: 0.875rem 1rem;
+  border-radius: var(--w-r-lg);
+  background: var(--w-bg);
+  border: 1px solid var(--w-line);
+  box-shadow: var(--ui-shadow-2xs);
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 0.35rem;
+}
+
+.wb-drawer .wb-kpi {
+  background: var(--w-subtle);
+  border-radius: var(--w-r-md);
+  box-shadow: none;
+  padding: 0.75rem 0.875rem;
 }
 
 .wb-kpi-val {
-  font-size: 1.125rem;
+  font-size: 1.25rem;
   font-weight: 600;
+  letter-spacing: -0.015em;
   font-variant-numeric: tabular-nums;
   line-height: 1.25;
 }
@@ -1039,7 +1126,8 @@
   padding: 10px;
   border-radius: var(--w-r-md);
   background: #fff;
-  border: 1px solid var(--w-line);
+  border: 1px solid var(--w-line-strong);
+  box-shadow: var(--ui-shadow-sm);
 }
 
 .wb-qr-frame img {
@@ -1134,7 +1222,7 @@
 }
 
 .wb-seg-btn:focus-visible {
-  outline: 2px solid var(--w-accent);
+  outline: 2px solid var(--w-ring);
   outline-offset: 1px;
 }
 
@@ -1206,7 +1294,9 @@
   margin: 0;
   padding: 0.75rem;
   border-radius: var(--w-r-md);
-  background: var(--w-subtle);
+  border: 1px solid var(--w-line);
+  background: var(--w-code-bg);
+  color: var(--w-code-fg);
   max-height: 22rem;
   overflow: auto;
   line-height: 1.5;
@@ -1218,6 +1308,7 @@
   max-height: 14rem;
   overflow-y: auto;
   border-radius: var(--w-r-sm);
+  border: 1px solid var(--w-line);
   background: var(--w-subtle);
 }
 
@@ -1250,8 +1341,8 @@
 
 .wb-filter-chip--on {
   background: var(--w-accent-soft);
-  border-color: var(--w-accent);
-  color: var(--w-accent);
+  border-color: color-mix(in oklab, var(--w-accent-text) 48%, transparent);
+  color: var(--w-accent-text);
 }
 
 /* InfoTip（Tip 025 悬停意图 + 桥接区 + 触发边 transform-origin） */

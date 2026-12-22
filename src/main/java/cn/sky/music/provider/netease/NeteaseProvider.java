@@ -150,7 +150,8 @@ public class NeteaseProvider implements
         List.of(
             new AuthFlowDescriptor("qr", AuthFlowKind.QR, "网易云 App 扫码", true, false, List.of()),
             new AuthFlowDescriptor("sms", AuthFlowKind.SMS, "手机短信验证码", true, false, List.of("phone", "countryCode", "captcha")),
-            new AuthFlowDescriptor("password", AuthFlowKind.PASSWORD, "手机号密码", true, false, List.of("phone", "countryCode", "password"))
+            new AuthFlowDescriptor("password", AuthFlowKind.PASSWORD, "手机号密码", true, false, List.of("phone", "countryCode", "password")),
+            new AuthFlowDescriptor("cookie", AuthFlowKind.COOKIE, "导入 Cookie", true, false, List.of("cookie"))
         ),
         Set.of("lrc", "enhanced-lrc", "yrc"),
         true,
@@ -919,14 +920,16 @@ public class NeteaseProvider implements
                             Map.copyOf(state), "验证码已发送");
                     });
             }
-            case "password" -> {
+            case "password", "cookie" -> {
+                // 仅保留本站分配的设备信息，凭据由 confirm 一次性提交。
                 Map<String, String> state = new LinkedHashMap<>();
                 state.put("deviceId", devId);
                 if (existingNmtid != null && !existingNmtid.isBlank()) {
                     state.put("nmtid", existingNmtid);
                 }
-                yield Mono.just(new AuthStartResult("password", null, null, null, false, true,
-                    clock.now().plus(Duration.ofMinutes(5)), Map.copyOf(state), "请提交手机号与密码"));
+                yield Mono.just(new AuthStartResult(flowId, null, null, null, false, true,
+                    clock.now().plus(Duration.ofMinutes(5)), Map.copyOf(state),
+                    "cookie".equals(flowId) ? "请提交本人的网易云音乐 Cookie" : "请提交手机号与密码"));
             }
             default -> Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
         };
@@ -994,6 +997,7 @@ public class NeteaseProvider implements
         String devId = rawDev.isBlank() ? NeteaseCrypto.randomDeviceIdHex() : rawDev.trim();
         String nmtid = firstNonBlankStr(sessionState.get("nmtid"), deviceFields.get("nmtid"));
         Mono<String> cookieMono = switch (flowId) {
+            case "cookie" -> Mono.fromCallable(() -> importedCookie(input.get("cookie")));
             case "qr" -> {
                 String c = sessionState.get("cookie");
                 yield !hasMusicU(c)
@@ -1052,14 +1056,20 @@ public class NeteaseProvider implements
             Map<String, String> finalDev = Map.copyOf(outDev);
             CallerContext temp = CallerContext.user("pending", "pending", null, null, null,
                 Map.of("cookie", cookie), finalDev);
-            return getProfile(temp).map(profile -> new AuthConfirmResult(
-                profile.accountId(),
-                profile,
-                Map.of("cookie", cookie),
-                finalDev,
-                false,
-                false,
-                clock.now().plus(Duration.ofDays(14))));
+            return readProfile(temp, "cookie".equals(flowId))
+                .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "网易云未返回账号资料")))
+                .onErrorMap(MusicException.class, error ->
+                    "cookie".equals(flowId) && error.errorCode() == MusicErrorCode.REBIND_REQUIRED
+                        ? new MusicException(MusicErrorCode.REBIND_REQUIRED, "网易云 Cookie 无效或已过期，请重新导入")
+                        : error)
+                .map(profile -> new AuthConfirmResult(
+                    profile.accountId(),
+                    profile,
+                    Map.of("cookie", cookie),
+                    finalDev,
+                    false,
+                    false,
+                    clock.now().plus(Duration.ofDays(14))));
         });
     }
 
@@ -1067,6 +1077,10 @@ public class NeteaseProvider implements
 
     @Override
     public Mono<UserProfile> getProfile(CallerContext ctx) {
+        return readProfile(ctx, false);
+    }
+
+    private Mono<UserProfile> readProfile(CallerContext ctx, boolean requireProfileId) {
         return personalWeapi(ctx, "/weapi/w/nuser/account/get", Map.of())
             .map(root -> {
                 JsonNode acc = root.path("account");
@@ -1077,7 +1091,8 @@ public class NeteaseProvider implements
                     throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase account session invalid or expired");
                 }
                 String uid = acc.path("id").asText("");
-                if (!isPositiveId(uid) || p.hasNonNull("userId") && !uid.equals(p.path("userId").asText())) {
+                if (!isPositiveId(uid) || (requireProfileId || p.hasNonNull("userId"))
+                    && !uid.equals(p.path("userId").asText())) {
                     throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid NetEase profile identity");
                 }
                 int vipType = p.path("vipType").asInt(acc.path("vipType").asInt(0));
@@ -1876,6 +1891,9 @@ public class NeteaseProvider implements
 
     private static RawResp checkEnvelope(SafeHttpClient.Response resp, JsonNode root) {
         int code = root.path("code").asInt(200);
+        if (code == 429) {
+            throw new MusicException(MusicErrorCode.RATE_LIMITED, "网易云请求过于频繁，请稍后重试", resp.retryAfter(), null);
+        }
         if (code == 301) {
             throw new MusicException(MusicErrorCode.REBIND_REQUIRED, "NetEase login required (301)");
         }
@@ -2296,6 +2314,34 @@ public class NeteaseProvider implements
             throw new MusicException(MusicErrorCode.AUTH_EXPIRED, "网易云未返回有效登录凭据 (MUSIC_U)，请改用扫码登录");
         }
         return cookie;
+    }
+
+    /** 只接收本人登录态与配套的 CSRF 值。禁止用粘贴的浏览器字段覆盖客户端或设备信息。 */
+    private static String importedCookie(String raw) {
+        if (raw == null || raw.length() > 8192 || raw.chars().anyMatch(c -> c < ' ' || c > '~')) {
+            throw invalidCookie();
+        }
+        String header = raw.trim();
+        if (header.regionMatches(true, 0, "Cookie:", 0, 7)) header = header.substring(7);
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (String part : header.split(";")) {
+            int equals = part.indexOf('=');
+            String name = (equals < 0 ? part : part.substring(0, equals)).trim();
+            if (!"MUSIC_U".equals(name) && !"__csrf".equals(name)) continue;
+            if (equals < 0 || fields.containsKey(name)) throw invalidCookie();
+            String value = part.substring(equals + 1).trim();
+            if (value.isEmpty() || value.length() > 4096
+                || value.chars().anyMatch(c -> c == ' ' || c == '"' || c == ',' || c == '\\')) {
+                throw invalidCookie();
+            }
+            fields.put(name, value);
+        }
+        if (!fields.containsKey("MUSIC_U")) throw invalidCookie();
+        return cookieHeader(fields);
+    }
+
+    private static MusicException invalidCookie() {
+        return new MusicException(MusicErrorCode.INVALID_ARGUMENT, "请填写包含 MUSIC_U 的有效单行网易云音乐 Cookie");
     }
 
     private String buildClientCookie(String baseCookie, String deviceId, String nmtid, boolean forWeapi) {

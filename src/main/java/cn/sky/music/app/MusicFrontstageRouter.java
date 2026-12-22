@@ -61,6 +61,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 import org.springdoc.core.fn.builders.operation.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
 import org.springframework.beans.factory.ObjectProvider;
@@ -118,6 +119,7 @@ public class MusicFrontstageRouter {
     private final RateLimiter limiter;
     private final ReactiveExtensionClient client;
     private final String pluginVersion;
+    private final @Nullable BindingNotificationService notifications;
     private final ExploreWebRequests exploreWeb = new ExploreWebRequests(System::nanoTime);
 
     public MusicFrontstageRouter(
@@ -130,7 +132,22 @@ public class MusicFrontstageRouter {
         RateLimiter limiter,
         ReactiveExtensionClient client
     ) {
-        this(registry, poolService, access, mediaProxy, guard, settings, limiter, client, null);
+        this(registry, poolService, access, mediaProxy, guard, settings, limiter, client, (PluginContext) null, null);
+    }
+
+    public MusicFrontstageRouter(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        MusicAccessService access,
+        MediaProxyHandler mediaProxy,
+        RequestGuard guard,
+        MusicSettings settings,
+        RateLimiter limiter,
+        ReactiveExtensionClient client,
+        ObjectProvider<PluginContext> pluginContextProvider
+    ) {
+        this(registry, poolService, access, mediaProxy, guard, settings, limiter, client,
+            pluginContextProvider == null ? null : pluginContextProvider.getIfAvailable(), null);
     }
 
     @Autowired
@@ -143,7 +160,25 @@ public class MusicFrontstageRouter {
         MusicSettings settings,
         RateLimiter limiter,
         ReactiveExtensionClient client,
-        ObjectProvider<PluginContext> pluginContextProvider
+        ObjectProvider<PluginContext> pluginContextProvider,
+        ObjectProvider<BindingNotificationService> notificationServiceProvider
+    ) {
+        this(registry, poolService, access, mediaProxy, guard, settings, limiter, client,
+            pluginContextProvider == null ? null : pluginContextProvider.getIfAvailable(),
+            notificationServiceProvider == null ? null : notificationServiceProvider.getIfAvailable());
+    }
+
+    MusicFrontstageRouter(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        MusicAccessService access,
+        MediaProxyHandler mediaProxy,
+        RequestGuard guard,
+        MusicSettings settings,
+        RateLimiter limiter,
+        ReactiveExtensionClient client,
+        @Nullable PluginContext pluginContext,
+        @Nullable BindingNotificationService notifications
     ) {
         this.registry = registry;
         this.poolService = poolService;
@@ -153,9 +188,10 @@ public class MusicFrontstageRouter {
         this.settings = settings;
         this.limiter = limiter;
         this.client = client;
-        PluginContext ctx = pluginContextProvider == null ? null : pluginContextProvider.getIfAvailable();
-        this.pluginVersion = (ctx != null && ctx.getVersion() != null && !ctx.getVersion().isBlank())
-            ? ctx.getVersion() : "1.0.0";
+        this.pluginVersion = (pluginContext != null && pluginContext.getVersion() != null
+            && !pluginContext.getVersion().isBlank())
+            ? pluginContext.getVersion() : "1.0.0";
+        this.notifications = notifications;
     }
 
     @Bean
@@ -469,7 +505,7 @@ public class MusicFrontstageRouter {
                         default -> Mono.error(new MusicException(MusicErrorCode.INVALID_REF,
                             "Unsupported catalog kind: " + ref.kind()));
                     };
-                    return resourceJson(auth, data.switchIfEmpty(Mono.error(
+                    return resourceJson(auth, trackPersonalRebindRejection(auth, data).switchIfEmpty(Mono.error(
                         new MusicException(MusicErrorCode.NOT_FOUND, "Catalog resource not found"))));
                 });
         });
@@ -504,7 +540,7 @@ public class MusicFrontstageRouter {
                     }
                     default -> Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Unknown catalog page"));
                 };
-                return resourceJson(auth, page);
+                return resourceJson(auth, trackPersonalRebindRejection(auth, page));
             });
         });
     }
@@ -548,7 +584,7 @@ public class MusicFrontstageRouter {
                         .getAlternateArtistName(ctx, id).map(item -> Map.of("item", item)).defaultIfEmpty(Map.of());
                     default -> Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Unknown track information view"));
                 };
-                return resourceJson(auth, data);
+                return resourceJson(auth, trackPersonalRebindRejection(auth, data));
             });
         });
     }
@@ -604,7 +640,7 @@ public class MusicFrontstageRouter {
                     var cap = auth.operation(cloud ? Operation.CLOUD_PLAYBACK : Operation.PLAYBACK, MusicProvider.PlaybackCapability.class);
                     var playback = cloud ? cap.resolveCloudPlay(auth.callerContext(), ref.itemId(), quality)
                         : cap.resolvePlay(auth.callerContext(), ref.itemId(), quality);
-                    return HttpSupport.requireResponse(playback)
+                    return trackPersonalRebindRejection(auth, HttpSupport.requireResponse(playback))
                         .doOnNext(resolution -> {
                             if (cloud && resolution.delivery() != null
                                 && (!(resolution.delivery() instanceof SameOriginMediaRef delivery)
@@ -615,6 +651,9 @@ public class MusicFrontstageRouter {
                                 throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Cloud playback requires a revocable media reference");
                             }
                         })
+                        .flatMap(res -> res.status() == PlayStatus.REBIND_REQUIRED
+                            ? markNonRefreshableBindingExpired(auth).onErrorComplete().thenReturn(res)
+                            : Mono.just(res))
                         .flatMap(res -> HttpSupport.okJson(access.toPlayDto(auth, res),
                             HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
                 });
@@ -627,8 +666,8 @@ public class MusicFrontstageRouter {
             guard.assertSameOrigin(req, "legacy playback");
             String quality = HttpSupport.singleQueryParam(req, "level");
             return resolveResource(req, ref)
-                .flatMap(auth -> HttpSupport.requireResponse(auth.operation(Operation.PLAYBACK,
-                    MusicProvider.PlaybackCapability.class).resolvePlay(auth.callerContext(), ref.itemId(), quality)))
+                .flatMap(auth -> trackPersonalRebindRejection(auth, HttpSupport.requireResponse(auth.operation(Operation.PLAYBACK,
+                    MusicProvider.PlaybackCapability.class).resolvePlay(auth.callerContext(), ref.itemId(), quality))))
                 .flatMap(result -> {
                     if (!(result.delivery() instanceof DirectHttpsUrl direct)
                         || (result.status() != PlayStatus.FULL && result.status() != PlayStatus.TRIAL)) {
@@ -656,8 +695,45 @@ public class MusicFrontstageRouter {
             if ("timed".equalsIgnoreCase(HttpSupport.singleQueryParam(req, "view"))) {
                 return renderTimedLyricJson(ref, req);
             }
-            return resolveResource(req, ref).flatMap(auth -> resourceJson(auth, lyricDocument(auth, ref)));
+            return resolveResource(req, ref).flatMap(auth -> resourceJson(auth,
+                trackPersonalRebindRejection(auth, lyricDocument(auth, ref))));
         });
+    }
+
+    private <T> Mono<T> trackPersonalRebindRejection(MusicAccessService.AuthorizedContext auth, Mono<T> source) {
+        if (auth == null || auth.callerContext() == null
+            || auth.callerContext().identityKind() != IdentityKind.USER) {
+            return source;
+        }
+        return source.onErrorResume(MusicException.class, error ->
+            error.errorCode() == MusicErrorCode.REBIND_REQUIRED
+                ? markNonRefreshableBindingExpired(auth).onErrorComplete().then(Mono.error(error))
+                : Mono.error(error));
+    }
+
+    private Mono<Void> markNonRefreshableBindingExpired(MusicAccessService.AuthorizedContext auth) {
+        if (auth == null || auth.callerContext() == null
+            || auth.callerContext().identityKind() != IdentityKind.USER) {
+            return Mono.empty();
+        }
+        boolean refreshable = auth.provider().capability(MusicProvider.AuthCapability.class)
+            .filter(MusicProvider.AuthCapability::supportsCredentialRefresh)
+            .isPresent();
+        if (refreshable) {
+            return Mono.empty();
+        }
+        String owner = auth.callerContext().ownerKey();
+        if (owner == null) {
+            return Mono.empty();
+        }
+        var binding = auth.poolSpec().getBindings().get(owner);
+        if (binding == null) {
+            return Mono.empty();
+        }
+        return poolService.requireRebindIfCurrent(auth.provider().descriptor().id(), owner, binding)
+            .flatMap(transitioned -> transitioned && notifications != null
+                ? notifications.notifyBindingExpired(auth.provider(), owner, binding)
+                : Mono.empty());
     }
 
     private Mono<LyricDocument> lyricDocument(MusicAccessService.AuthorizedContext auth, ResourceRef ref) {
@@ -787,7 +863,7 @@ public class MusicFrontstageRouter {
                 String pagePath = buildSharePath(ref, encodedRef);
                 String scope = accessScopeHeader(auth);
                 return settings.network().flatMap(net -> switch (ref.kind()) {
-                    case TRACK, CLOUD_TRACK -> cardTrack(auth, cap, ref)
+                    case TRACK, CLOUD_TRACK -> trackPersonalRebindRejection(auth, cardTrack(auth, cap, ref))
                         .flatMap(t -> {
                             String cover = access.resolveCoverUrl(auth, t.coverUrl(), t.coverProxyRef());
                             Map<String, Object> out = new LinkedHashMap<>();
@@ -809,7 +885,7 @@ public class MusicFrontstageRouter {
                             }
                             return HttpSupport.okJsonWithScope(out, auth.cacheControl(net.siteContentCacheSeconds()), scope);
                         });
-                    case ALBUM -> cap.getAlbum(auth.callerContext(), ref.itemId())
+                    case ALBUM -> trackPersonalRebindRejection(auth, cap.getAlbum(auth.callerContext(), ref.itemId()))
                         .flatMap(al -> {
                             String cover = access.resolveCoverUrl(auth, al.summary().coverUrl(), al.summary().coverProxyRef());
                             Map<String, Object> out = new LinkedHashMap<>();
@@ -831,7 +907,7 @@ public class MusicFrontstageRouter {
                             }
                             return HttpSupport.okJsonWithScope(out, auth.cacheControl(net.siteContentCacheSeconds()), scope);
                         });
-                    case PLAYLIST -> access.readPlaylist(auth, ref, cap, 0, legacy ? LEGACY_CARD_TRACK_LIMIT : 20)
+                    case PLAYLIST -> trackPersonalRebindRejection(auth, access.readPlaylist(auth, ref, cap, 0, legacy ? LEGACY_CARD_TRACK_LIMIT : 20))
                         .flatMap(pl -> {
                             String cover = access.resolveCoverUrl(auth, pl.summary().coverUrl(), pl.summary().coverProxyRef());
                             Map<String, Object> out = new LinkedHashMap<>();

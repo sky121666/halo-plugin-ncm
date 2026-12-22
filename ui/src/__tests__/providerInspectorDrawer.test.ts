@@ -12,9 +12,11 @@ const sdk = vi.hoisted(() => ({
   removeConsoleDenylist: vi.fn<Write>(),
   revokeConsoleBinding: vi.fn<Write>(),
   cancelConsoleReservation: vi.fn<Write>(),
+  verifyConsoleBinding: vi.fn<(params: Record<string, unknown>) => Promise<{ data: { outcome: string; message: string; status: string; notified: boolean; bindingId: string } }>>(),
 }))
 const toast = vi.hoisted(() => ({
   error: vi.fn<(message: string) => void>(),
+  warning: vi.fn<(message: string) => void>(),
   success: vi.fn<(message: string) => void>(),
 }))
 
@@ -35,6 +37,10 @@ vi.mock('@halo-dev/components', () => {
     vClosePopper: {},
     VLoading: { template: '<div role="status">加载中</div>' },
     VTabbar: empty,
+    VTag: {
+      props: { color: String, size: String, dot: Boolean },
+      template: `<span class="v-tag" :data-color="color" :data-dot="dot ? 'true' : undefined"><slot /></span>`,
+    },
     VPagination: {
       props: ['page', 'size'],
       template: `<button class="next" @click="$emit('update:page', page + 1)">{{ page }}/{{ size }}</button>`,
@@ -64,6 +70,7 @@ function provider(id: string) {
     displayName: '音源' + id,
     badge: { glyph: id, color: '#000' },
     accessModel: 'ACCOUNT_ONLY',
+    operations: ['PROFILE'],
   } as MusicProviderView
 }
 
@@ -73,6 +80,8 @@ function accounts(id: string, count = 1, label = id): { data: MusicAccountsAudit
     bindingId: 'binding-' + i,
     ownerKey: '用户' + label + i,
     status: 'ACTIVE' as const,
+    authFlowId: i === 0 ? 'cookie' : undefined,
+    verifiedAt: '2026-12-22T01:02:00Z',
   }))
   const reservations = [
     {
@@ -127,6 +136,23 @@ it('关闭 A 后打开 B，即使 A 忽略取消并更晚返回，三组列表�
   await view.setProps({ provider: provider('B') })
   await flushPromises()
   expect(view.text()).toContain('账号B0')
+  expect(view.get('.v-tag').text()).toBe('有效')
+  expect(view.get('.v-tag').attributes('data-color')).toBe('success')
+  expect(view.get('.v-tag').attributes('data-dot')).toBe('true')
+  expect(view.text()).toContain('Cookie')
+  sdk.verifyConsoleBinding.mockResolvedValueOnce({
+    data: { bindingId: 'binding-0', status: 'ACTIVE', outcome: 'VALID', notified: false, message: '账号登录状态有效' },
+  })
+  const verifyBtn = view.findAll('button').find((b) => b.text() === '立即验活')
+  expect(verifyBtn).toBeTruthy()
+  await verifyBtn!.trigger('click')
+  await flushPromises()
+  expect(sdk.verifyConsoleBinding).toHaveBeenCalledWith({
+    xMusicRequest: '1',
+    p: 'B',
+    musicAdminVerifyBindingRequest: { bindingId: 'binding-0' },
+  })
+  expect(toast.success).toHaveBeenCalledWith('账号登录状态有效')
   late.resolve(accounts('A'))
   await flushPromises()
   expect(view.get('header').text()).toContain('音源B')

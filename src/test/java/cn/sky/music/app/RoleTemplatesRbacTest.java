@@ -153,10 +153,18 @@ class RoleTemplatesRbacTest {
         List<Map<String, Object>> manageRules = loadRoleRules("plugin-music-v1-role-manage-providers");
         assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "get", "library-sync/status")).isTrue();
         assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "update", "library-sync/status")).isFalse();
+        assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "create", "providers/netease/accounts/verify")).isTrue();
+        assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "update", "providers/netease/accounts/verify")).isFalse();
+        assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "create", "notifications/test")).isTrue();
+        assertThat(haloRuleAllows(manageRules, "console.api.music.5ee.net", "get", "notifications/test")).isFalse();
 
         List<Map<String, Object>> featuredRules = loadRoleRules("plugin-music-v1-role-manage-featured");
         assertThat(haloRuleAllows(featuredRules, "console.api.music.5ee.net", "create", "featured-playlists/f1/refresh-metadata")).isTrue();
         assertThat(haloRuleAllows(authRules, "console.api.music.5ee.net", "create", "featured-playlists/f1/refresh-metadata")).isFalse();
+        assertThat(haloRuleAllows(authRules, "console.api.music.5ee.net", "create", "providers/netease/accounts/verify")).isFalse();
+        assertThat(haloRuleAllows(authRules, "console.api.music.5ee.net", "create", "notifications/test")).isFalse();
+        assertThat(haloRuleAllows(featuredRules, "console.api.music.5ee.net", "create", "providers/netease/accounts/verify")).isFalse();
+        assertThat(haloRuleAllows(featuredRules, "console.api.music.5ee.net", "create", "notifications/test")).isFalse();
     }
 
     @Test

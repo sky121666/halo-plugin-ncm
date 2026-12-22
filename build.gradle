@@ -138,6 +138,28 @@ if (!skipUi) {
 
 tasks.named('generatePluginComponentsIdx') {
     notCompatibleWithConfigurationCache('Invokes Task.project at execution time.')
+    dependsOn(tasks.named('processResources'))
+    outputs.upToDateWhen { false }
+    outputs.file(layout.buildDirectory.file('resources/main/META-INF/plugin-components.idx'))
+    doLast {
+        def idxFile = layout.buildDirectory.file('tmp/META-INF/plugin-components.idx').get().asFile
+        if (idxFile.exists()) {
+            copy {
+                from idxFile
+                into layout.buildDirectory.dir('resources/main/META-INF')
+            }
+        }
+    }
+}
+
+tasks.named('jar') {
+    filesMatching('META-INF/plugin-components.idx') {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+}
+
+tasks.named('compileTestJava') {
+    dependsOn(tasks.named('generatePluginComponentsIdx'))
 }
 
 halo {

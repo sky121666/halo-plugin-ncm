@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.7-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.8-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -18,13 +18,24 @@
 
 | 音源平台 | 游客浏览 / 试听 | 站点「精选歌单」 | 链接直贴解析 | 文章插歌卡片 | 个人绑定方式 | 逐字 / 歌词格式 |
 | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| 🔴 **网易云音乐** (`netease`) | ✅ 支持 | ✅ 游客可播 / 默认播 | ✅ 自动识别 | ✅ 支持 | 扫码 · 短信 · 密码 | `LRC` · `YRC` 逐字 |
+| 🔴 **网易云音乐** (`netease`) | ✅ 支持 | ✅ 游客可播 / 默认播 | ✅ 自动识别 | ✅ 支持 | 扫码 · 短信 · 密码 · 导入 Cookie | `LRC` · `YRC` 逐字 |
 | 🟢 **QQ 音乐** (`qq`) | 可浏览，部分整曲可播，片段试听需绑定 | 可展示、可设为默认，逐曲按访问者权限播放 | ✅ 自动识别 | ✅ 支持 | 微信 · 手机 QQ · QQ 音乐扫码 | `LRC` · `QRC` 逐字 |
 | 🔵 **酷狗音乐** (`kugou`) | ✅ 支持 | ✅ 游客可播 / 默认播 | ✅ 自动识别 | ✅ 支持 | 酷狗 App 扫码 · 短信 | `LRC` · `KRC` 逐字 |
 | 🟣 **OpenSubsonic / Navidrome** (`subsonic`) | 🛡️ 需展柜 | 🛡️ 开启 Showcase 展柜可播 | 手动选源 / ID | ✅ 支持 | 账号密码 · API Key（NAS） | `LRC` · 纯文本 |
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
+
+### v1.0.8 更新与升级
+
+> **本版本要求 Halo >=2.28.1。** 升级前请备份 Halo 数据库，升级后刷新已打开的音乐页和文章页。
+
+- **网易云 Cookie 登录**　个人中心 `/uc/music` 与音乐页 `/music` 新增网易云单行 Cookie（`MUSIC_U` / 可选 `__csrf`）手动导入，作为扫码 `429` 限流备选；验证通过后再加密保存，失败保留原绑定，并修复扫码同意态切换隔离。
+- **多音源失效检测与 Halo 原生通知**　全 5 大音源（网易云、QQ 音乐、酷狗、飞牛、OpenSubsonic）接入 Halo 原生通知事件 `plugin-ncm-binding-expired`（支持站内消息 / 邮件等通道与个人通知配置），新增绑定登录方式与上次验活时间展示；管理员可在「运行状态」发送测试通知或在音源抽屉对单条绑定「立即验活」；后台定时巡检默认关闭，避免 VPS 固定 IP 触发上游 `429` 风控。
+- **Halo 2.28 界面与明暗色细节**　全量对齐 Halo 2.28 明暗与主题色语义令牌，收敛状态页、账号卡片、抽屉列表与弹窗的文字噪点，复用 Halo 原生 `<VTag>`、`<InfoTip>` 与 SPA 路由跳转。
+- **开发模式组件索引修复**　修复开发热载下 `META-INF/plugin-components.idx` 未同步导致的 Halo 通知组件发现问题。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.8) · [账号失效通知与巡检](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.8/docs/站点管理.md#账号失效通知与巡检) · [流量统计](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.8/docs/站点管理.md#转发流量) · [同步与恢复](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.8/docs/配置同步快速接入.md) · [歌单与播放排障](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.8/docs/站点管理.md#歌单加载与播放排障)
 
 ### v1.0.7 更新与升级
 

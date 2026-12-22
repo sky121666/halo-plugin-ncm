@@ -168,7 +168,7 @@ public interface MusicProvider {
     }
 
     enum AuthFlowKind {
-        QR, SMS, PASSWORD, SERVER_FORM
+        QR, SMS, PASSWORD, SERVER_FORM, COOKIE
     }
 
     record AuthFlowDescriptor(

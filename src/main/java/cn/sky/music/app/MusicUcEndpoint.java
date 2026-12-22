@@ -64,6 +64,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springdoc.core.fn.builders.operation.Builder;
 import org.springdoc.webflux.core.fn.SpringdocRouteBuilder;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
@@ -118,6 +119,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
     private final RateLimiter limiter;
     private final byte[] riskTokenHmacKey;
     private final UserLibraryService libraryService;
+    private final BindingNotificationService notifications;
     private final BindingProfileService profiles;
 
     public MusicUcEndpoint(
@@ -135,7 +137,25 @@ public class MusicUcEndpoint implements CustomEndpoint {
     ) {
         this(registry, poolService, secretStore, client, access, guard, clock,
             musicNodeId, settings, limiter, riskTokenHmacKey,
-            new UserLibraryService(client, registry, access, settings, clock));
+            new UserLibraryService(client, registry, access, settings, clock), (BindingNotificationService) null);
+    }
+
+    public MusicUcEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        String musicNodeId,
+        MusicSettings settings,
+        RateLimiter limiter,
+        byte[] riskTokenHmacKey,
+        UserLibraryService libraryService
+    ) {
+        this(registry, poolService, secretStore, client, access, guard, clock,
+            musicNodeId, settings, limiter, riskTokenHmacKey, libraryService, (BindingNotificationService) null);
     }
 
     @Autowired
@@ -151,14 +171,36 @@ public class MusicUcEndpoint implements CustomEndpoint {
         MusicSettings settings,
         RateLimiter limiter,
         @Qualifier("riskTokenHmacKey") byte[] riskTokenHmacKey,
-        UserLibraryService libraryService
+        UserLibraryService libraryService,
+        ObjectProvider<BindingNotificationService> notificationServiceProvider
+    ) {
+        this(registry, poolService, secretStore, client, access, guard, clock,
+            musicNodeId, settings, limiter, riskTokenHmacKey, libraryService,
+            notificationServiceProvider == null ? null : notificationServiceProvider.getIfAvailable());
+    }
+
+    MusicUcEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        V1SecretStore secretStore,
+        ReactiveExtensionClient client,
+        MusicAccessService access,
+        RequestGuard guard,
+        MusicProvider.MusicClock clock,
+        String musicNodeId,
+        MusicSettings settings,
+        RateLimiter limiter,
+        byte[] riskTokenHmacKey,
+        UserLibraryService libraryService,
+        BindingNotificationService notifications
     ) {
         this.registry = registry;
         this.poolService = poolService;
         this.secretStore = secretStore;
         this.client = client;
         this.access = access;
-        this.profiles = new BindingProfileService(poolService, secretStore, access, guard);
+        this.notifications = notifications;
+        this.profiles = new BindingProfileService(poolService, secretStore, access, guard, notifications);
         this.guard = guard;
         this.clock = clock;
         this.musicNodeId = musicNodeId;
@@ -375,9 +417,13 @@ public class MusicUcEndpoint implements CustomEndpoint {
                     .onErrorResume(MusicException.class, error -> {
                         // A missing stored credential fails before the provider can check the profile.
                         if (error.errorCode() != MusicErrorCode.REBIND_REQUIRED) return Mono.error(error);
-                        return poolService.requireRebindIfCurrent(p, caller.ownerKey(), binding).then(Mono.empty());
+                        return poolService.requireRebindIfCurrent(p, caller.ownerKey(), binding)
+                            .flatMap(transitioned -> transitioned && notifications != null
+                                ? notifications.notifyBindingExpired(provider, caller.ownerKey(), binding)
+                                : Mono.empty())
+                            .then(Mono.empty());
                     })
-                    .flatMap(auth -> profiles.read(req, auth))
+                    .flatMap(auth -> profiles.read(req, auth, true))
                     .map(profile -> false).defaultIfEmpty(true)
                     .onErrorReturn(MusicException.class, true)
                     .flatMap(unavailable -> poolService.getOrCreatePool(p).map(current ->
@@ -406,8 +452,10 @@ public class MusicUcEndpoint implements CustomEndpoint {
             bd.put("status", b.getStatus().name());
             bd.put("profile", access.withProxiedProfileAvatar(
                 provider, spec, caller.ownerKey(), caller.roles(), b.getProfile()));
+            bd.put("authFlowId", b.getAuthFlowId());
             bd.put("boundAt", b.getBoundAt());
             bd.put("refreshedAt", b.getRefreshedAt());
+            bd.put("verifiedAt", b.getVerifiedAt());
             out.put("binding", bd);
         }
         if (r != null && r.activeAt(clock.now())) {
@@ -617,7 +665,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                     return Mono.error(new MusicException(MusicErrorCode.GONE, "Committed binding no longer active"));
                                 });
                             }
-                            // 基于服务端可信预留判定是否必须携带已签名的外站托管风控确认令牌
+                            // 按服务端预留的通道判断托管风险，不能由确认请求自行选择或降级。
                             return poolService.getOrCreatePool(p).flatMap(pool -> {
                                 Reservation trustedRes = pool.getSpec().getReservations().get(caller.ownerKey());
                                 if (trustedRes == null || !opId.equals(trustedRes.getOpId())) {
@@ -626,11 +674,11 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                 boolean requireRisk = provider.descriptor().authFlows().stream()
                                     .filter(f -> f.id().equalsIgnoreCase(trustedRes.getFlowId()))
                                     .findFirst()
-                                    .map(MusicProvider.AuthFlowDescriptor::requiresUpstreamServer)
+                                    .map(flow -> flow.requiresUpstreamServer() || flow.kind() == MusicProvider.AuthFlowKind.COOKIE)
                                     .orElse(trustedRes.getServerId() != null && !trustedRes.getServerId().isBlank());
                                 if (requireRisk && (riskToken == null || riskToken.isBlank())) {
                                     return Mono.error(new MusicException(MusicErrorCode.FORBIDDEN,
-                                        "Risk acknowledgement token is required for external server binding"));
+                                        "Risk acknowledgement token is required for this binding method"));
                                 }
                                 VerifiedRiskToken verified = (riskToken != null && !riskToken.isBlank())
                                     ? verifyRiskToken(riskToken, p, caller.ownerKey())
@@ -687,7 +735,10 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                                             confirmed.accountId(), ps));
                                                     }));
                                             })
-                                            .flatMap(b -> poolService.getOrCreatePool(p)
+                                            .flatMap(b -> (notifications == null
+                                                    ? Mono.empty()
+                                                    : notifications.ensureSubscribed(caller.username()).onErrorComplete())
+                                                .then(poolService.getOrCreatePool(p))
                                                 .flatMap(updatedPool -> bindingJsonResponse(provider, updatedPool.getSpec(), caller, b)));
                                     }));
                             });
@@ -781,11 +832,19 @@ public class MusicUcEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> meRead(ServerRequest req) {
-        boolean boundServerView = BOUND_SERVER_VIEWS.contains(req.pathVariable("view"));
+        String view = req.pathVariable("view");
+        boolean boundServerView = BOUND_SERVER_VIEWS.contains(view);
         return Mono.defer(() -> {
             String p = req.pathVariable("p");
             return resolveLibraryCaller(req, p, false, boundServerView, boundServerView)
-                .flatMap(auth -> personalJson(readLibraryView(req, p, auth)));
+                .flatMap(auth -> personalJson(readLibraryView(req, p, auth)
+                    .onErrorResume(MusicException.class, error -> {
+                        if (error.errorCode() != MusicErrorCode.REBIND_REQUIRED || "profile".equals(view)) {
+                            return Mono.error(error);
+                        }
+                        return profiles.markRejectedIfNonRefreshable(auth).onErrorComplete()
+                            .then(Mono.error(error));
+                    })));
         }).onErrorResume(error -> libraryError(error, boundServerView));
     }
 
@@ -927,7 +986,14 @@ public class MusicUcEndpoint implements CustomEndpoint {
             return readMapBody(req).flatMap(body -> {
                 LibraryWrite write = libraryWrite(action, method, body, registry.require(p));
                 return resolveLibraryCaller(req, p, true, write.serverRequired(), write.bindingRequired())
-                    .flatMap(auth -> personalJson(writeLibrary(auth, write)));
+                    .flatMap(auth -> personalJson(writeLibrary(auth, write)
+                        .onErrorResume(MusicException.class, error -> {
+                            if (error.errorCode() != MusicErrorCode.REBIND_REQUIRED) {
+                                return Mono.error(error);
+                            }
+                            return profiles.markRejectedIfNonRefreshable(auth).onErrorComplete()
+                                .then(Mono.error(error));
+                        })));
             });
         }).onErrorResume(error -> libraryError(error, true));
     }

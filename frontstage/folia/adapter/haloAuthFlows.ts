@@ -1,5 +1,5 @@
 // AGPL-3.0 · Data-driven multi-method auth flow helpers & descriptor registry for Halo /music frontstage
-// QR, SMS, password and server forms use the deployment's provider descriptors.
+// QR, SMS, password, cookie and server forms use the deployment's provider descriptors.
 
 import {
     getHaloRuntimeConfig,
@@ -182,6 +182,7 @@ export function normalizeHaloAuthFieldValue(field: string, raw: string): string 
 
 export function getFlowStartFields(flow: HaloAuthFlowDto): string[] {
     const fields = flow.fields ?? [];
+    if (flow.kind === 'COOKIE') return [];
     if (flow.kind === 'SMS') {
         return fields.filter(f => !isHaloSmsConfirmField(f));
     }
@@ -190,6 +191,7 @@ export function getFlowStartFields(flow: HaloAuthFlowDto): string[] {
 
 export function getFlowConfirmFields(flow: HaloAuthFlowDto): string[] {
     const fields = flow.fields ?? [];
+    if (flow.kind === 'COOKIE') return [...fields];
     if (flow.kind === 'SMS') {
         return fields.filter(f => isHaloSmsConfirmField(f));
     }
@@ -216,6 +218,7 @@ export function formatCompactFlowLabel(
 
     if (flow.kind === 'SMS' && kindCount <= 1) return '验证码';
     if (flow.kind === 'PASSWORD' && kindCount <= 1) return '密码';
+    if (flow.kind === 'COOKIE' && kindCount <= 1) return 'Cookie';
     if (flow.kind === 'QR') {
         if (kindCount === 1) return '扫码';
         const shortQr = stripped
@@ -303,10 +306,12 @@ export async function startHaloBinding(
     params: { flowId: string; serverId?: string; input?: Record<string, string> },
     ownerKey?: string,
 ): Promise<HaloBindingStartDto> {
+    // The reservation never needs an imported session, including direct Folia form submissions.
+    const input = Object.fromEntries(Object.entries(params.input ?? {}).filter(([key]) => key.toLowerCase() !== 'cookie'));
     const payload = JSON.stringify({
         flowId: params.flowId,
         ...(params.serverId ? { serverId: params.serverId } : {}),
-        input: params.input && Object.keys(params.input).length > 0 ? params.input : {},
+        input,
     });
     return await haloFetchJson<HaloBindingStartDto>(`${ucProviderBase(providerId)}/binding/start`, {
         method: 'POST', headers: bindingOwnerHeaders(ownerKey),
@@ -327,7 +332,7 @@ export async function confirmHaloBinding(
     ownerKey?: string,
 ): Promise<HaloBindingConfirmDto> {
     return await haloFetchJson<HaloBindingConfirmDto>(`${ucProviderBase(providerId)}/binding/confirm`, {
-        method: 'POST', headers: bindingOwnerHeaders(ownerKey),
+        method: 'POST', headers: bindingOwnerHeaders(ownerKey), mode: 'same-origin', redirect: 'manual', cache: 'no-store',
         body: JSON.stringify({
             opId: params.opId,
             ...(params.riskToken ? { riskToken: params.riskToken } : {}),

@@ -1247,6 +1247,13 @@ public class MusicAccessService {
         effective.put("authzEpoch", activeBinding != null ? activeBinding.getAuthzEpoch() : spec.getAuthzEpoch());
         if (activeBinding != null) {
             effective.put("bindingId", activeBinding.getBindingId());
+            effective.put("bindingStatus", activeBinding.getStatus().name());
+            if (activeBinding.getAuthFlowId() != null && !activeBinding.getAuthFlowId().isBlank()) {
+                effective.put("authFlowId", activeBinding.getAuthFlowId());
+            }
+            if (activeBinding.getVerifiedAt() != null) {
+                effective.put("verifiedAt", activeBinding.getVerifiedAt());
+            }
             if (activeBinding.getServerId() != null) {
                 effective.put("serverId", activeBinding.getServerId());
             }

@@ -33,6 +33,7 @@ import {
 import InfoTip from '@/components/InfoTip.vue'
 import {
   formatAccessModel,
+  formatAuthFlowLabel,
   formatBindingStatus,
   formatCapability,
   formatDateTime,
@@ -148,11 +149,11 @@ const bytePct = computed(() => {
   return Math.min(100, Math.round(((q.serializedBytes + q.reservedRevokeBytes) / q.maxPoolBytes) * 100))
 })
 
-function dotClass(status?: string): string {
-  if (status === 'ACTIVE') return 'wb-dot--ok'
-  if (status === 'PENDING_RECOVERY') return 'wb-dot--warn'
-  if (status === 'REBIND_REQUIRED') return 'wb-dot--danger'
-  return ''
+function statusTagColor(status?: string): 'success' | 'warning' | 'danger' | 'default' {
+  if (status === 'ACTIVE') return 'success'
+  if (status === 'PENDING_RECOVERY') return 'warning'
+  if (status === 'REBIND_REQUIRED') return 'danger'
+  return 'default'
 }
 
 function closeDialog() {
@@ -205,6 +206,31 @@ function handleMutated(source: Details) {
   if (details.value !== source || source.provider !== props.provider?.id) return
   void load()
   emit('mutated', source.provider)
+}
+
+async function verifyBinding(b: MusicAccountBindingAuditView) {
+  const source = details.value
+  const p = props.provider?.id
+  if (!source || !p || source.provider !== p) return
+  try {
+    const { data } = await musicConsoleApi.verifyConsoleBinding({
+      ...MUSIC_WRITE_HEADER,
+      p,
+      musicAdminVerifyBindingRequest: { bindingId: b.bindingId },
+    })
+    if (data.outcome === 'VALID') {
+      Toast.success(data.message || '账号登录状态有效')
+    } else if (data.outcome === 'INVALID') {
+      Toast.error(data.message || '登录状态已失效')
+    } else {
+      Toast.warning(data.message || '暂无法验证，已保留原状态')
+    }
+    if (props.provider?.id === p) {
+      await load()
+    }
+  } catch (e) {
+    Toast.error(formatApiError(e, '验活失败，请稍后重试'))
+  }
 }
 
 function openAction(
@@ -395,9 +421,9 @@ onBeforeUnmount(() => {
                 aria-label="状态筛选"
               >
                 <option value="ALL">全部</option>
-                <option value="ACTIVE">正常</option>
+                <option value="ACTIVE">有效</option>
                 <option value="PENDING_RECOVERY">恢复中</option>
-                <option value="REBIND_REQUIRED">需重绑</option>
+                <option value="REBIND_REQUIRED">已失效</option>
               </select>
             </div>
 
@@ -415,33 +441,43 @@ onBeforeUnmount(() => {
                 {{ query || statusFilter !== 'ALL' ? '无匹配账号' : '暂无绑定账号' }}
               </div>
               <div v-else class="wb-list-rows" style="max-height: none">
-                <div v-for="b in pagedBindings" :key="b.bindingId" class="wb-list-item" style="padding: 0.55rem 0.625rem">
-                  <div class="wb-row" style="flex: 1">
+                <div v-for="b in pagedBindings" :key="b.bindingId" class="wb-list-item wb-binding-row">
+                  <div class="wb-row" style="flex: 1; min-width: 0">
                     <VAvatar
                       :src="b.profile?.avatarUrl || undefined"
                       :alt="b.profile?.nickname || b.ownerKey"
                       size="sm"
                       circle
                     />
-                    <div class="wb-stack wb-trunc" style="gap: 0.1rem">
-                      <span class="wb-trunc" style="font-size: 0.8125rem; font-weight: 500">
-                        {{ b.profile?.nickname || b.accountId }}
-                      </span>
-                      <span class="wb-soft wb-trunc">{{ b.ownerKey }}</span>
+                    <div class="wb-stack wb-trunc" style="gap: 0.15rem">
+                      <div class="wb-row">
+                        <span class="wb-trunc" style="font-size: 0.8125rem; font-weight: 500">
+                          {{ b.profile?.nickname || b.accountId }}
+                        </span>
+                        <VTag size="sm" :color="statusTagColor(b.status)" dot>
+                          {{ formatBindingStatus(b.status) }}
+                        </VTag>
+                      </div>
+                      <div class="wb-binding-meta wb-soft">
+                        <span class="wb-trunc">{{ b.ownerKey }}</span>
+                        <span v-if="b.authFlowId">· {{ formatAuthFlowLabel(b.authFlowId) }}</span>
+                        <span class="wb-num">· {{ formatDateTime(b.verifiedAt || b.boundAt) }}</span>
+                      </div>
                     </div>
                   </div>
-                  <div class="wb-row">
-                    <span class="wb-soft wb-num">{{ formatDateTime(b.boundAt) }}</span>
-                    <span
-                      class="wb-dot"
-                      :class="dotClass(b.status)"
-                      :title="formatBindingStatus(b.status)"
-                    />
+                  <div class="wb-row" style="flex-shrink: 0">
                     <VDropdown>
                       <button type="button" class="wb-icon-btn" aria-label="更多操作">
                         <RiMore2Fill />
                       </button>
                       <template #popper>
+                        <VDropdownItem
+                          v-if="props.provider?.operations?.includes('PROFILE')"
+                          v-close-popper
+                          @click="verifyBinding(b)"
+                        >
+                          立即验活
+                        </VDropdownItem>
                         <VDropdownItem
                           v-close-popper
                           @click="openAction(b)"

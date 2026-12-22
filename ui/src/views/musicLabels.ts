@@ -38,9 +38,9 @@ const CAPABILITY_MAP: Record<string, string> = {
 }
 
 const BINDING_STATUS_MAP: Record<string, string> = {
-  ACTIVE: '正常',
+  ACTIVE: '有效',
   PENDING_RECOVERY: '恢复中',
-  REBIND_REQUIRED: '需重绑',
+  REBIND_REQUIRED: '已失效',
   EXPIRED: '已过期',
   REVOKED: '已撤销',
   DISABLED: '已停用',
@@ -128,6 +128,32 @@ export function formatPollState(state?: string): string {
 
 export function formatFieldLabel(field: string): string {
   return FIELD_LABEL_MAP[field.toLowerCase()] ?? field
+}
+
+export function formatAuthFlowLabel(flowId?: string | null): string {
+  if (!flowId) return ''
+  switch (flowId.trim().toLowerCase()) {
+    case 'cookie':
+      return 'Cookie'
+    case 'qr':
+      return '扫码'
+    case 'qqmusic':
+      return 'QQ 音乐扫码'
+    case 'qq':
+      return '手机 QQ 扫码'
+    case 'wechat':
+      return '微信扫码'
+    case 'ptlogin':
+      return 'QQ 网页扫码'
+    case 'sms':
+      return '验证码'
+    case 'password':
+      return '密码'
+    case 'apikey':
+      return 'API Key'
+    default:
+      return flowId.trim()
+  }
 }
 
 export function formatResourceKind(kind?: string): string {
