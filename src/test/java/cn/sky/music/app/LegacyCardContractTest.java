@@ -154,7 +154,54 @@ class LegacyCardContractTest {
             .jsonPath("$.tracks").doesNotExist();
     }
 
-    private static final class KeepCatalog implements MusicProvider, MusicProvider.CatalogCapability,
+    @Test
+    void legacyCardAndLyricEndpointsEnforcePublicRateLimit() {
+        var fake = new FakeExtensionClient();
+        byte[] key = new byte[32];
+        var secretStore = new V1SecretStore(fake.client(), SecretBox.fromMasterKeys("k1", Map.of("k1", key)));
+        var poolService = new AccountPoolService(fake.client(), secretStore, () -> NOW, PoolAdmission.defaults(), "node-1");
+        var limitedCatalog = new KeepCatalogWithLyrics();
+        var registry = new ProviderRegistry(List.of(limitedCatalog));
+        var access = new MusicAccessService(registry, poolService, secretStore, fake.client(),
+            new MediaTicketService(MediaTicketService.randomKey(), () -> NOW), () -> NOW);
+        var guard = new RequestGuard(fake.client(), null);
+        var tightNet = new MusicSettings.Network("", false, List.of(), 1, 1, 120, 30, 300, 600, 16, 2);
+        var settings = new MusicSettings(null) {
+            @Override
+            public Mono<Network> network() {
+                return Mono.just(tightNet);
+            }
+        };
+        var front = new MusicFrontstageRouter(registry, poolService, access,
+            new MediaProxyHandler(access, guard, settings, request -> Mono.error(new AssertionError("Unexpected HTTP"))),
+            guard, settings, new RateLimiter(1024, () -> NOW), fake.client());
+        var legacy = new LegacyNcmCardAdapter(front);
+        var limitedWeb = WebTestClient.bindToRouterFunction(legacy.legacyNcmRoutes()).build();
+
+        limitedWeb.get().uri("/music/card/song/97773").exchange().expectStatus().isOk();
+        limitedWeb.get().uri("/music/card/song/97773").exchange().expectStatus().isEqualTo(429);
+
+        limitedWeb.get().uri("/music/lyric/97773").exchange().expectStatus().isOk();
+        limitedWeb.get().uri("/music/lyric/97773").exchange().expectStatus().isEqualTo(429);
+    }
+
+    private static final class KeepCatalogWithLyrics extends KeepCatalog implements MusicProvider.LyricsCapability {
+        @Override
+        public Set<Operation> operations() {
+            return Set.of(Operation.TRACK_DETAIL, Operation.ALBUM_DETAIL, Operation.PLAYLIST_DETAIL,
+                Operation.PLAYBACK, Operation.LYRICS);
+        }
+
+        @Override
+        public Mono<cn.sky.music.spi.model.MusicModels.LyricDocument> getLyrics(CallerContext ctx, String trackId) {
+            return Mono.just(new cn.sky.music.spi.model.MusicModels.LyricDocument(
+                new ResourceRef(PROVIDER, null, ResourceKind.TRACK, trackId), false, false,
+                List.of(new cn.sky.music.spi.model.MusicModels.LyricTrack(
+                    "orig", "main", "lrc", "1", "ms", "[00:01.00]hello", "hello", null))));
+        }
+    }
+
+    private static class KeepCatalog implements MusicProvider, MusicProvider.CatalogCapability,
         MusicProvider.PlaybackCapability {
 
         private final AtomicInteger playRequests = new AtomicInteger();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { VPopover } from '@halo-dev/components'
 import RiInformationLine from '~icons/ri/information-line'
 
 const props = withDefaults(
@@ -13,78 +13,25 @@ const props = withDefaults(
     placement: 'top',
   },
 )
-
-const open = ref(false)
-let enterTimer: number | null = null
-let leaveTimer: number | null = null
-
-function clearTimers() {
-  if (enterTimer !== null) {
-    window.clearTimeout(enterTimer)
-    enterTimer = null
-  }
-  if (leaveTimer !== null) {
-    window.clearTimeout(leaveTimer)
-    leaveTimer = null
-  }
-}
-
-function scheduleOpen() {
-  clearTimers()
-  enterTimer = window.setTimeout(() => {
-    open.value = true
-  }, 360)
-}
-
-function scheduleClose() {
-  clearTimers()
-  leaveTimer = window.setTimeout(() => {
-    open.value = false
-  }, 240)
-}
-
-function toggleClick() {
-  clearTimers()
-  open.value = !open.value
-}
-
-function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && open.value) {
-    clearTimers()
-    open.value = false
-  }
-}
-
-onBeforeUnmount(clearTimers)
 </script>
 
 <template>
-  <span
-    class="wb-infotip"
-    @mouseenter="scheduleOpen"
-    @mouseleave="scheduleClose"
-    @keydown="onKeydown"
-  >
-    <button
-      type="button"
-      class="wb-infotip-btn"
-      :aria-label="props.label"
-      :aria-expanded="open"
-      @click.stop="toggleClick"
-      @focus="open = true"
-      @blur="scheduleClose"
-    >
-      <RiInformationLine aria-hidden="true" />
-    </button>
-    <Transition name="wb-tip">
-      <span
-        v-if="open"
-        role="tooltip"
-        class="wb-infotip-pop"
-        :class="{ 'wb-infotip-pop--bottom': props.placement === 'bottom' }"
-      >
-        {{ props.text }}
-      </span>
-    </Transition>
+  <span class="wb-infotip">
+    <VPopover :placement="props.placement" :arrow="true" content-class="wb-infotip-popover">
+      <template #default="{ open }">
+        <button
+          type="button"
+          class="wb-infotip-btn"
+          :aria-label="props.label"
+          :aria-expanded="open"
+          @click.stop
+        >
+          <RiInformationLine aria-hidden="true" />
+        </button>
+      </template>
+      <template #content>
+        <span class="wb-infotip-text">{{ props.text }}</span>
+      </template>
+    </VPopover>
   </span>
 </template>

@@ -46,6 +46,12 @@ vi.mock('@halo-dev/components', async () => {
         () =>
           h('header', slots.actions?.()),
     }),
+    VPageShell: defineComponent({
+      setup:
+        (_, { slots }) =>
+        () =>
+          h('div', { class: 'v-page' }, [slots.header?.(), slots.default?.()]),
+    }),
     VButton: defineComponent({
       props: ['label'],
       setup:
@@ -83,7 +89,6 @@ vi.mock('@halo-dev/components', async () => {
         () =>
           h('button', { type: 'button', onClick: () => emit('click') }, slots.default?.()),
     }),
-    vClosePopper: {},
     Toast: toast,
     Dialog: { warning: confirmRelease },
   }

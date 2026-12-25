@@ -13,7 +13,6 @@ import {
   VPagination,
   VSpace,
   VTag,
-  vClosePopper,
 } from '@halo-dev/components'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import RiAddLine from '~icons/ri/add-line'
@@ -65,6 +64,8 @@ const loading = ref(false)
 const busy = ref(false)
 const loadError = ref('')
 let pollTimer: number | null = null
+let pollController: AbortController | null = null
+let pollInFlight = false
 let resolveSeq = 0
 let peekSeq = 0
 
@@ -510,41 +511,79 @@ function pct(part: number, total: number): string {
 
 function stopPolling() {
   if (pollTimer !== null) {
-    window.clearInterval(pollTimer)
+    window.clearTimeout(pollTimer)
     pollTimer = null
   }
+  pollController?.abort()
+  pollController = null
+  pollInFlight = false
 }
 
-function ensurePolling() {
-  if (!Object.values(jobs).some((j) => j.state === 'RUNNING')) {
+function hasRunningJobs() {
+  return Object.values(jobs).some((j) => j.state === 'RUNNING')
+}
+
+async function pollTick(controller: AbortController) {
+  const { signal } = controller
+  if (signal.aborted || pollController !== controller || pollInFlight) return
+  const running = Object.entries(jobs).filter(([, j]) => j.state === 'RUNNING')
+  if (running.length === 0) {
     stopPolling()
     return
   }
-  if (pollTimer !== null) return
-  pollTimer = window.setInterval(async () => {
-    const running = Object.entries(jobs).filter(([, j]) => j.state === 'RUNNING')
-    if (running.length === 0) {
-      stopPolling()
-      return
-    }
-    let anyDone = false
+  pollInFlight = true
+  let anyDone = false
+  try {
     for (const [fid, j] of running) {
+      if (signal.aborted || pollController !== controller) return
       try {
-        const { data } = await musicConsoleApi.getConsolePreflightJob({ jobId: j.jobId })
+        const { data } = await musicConsoleApi.getConsolePreflightJob(
+          { jobId: j.jobId },
+          { signal },
+        )
+        if (signal.aborted || pollController !== controller) return
         jobs[fid] = data
         if (data.state !== 'RUNNING') anyDone = true
       } catch {
+        if (signal.aborted || pollController !== controller) return
         // retry next tick
       }
     }
-    if (anyDone) {
+    if (anyDone && !signal.aborted && pollController === controller) {
       try {
-        const { data } = await musicConsoleApi.listConsoleFeaturedPlaylists()
+        const { data } = await musicConsoleApi.listConsoleFeaturedPlaylists({ signal })
+        if (signal.aborted || pollController !== controller) return
         items.value = (data.items ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder)
       } catch {
         // ignore
       }
     }
+  } finally {
+    if (pollController === controller) {
+      pollInFlight = false
+      if (!signal.aborted && hasRunningJobs()) {
+        pollTimer = window.setTimeout(() => {
+          pollTimer = null
+          void pollTick(controller)
+        }, 1500)
+      } else {
+        stopPolling()
+      }
+    }
+  }
+}
+
+function ensurePolling() {
+  if (!hasRunningJobs()) {
+    stopPolling()
+    return
+  }
+  if (pollController !== null) return
+  const controller = new AbortController()
+  pollController = controller
+  pollTimer = window.setTimeout(() => {
+    pollTimer = null
+    void pollTick(controller)
   }, 1500)
 }
 
@@ -630,7 +669,7 @@ onBeforeUnmount(stopPolling)
           <span
             v-else
             class="wb-glyph wb-glyph--lg"
-            :style="{ backgroundColor: providerOf(quickPreview.providerId)?.badge.color || 'var(--ui-color-neutral, #64748b)' }"
+            :style="{ backgroundColor: providerOf(quickPreview.providerId)?.badge.color || 'var(--ui-color-neutral)' }"
           >
             {{ providerOf(quickPreview.providerId)?.badge.glyph || '音' }}
           </span>
@@ -748,7 +787,7 @@ onBeforeUnmount(stopPolling)
         <span
           v-else
           class="wb-glyph wb-glyph--lg"
-          :style="{ backgroundColor: providerOf(item.providerId)?.badge.color || 'var(--ui-color-neutral, #64748b)' }"
+          :style="{ backgroundColor: providerOf(item.providerId)?.badge.color || 'var(--ui-color-neutral)' }"
         >
           {{ providerOf(item.providerId)?.badge.glyph || '音' }}
         </span>
@@ -838,25 +877,24 @@ onBeforeUnmount(stopPolling)
             <RiMore2Fill />
           </button>
           <template #popper>
-            <VDropdownItem v-close-popper @click="openEdit(item)">编辑</VDropdownItem>
-            <VDropdownItem v-close-popper @click="refreshMetadata(item)">同步元信息</VDropdownItem>
+            <VDropdownItem @click="openEdit(item)">编辑</VDropdownItem>
+            <VDropdownItem @click="refreshMetadata(item)">同步元信息</VDropdownItem>
             <template v-if="providerOf(item.providerId)?.supportsGuestPreflight">
               <VDropdownItem
                 v-if="jobs[item.id]?.state !== 'RUNNING'"
-                v-close-popper
                 @click="startPreflight(item)"
               >
                 {{ jobs[item.id]?.state === 'CANCELED' ? '续跑预检' : '游客预检' }}
               </VDropdownItem>
-              <VDropdownItem v-else v-close-popper @click="cancelPreflight(item.id)">
+              <VDropdownItem v-else @click="cancelPreflight(item.id)">
                 停止预检
               </VDropdownItem>
-              <VDropdownItem v-if="healthOf(item)" v-close-popper @click="detailItem = item">
+              <VDropdownItem v-if="healthOf(item)" @click="detailItem = item">
                 预检明细
               </VDropdownItem>
             </template>
             <VDropdownDivider />
-            <VDropdownItem v-close-popper type="danger" @click="removeItem(item)">删除</VDropdownItem>
+            <VDropdownItem type="danger" @click="removeItem(item)">删除</VDropdownItem>
           </template>
         </VDropdown>
       </div>

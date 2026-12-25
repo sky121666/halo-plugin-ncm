@@ -12,9 +12,8 @@ import {
   VPagination,
   VTabbar,
   VTag,
-  vClosePopper,
 } from '@halo-dev/components'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import RiCloseLine from '~icons/ri/close-line'
 import RiMore2Fill from '~icons/ri/more-2-fill'
 import RiRefreshLine from '~icons/ri/refresh-line'
@@ -52,6 +51,8 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
+const drawerRef = ref<HTMLElement | null>(null)
+let previouslyFocused: HTMLElement | null = null
 const tab = ref<'accounts' | 'metrics'>('accounts')
 const poolSub = ref<'bindings' | 'reservations' | 'denylist'>('bindings')
 const query = ref('')
@@ -309,15 +310,32 @@ watch([poolSub, query, statusFilter], () => {
   page.value = 1
 })
 
+function restoreFocus() {
+  const target = previouslyFocused
+  previouslyFocused = null
+  if (target && target.isConnected && typeof target.focus === 'function') {
+    target.focus()
+  }
+}
+
 watch(
   () => props.provider?.id,
-  () => {
+  (nextId, prevId) => {
     query.value = ''
     statusFilter.value = 'ALL'
     poolSub.value = 'bindings'
     tab.value = 'accounts'
     size.value = 10
     void load()
+    if (nextId && !prevId) {
+      previouslyFocused =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+      void nextTick(() => {
+        drawerRef.value?.focus()
+      })
+    } else if (!nextId && prevId) {
+      restoreFocus()
+    }
   },
   { immediate: true },
 )
@@ -325,6 +343,7 @@ watch(
 onMounted(() => window.addEventListener('keydown', onEsc))
 onBeforeUnmount(() => {
   clearDetails()
+  restoreFocus()
   window.removeEventListener('keydown', onEsc)
 })
 </script>
@@ -334,9 +353,17 @@ onBeforeUnmount(() => {
     <div
       v-if="props.provider"
       class="music-scope wb-drawer-mask"
+      data-halo-overlay
       @click.self="close"
     >
-      <aside class="wb-drawer" role="dialog" :aria-label="props.provider.displayName">
+      <aside
+        ref="drawerRef"
+        class="wb-drawer"
+        role="dialog"
+        aria-modal="true"
+        tabindex="-1"
+        :aria-label="props.provider.displayName"
+      >
         <header class="wb-drawer-head">
           <div class="wb-row">
             <span
@@ -473,19 +500,16 @@ onBeforeUnmount(() => {
                       <template #popper>
                         <VDropdownItem
                           v-if="props.provider?.operations?.includes('PROFILE')"
-                          v-close-popper
                           @click="verifyBinding(b)"
                         >
                           立即验活
                         </VDropdownItem>
                         <VDropdownItem
-                          v-close-popper
                           @click="openAction(b)"
                         >
                           强制解绑
                         </VDropdownItem>
                         <VDropdownItem
-                          v-close-popper
                           type="danger"
                           @click="openAction(b, true)"
                         >

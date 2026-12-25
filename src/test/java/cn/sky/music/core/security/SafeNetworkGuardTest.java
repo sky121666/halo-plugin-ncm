@@ -69,4 +69,45 @@ class SafeNetworkGuardTest {
                 .isInstanceOf(MusicException.class);
         }
     }
+
+    @Test
+    void cidrParseAndHostLiteralGuardRejectNonStrictAndObfuscatedIpsWithoutDns() {
+        var publicOnly = new ServerTrustPolicy(URI.create("https://music.example.com"), false, List.of(), Set.of());
+
+        // Cidr.parse 绝不解析域名、非严格 IPv4 或非法前缀
+        for (String badCidr : List.of(
+            "nonexistent.invalid/24",
+            "example.com/32",
+            "1.2.3.4.5/24",
+            "0x7f000001/32",
+            "0177.0.0.1/32",
+            "127.0.0.1/abc",
+            "127.0.0.1/33")) {
+            assertThatThrownBy(() -> Cidr.parse(badCidr))
+                .as("Cidr.parse must reject %s", badCidr)
+                .isInstanceOf(MusicException.class);
+        }
+
+        // assertHostLiteralAllowed 拦截十六进制、八进制、单整数、缩略与多段数字字面量
+        for (String badUrl : List.of(
+            "http://0x7f000001/",
+            "http://0x7f.0.0.1/",
+            "http://0177.0.0.1/",
+            "http://2130706433/",
+            "http://127.1/",
+            "http://1.2.3.4.5/",
+            "http://127.0.0.1/",
+            "http://[::1]/",
+            "http://localhost/")) {
+            assertThatThrownBy(() -> SafeNetworkGuard.assertHostLiteralAllowed(URI.create(badUrl), publicOnly))
+                .as("assertHostLiteralAllowed must reject %s", badUrl)
+                .isInstanceOf(MusicException.class);
+        }
+
+        // 正常公网域名和严格公网 IP 字面量放行
+        assertThatCode(() -> SafeNetworkGuard.assertHostLiteralAllowed(
+            URI.create("https://music.example.com/api"), publicOnly)).doesNotThrowAnyException();
+        assertThatCode(() -> SafeNetworkGuard.assertHostLiteralAllowed(
+            URI.create("https://93.184.216.34/api"), publicOnly)).doesNotThrowAnyException();
+    }
 }

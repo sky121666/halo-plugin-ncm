@@ -129,14 +129,56 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(formatApiError(lanErr, '更新失败')).toContain('允许内网')
   })
 
-  it('enforces low-noise CSS craft: zero !important, reduced-motion, superellipse, CJK switches', () => {
+  it('enforces low-noise CSS craft: zero !important, reduced-motion, superellipse, CJK switches, and Halo 2.28 layering/tokens', () => {
     const css = readFileSync(resolve(import.meta.dirname, '../views/consoleLayout.css'), 'utf8')
     const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
     expect(cssNoComments).not.toContain('!important')
+    expect(cssNoComments).toContain('@layer halo-plugins.plugin-ncm')
+    expect(cssNoComments).toContain('--plugin-ncm-bg')
+    expect(cssNoComments).not.toContain('--w-')
+    expect(cssNoComments).not.toContain('#fff')
+    expect(cssNoComments).not.toContain('#000')
     expect(cssNoComments).toContain('text-autospace')
     expect(cssNoComments).toContain('scrollbar-gutter: stable')
     expect(cssNoComments).toContain('prefers-reduced-motion: reduce')
     expect(cssNoComments).toContain('corner-shape: superellipse(1.25)')
+
+    const audioDeliverySrc = readFileSync(
+      resolve(import.meta.dirname, '../views/providers/ProviderAudioDelivery.vue'),
+      'utf8',
+    )
+    expect(audioDeliverySrc).toContain('@layer halo-plugins.plugin-ncm')
+    expect(audioDeliverySrc).toContain('data-halo-overlay')
+    expect(audioDeliverySrc).not.toContain('#18181b')
+    expect(audioDeliverySrc).not.toContain('#fafafa')
+    expect(audioDeliverySrc).not.toContain('--w-')
+
+    const trafficSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/providers/ProviderTraffic.vue'),
+      'utf8',
+    )
+    expect(trafficSrc).toContain('@layer halo-plugins.plugin-ncm')
+    expect(trafficSrc).not.toContain('--w-')
+
+    const infoTipSrc = readFileSync(
+      resolve(import.meta.dirname, '../components/InfoTip.vue'),
+      'utf8',
+    )
+    expect(infoTipSrc).toContain('VPopover')
+
+    const shellSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/MusicConsoleShell.vue'),
+      'utf8',
+    )
+    expect(shellSrc).toContain('VPageShell')
+
+    const ucViewSrc = readFileSync(
+      resolve(import.meta.dirname, '../views/UcBindingView.vue'),
+      'utf8',
+    )
+    expect(ucViewSrc).toContain('VPageShell')
+    expect(ucViewSrc).not.toContain('vClosePopper')
+    expect(ucViewSrc).not.toContain('v-close-popper')
   })
 
   it('keeps official Halo capabilities, workbench interactions, and zero provider hardcoding', () => {

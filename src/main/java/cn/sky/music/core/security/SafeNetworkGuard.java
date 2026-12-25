@@ -324,10 +324,16 @@ public final class SafeNetworkGuard {
         };
     }
 
-    /** 若 URI 主机为 IPv4/IPv6 字面量（绕过 DNS 解析），立即按信任策略校验。 */
+    /** 若 URI 主机为 IPv4/IPv6 字面量（绕过 DNS 解析），立即按信任策略校验；绝不触发同步阻塞 DNS。 */
     public static void assertHostLiteralAllowed(URI uri, ServerTrustPolicy policy) {
-        if (uri == null || uri.getHost() == null) return;
+        if (uri == null) return;
         String host = uri.getHost();
+        if (host == null) {
+            if (uri.getRawAuthority() != null && !uri.getRawAuthority().isBlank()) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid or non-standard IP literal host");
+            }
+            return;
+        }
         if (host.startsWith("[") && host.endsWith("]")) {
             host = host.substring(1, host.length() - 1);
         }
@@ -341,28 +347,58 @@ public final class SafeNetworkGuard {
             throw new MusicException(MusicErrorCode.FORBIDDEN,
                 "Blocked reserved/loopback/metadata IP address");
         }
-        if (isIpLiteral(host)) {
-            try {
-                assertConnectAddressAllowed(InetAddress.getByName(host), policy);
-            } catch (UnknownHostException e) {
-                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid IP literal host", e);
-            }
+        InetAddress strictIp = parseIpLiteralOrNull(host);
+        if (strictIp != null) {
+            assertConnectAddressAllowed(strictIp, policy);
+            return;
+        }
+        if (isNonStandardIpLiteral(host)) {
+            throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid or non-standard IP literal host");
         }
     }
 
-    private static boolean isIpLiteral(String host) {
+    /**
+     * 识别非标准或混淆 IP 字面量（非法 IPv6、非法多段纯数字点串如 {@code 1.2.3.4.5}、
+     * 十六进制如 {@code 0x7f000001} / {@code 0x7f.0.0.1}、八进制如 {@code 0177.0.0.1}、
+     * 单整数或缩略 IPv4 如 {@code 2130706433} / {@code 127.1}），用于在触发 DNS 前直接拒绝。
+     */
+    private static boolean isNonStandardIpLiteral(String host) {
         if (host == null || host.isEmpty()) return false;
-        if (host.indexOf(':') >= 0) return true; // IPv6 literal
-        // IPv4 dotted quad or decimal/hex numeric shorthand
-        boolean allDigitsAndDots = true;
-        for (int i = 0; i < host.length(); i++) {
-            char c = host.charAt(i);
-            if (!((c >= '0' && c <= '9') || c == '.')) {
-                allDigitsAndDots = false;
+        if (host.indexOf(':') >= 0) return true; // 含冒号但未通过严格 IPv6 校验
+        String trimmed = host;
+        while (trimmed.endsWith(".")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        if (trimmed.isEmpty()) return false;
+        String[] parts = trimmed.split("\\.", -1);
+        boolean allNumericOrHex = true;
+        for (String part : parts) {
+            if (!isNumericOrHexIpv4Segment(part)) {
+                allNumericOrHex = false;
                 break;
             }
         }
-        return allDigitsAndDots;
+        return allNumericOrHex;
+    }
+
+    private static boolean isNumericOrHexIpv4Segment(String segment) {
+        if (segment.isEmpty()) return false;
+        if (segment.length() > 2 && segment.charAt(0) == '0' && (segment.charAt(1) == 'x' || segment.charAt(1) == 'X')) {
+            for (int i = 2; i < segment.length(); i++) {
+                char c = segment.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     static void verifyPinnedLeaf(X509Certificate[] chain, Set<String> pins) throws CertificateException {
@@ -392,14 +428,10 @@ public final class SafeNetworkGuard {
         if (sans == null || sans.isEmpty()) {
             throw new CertificateException("Pinned server certificate missing Subject Alternative Name (SAN) for " + host);
         }
-        boolean ipPeer = isIpLiteral(host);
-        InetAddress peerIp = null;
-        if (ipPeer) {
-            try {
-                peerIp = normalize(InetAddress.getByName(host));
-            } catch (UnknownHostException e) {
-                throw new CertificateException("Invalid peer IP host", e);
-            }
+        InetAddress peerIp = parseIpLiteralOrNull(host);
+        boolean ipPeer = peerIp != null;
+        if (!ipPeer && isNonStandardIpLiteral(host)) {
+            throw new CertificateException("Invalid peer IP host: " + host);
         }
         String hostLower = host.toLowerCase(Locale.ROOT);
         for (List<?> entry : sans) {
@@ -407,12 +439,9 @@ public final class SafeNetworkGuard {
             if (!ipPeer && type == 2 && entry.get(1) instanceof String dnsName) {
                 if (matchesDnsSan(hostLower, dnsName.toLowerCase(Locale.ROOT))) return;
             } else if (ipPeer && type == 7 && entry.get(1) instanceof String ipStr) {
-                try {
-                    if (Arrays.equals(peerIp.getAddress(), normalize(InetAddress.getByName(ipStr)).getAddress())) {
-                        return;
-                    }
-                } catch (UnknownHostException ignored) {
-                    // ignore malformed SAN entry
+                InetAddress sanIp = parseIpLiteralOrNull(ipStr);
+                if (sanIp != null && Arrays.equals(peerIp.getAddress(), sanIp.getAddress())) {
+                    return;
                 }
             }
         }
@@ -486,18 +515,28 @@ public final class SafeNetworkGuard {
             }
         }
         public static Cidr parse(String text) {
+            if (text == null) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR: null");
+            }
             String trimmed = text.trim();
             int slash = trimmed.indexOf('/');
             String host = slash >= 0 ? trimmed.substring(0, slash) : trimmed;
-            final InetAddress parsed;
-            try {
-                parsed = normalize(InetAddress.getByName(host));
-            } catch (UnknownHostException e) {
-                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR IP: " + text, e);
+            InetAddress parsed = parseIpLiteralOrNull(host);
+            if (parsed == null) {
+                throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR IP: " + text);
             }
             byte[] bytes = parsed.getAddress();
             int maxBits = bytes.length * 8;
-            int prefix = slash >= 0 ? Integer.parseInt(trimmed.substring(slash + 1)) : maxBits;
+            final int prefix;
+            if (slash >= 0) {
+                try {
+                    prefix = Integer.parseInt(trimmed.substring(slash + 1));
+                } catch (NumberFormatException e) {
+                    throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR prefix: " + text, e);
+                }
+            } else {
+                prefix = maxBits;
+            }
             if (prefix < 0 || prefix > maxBits) {
                 throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR prefix: " + text);
             }

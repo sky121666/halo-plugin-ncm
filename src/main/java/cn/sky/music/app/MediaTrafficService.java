@@ -269,21 +269,24 @@ public class MediaTrafficService {
         }
         var totals = new HashMap<Key, Amount>();
         var receipts = new ArrayList<String>();
-        config.getData().forEach((name, value) -> {
-            if ("receipts".equals(name)) {
-                receipts.addAll(Arrays.asList(value.split(",", MAX_WRITERS + 1)));
-                if (receipts.size() > MAX_WRITERS) throw new IllegalArgumentException("Invalid receipt count");
-                return;
-            }
-            String[] parts = name.split("\\.", 2);
-            if (parts.length != 2) throw new IllegalArgumentException("Invalid traffic key");
-            Key key = new Key(parts[0], parts[1]);
-            if (!key.valid() || totals.size() >= MAX_ROWS) throw new IllegalArgumentException("Invalid traffic key");
-            String[] fields = value.split(",", 3);
-            if (fields.length != 3) throw new IllegalArgumentException("Invalid traffic totals");
-            totals.put(key, new Amount(LocalDate.parse(fields[0]),
-                Long.parseLong(fields[1]), Long.parseLong(fields[2])));
-        });
+        Map<String, String> existingData = config.getData();
+        if (existingData != null) {
+            existingData.forEach((name, value) -> {
+                if ("receipts".equals(name)) {
+                    receipts.addAll(Arrays.asList(value.split(",", MAX_WRITERS + 1)));
+                    if (receipts.size() > MAX_WRITERS) throw new IllegalArgumentException("Invalid receipt count");
+                    return;
+                }
+                String[] parts = name.split("\\.", 2);
+                if (parts.length != 2) throw new IllegalArgumentException("Invalid traffic key");
+                Key key = new Key(parts[0], parts[1]);
+                if (!key.valid() || totals.size() >= MAX_ROWS) throw new IllegalArgumentException("Invalid traffic key");
+                String[] fields = value.split(",", 3);
+                if (fields.length != 3) throw new IllegalArgumentException("Invalid traffic totals");
+                totals.put(key, new Amount(LocalDate.parse(fields[0]),
+                    Long.parseLong(fields[1]), Long.parseLong(fields[2])));
+            });
+        }
         Batch batch = reconcile(totals, receipts, write);
         if (batch == null) return Mono.empty();
 

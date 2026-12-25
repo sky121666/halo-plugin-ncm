@@ -59,7 +59,6 @@ vi.mock('@halo-dev/components', async () => {
     VPagination: { render: () => null },
     VSpace: slotDiv,
     VTag: slotDiv,
-    vClosePopper: {},
     Toast: { error: mockState.toastError, success: mockState.toastSuccess },
     Dialog: { warning: vi.fn<() => void>() },
   }
@@ -288,5 +287,75 @@ describe('ConsoleFeaturedView quick-add preview invalidation', () => {
     await flushPromises()
     expect(wrapper.find('.wb-list-rows').text()).toContain('B 的歌曲')
     wrapper.unmount()
+  })
+
+  it('chains preflight polling without overlap and aborts in-flight requests on unmount', async () => {
+    vi.useFakeTimers()
+    let finishFirstPoll!: (value: { data: unknown }) => void
+    const pollSignals: Array<AbortSignal | undefined> = []
+    mockState.send.mockImplementation(async (req) => {
+      const url = req.url ?? ''
+      if (url.includes('/providers')) return { data: { items: [] } }
+      if (url.includes('/featured-playlists')) return { data: { items: [] } }
+      if (url.endsWith('/preflight-jobs')) {
+        return {
+          data: {
+            items: [
+              {
+                jobId: 'job-1',
+                featuredId: 'fp-1',
+                state: 'RUNNING',
+                total: 10,
+                full: 1,
+                trial: 0,
+                unavailable: 0,
+              },
+            ],
+          },
+        }
+      }
+      if (url.includes('/preflight-jobs/job-1')) {
+        pollSignals.push(req.signal as AbortSignal | undefined)
+        return new Promise((resolve) => {
+          finishFirstPoll = resolve
+        })
+      }
+      throw new Error(`Unexpected request: ${req.url}`)
+    })
+
+    const wrapper = mount(ConsoleFeaturedView)
+    try {
+      await flushPromises()
+      expect(pollSignals).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(pollSignals).toHaveLength(1)
+      expect(pollSignals[0]).toBeInstanceOf(AbortSignal)
+      expect(pollSignals[0]!.aborted).toBe(false)
+
+      // 慢响应期间即使过了多个 1500ms 周期也不得并发重入
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(pollSignals).toHaveLength(1)
+
+      wrapper.unmount()
+      expect(pollSignals[0]!.aborted).toBe(true)
+
+      finishFirstPoll({
+        data: {
+          jobId: 'job-1',
+          featuredId: 'fp-1',
+          state: 'RUNNING',
+          total: 10,
+          full: 2,
+          trial: 0,
+          unavailable: 0,
+        },
+      })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(pollSignals).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

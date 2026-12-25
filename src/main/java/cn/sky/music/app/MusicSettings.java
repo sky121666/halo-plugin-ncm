@@ -18,10 +18,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import reactor.core.publisher.Mono;
+import run.halo.app.extension.ConfigMap;
 import run.halo.app.extension.ReactiveExtensionClient;
 import run.halo.app.extension.Secret;
 import run.halo.app.plugin.ReactiveSettingFetcher;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 读取 {@code plugin-ncm-v1-settings}（Halo 官方 FormKit 声明式设置），
@@ -33,6 +35,8 @@ public class MusicSettings {
     public static final String DEFAULT_PAGE_TITLE = "网抑云";
     public static final String DEFAULT_PAGE_ICON = "/plugins/plugin-ncm/assets/static/brand-mark.png";
     public static final String DEFAULT_HOME_TAB = "auto";
+    private static final String SYSTEM_SETTING_CONFIGMAP = "system";
+    private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
     public record Frontstage(
         boolean pageEnabled,
@@ -229,6 +233,29 @@ public class MusicSettings {
             .onErrorReturn(Frontstage.DEFAULT);
     }
 
+    /**
+     * 安全读取 Halo 2.28.1+ 站点 {@code basic} 设置中的 {@code darkLogo} 作为暗色图标回退。
+     * 直接解析 {@code system} ConfigMap 的 JSON 字符串，兼容 {@code plugin:2.28.0} 编译 BOM。
+     */
+    public Mono<String> siteDarkLogo() {
+        if (extensionClient == null) return Mono.just("");
+        return extensionClient.fetch(ConfigMap.class, SYSTEM_SETTING_CONFIGMAP)
+            .map(cm -> {
+                Map<String, String> data = cm.getData();
+                if (data == null) return "";
+                String basicJson = data.get("basic");
+                if (basicJson == null || basicJson.isBlank()) return "";
+                try {
+                    JsonNode basic = JSON_MAPPER.readTree(basicJson);
+                    return normalizeOptionalIconUrl(basic.path("darkLogo").asString(""));
+                } catch (RuntimeException ignored) {
+                    return "";
+                }
+            })
+            .defaultIfEmpty("")
+            .onErrorReturn("");
+    }
+
     public Mono<Player> player() {
         if (fetcher == null) return Mono.just(Player.DEFAULT);
         return fetcher.getSettingValue("player")
@@ -391,13 +418,18 @@ public class MusicSettings {
     }
 
     static String normalizePageIcon(String raw) {
-        if (raw == null) return DEFAULT_PAGE_ICON;
+        String normalized = normalizeOptionalIconUrl(raw);
+        return normalized.isEmpty() ? DEFAULT_PAGE_ICON : normalized;
+    }
+
+    static String normalizeOptionalIconUrl(String raw) {
+        if (raw == null) return "";
         String trimmed = raw.trim();
-        if (trimmed.isEmpty()) return DEFAULT_PAGE_ICON;
+        if (trimmed.isEmpty()) return "";
         for (int i = 0; i < trimmed.length(); i++) {
             char c = trimmed.charAt(i);
             if (Character.isWhitespace(c) || Character.isISOControl(c)) {
-                return DEFAULT_PAGE_ICON;
+                return "";
             }
         }
         if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
@@ -410,9 +442,9 @@ public class MusicSettings {
                 return trimmed;
             }
         } catch (IllegalArgumentException ignored) {
-            // fall back to built-in icon
+            // reject malformed URI
         }
-        return DEFAULT_PAGE_ICON;
+        return "";
     }
 
     static String normalizeDefaultHomeTab(String raw) {

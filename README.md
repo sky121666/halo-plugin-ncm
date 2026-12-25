@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.9-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.10-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -26,9 +26,19 @@
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
 
+### v1.0.10 更新与升级
+
+> **要求 Halo >=2.28.1**（Halo `v2.28.1` [`#10974`](https://github.com/halo-dev/halo/pull/10974) 修复了 Halo 2.28.0 打开预览弹窗导致 Vue NodeView 内容丢失的问题，本插件文章音乐卡片 `ExtensionMusicCard` 受此影响）。Halo 2.27 请继续使用 [v1.0.6](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.6)。升级前请备份数据库，多实例站点请统一升级。升级后刷新个人中心、管理台和音乐页。
+
+- **后端安全、权限与稳定性**　重构 `SafeNetworkGuard` 为零阻塞 IP 字面量解析并拦截十六进制/八进制/单整数/缩略等混淆 IP 与畸形地址；为历史卡片与歌词兼容路由补齐公开限流；对齐站点默认配置接口与 `role-templates.yaml` 的可委派 RBAC 权限；缓存 SPA 模板以消除请求期阻塞 IO，补齐预检任务停机清理与原子去重；适配 Halo 2.28.1 深色主题独立 Logo（`site.darkLogo`）。
+- **Halo 2.28 管理台与个人中心深度对齐**　Console / UC 全部样式 100% 归入 `@layer halo-plugins.plugin-ncm` 并清理硬编码色值；迁移至 Halo 2.28 `VPageShell`、`VPopover` 与 Reka UI 弹层协调机制，移除遗留 `vClosePopper`；修复同页切换 Tab 丢失未保存改动的问题，补齐精选预检防重入轮询与取消控制。
+- **前台播放器、文章卡片与 Folia 适配**　统一新旧文章卡片选择器与样式以消除布局抖动（CLS）；移除小播放器对旧版 Safari 不兼容的 `AbortSignal.timeout` 调用并恢复状态/错误提示条可见性；优化 MutationObserver 监听过滤；修复 Folia 跨标签动态登录态同步与 `bfcache` 恢复后的 `BroadcastChannel` 重连。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.10) · [账号连接与站点管理](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.10/docs/站点管理.md) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.10/docs/Folia-Web-适配验收.md)
+
 ### v1.0.9 更新与升级
 
-> **要求 Halo >=2.28.1。** Halo 2.27 请继续使用 [v1.0.6](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.6)。升级前请备份数据库，多实例站点请统一升级。升级后刷新个人中心和音乐页。
+> **要求 Halo >=2.28.1**（Halo `v2.28.1` [`#10974`](https://github.com/halo-dev/halo/pull/10974) 修复了 Halo 2.28.0 打开预览弹窗导致 Vue NodeView 内容丢失的问题，本插件文章音乐卡片 `ExtensionMusicCard` 受此影响）。Halo 2.27 请继续使用 [v1.0.6](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.6)。升级前请备份数据库，多实例站点请统一升级。升级后刷新个人中心和音乐页。
 
 - **更新网易云 Cookie**　在个人中心的网易云音乐卡片中选择「账号操作」→「更新 Cookie」，无需先解绑。只接受当前账号的新凭据，验证失败保留原绑定。
 - **账号验证**　恢复中、已解绑和访问受限时会分别提示对应状态。跳过验证或暂时无法读取资料时，不再显示「登录有效」。
@@ -124,7 +134,7 @@ OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/pro
 | **API 与写校验头** | 旧网易云 API（`v0.1.1` 注册表共 459 项）· `X-NCM-Request` | 统一 `/music/v1/**` & `v1alpha1` · `X-Music-Request: 1` | 自定义调用方按新 OpenAPI 契约适配 |
 | **主题 Finder / RBAC** | `ncmFinder` · 旧角色模板 | `musicFinder` · `plugin-music-v1-role-*` | 自定义主题改用 `musicFinder`；非超管按需重授角色 |
 | **默认权限策略** | 较宽松 | 绑号 / AI / 云同步默认 `ADMIN_ONLY`；悬浮播放器默认关闭 | 升级后按站点需求在「设置」中开启 |
-| **运行环境** | Halo 2.22+ | **Halo >= 2.28.1**（Halo 2.28.0 存在宿主编辑器节点清空回归；Halo 2.27 站点请安装 v1.0.6；JDK 21）；AI 需可选 `ai-foundation >=1.4.0 & <2.0.0` | 升级前确认 Halo 版本达标 |
+| **运行环境** | Halo 2.22+ | **Halo >= 2.28.1**（Halo `v2.28.1` `#10974` 修复 2.28.0 编辑器 Vue NodeView 预览弹窗内容丢失问题；Halo 2.27 站点请安装 v1.0.6；JDK 21）；AI 需可选 `ai-foundation >=1.4.0 & <2.0.0` | 升级前确认 Halo 版本达标 |
 
 **✅ 向下兼容保留**：历史文章 `<div data-ncm-card>` 继续只读渲染；旧链接 `/music/{song|playlist|album}/{id}` 自动 `301` 跳转；兼容主题侧 `window.NcmThemePlayer` 旧控制接口。
 

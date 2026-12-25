@@ -5,6 +5,7 @@ import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.model.MediaModels;
 import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
 import cn.sky.music.spi.model.MusicModels.Track;
+import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -15,6 +16,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
@@ -117,61 +119,82 @@ public class PreflightJobService {
     ) {
         String rev = revision == null ? "" : revision;
         String dedupeKey = featuredId + "@" + rev;
-        String existingId = runningByDedupe.get(dedupeKey);
-        if (existingId != null) {
-            ActiveJob existing = byId.get(existingId);
-            if (existing != null && existing.status.state() == JobState.RUNNING) {
-                return existing.status;
-            }
-        }
 
-        // 若同版本上一次任务为 CANCELED，则复用已分类结果实现断点续跑
-        Map<String, Bucket> resumedBuckets = Map.of();
-        String prevId = latestByDedupe.get(dedupeKey);
-        if (prevId != null) {
-            ActiveJob prev = byId.get(prevId);
-            if (prev != null && prev.status.state() == JobState.CANCELED && !prev.outcomes.isEmpty()) {
-                resumedBuckets = new LinkedHashMap<>(prev.outcomes);
-            }
-        }
+        AtomicReference<ActiveJob> createdRef = new AtomicReference<>();
+        AtomicReference<List<Track>> remainingRef = new AtomicReference<>(List.of());
+        AtomicReference<JobStatus> reusedRef = new AtomicReference<>();
 
-        String jobId = UUID.randomUUID().toString();
-        Instant now = clock.now();
-        int total = tracks.size();
-        int initFull = 0;
-        int initTrial = 0;
-        int initUnavail = 0;
-        List<Track> remaining = new ArrayList<>(tracks.size());
-        List<TrackIssue> initIssues = new ArrayList<>();
-        for (Track track : tracks) {
-            String itemId = track.ref().itemId();
-            Bucket cached = resumedBuckets.get(itemId);
-            if (cached != null) {
-                if (cached == Bucket.FULL) initFull++;
-                else if (cached == Bucket.TRIAL) initTrial++;
-                else if (cached == Bucket.UNAVAILABLE) initUnavail++;
-                if (cached != Bucket.FULL && initIssues.size() < MAX_ISSUES) {
-                    initIssues.add(toIssue(track, cached));
+        runningByDedupe.compute(dedupeKey, (k, existingId) -> {
+            if (existingId != null) {
+                ActiveJob existing = byId.get(existingId);
+                if (existing != null && existing.status.state() == JobState.RUNNING) {
+                    reusedRef.set(existing.status);
+                    return existingId;
                 }
-            } else {
-                remaining.add(track);
             }
-        }
-        int initPending = Math.max(0, total - initFull - initTrial - initUnavail);
-        JobStatus init = new JobStatus(jobId, featuredId, rev, JobState.RUNNING,
-            total, initFull, initTrial, initUnavail, initPending, now, now, null, initIssues);
-        ActiveJob job = new ActiveJob(jobId, dedupeKey, init);
-        job.outcomes.putAll(resumedBuckets);
-        job.issues.addAll(initIssues);
 
-        evictOldIfNeeded();
-        byId.put(jobId, job);
-        runningByDedupe.put(dedupeKey, jobId);
-        latestByDedupe.put(dedupeKey, jobId);
-        latestByFeatured.put(featuredId, jobId);
+            // 若同版本上一次任务为 CANCELED，则复用已分类结果实现断点续跑
+            Map<String, Bucket> resumedBuckets = Map.of();
+            String prevId = latestByDedupe.get(dedupeKey);
+            if (prevId != null) {
+                ActiveJob prev = byId.get(prevId);
+                if (prev != null && prev.status.state() == JobState.CANCELED && !prev.outcomes.isEmpty()) {
+                    resumedBuckets = new LinkedHashMap<>(prev.outcomes);
+                }
+            }
+
+            String jobId = UUID.randomUUID().toString();
+            Instant now = clock.now();
+            int total = tracks.size();
+            int initFull = 0;
+            int initTrial = 0;
+            int initUnavail = 0;
+            List<Track> remaining = new ArrayList<>(tracks.size());
+            List<TrackIssue> initIssues = new ArrayList<>();
+            for (Track track : tracks) {
+                String itemId = track.ref().itemId();
+                Bucket cached = resumedBuckets.get(itemId);
+                if (cached != null) {
+                    if (cached == Bucket.FULL) initFull++;
+                    else if (cached == Bucket.TRIAL) initTrial++;
+                    else if (cached == Bucket.UNAVAILABLE) initUnavail++;
+                    if (cached != Bucket.FULL && initIssues.size() < MAX_ISSUES) {
+                        initIssues.add(toIssue(track, cached));
+                    }
+                } else {
+                    remaining.add(track);
+                }
+            }
+            int initPending = Math.max(0, total - initFull - initTrial - initUnavail);
+            JobStatus init = new JobStatus(jobId, featuredId, rev, JobState.RUNNING,
+                total, initFull, initTrial, initUnavail, initPending, now, now, null, initIssues);
+            ActiveJob job = new ActiveJob(jobId, dedupeKey, init);
+            job.outcomes.putAll(resumedBuckets);
+            job.issues.addAll(initIssues);
+
+            evictOldIfNeeded();
+            byId.put(jobId, job);
+            latestByDedupe.put(dedupeKey, jobId);
+            latestByFeatured.put(featuredId, jobId);
+            createdRef.set(job);
+            remainingRef.set(remaining);
+            return jobId;
+        });
+
+        JobStatus reused = reusedRef.get();
+        if (reused != null) {
+            return reused;
+        }
+
+        ActiveJob job = createdRef.get();
+        String jobId = job.jobId;
+        List<Track> remaining = remainingRef.get();
+        if (job.canceled.get()) {
+            return job.status;
+        }
 
         int parallel = Math.max(1, Math.min(concurrency, 4));
-        job.disposable = Flux.fromIterable(remaining)
+        Disposable sub = Flux.fromIterable(remaining)
             .takeWhile(t -> !job.canceled.get())
             .flatMap(track -> classify(track, guestProbe).map(b -> new ClassifiedTrack(track, b)), parallel)
             .doOnNext(ct -> advanceCount(job, ct.track(), ct.bucket()))
@@ -200,6 +223,10 @@ public class PreflightJobService {
             })
             .subscribeOn(Schedulers.boundedElastic())
             .subscribe();
+        job.disposable = sub;
+        if (job.canceled.get()) {
+            sub.dispose();
+        }
 
         return job.status;
     }
@@ -241,6 +268,15 @@ public class PreflightJobService {
         return true;
     }
 
+    @PreDestroy
+    public void shutdown() {
+        for (ActiveJob job : byId.values()) {
+            if (job.status.state() == JobState.RUNNING || job.disposable != null) {
+                cancel(job.jobId);
+            }
+        }
+    }
+
     private void evictOldIfNeeded() {
         if (byId.size() < MAX_STORED_JOBS) return;
         byId.values().stream()
@@ -248,7 +284,13 @@ public class PreflightJobService {
             .filter(j -> !j.jobId.equals(latestByFeatured.get(j.status.featuredId())))
             .sorted(Comparator.comparing(j -> j.status.updatedAt(), Comparator.nullsFirst(Comparator.naturalOrder())))
             .limit(Math.max(1, byId.size() - MAX_STORED_JOBS + 16))
-            .forEach(j -> byId.remove(j.jobId, j));
+            .forEach(j -> {
+                if (byId.remove(j.jobId, j)) {
+                    runningByDedupe.remove(j.dedupeKey, j.jobId);
+                    latestByDedupe.remove(j.dedupeKey, j.jobId);
+                    latestByFeatured.remove(j.status.featuredId(), j.jobId);
+                }
+            });
     }
 
     private enum Bucket { FULL, TRIAL, UNAVAILABLE, PENDING }

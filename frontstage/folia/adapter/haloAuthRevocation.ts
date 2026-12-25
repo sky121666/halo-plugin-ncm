@@ -310,17 +310,30 @@ export function installHaloCrossTabAuthWatch(onRemoteChange: (ev: AuthChangeEven
         });
     };
 
-    try {
-        if (typeof BroadcastChannel !== 'undefined') {
-            const ch = new BroadcastChannel(AUTH_CHANGE_CHANNEL);
-            ch.addEventListener('message', msg => handleRaw(msg.data));
-            window.addEventListener('pagehide', () => {
-                try { ch.close(); } catch { /* ignore */ }
-            }, { once: true });
+    let ch: BroadcastChannel | null = null;
+    const connectChannel = () => {
+        if (typeof BroadcastChannel === 'undefined') return;
+        try {
+            ch?.close();
+        } catch {
+            // ignore
         }
-    } catch {
-        // ignore
-    }
+        try {
+            ch = new BroadcastChannel(AUTH_CHANGE_CHANNEL);
+            ch.addEventListener('message', msg => handleRaw(msg.data));
+        } catch {
+            ch = null;
+        }
+    };
+    connectChannel();
+    window.addEventListener('pagehide', () => {
+        try { ch?.close(); } catch { /* ignore */ }
+        ch = null;
+    });
+    window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        connectChannel();
+    });
 
     window.addEventListener('storage', ev => {
         if (ev.key === AUTH_CHANGE_STORAGE && ev.newValue) {

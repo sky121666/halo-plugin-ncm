@@ -15,7 +15,6 @@ import {
   VSpace,
   VSwitch,
   VTag,
-  vClosePopper,
 } from '@halo-dev/components'
 import { computed, type DirectiveBinding, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -778,7 +777,6 @@ onMounted(() => {
                   <VDropdownItem
                     v-for="opt in PUBLIC_AUDIENCE_OPTIONS"
                     :key="opt.value"
-                    v-close-popper
                     :selected="drafts[prov.id]!.publicReadMode === opt.value"
                     @click="pickPublicMode(prov, opt.value)"
                   >
@@ -807,7 +805,6 @@ onMounted(() => {
                   <VDropdownItem
                     v-for="opt in BIND_AUDIENCE_OPTIONS"
                     :key="opt.value"
-                    v-close-popper
                     :selected="drafts[prov.id]!.bindMode === opt.value"
                     @click="pickBindMode(prov, opt.value)"
                   >
@@ -833,7 +830,6 @@ onMounted(() => {
                   <VDropdownItem
                     v-for="opt in WRITE_OPTIONS"
                     :key="opt.value"
-                    v-close-popper
                     :selected="drafts[prov.id]!.libraryWriteMode === opt.value"
                     @click="drafts[prov.id]!.libraryWriteMode = opt.value"
                   >
@@ -998,12 +994,11 @@ onMounted(() => {
               <RiMore2Fill />
             </button>
             <template #popper>
-              <VDropdownItem v-close-popper @click="openEditServer(item.provider, item.server)">
+              <VDropdownItem @click="openEditServer(item.provider, item.server)">
                 编辑 / Pin
               </VDropdownItem>
               <VDropdownItem
                 v-if="item.provider.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE'"
-                v-close-popper
                 @click="openShowcaseModal(item.provider, item.server.serverId)"
               >
                 {{ item.showcase?.active ? '更新展柜' : '启用展柜' }}
@@ -1013,7 +1008,6 @@ onMounted(() => {
                   item.provider.accessModel === 'ACCOUNT_ONLY_WITH_SHOWCASE' &&
                   item.showcase?.active
                 "
-                v-close-popper
                 type="danger"
                 @click="disableShowcase(item.provider, item.server.serverId)"
               >
@@ -1021,7 +1015,6 @@ onMounted(() => {
               </VDropdownItem>
               <VDropdownDivider />
               <VDropdownItem
-                v-close-popper
                 type="danger"
                 @click="retireServer(item.provider, item.server)"
               >

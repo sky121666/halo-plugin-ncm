@@ -45,6 +45,11 @@ function readParentDocumentScheme(): ResolvedSiteScheme | null {
         const body = doc.body;
         for (const el of [root, body]) {
             if (!el) continue;
+            const explicit = (el.getAttribute('data-ncm-site-color-scheme') || '').trim().toLowerCase();
+            if (explicit === 'light' || explicit === 'dark') return explicit;
+        }
+        for (const el of [root, body]) {
+            if (!el) continue;
             const attr = (el.getAttribute('data-color-scheme') || el.getAttribute('data-theme') || '').trim().toLowerCase();
             if (attr === 'light' || attr === 'dark') return attr;
             if (el.classList.contains('dark') || el.classList.contains('color-scheme-dark')) return 'dark';
@@ -164,19 +169,33 @@ export function installHaloSiteThemeSync(): void {
         }
     });
 
-    try {
-        if (typeof BroadcastChannel !== 'undefined') {
-            const ch = new BroadcastChannel(SITE_SCHEME_CHANNEL);
+    let ch: BroadcastChannel | null = null;
+    const connectChannel = () => {
+        if (typeof BroadcastChannel === 'undefined') return;
+        try {
+            ch?.close();
+        } catch {
+            // ignore
+        }
+        try {
+            ch = new BroadcastChannel(SITE_SCHEME_CHANNEL);
             ch.addEventListener('message', () => {
                 if (followSiteEnabled) applyResolvedSiteTheme();
             });
-            window.addEventListener('pagehide', () => {
-                try { ch.close(); } catch { /* ignore */ }
-            }, { once: true });
+        } catch {
+            ch = null;
         }
-    } catch {
-        // ignore
-    }
+    };
+    connectChannel();
+    window.addEventListener('pagehide', () => {
+        try { ch?.close(); } catch { /* ignore */ }
+        ch = null;
+    });
+    window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        connectChannel();
+        if (followSiteEnabled) applyResolvedSiteTheme();
+    });
 
     window.addEventListener('storage', ev => {
         if (ev.key === SITE_SCHEME_STORAGE_KEY && followSiteEnabled) {

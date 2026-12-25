@@ -313,6 +313,23 @@ public interface MusicProvider {
             return execute(request);
         }
 
+        record ProxySpec(String url, String username, String password) {
+            public ProxySpec {
+                url = url == null ? "" : url.trim();
+                username = username == null ? "" : username;
+                password = password == null ? "" : password;
+            }
+
+            public boolean isBlank() {
+                return url.isBlank();
+            }
+        }
+
+        /** 解析站点级可选出站代理配置（供非 Reactor Netty 传输层如 WebSocket 按需复用）。 */
+        default Mono<ProxySpec> outboundProxy() {
+            return Mono.empty();
+        }
+
         /**
          * 流式出站请求（供受控音频代理逐块透传大体积 FLAC/MP3，避免整文件缓冲入堆）。
          * 默认回退到 {@link #execute(Request)}，确保轻量测试桩无需额外实现。

@@ -249,6 +249,7 @@ onBeforeUnmount(() => {
       :id="tooltipId"
       ref="tooltipRef"
       class="wb-audio-tooltip"
+      data-halo-overlay
       :style="tooltipStyle"
       @mouseenter="onTooltipMouseEnter"
       @mouseleave="onTooltipMouseLeave"
@@ -259,49 +260,51 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.wb-audio-delivery {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 0.4rem;
-  border: 0;
-  border-radius: var(--w-r-sm);
-  background: var(--w-hover);
-  color: inherit;
-  font-size: 0.75rem;
-  line-height: 1.4;
-  white-space: nowrap;
-  cursor: help;
-}
-@media (hover: hover) {
-  .wb-audio-delivery:hover {
-    background: var(--w-active);
+@layer halo-plugins.plugin-ncm {
+  .wb-audio-delivery {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    padding: 0 0.4rem;
+    border: 0;
+    border-radius: var(--plugin-ncm-r-sm);
+    background: var(--plugin-ncm-hover);
+    color: inherit;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: help;
   }
-}
-.wb-audio-delivery[aria-expanded='true'] {
-  background: var(--w-active);
-}
-.wb-audio-delivery:focus-visible {
-  outline: 2px solid var(--w-accent);
-  outline-offset: 2px;
-}
-.wb-audio-tooltip {
-  position: fixed;
-  z-index: 90;
-  padding: 0.4rem 0.6rem;
-  border-radius: var(--ui-radius-md, 6px);
-  background: var(--ui-color-inverse, #18181b);
-  color: var(--ui-color-foreground-inverse, #fafafa);
-  font-size: 0.75rem;
-  box-shadow: var(--ui-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.2));
-  pointer-events: auto;
-}
-.wb-audio-detail {
-  display: block;
-  max-width: min(16rem, calc(100vw - 4rem));
-  line-height: 1.6;
-  white-space: normal;
-  text-align: left;
-  text-wrap: pretty;
+  @media (hover: hover) {
+    .wb-audio-delivery:hover {
+      background: var(--plugin-ncm-active);
+    }
+  }
+  .wb-audio-delivery[aria-expanded='true'] {
+    background: var(--plugin-ncm-active);
+  }
+  .wb-audio-delivery:focus-visible {
+    outline: 2px solid var(--plugin-ncm-accent);
+    outline-offset: 2px;
+  }
+  .wb-audio-tooltip {
+    position: fixed;
+    z-index: 90;
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--ui-radius-md);
+    background: var(--ui-color-inverse);
+    color: var(--ui-color-foreground-inverse);
+    font-size: 0.75rem;
+    box-shadow: var(--ui-shadow-md);
+    pointer-events: auto;
+  }
+  .wb-audio-detail {
+    display: block;
+    max-width: min(16rem, calc(100vw - 4rem));
+    line-height: 1.6;
+    white-space: normal;
+    text-align: left;
+    text-wrap: pretty;
+  }
 }
 </style>

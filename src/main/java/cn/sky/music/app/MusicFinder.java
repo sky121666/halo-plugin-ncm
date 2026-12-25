@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -47,6 +49,7 @@ public class MusicFinder {
     private final ProviderRegistry registry;
     private final MusicAccessService access;
     private final ReactiveExtensionClient client;
+    private final MusicSettings settings;
 
     /**
      * 已确认禁用的音源 ID 快照。首次刷新完成前为空，即按注册表默认可见，
@@ -56,10 +59,30 @@ public class MusicFinder {
     private final AtomicLong providerStateNextRefreshNanos = new AtomicLong(System.nanoTime());
     private final AtomicBoolean providerStateRefreshing = new AtomicBoolean(false);
 
+    @Autowired
+    public MusicFinder(
+        ProviderRegistry registry,
+        MusicAccessService access,
+        ReactiveExtensionClient client,
+        ObjectProvider<MusicSettings> settingsProvider
+    ) {
+        this(registry, access, client, settingsProvider == null ? null : settingsProvider.getIfAvailable());
+    }
+
     public MusicFinder(ProviderRegistry registry, MusicAccessService access, ReactiveExtensionClient client) {
+        this(registry, access, client, (MusicSettings) null);
+    }
+
+    public MusicFinder(
+        ProviderRegistry registry,
+        MusicAccessService access,
+        ReactiveExtensionClient client,
+        MusicSettings settings
+    ) {
         this.registry = registry;
         this.access = access;
         this.client = client;
+        this.settings = settings;
     }
 
     /**
@@ -165,17 +188,22 @@ public class MusicFinder {
     }
 
     /**
-     * 公开源游客搜索。NAS Showcase 不支持搜索：不传 serverId，避免借展示态打开私有全库，
-     * 因此 NAS 源在此方法中始终返回空。
+     * 公开源游客搜索。遵循 {@code frontstage.publicSearchAudience}（当配置为非 {@code ALL} 时拒绝游客搜索）；
+     * NAS Showcase 不支持搜索：不传 serverId，避免借展示态打开私有全库，因此 NAS 源在此方法中始终返回空。
      */
     public Mono<SearchResult> searchTracks(String providerId, String query, int limit) {
         int safe = clampLimit(limit, 1, 50);
-        return Mono.defer(() -> access.resolvePlaybackOrRead(providerId, null,
-                RequestGuard.ResolvedCaller.anonymous(), false, false, null)
-            .flatMap(auth -> auth.provider().capability(MusicProvider.SearchCapability.class)
-                .filter(cap -> !cap.requiresAccountForSearch())
-                .map(cap -> cap.search(auth.callerContext(), query, SearchScope.TRACK, 0, safe))
-                .orElseGet(Mono::empty)))
+        Mono<Boolean> searchAllowed = settings == null
+            ? Mono.just(true)
+            : settings.frontstage().map(cfg -> "ALL".equalsIgnoreCase(cfg.publicSearchAudience()));
+        return searchAllowed
+            .filter(Boolean::booleanValue)
+            .flatMap(ignored -> access.resolvePlaybackOrRead(providerId, null,
+                    RequestGuard.ResolvedCaller.anonymous(), false, false, null)
+                .flatMap(auth -> auth.provider().capability(MusicProvider.SearchCapability.class)
+                    .filter(cap -> !cap.requiresAccountForSearch())
+                    .map(cap -> cap.search(auth.callerContext(), query, SearchScope.TRACK, 0, safe))
+                    .orElseGet(Mono::empty)))
             .timeout(TIMEOUT)
             .onErrorResume(e -> Mono.empty());
     }

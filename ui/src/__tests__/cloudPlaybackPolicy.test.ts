@@ -82,6 +82,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {} }),
   useRouter: () => ({}),
   onBeforeRouteLeave: () => undefined,
+  onBeforeRouteUpdate: () => undefined,
 }))
 vi.mock('@halo-dev/components', async () => {
   const { defineComponent, h } = await import('vue')
@@ -115,6 +116,7 @@ vi.mock('@halo-dev/components', async () => {
     VLoading: empty,
     VModal: empty,
     VPagination: empty,
+    VPopover: block,
     VSpace: block,
     VSwitch: {
       props: ['modelValue'],
@@ -125,7 +127,6 @@ vi.mock('@halo-dev/components', async () => {
     },
     VTag: block,
     VTabbar: empty,
-    vClosePopper: {},
   }
 })
 

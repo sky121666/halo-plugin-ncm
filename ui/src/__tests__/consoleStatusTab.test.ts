@@ -102,6 +102,12 @@ vi.mock('@halo-dev/components', async () => {
     }),
     VLoading: box,
     VModal: { render: () => null },
+    VPopover: defineComponent({
+      setup:
+        (_, { slots }) =>
+        () =>
+          h('span', [slots.default?.({ open: false }), slots.content?.()]),
+    }),
     VSpace: box,
     VTag: defineComponent({
       props: { color: String, size: String, dot: Boolean },

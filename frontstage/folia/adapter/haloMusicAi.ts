@@ -2,6 +2,7 @@
 
 import type { DualTheme, Theme } from '../types';
 import { getHaloRuntimeConfig, HaloApiError, haloFetchJson, hasHaloRuntimeConfig } from './haloApi';
+import { getActivePrivacyScope } from './haloPrivacyScope';
 
 interface HaloAiStatusDto {
     enabled?: boolean;
@@ -34,20 +35,27 @@ interface HaloAiSegmentationResponse {
 let cachedAvailable: boolean | null = null;
 let statusAbort: AbortController | null = null;
 
+function isHaloUserAuthenticated(): boolean {
+    const scope = getActivePrivacyScope();
+    if (scope.ownerKey !== 'guest') return true;
+    if (scope.generation > 0) return false;
+    return getHaloRuntimeConfig().authenticated;
+}
+
 export function isHaloAiAvailable(): boolean {
     if (!hasHaloRuntimeConfig()) return false;
+    if (!isHaloUserAuthenticated()) return false;
     const cfg = getHaloRuntimeConfig();
-    if (!cfg.authenticated) return false;
     return cachedAvailable !== null ? cachedAvailable : cfg.aiAvailable;
 }
 
 export async function refreshHaloAiStatus(): Promise<boolean> {
     if (!hasHaloRuntimeConfig()) return false;
-    const cfg = getHaloRuntimeConfig();
-    if (!cfg.authenticated) {
+    if (!isHaloUserAuthenticated()) {
         cachedAvailable = false;
         return false;
     }
+    const cfg = getHaloRuntimeConfig();
     statusAbort?.abort();
     const ctrl = new AbortController();
     statusAbort = ctrl;
@@ -115,10 +123,10 @@ export async function requestHaloAiTheme(
     options?: { isPureMusic?: boolean; songTitle?: string },
     signal?: AbortSignal,
 ): Promise<DualTheme> {
-    const cfg = getHaloRuntimeConfig();
-    if (!cfg.authenticated) {
+    if (!isHaloUserAuthenticated()) {
         throw new Error('请先登录 Halo 账号后生成 AI 主题');
     }
+    const cfg = getHaloRuntimeConfig();
     try {
         const res = await haloFetchJson<HaloAiThemeResponse>(`${cfg.publicApiBase}/ai-themes`, {
             method: 'POST',
@@ -152,10 +160,10 @@ export async function requestHaloAiSegmentation(
     lines: string[],
     signal?: AbortSignal,
 ): Promise<Array<string[] | null>> {
-    const cfg = getHaloRuntimeConfig();
-    if (!cfg.authenticated) {
+    if (!isHaloUserAuthenticated()) {
         throw new Error('请先登录 Halo 账号后使用 AI 歌词分词');
     }
+    const cfg = getHaloRuntimeConfig();
     try {
         const res = await haloFetchJson<HaloAiSegmentationResponse>(`${cfg.publicApiBase}/ai-segmentations`, {
             method: 'POST',

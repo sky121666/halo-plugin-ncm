@@ -539,6 +539,39 @@ it('releases only the original QR operation on a provider switch', async () => {
   expect(api.cancelUcBinding).toHaveBeenCalledOnce()
 })
 
+it('loads available servers when a non-managed provider flow sets requiresUpstreamServer', async () => {
+  api.listUcAvailableServers.mockResolvedValueOnce({
+    data: { items: [{ serverId: 'ext-1', displayName: '扩展节点' }] },
+  })
+  const nonManagedWithServer: MusicProviderView = {
+    ...provider,
+    id: 'ext-provider',
+    serverModel: 'FIXED_UPSTREAM',
+    authFlows: [
+      {
+        ...provider.authFlows[0]!,
+        id: 'server-qr',
+        requiresUpstreamServer: true,
+      },
+    ],
+  }
+  const modal = mount(UcBindModal, {
+    props: { provider: nonManagedWithServer },
+    global: { components: { FormKit } },
+  })
+  try {
+    await flushPromises()
+    expect(api.listUcAvailableServers).toHaveBeenCalledWith(
+      { p: 'ext-provider' },
+      { timeout: 10000 },
+    )
+    expect(modal.text()).not.toContain('暂无可用服务器')
+    expect(modal.find('input[name="serverId"]').exists()).toBe(true)
+  } finally {
+    modal.unmount()
+  }
+})
+
 it('distinguishes an unavailable server list from an empty one and allows retry', async () => {
   api.listUcAvailableServers
     .mockRejectedValueOnce(new Error('offline'))

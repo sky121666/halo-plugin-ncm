@@ -12,9 +12,9 @@ import {
   VEmpty,
   VLoading,
   VPageHeader,
+  VPageShell,
   VSpace,
   VTag,
-  vClosePopper,
 } from '@halo-dev/components'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -352,40 +352,43 @@ onMounted(() => void loadAll())
 </script>
 
 <template>
-  <VPageHeader :title="branding.title">
-    <template #icon>
-      <img
-        v-if="hasCustomIcon && !iconFailed"
-        :src="branding.icon"
-        :alt="branding.title"
-        class="wb-brand-icon"
-        @error="iconFailed = true"
-      />
-      <RiMusic2Line v-else />
+  <VPageShell>
+    <template #header>
+      <VPageHeader :title="branding.title">
+        <template #icon>
+          <img
+            v-if="hasCustomIcon && !iconFailed"
+            :src="branding.icon"
+            :alt="branding.title"
+            class="wb-brand-icon"
+            @error="iconFailed = true"
+          />
+          <RiMusic2Line v-else />
+        </template>
+        <template #actions>
+          <VSpace spacing="xs">
+            <VButton
+              size="sm"
+              label="刷新连接状态"
+              :disabled="loading"
+              @click="loadAll"
+            >
+              <template #icon><RiRefreshLine /></template>
+            </VButton>
+            <VButton size="sm" @click="openNotificationPreferences">
+              <template #icon><RiNotification3Line /></template>
+              通知配置
+            </VButton>
+            <VButton v-if="branding.pageEnabled" size="sm" @click="openMusicPage">
+              <template #icon><RiExternalLinkLine /></template>
+              音乐页
+            </VButton>
+          </VSpace>
+        </template>
+      </VPageHeader>
     </template>
-    <template #actions>
-      <VSpace spacing="xs">
-        <VButton
-          size="sm"
-          label="刷新连接状态"
-          :disabled="loading"
-          @click="loadAll"
-        >
-          <template #icon><RiRefreshLine /></template>
-        </VButton>
-        <VButton size="sm" @click="openNotificationPreferences">
-          <template #icon><RiNotification3Line /></template>
-          通知配置
-        </VButton>
-        <VButton v-if="branding.pageEnabled" size="sm" @click="openMusicPage">
-          <template #icon><RiExternalLinkLine /></template>
-          音乐页
-        </VButton>
-      </VSpace>
-    </template>
-  </VPageHeader>
 
-  <div class="music-scope wb-canvas wb-canvas--narrow">
+    <div class="music-scope wb-canvas wb-canvas--narrow">
     <VAlert
       v-if="loadError"
       color="danger"
@@ -459,18 +462,17 @@ onMounted(() => void loadAll())
             <template #popper>
               <VDropdownItem
                 v-if="canVerifyBinding(p)"
-                v-close-popper
                 :disabled="verifying.has(p.id)"
                 @click="verifyBinding(p)"
               >
                 验证有效性
               </VDropdownItem>
-              <VDropdownItem v-if="cookieUpdateFlow(p)" v-close-popper @click="openCookieUpdate(p)">
+              <VDropdownItem v-if="cookieUpdateFlow(p)" @click="openCookieUpdate(p)">
                 更新 Cookie
               </VDropdownItem>
-              <VDropdownItem v-close-popper @click="resetDevice(p)">重置设备</VDropdownItem>
+              <VDropdownItem @click="resetDevice(p)">重置设备</VDropdownItem>
               <VDropdownDivider />
-              <VDropdownItem v-close-popper type="danger" @click="unbind(p)">解绑</VDropdownItem>
+              <VDropdownItem type="danger" @click="unbind(p)">解绑</VDropdownItem>
             </template>
           </VDropdown>
 
@@ -534,5 +536,6 @@ onMounted(() => void loadAll())
       @close="dialog = null"
       @bound="handleBound"
     />
-  </div>
+    </div>
+  </VPageShell>
 </template>

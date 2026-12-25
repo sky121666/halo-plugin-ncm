@@ -40,6 +40,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {} }),
   useRouter: () => ({}),
   onBeforeRouteLeave: () => undefined,
+  onBeforeRouteUpdate: () => undefined,
 }))
 vi.mock('@halo-dev/components', () => {
   const empty = { render: () => null }
@@ -56,7 +57,6 @@ vi.mock('@halo-dev/components', () => {
     VModal: empty,
     VSwitch: empty,
     VTag: empty,
-    vClosePopper: {},
   }
 })
 

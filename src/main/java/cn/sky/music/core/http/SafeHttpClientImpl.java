@@ -139,6 +139,14 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         this.publicClient = createPublicClient(OutboundProxy.NONE);
     }
 
+    @Override
+    public Mono<ProxySpec> outboundProxy() {
+        return outboundProxySupplier.get()
+            .onErrorReturn(OutboundProxy.NONE)
+            .filter(p -> p != null && !p.isBlank())
+            .map(p -> new ProxySpec(p.url(), p.username(), p.password()));
+    }
+
     @PreDestroy
     public void shutdown() {
         CachedPublicClient pub = publicClient;

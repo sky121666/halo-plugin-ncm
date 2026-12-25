@@ -120,6 +120,7 @@ public class MusicFrontstageRouter {
     private final ReactiveExtensionClient client;
     private final String pluginVersion;
     private final @Nullable BindingNotificationService notifications;
+    private final @Nullable String cachedFoliaIndexHtml;
     private final ExploreWebRequests exploreWeb = new ExploreWebRequests(System::nanoTime);
 
     public MusicFrontstageRouter(
@@ -192,6 +193,19 @@ public class MusicFrontstageRouter {
             && !pluginContext.getVersion().isBlank())
             ? pluginContext.getVersion() : "1.0.0";
         this.notifications = notifications;
+        this.cachedFoliaIndexHtml = loadBundledFoliaIndexHtml();
+    }
+
+    private @Nullable String loadBundledFoliaIndexHtml() {
+        ClassPathResource index = new ClassPathResource("folia/index.html", getClass().getClassLoader());
+        if (!index.exists()) {
+            return null;
+        }
+        try (var in = index.getInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to load bundled folia/index.html", e);
+        }
     }
 
     @Bean
@@ -755,6 +769,11 @@ public class MusicFrontstageRouter {
         });
     }
 
+    /** 供历史歌词兼容路由 {@code /music/lyric/{id}} 复用统一公开限流。 */
+    public Mono<ServerResponse> renderLegacyTimedLyric(ResourceRef ref, ServerRequest req) {
+        return withPublicRateLimit(req, "lyrics", () -> renderTimedLyricJson(ref, req));
+    }
+
     /** 输出主题歌词胶囊兼容的 timed 歌词 JSON，包括原始歌词格式和逐行时间轴。 */
     public Mono<ServerResponse> renderTimedLyricJson(ResourceRef ref, ServerRequest req) {
         return resolveResource(req, ref)
@@ -848,6 +867,11 @@ public class MusicFrontstageRouter {
             String encodedRef = ResourceRefCodec.encode(ref);
             return renderCardJson(ref, encodedRef, req);
         });
+    }
+
+    /** 供历史卡片兼容路由 {@code /music/card/{type}/{id}} 复用统一公开限流。 */
+    public Mono<ServerResponse> renderLegacyCard(ResourceRef ref, String encodedRef, ServerRequest req) {
+        return withPublicRateLimit(req, "card", () -> renderCardJson(ref, encodedRef, req));
     }
 
     public Mono<ServerResponse> renderCardJson(ResourceRef ref, String encodedRef, ServerRequest req) {
@@ -1039,18 +1063,20 @@ public class MusicFrontstageRouter {
             settings.frontstage(),
             settings.player(),
             settings.ai(),
-            guard.resolveCaller(req).onErrorReturn(RequestGuard.ResolvedCaller.anonymous())
+            guard.resolveCaller(req).onErrorReturn(RequestGuard.ResolvedCaller.anonymous()),
+            settings.siteDarkLogo()
         ).flatMap(tuple -> {
             var cfg = tuple.getT1();
             var playerCfg = tuple.getT2();
             var aiCfg = tuple.getT3();
             var caller = tuple.getT4();
+            String siteDarkLogo = tuple.getT5();
             if (!cfg.pageEnabled()) {
                 return ServerResponse.status(404).contentType(MediaType.TEXT_PLAIN).bodyValue("Music page disabled");
             }
             boolean isAdmin = caller.authenticated()
                 && AudiencePolicy.isEffectiveSuperAdmin(caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
-            ClassPathResource index = new ClassPathResource("folia/index.html", getClass().getClassLoader());
+            String darkIcon = resolveDarkIcon(cfg, siteDarkLogo);
             String configJson;
             try {
                 Map<String, Object> runtimeCfg = new LinkedHashMap<>();
@@ -1061,6 +1087,9 @@ public class MusicFrontstageRouter {
                 runtimeCfg.put("sourceUrl", "/plugins/plugin-ncm/assets/static/folia/source/halo-folia-source.tar.gz");
                 runtimeCfg.put("repositoryUrl", "https://github.com/sky121666/halo-plugin-ncm");
                 runtimeCfg.put("icon", cfg.pageIcon());
+                if (darkIcon != null && !darkIcon.isBlank()) {
+                    runtimeCfg.put("darkIcon", darkIcon);
+                }
                 runtimeCfg.put("version", pluginVersion);
                 runtimeCfg.put("title", cfg.pageTitle());
                 runtimeCfg.put("subtitle", cfg.pageSubtitle());
@@ -1082,17 +1111,12 @@ public class MusicFrontstageRouter {
                 configJson = "{}";
             }
             String html;
-            if (index.exists()) {
-                try (var in = index.getInputStream()) {
-                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-                    html = renderFoliaShellHtml(raw, cfg, configJson);
-                } catch (Exception e) {
-                    return HttpSupport.handleError(e);
-                }
+            if (cachedFoliaIndexHtml != null) {
+                html = renderFoliaShellHtml(cachedFoliaIndexHtml, cfg, darkIcon, configJson);
             } else {
                 String safeTitle = escapeHtml(cfg.pageTitle());
                 html = "<!doctype html><html><head><meta charset=\"utf-8\">"
-                    + buildHeadTags(cfg)
+                    + buildHeadTags(cfg, darkIcon)
                     + "<title>"
                     + safeTitle
                     + "</title>"
@@ -1107,9 +1131,20 @@ public class MusicFrontstageRouter {
         });
     }
 
+    static @Nullable String resolveDarkIcon(MusicSettings.Frontstage cfg, @Nullable String siteDarkLogo) {
+        if (siteDarkLogo == null || siteDarkLogo.isBlank()) {
+            return null;
+        }
+        return siteDarkLogo.equals(cfg.pageIcon()) ? null : siteDarkLogo;
+    }
+
     static String renderFoliaShellHtml(String raw, MusicSettings.Frontstage cfg, String configJson) {
+        return renderFoliaShellHtml(raw, cfg, null, configJson);
+    }
+
+    static String renderFoliaShellHtml(String raw, MusicSettings.Frontstage cfg, @Nullable String darkIcon, String configJson) {
         String safeTitle = escapeHtml(cfg.pageTitle());
-        String headTags = buildHeadTags(cfg);
+        String headTags = buildHeadTags(cfg, darkIcon);
         String stripped = ICON_LINK_PATTERN.matcher(raw).replaceAll("");
         if (!cfg.pageSubtitle().isBlank()) {
             stripped = META_DESCRIPTION_PATTERN.matcher(stripped).replaceAll("");
@@ -1123,15 +1158,24 @@ public class MusicFrontstageRouter {
         return stripped.replace("__MUSIC_FOLIA_CONFIG__", configJson);
     }
 
-    private static String buildHeadTags(MusicSettings.Frontstage cfg) {
+    private static String buildHeadTags(MusicSettings.Frontstage cfg, @Nullable String darkIcon) {
         String safeIcon = escapeHtml(cfg.pageIcon());
         String iconTypeAttr = cfg.pageIcon().toLowerCase(Locale.ROOT).endsWith(".svg")
             ? " type=\"image/svg+xml\""
             : "";
+        String darkLink = "";
+        if (darkIcon != null && !darkIcon.isBlank()) {
+            String safeDarkIcon = escapeHtml(darkIcon);
+            String darkTypeAttr = darkIcon.toLowerCase(Locale.ROOT).endsWith(".svg")
+                ? " type=\"image/svg+xml\""
+                : "";
+            darkLink = "<link rel=\"icon\" media=\"(prefers-color-scheme: dark)\"" + darkTypeAttr + " href=\"" + safeDarkIcon + "\" />";
+        }
         String metaDesc = cfg.pageSubtitle().isBlank()
             ? ""
             : "<meta name=\"description\" content=\"" + escapeHtml(cfg.pageSubtitle()) + "\" />";
         return "<link rel=\"icon\"" + iconTypeAttr + " href=\"" + safeIcon + "\" />"
+            + darkLink
             + "<link rel=\"apple-touch-icon\" href=\"" + safeIcon + "\" />"
             + metaDesc;
     }

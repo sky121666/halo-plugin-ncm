@@ -296,12 +296,23 @@ input::-moz-range-thumb { width: 10px; height: 10px; border: 0; background: var(
 .skip-icon::after { content: ''; position: absolute; top: -4px; left: 1px; width: 2px; height: 8px; background: currentColor; border-radius: 1px; }
 .previous .skip-icon { transform: scaleX(-1); }
 .panel > .status {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+    display: block;
+    margin-top: 6px;
+    padding: 5px 9px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--_accent) 12%, transparent);
+    color: var(--_muted);
+    font-size: 11px;
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.panel > .status:empty {
+    display: none;
+}
+.panel > .status[data-error] {
+    background: color-mix(in srgb, #e5484d 14%, transparent);
+    color: var(--_ink);
 }
 .panel > .binding { align-self: center; color: inherit; font-size: 12px; }
 

@@ -670,7 +670,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     }
                     String opId = UUID.randomUUID().toString();
                     return client.fetch(ServerDefinition.class, ServerDefinition.extensionName(serverId))
-                        .filter(d -> d.getSpec() != null && !d.getSpec().isRetired())
+                        .filter(d -> d.getSpec() != null && !d.getSpec().isRetired() && p.equals(d.getSpec().getProviderId()))
                         .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.GONE, "Server not active")))
                         .flatMap(def -> auth.confirmAuth(flowId, serverId, def.getSpec().getBaseUrl(), creds, Map.of(), Map.of()))
                         .flatMap(confirmed -> poolService.prepareShowcaseSecret(p, serverId, opId)
@@ -855,44 +855,63 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         if (playlistId.isEmpty()) {
                             return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "playlistId is required"));
                         }
-                        ResourceRef ref = new ResourceRef(providerId, serverId, ResourceKind.PLAYLIST, playlistId);
-                        String id = UUID.randomUUID().toString();
-                        FeaturedPlaylist.Spec spec = new FeaturedPlaylist.Spec();
-                        spec.setProviderId(providerId);
-                        spec.setServerId(serverId);
-                        spec.setPlaylistId(playlistId);
-                        spec.setEncodedRef(ResourceRefCodec.encode(ref));
-                        String rawTitle = body.get("title") == null ? "" : String.valueOf(body.get("title")).trim();
-                        spec.setTitle(rawTitle.isEmpty() ? playlistId : rawTitle);
-                        if (body.get("description") != null) {
-                            String desc = String.valueOf(body.get("description")).trim();
-                            if (!desc.isEmpty()) spec.setDescription(desc);
+                        Mono<Void> serverCheck;
+                        if (provider.descriptor().serverModel() == MusicProvider.ServerModel.ADMIN_MANAGED_SERVER) {
+                            if (serverId == null) {
+                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT,
+                                    "serverId is required for managed server provider"));
+                            }
+                            final String requiredServerId = serverId;
+                            serverCheck = client.fetch(ServerDefinition.class, ServerDefinition.extensionName(requiredServerId))
+                                .filter(d -> d.getSpec() != null && !d.getSpec().isRetired()
+                                    && providerId.equals(d.getSpec().getProviderId()))
+                                .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.GONE, "Server not active")))
+                                .then();
+                        } else {
+                            serverId = null;
+                            serverCheck = Mono.empty();
                         }
-                        if (body.get("coverUrl") != null) {
-                            String cov = sanitizeFeaturedCoverUrl(String.valueOf(body.get("coverUrl")));
-                            if (cov != null) spec.setCoverUrl(cov);
-                        }
-                        if (body.get("creatorName") != null) {
-                            String creator = String.valueOf(body.get("creatorName")).trim();
-                            if (!creator.isEmpty()) spec.setCreatorName(creator);
-                        }
-                        if (body.get("trackCount") instanceof Number tc) {
-                            spec.setTrackCount(Math.max(0, tc.intValue()));
-                        }
-                        spec.setPublished(!Boolean.FALSE.equals(body.get("published")));
-                        boolean makeDefault = Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
-                        spec.setGuestDefaultPlayer(makeDefault);
-                        spec.setUsesShowcase(provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE);
-                        spec.setSortOrder(body.get("sortOrder") instanceof Number n ? n.intValue() : 100);
-                        spec.setUpdatedAt(clock.now());
-                        Mono<Void> hydrateMono = needsFeaturedHydration(spec)
-                            ? hydrateFeaturedSpec(caller, spec, false).onErrorResume(err -> Mono.empty())
-                            : Mono.empty();
-                        Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
-                        return hydrateMono
-                            .then(clearOthers)
-                            .then(client.create(FeaturedPlaylist.create(id, spec)))
-                            .flatMap(saved -> access.withFeaturedCoverUrl(caller, saved.getSpec()));
+                        final String resolvedServerId = serverId;
+                        return serverCheck.then(Mono.defer(() -> {
+                            ResourceRef ref = new ResourceRef(providerId, resolvedServerId, ResourceKind.PLAYLIST, playlistId);
+                            String id = UUID.randomUUID().toString();
+                            FeaturedPlaylist.Spec spec = new FeaturedPlaylist.Spec();
+                            spec.setProviderId(providerId);
+                            spec.setServerId(resolvedServerId);
+                            spec.setPlaylistId(playlistId);
+                            spec.setEncodedRef(ResourceRefCodec.encode(ref));
+                            String rawTitle = body.get("title") == null ? "" : String.valueOf(body.get("title")).trim();
+                            spec.setTitle(rawTitle.isEmpty() ? playlistId : rawTitle);
+                            if (body.get("description") != null) {
+                                String desc = String.valueOf(body.get("description")).trim();
+                                if (!desc.isEmpty()) spec.setDescription(desc);
+                            }
+                            if (body.get("coverUrl") != null) {
+                                String cov = sanitizeFeaturedCoverUrl(String.valueOf(body.get("coverUrl")));
+                                if (cov != null) spec.setCoverUrl(cov);
+                            }
+                            if (body.get("creatorName") != null) {
+                                String creator = String.valueOf(body.get("creatorName")).trim();
+                                if (!creator.isEmpty()) spec.setCreatorName(creator);
+                            }
+                            if (body.get("trackCount") instanceof Number tc) {
+                                spec.setTrackCount(Math.max(0, tc.intValue()));
+                            }
+                            spec.setPublished(!Boolean.FALSE.equals(body.get("published")));
+                            boolean makeDefault = Boolean.TRUE.equals(body.get("guestDefaultPlayer"));
+                            spec.setGuestDefaultPlayer(makeDefault);
+                            spec.setUsesShowcase(provider.descriptor().accessModel() == MusicProvider.AccessModel.ACCOUNT_ONLY_WITH_SHOWCASE);
+                            spec.setSortOrder(body.get("sortOrder") instanceof Number n ? n.intValue() : 100);
+                            spec.setUpdatedAt(clock.now());
+                            Mono<Void> hydrateMono = needsFeaturedHydration(spec)
+                                ? hydrateFeaturedSpec(caller, spec, false).onErrorResume(err -> Mono.empty())
+                                : Mono.empty();
+                            Mono<Void> clearOthers = makeDefault ? clearOtherGuestDefaults(id) : Mono.empty();
+                            return hydrateMono
+                                .then(clearOthers)
+                                .then(client.create(FeaturedPlaylist.create(id, spec)))
+                                .flatMap(saved -> access.withFeaturedCoverUrl(caller, saved.getSpec()));
+                        }));
                     }))
                 .flatMap(view -> HttpSupport.okJson(view, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
         }).onErrorResume(HttpSupport::handleError);
@@ -1070,7 +1089,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                         .concatMap(i -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(ids.get(i)))
                             .flatMap(fp -> {
                                 fp.getSpec().setSortOrder(i);
-                                fp.getSpec().setUpdatedAt(Instant.now());
+                                fp.getSpec().setUpdatedAt(clock.now());
                                 return client.update(fp);
                             }))
                         .then(HttpSupport.okJson(Map.of("reordered", ids.size()),

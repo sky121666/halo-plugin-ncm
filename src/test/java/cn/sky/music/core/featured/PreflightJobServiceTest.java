@@ -56,4 +56,50 @@ class PreflightJobServiceTest {
         // 仅 UNKNOWN 曲目触发了实际探测（避免千首歌单风暴）
         assertThat(probeCalls.get()).isEqualTo(1);
     }
+
+    @Test
+    void shutdownCancelsRunningJobsAndConcurrentStartDeduplicatesAtomically() throws Exception {
+        var svc = new PreflightJobService(() -> Instant.parse("2026-12-08T00:00:00Z"));
+        List<Track> tracks = List.of(track("1", AvailabilityHint.UNKNOWN));
+        CountDownLatch gate = new CountDownLatch(1);
+        AtomicInteger launches = new AtomicInteger();
+
+        int threads = 6;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch go = new CountDownLatch(1);
+        var ids = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+        List<Thread> workers = new java.util.ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            Thread t = new Thread(() -> {
+                ready.countDown();
+                try {
+                    go.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                var status = svc.startOrReuse("feat-concurrent", "rev-1", tracks, 1,
+                    id -> Mono.defer(() -> {
+                        launches.incrementAndGet();
+                        return Mono.<PlayStatus>never();
+                    }),
+                    null);
+                ids.add(status.jobId());
+            });
+            workers.add(t);
+            t.start();
+        }
+        assertThat(ready.await(2, TimeUnit.SECONDS)).isTrue();
+        go.countDown();
+        for (Thread w : workers) {
+            w.join(3000);
+        }
+        gate.countDown();
+        assertThat(ids).hasSize(1);
+        String onlyJobId = ids.iterator().next();
+
+        svc.shutdown();
+        var afterShutdown = svc.get(onlyJobId).orElseThrow();
+        assertThat(afterShutdown.state()).isEqualTo(PreflightJobService.JobState.CANCELED);
+        assertThat(launches.get()).isLessThanOrEqualTo(1);
+    }
 }

@@ -275,7 +275,7 @@ function initMiniPlayer(): void {
                 }, signal);
                 const contactsReady = this.observeContactControls(signal);
                 window.addEventListener('load', this.scheduleGeometry, {once: true, signal});
-                const positionReady = preferences.refresh(false, AbortSignal.timeout(2500));
+                const positionReady = preferences.refresh(false);
                 void Promise.all([positionReady, contactsReady]).then(() => {
                     if (signal.aborted) return;
                     this.initialPlacementReady = true;
@@ -303,10 +303,11 @@ function initMiniPlayer(): void {
                     this.updateAppearance();
                 });
             };
+            const ancestorAttrFilter = ['class', 'style', 'data-theme', 'data-color-scheme', 'data-ncm-site-color-scheme'];
             const appearanceObserver = new MutationObserver(scheduleAppearance);
             appearanceObserver.observe(this, {attributeFilter: ['class', 'style']});
             for (let parent = this.parentElement; parent; parent = parent.parentElement) {
-                appearanceObserver.observe(parent, {attributes: true});
+                appearanceObserver.observe(parent, {attributes: true, attributeFilter: ancestorAttrFilter});
             }
             signal.addEventListener('abort', () => {
                 appearanceObserver.disconnect();
@@ -588,8 +589,10 @@ function initMiniPlayer(): void {
             this.playButton.title = playingElsewhere || phase === 'error' ? note : needsUserGesture ? '点击播放' : '';
             for (const button of this.skipButtons) button.disabled = !canStep;
             this.index.textContent = size ? String(index + 1) + ' / ' + String(size) : '';
-            const status = bindingRequired ? '' : needsUserGesture ? '点击播放' : note;
+            const status = bindingRequired ? '' : needsUserGesture ? (note || '点击播放') : note;
             if (this.status.textContent !== status) this.status.textContent = status;
+            this.status.hidden = !status;
+            this.status.toggleAttribute('data-error', phase === 'error');
             this.binding.hidden = !bindingRequired;
         };
     }
@@ -641,12 +644,43 @@ function initMiniPlayer(): void {
 
     function installBodyOwnerObserver(): void {
         if (!document.body) return;
-        const bodyObs = new MutationObserver(() => {
+        const relevantSelector = ownerSelector + ',' + tag;
+        const isRelevantNode = (node: Node): boolean =>
+            node instanceof Element && (node.matches(relevantSelector) || node.querySelector(relevantSelector) !== null);
+        let checkScheduled = false;
+        const runCheck = () => {
+            checkScheduled = false;
             const nextOwner = Boolean(document.querySelector(ownerSelector));
-            const hasSlots = document.querySelectorAll(tag + ':not([data-floating])').length > 0;
+            const hasSlots = document.querySelector(tag + ':not([data-floating])') !== null;
             const hasFloating = Boolean(document.querySelector(tag + '[data-floating]'));
             if (nextOwner !== themeOwnsFloating || (!hasSlots && showFloating && !nextOwner && !hasFloating)) {
                 scheduleMount();
+            }
+        };
+        const scheduleCheck = () => {
+            if (checkScheduled) return;
+            checkScheduled = true;
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(runCheck);
+            } else {
+                queueMicrotask(runCheck);
+            }
+        };
+        const bodyObs = new MutationObserver(records => {
+            if (checkScheduled) return;
+            for (const record of records) {
+                for (const node of record.addedNodes) {
+                    if (isRelevantNode(node)) {
+                        scheduleCheck();
+                        return;
+                    }
+                }
+                for (const node of record.removedNodes) {
+                    if (isRelevantNode(node)) {
+                        scheduleCheck();
+                        return;
+                    }
+                }
             }
         });
         bodyObs.observe(document.body, {childList: true, subtree: true});

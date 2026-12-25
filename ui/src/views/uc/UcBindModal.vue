@@ -446,13 +446,13 @@ watch(
 )
 
 watch(
-  [() => props.provider?.id, serverRetry],
-  ([pid], _previous, onCleanup) => {
+  [() => props.provider?.id, needsServer, serverRetry],
+  ([pid, required], _previous, onCleanup) => {
     serverLoadFailed.value = false
     servers.value = []
     serverId.value = ''
-    serversLoading.value = Boolean(pid && isManaged.value)
-    if (pid && isManaged.value) {
+    serversLoading.value = Boolean(pid && required)
+    if (pid && required) {
       let current = true
       onCleanup(() => { current = false })
       void loadServers(pid, () => current)

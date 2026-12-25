@@ -1195,8 +1195,16 @@ public class KugouProvider implements
     }
 
     private static boolean isCloudAudioDestination(String playbackUrl) {
-        URI uri = URI.create(playbackUrl);
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (playbackUrl == null || playbackUrl.isBlank()) return false;
+        final URI uri;
+        try {
+            uri = URI.create(playbackUrl);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        String rawHost = uri.getHost();
+        if (rawHost == null || rawHost.isBlank()) return false;
+        String host = rawHost.toLowerCase(Locale.ROOT);
         return "https".equalsIgnoreCase(uri.getScheme()) && uri.getRawUserInfo() == null
             && (uri.getPort() == -1 || uri.getPort() == 443)
             && (host.endsWith(".kugou.com") || host.endsWith(".kgimg.com") || host.endsWith(".kugou.net"));

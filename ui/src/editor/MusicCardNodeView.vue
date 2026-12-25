@@ -544,7 +544,7 @@ onBeforeUnmount(() => {
         <span
           v-else
           class="wb-glyph wb-glyph--lg"
-          :style="{ backgroundColor: displayProvider?.badge.color || 'var(--ui-color-neutral, #64748b)' }"
+          :style="{ backgroundColor: displayProvider?.badge.color || 'var(--ui-color-neutral)' }"
         >
           {{ displayProvider?.badge.glyph || '音' }}
         </span>

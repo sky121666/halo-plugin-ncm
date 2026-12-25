@@ -3,7 +3,6 @@ package cn.sky.music.legacy;
 import static org.springframework.web.reactive.function.server.RequestPredicates.GET;
 import static org.springframework.web.reactive.function.server.RouterFunctions.route;
 
-import cn.sky.music.app.HttpSupport;
 import cn.sky.music.app.MusicFrontstageRouter;
 import cn.sky.music.spi.ResourceKind;
 import cn.sky.music.spi.ResourceRef;
@@ -51,16 +50,14 @@ public class LegacyNcmCardAdapter {
     private Mono<ServerResponse> legacyLyric(ServerRequest req) {
         String id = req.pathVariable("id");
         ResourceRef ref = new ResourceRef(FIXED_LEGACY_PROVIDER, null, ResourceKind.TRACK, id);
-        return frontstage.renderTimedLyricJson(ref, req)
-            .onErrorResume(HttpSupport::handleError);
+        return frontstage.renderLegacyTimedLyric(ref, req);
     }
 
     private Mono<ServerResponse> legacyCard(ServerRequest req) {
         ResourceKind kind = mapKind(req.pathVariable("type"));
         String id = req.pathVariable("id");
         ResourceRef ref = new ResourceRef(FIXED_LEGACY_PROVIDER, null, kind, id);
-        return frontstage.renderCardJson(ref, ResourceRefCodec.encode(ref), req)
-            .onErrorResume(HttpSupport::handleError);
+        return frontstage.renderLegacyCard(ref, ResourceRefCodec.encode(ref), req);
     }
 
     private Mono<ServerResponse> legacyShareRedirect(ServerRequest req) {

@@ -254,7 +254,7 @@ public class QqProvider implements
 
     @Autowired
     public QqProvider(SafeHttpClient http, MusicClock clock) {
-        this(http, clock, QqMqttClient.jdkTransport());
+        this(http, clock, QqMqttClient.jdkTransport(http));
     }
 
     /** 测试专用构造函数，可注入内存级 MQTT-over-WS 传输桩（{@code null} 表示仅本地注册状态机）。 */

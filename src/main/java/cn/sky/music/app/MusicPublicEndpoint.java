@@ -71,6 +71,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private static final Duration AI_CACHE_TTL = Duration.ofHours(24);
     private static final int AI_PER_USER_PER_MINUTE = 12;
     private static final int MAX_AI_BODY_BYTES = 65_536;
+    private static final int MAX_LINK_RESOLVE_BODY_BYTES = 16_384;
 
     private record CachedAiEntry(Object result, Instant expiresAt) {
     }
@@ -83,6 +84,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private final MusicSettings settings;
     private final ExtensionGetter extensionGetter;
     private final RateLimiter limiter;
+    private final MusicProvider.MusicClock clock;
     private final Map<String, ClientConfigPolicy> policies = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> dailyAiUsage = new ConcurrentHashMap<>();
     private final Map<String, CachedAiEntry> aiResultCache = Collections.synchronizedMap(
@@ -102,11 +104,13 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         ReactiveExtensionClient client,
         MusicSettings settings,
         ObjectProvider<ExtensionGetter> extensionGetterProvider,
-        ObjectProvider<RateLimiter> limiterProvider
+        ObjectProvider<RateLimiter> limiterProvider,
+        ObjectProvider<MusicProvider.MusicClock> clockProvider
     ) {
         this(registry, poolService, access, guard, client, settings,
             extensionGetterProvider == null ? null : extensionGetterProvider.getIfAvailable(),
-            limiterProvider == null ? null : limiterProvider.getIfAvailable());
+            limiterProvider == null ? null : limiterProvider.getIfAvailable(),
+            clockProvider == null ? null : clockProvider.getIfAvailable());
     }
 
     public MusicPublicEndpoint(
@@ -118,7 +122,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         MusicSettings settings,
         ExtensionGetter extensionGetter
     ) {
-        this(registry, poolService, access, guard, client, settings, extensionGetter, null);
+        this(registry, poolService, access, guard, client, settings, extensionGetter, null, null);
     }
 
     public MusicPublicEndpoint(
@@ -131,6 +135,20 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         ExtensionGetter extensionGetter,
         RateLimiter limiter
     ) {
+        this(registry, poolService, access, guard, client, settings, extensionGetter, limiter, null);
+    }
+
+    public MusicPublicEndpoint(
+        ProviderRegistry registry,
+        AccountPoolService poolService,
+        MusicAccessService access,
+        RequestGuard guard,
+        ReactiveExtensionClient client,
+        MusicSettings settings,
+        ExtensionGetter extensionGetter,
+        RateLimiter limiter,
+        MusicProvider.MusicClock clock
+    ) {
         this.registry = registry;
         this.poolService = poolService;
         this.access = access;
@@ -139,6 +157,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         this.settings = settings;
         this.extensionGetter = extensionGetter;
         this.limiter = limiter;
+        this.clock = clock == null ? Instant::now : clock;
         loadBundledPolicy("folia");
     }
 
@@ -214,17 +233,24 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         Mono<MusicSettings.Frontstage> cfgMono = settings == null
             ? Mono.just(MusicSettings.Frontstage.DEFAULT)
             : settings.frontstage();
-        return cfgMono.flatMap(cfg -> HttpSupport.okJson(
-            new MusicApiDtos.BrandingResponse(
-                cfg.pageTitle(),
-                cfg.pageSubtitle(),
-                cfg.pageIcon(),
-                cfg.pageEnabled(),
-                cfg.defaultHomeTab(),
-                cfg.showMyPlaylistsTab(),
-                cfg.showLocalTab()),
-            "public, max-age=0, s-maxage=30"))
-            .onErrorResume(HttpSupport::handleError);
+        Mono<String> darkLogoMono = settings == null
+            ? Mono.just("")
+            : settings.siteDarkLogo();
+        return Mono.zip(cfgMono, darkLogoMono).flatMap(tuple -> {
+            var cfg = tuple.getT1();
+            String darkIcon = MusicFrontstageRouter.resolveDarkIcon(cfg, tuple.getT2());
+            return HttpSupport.okJson(
+                new MusicApiDtos.BrandingResponse(
+                    cfg.pageTitle(),
+                    cfg.pageSubtitle(),
+                    cfg.pageIcon(),
+                    cfg.pageEnabled(),
+                    cfg.defaultHomeTab(),
+                    cfg.showMyPlaylistsTab(),
+                    cfg.showLocalTab(),
+                    darkIcon),
+                "public, max-age=0, s-maxage=30");
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> listProviders(ServerRequest req) {
@@ -290,7 +316,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             String clientId = req.pathVariable("client");
             ClientConfigPolicy policy = requirePolicy(clientId);
-            return guard.requireSuperAdmin(req)
+            return guard.requireAuthenticated(req)
                 .flatMap(caller -> readConfigUpdate(req, policy, true))
                 .flatMap(update -> {
                     long expectedRev = update.expectedRevision();
@@ -306,7 +332,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                             existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
                             existing.getSpec().setSchemaVersion(policy.schemaVersion());
                             existing.getSpec().setPayloadJson(sanitized.accepted().toString());
-                            existing.getSpec().setUpdatedAt(Instant.now());
+                            existing.getSpec().setUpdatedAt(clock.now());
                             return client.update(existing);
                         })
                         .switchIfEmpty(Mono.defer(() -> {
@@ -339,7 +365,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             String clientId = req.pathVariable("client");
             ClientConfigPolicy policy = requirePolicy(clientId);
             String extName = ClientConfigExtension.siteDefaultsName(clientId);
-            return guard.requireSuperAdmin(req)
+            return guard.requireAuthenticated(req)
                 .then(client.fetch(ClientConfigExtension.class, extName))
                 .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "No published site defaults to roll back")))
                 .flatMap(existing -> {
@@ -354,7 +380,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                     existing.getSpec().setPreviousPayloadJson(existing.getSpec().getPayloadJson());
                     existing.getSpec().setPayloadJson(restored.toString());
                     existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
-                    existing.getSpec().setUpdatedAt(Instant.now());
+                    existing.getSpec().setUpdatedAt(clock.now());
                     return client.update(existing)
                         .onErrorMap(UserLibraryService::isConcurrencyConflict,
                             e -> new MusicException(MusicErrorCode.CONFLICT, "Config revision conflict"))
@@ -421,7 +447,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 existing.getSpec().setRevision(existing.getSpec().getRevision() + 1);
                                 existing.getSpec().setSchemaVersion(policy.schemaVersion());
                                 existing.getSpec().setPayloadJson(sanitized.accepted().toString());
-                                existing.getSpec().setUpdatedAt(Instant.now());
+                                existing.getSpec().setUpdatedAt(clock.now());
                                 return client.update(existing);
                             })
                             .switchIfEmpty(Mono.defer(() -> {
@@ -470,7 +496,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                             spec.setCleared(true);
                             spec.setPayloadJson("{}");
                             spec.setPreviousPayloadJson(null);
-                            spec.setUpdatedAt(Instant.now());
+                            spec.setUpdatedAt(clock.now());
                             return client.update(existing).thenReturn(true);
                         })
                         .defaultIfEmpty(false)
@@ -491,14 +517,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
             guard.assertSameOriginWrite(req);
             return guard.requireAuthenticated(req)
                 .flatMap(caller -> enforceLinkResolveRateLimit(req, caller).thenReturn(caller))
-                .flatMap(caller -> req.bodyToMono(String.class).defaultIfEmpty("{}")
-                    .flatMap(raw -> {
-                        final JsonNode payload;
-                        try {
-                            payload = MAPPER.readTree(raw);
-                        } catch (Exception e) {
-                            return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
-                        }
+                .flatMap(caller -> UserLibraryService.readBoundedJsonObject(req, MAX_LINK_RESOLVE_BODY_BYTES)
+                    .flatMap(payload -> {
                         String text = payload.path("text").asText("").trim();
                         String hintProvider = payload.path("providerId").asText("").trim();
                         String serverId = payload.path("serverId").asText("").trim();
@@ -661,7 +681,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                 boolean allowed = AudiencePolicy.matches(
                     cfg.toAudienceRule(), AudiencePolicy.RuleAction.BIND,
                     caller.roles(), RequestGuard.DEFAULT_ROLE_CONTAINS);
-                String dayKey = Instant.now().toString().substring(0, 10);
+                String dayKey = clock.now().toString().substring(0, 10);
                 AtomicInteger counter = dailyAiUsage.get(dayKey);
                 int used = counter == null ? 0 : counter.get();
                 boolean withinBudget = cfg.dailyCallLimit() <= 0 || used < cfg.dailyCallLimit();
@@ -709,20 +729,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                         return Mono.<ServerResponse>error(new MusicException(MusicErrorCode.RATE_LIMITED,
                             "AI requests are limited to " + AI_PER_USER_PER_MINUTE + " per minute"));
                     }
-                    return req.bodyToMono(String.class).defaultIfEmpty("{}")
-                        .flatMap(raw -> {
-                            if (raw.getBytes(StandardCharsets.UTF_8).length > MAX_AI_BODY_BYTES) {
-                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "AI payload too large"));
-                            }
-                            final JsonNode payload;
-                            try {
-                                payload = MAPPER.readTree(raw);
-                            } catch (Exception e) {
-                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid JSON", e));
-                            }
-                            if (payload == null || !payload.isObject()) {
-                                return Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "JSON object payload is required"));
-                            }
+                    return UserLibraryService.readBoundedJsonObject(req, MAX_AI_BODY_BYTES)
+                        .flatMap(payload -> {
                             final String safeTitle;
                             final String safeSnippet;
                             final boolean pureMusic;
@@ -763,7 +771,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 cacheKey = "seg|" + cfg.modelName() + "|" + sha256Full(String.join("\u0000", segLines));
                             }
 
-                            Instant now = Instant.now();
+                            Instant now = clock.now();
                             CachedAiEntry hit = aiResultCache.get(cacheKey);
                             if (hit != null && hit.expiresAt().isAfter(now)) {
                                 return HttpSupport.okJson(hit.result(), HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
@@ -785,7 +793,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 .doOnSuccess(res -> {
                                     finalized.set(true);
                                     if (res != null) {
-                                        aiResultCache.put(cacheKey, new CachedAiEntry(res, Instant.now().plus(AI_CACHE_TTL)));
+                                        aiResultCache.put(cacheKey, new CachedAiEntry(res, clock.now().plus(AI_CACHE_TTL)));
                                     }
                                 })
                                 .doOnError(err -> {

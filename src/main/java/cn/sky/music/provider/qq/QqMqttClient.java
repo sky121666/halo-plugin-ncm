@@ -1,11 +1,16 @@
 package cn.sky.music.provider.qq;
 
 import cn.sky.music.spi.MusicProvider.MusicClock;
+import cn.sky.music.spi.MusicProvider.SafeHttpClient;
 import cn.sky.music.spi.model.AuthModels.AuthPollResult;
 import cn.sky.music.spi.model.AuthModels.PollState;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
+import java.net.Authenticator;
+import java.net.InetSocketAddress;
+import java.net.PasswordAuthentication;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
@@ -13,7 +18,9 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -25,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -82,10 +90,59 @@ public final class QqMqttClient {
     }
 
     public static MqttTransport jdkTransport() {
-        HttpClient client = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15))
-            .build();
-        return (wssUrl, subprotocol, listener) -> {
+        return jdkTransport((Supplier<SafeHttpClient.ProxySpec>) null);
+    }
+
+    public static MqttTransport jdkTransport(SafeHttpClient http) {
+        if (http == null) {
+            return jdkTransport((Supplier<SafeHttpClient.ProxySpec>) null);
+        }
+        return jdkTransport(() -> {
+            try {
+                return http.outboundProxy()
+                    .timeout(Duration.ofSeconds(2))
+                    .onErrorComplete()
+                    .block();
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        });
+    }
+
+    static MqttTransport jdkTransport(Supplier<SafeHttpClient.ProxySpec> proxySupplier) {
+        return new JdkMqttTransport(proxySupplier);
+    }
+
+    private static final class JdkMqttTransport implements MqttTransport, AutoCloseable {
+        private final Supplier<SafeHttpClient.ProxySpec> proxySupplier;
+        private volatile boolean closed;
+        private SafeHttpClient.ProxySpec currentProxy;
+        private HttpClient currentClient;
+
+        private JdkMqttTransport(Supplier<SafeHttpClient.ProxySpec> proxySupplier) {
+            this.proxySupplier = proxySupplier;
+        }
+
+        private synchronized HttpClient activeClient() {
+            if (closed) {
+                throw new IllegalStateException("MQTT transport has been shut down");
+            }
+            SafeHttpClient.ProxySpec desired = normalizeProxy(proxySupplier == null ? null : proxySupplier.get());
+            if (currentClient != null && Objects.equals(currentProxy, desired)) {
+                return currentClient;
+            }
+            HttpClient previous = currentClient;
+            currentClient = buildHttpClient(desired);
+            currentProxy = desired;
+            if (previous != null) {
+                closeHttpClient(previous);
+            }
+            return currentClient;
+        }
+
+        @Override
+        public CompletableFuture<MqttSocket> connect(String wssUrl, String subprotocol, MqttSocketListener listener) {
+            HttpClient client = activeClient();
             ByteArrayOutputStream fragment = new ByteArrayOutputStream();
             WebSocket.Listener wsListener = new WebSocket.Listener() {
                 @Override
@@ -120,18 +177,18 @@ public final class QqMqttClient {
                 .subprotocols(subprotocol)
                 .buildAsync(URI.create(wssUrl), wsListener)
                 .thenApply(ws -> new MqttSocket() {
-                    private final AtomicBoolean closed = new AtomicBoolean(false);
+                    private final AtomicBoolean socketClosed = new AtomicBoolean(false);
 
                     @Override
                     public void send(byte[] data) {
-                        if (!closed.get()) {
+                        if (!socketClosed.get()) {
                             ws.sendBinary(ByteBuffer.wrap(data), true);
                         }
                     }
 
                     @Override
                     public void close() {
-                        if (closed.compareAndSet(false, true)) {
+                        if (socketClosed.compareAndSet(false, true)) {
                             try {
                                 ws.sendBinary(ByteBuffer.wrap(QqMqttCodec.buildDisconnectPacket(0x00)), true);
                             } catch (RuntimeException ignored) {
@@ -147,7 +204,72 @@ public final class QqMqttClient {
                         }
                     }
                 });
-        };
+        }
+
+        @Override
+        public synchronized void close() {
+            closed = true;
+            if (currentClient != null) {
+                closeHttpClient(currentClient);
+                currentClient = null;
+                currentProxy = null;
+            }
+        }
+
+        private static SafeHttpClient.ProxySpec normalizeProxy(SafeHttpClient.ProxySpec raw) {
+            if (raw == null || raw.isBlank()) return null;
+            try {
+                URI uri = URI.create(raw.url());
+                String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+                // JDK HttpClient WebSocket supports HTTP/HTTPS CONNECT proxies; fall back to direct for unsupported schemes.
+                if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                    return null;
+                }
+                if (uri.getHost() == null || uri.getHost().isBlank()) {
+                    return null;
+                }
+                return raw;
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+
+        private static HttpClient buildHttpClient(SafeHttpClient.ProxySpec proxy) {
+            HttpClient.Builder builder = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15));
+            if (proxy != null) {
+                URI uri = URI.create(proxy.url());
+                int port = uri.getPort() > 0 ? uri.getPort() : ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80);
+                builder.proxy(ProxySelector.of(InetSocketAddress.createUnresolved(uri.getHost(), port)));
+                if (!proxy.username().isEmpty() || !proxy.password().isEmpty()) {
+                    String user = proxy.username();
+                    char[] pass = proxy.password().toCharArray();
+                    builder.authenticator(new Authenticator() {
+                        @Override
+                        protected PasswordAuthentication getPasswordAuthentication() {
+                            if (getRequestorType() == RequestorType.PROXY) {
+                                return new PasswordAuthentication(user, pass);
+                            }
+                            return null;
+                        }
+                    });
+                }
+            }
+            return builder.build();
+        }
+
+        private static void closeHttpClient(HttpClient client) {
+            try {
+                client.shutdownNow();
+            } catch (RuntimeException ignored) {
+                // ignore
+            }
+            try {
+                client.close();
+            } catch (RuntimeException ignored) {
+                // ignore
+            }
+        }
     }
 
     /** 在固定主机 {@code mu.y.qq.com} 内安全拼接 {@code serverReference} 重定向路径。 */
@@ -267,6 +389,13 @@ public final class QqMqttClient {
 
     public void shutdown() {
         scheduler.shutdownNow();
+        if (transport instanceof AutoCloseable closeable) {
+            try {
+                closeable.close();
+            } catch (Exception ignored) {
+                // ignore close errors on shutdown
+            }
+        }
     }
 
     private Connected connectWithRedirects(String qrcodeId, String clientId, QqMqttSessionManager.LiveSession session) throws Exception {

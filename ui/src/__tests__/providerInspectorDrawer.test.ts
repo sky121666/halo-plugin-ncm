@@ -34,8 +34,8 @@ vi.mock('@halo-dev/components', () => {
     VButton: button,
     VDropdown: { template: '<div><slot /><slot name="popper" /></div>' },
     VDropdownItem: { props: ['type'], template: '<button :data-type="type"><slot /></button>' },
-    vClosePopper: {},
     VLoading: { template: '<div role="status">加载中</div>' },
+    VPopover: { template: '<div><slot :open="false" /><slot name="content" /></div>' },
     VTabbar: empty,
     VTag: {
       props: { color: String, size: String, dot: Boolean },
@@ -368,4 +368,38 @@ it.each(['关闭', '卸载'])('%s会取消两个读取请求，迟到失败不�
   late.reject(new Error('迟到的错误'))
   await flushPromises()
   expect(toast.error).not.toHaveBeenCalled()
+})
+
+it('具备 Halo 2.28 data-halo-overlay、aria-modal="true" 并在打开/关闭时管理焦点', async () => {
+  const trigger = document.createElement('button')
+  trigger.textContent = '打开详情'
+  document.body.append(trigger)
+  trigger.focus()
+  expect(document.activeElement).toBe(trigger)
+
+  const view = mount(ProviderInspectorDrawer, {
+    attachTo: document.body,
+    props: { provider: null, quota: null },
+    global: {
+      stubs: {
+        teleport: true,
+        FormKit: { template: `<button class="submit" @click="$emit('submit')">提交</button>` },
+      },
+    },
+  })
+  try {
+    await view.setProps({ provider: provider('A') })
+    await flushPromises()
+    expect(view.get('.wb-drawer-mask').attributes('data-halo-overlay')).toBeDefined()
+    const drawer = view.get('.wb-drawer')
+    expect(drawer.attributes('aria-modal')).toBe('true')
+    expect(document.activeElement).toBe(drawer.element)
+
+    await view.setProps({ provider: null })
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger)
+  } finally {
+    view.unmount()
+    trigger.remove()
+  }
 })

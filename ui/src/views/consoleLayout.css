@@ -7,43 +7,43 @@
 
 @layer halo-plugins.plugin-ncm {
 .music-scope {
-  --w-bg: var(--ui-color-surface);
-  --w-bg-elevated: var(--ui-color-surface-elevated);
-  --w-subtle: var(--ui-color-surface-subtle);
-  --w-hover: var(--ui-color-surface-hover);
-  --w-active: var(--ui-color-surface-pressed);
-  --w-line: var(--ui-color-border);
-  --w-line-strong: var(--ui-color-border-strong);
-  --w-muted: var(--ui-color-foreground-secondary);
-  --w-soft: var(--ui-color-foreground-muted);
-  --w-accent: var(--ui-color-primary);
-  --w-accent-text: var(--ui-color-primary-strong, var(--ui-color-primary));
-  --w-accent-soft: var(--ui-color-primary-soft);
-  --w-ok: var(--ui-color-success);
-  --w-ok-text: var(--ui-color-success-strong, var(--ui-color-success));
-  --w-warn: var(--ui-color-warning);
-  --w-warn-text: var(--ui-color-warning-strong, var(--ui-color-warning));
-  --w-warn-soft: var(--ui-color-warning-soft, color-mix(in oklab, var(--ui-color-warning) 12%, transparent));
-  --w-danger: var(--ui-color-danger);
-  --w-danger-text: var(--ui-color-danger-strong, var(--ui-color-danger));
-  --w-danger-soft: var(--ui-color-danger-soft, color-mix(in oklab, var(--ui-color-danger) 12%, transparent));
-  --w-info-text: var(--ui-color-info-strong, var(--ui-color-info));
-  --w-info-soft: var(--ui-color-info-soft, color-mix(in oklab, var(--ui-color-info) 12%, transparent));
-  --w-input-border: var(--ui-color-input, var(--w-line-strong));
-  --w-ring: var(--ui-color-ring, var(--w-accent));
-  --w-code-bg: var(--ui-color-code-background, var(--w-subtle));
-  --w-code-fg: var(--ui-color-code-foreground, var(--ui-color-foreground));
-  --w-r-lg: var(--ui-radius-xl, 12px);
-  --w-r-md: var(--ui-radius-lg, 8px);
-  --w-r-sm: var(--ui-radius-md, 6px);
+  --plugin-ncm-bg: var(--ui-color-surface);
+  --plugin-ncm-bg-elevated: var(--ui-color-surface-elevated);
+  --plugin-ncm-subtle: var(--ui-color-surface-subtle);
+  --plugin-ncm-hover: var(--ui-color-surface-hover);
+  --plugin-ncm-active: var(--ui-color-surface-pressed);
+  --plugin-ncm-line: var(--ui-color-border);
+  --plugin-ncm-line-strong: var(--ui-color-border-strong);
+  --plugin-ncm-muted: var(--ui-color-foreground-secondary);
+  --plugin-ncm-soft: var(--ui-color-foreground-muted);
+  --plugin-ncm-accent: var(--ui-color-primary);
+  --plugin-ncm-accent-text: var(--ui-color-primary-strong, var(--ui-color-primary));
+  --plugin-ncm-accent-soft: var(--ui-color-primary-soft);
+  --plugin-ncm-ok: var(--ui-color-success);
+  --plugin-ncm-ok-text: var(--ui-color-success-strong, var(--ui-color-success));
+  --plugin-ncm-warn: var(--ui-color-warning);
+  --plugin-ncm-warn-text: var(--ui-color-warning-strong, var(--ui-color-warning));
+  --plugin-ncm-warn-soft: var(--ui-color-warning-soft, color-mix(in oklab, var(--ui-color-warning) 12%, transparent));
+  --plugin-ncm-danger: var(--ui-color-danger);
+  --plugin-ncm-danger-text: var(--ui-color-danger-strong, var(--ui-color-danger));
+  --plugin-ncm-danger-soft: var(--ui-color-danger-soft, color-mix(in oklab, var(--ui-color-danger) 12%, transparent));
+  --plugin-ncm-info-text: var(--ui-color-info-strong, var(--ui-color-info));
+  --plugin-ncm-info-soft: var(--ui-color-info-soft, color-mix(in oklab, var(--ui-color-info) 12%, transparent));
+  --plugin-ncm-input-border: var(--ui-color-input, var(--plugin-ncm-line-strong));
+  --plugin-ncm-ring: var(--ui-color-ring, var(--plugin-ncm-accent));
+  --plugin-ncm-code-bg: var(--ui-color-code-background, var(--plugin-ncm-subtle));
+  --plugin-ncm-code-fg: var(--ui-color-code-foreground, var(--ui-color-foreground));
+  --plugin-ncm-r-lg: var(--ui-radius-xl, 12px);
+  --plugin-ncm-r-md: var(--ui-radius-lg, 8px);
+  --plugin-ncm-r-sm: var(--ui-radius-md, 6px);
 
-  --ease-out: cubic-bezier(0, 0, 0.58, 1);
-  --ease-out-strong: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-in: cubic-bezier(0.42, 0, 1, 1);
-  --ease-overshoot: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --dur-xs: 120ms;
-  --dur-sm: 170ms;
-  --dur-md: 230ms;
+  --plugin-ncm-ease-out: cubic-bezier(0, 0, 0.58, 1);
+  --plugin-ncm-ease-out-strong: cubic-bezier(0.22, 1, 0.36, 1);
+  --plugin-ncm-ease-in: cubic-bezier(0.42, 0, 1, 1);
+  --plugin-ncm-ease-overshoot: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --plugin-ncm-dur-xs: 120ms;
+  --plugin-ncm-dur-sm: 170ms;
+  --plugin-ncm-dur-md: 230ms;
 
   box-sizing: border-box;
   color-scheme: inherit;
@@ -91,6 +91,10 @@
   gap: 0.875rem;
 }
 
+.v-page__content > .wb-canvas {
+  padding: 0;
+}
+
 .wb-canvas--narrow {
   width: 100%;
   max-width: 1080px;
@@ -109,9 +113,9 @@
   height: 1.375rem;
   padding: 0 0.3rem;
   border-radius: 4px;
-  border: 1px solid var(--w-line-strong);
-  background: var(--w-subtle);
-  color: var(--w-soft);
+  border: 1px solid var(--plugin-ncm-line-strong);
+  background: var(--plugin-ncm-subtle);
+  color: var(--plugin-ncm-soft);
   font-size: 0.6875rem;
   line-height: 1;
   user-select: none;
@@ -156,16 +160,16 @@
 
 .wb-muted {
   font-size: 0.8125rem;
-  color: var(--w-muted);
+  color: var(--plugin-ncm-muted);
 }
 
 .wb-soft {
   font-size: 0.75rem;
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
 }
 
 .wb-req {
-  color: var(--w-danger-text);
+  color: var(--plugin-ncm-danger-text);
 }
 
 .wb-trunc {
@@ -179,14 +183,14 @@
   padding: 3rem 1.25rem;
   text-align: center;
   font-size: 0.8125rem;
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
 }
 
 .wb-glyph {
   width: 1.875rem;
   height: 1.875rem;
-  border-radius: var(--w-r-md);
-  color: #fff;
+  border-radius: var(--plugin-ncm-r-md);
+  color: var(--ui-color-primary-foreground);
   font-size: 0.75rem;
   font-weight: 700;
   display: inline-flex;
@@ -205,7 +209,7 @@
 .wb-glyph--sm {
   width: 1.5rem;
   height: 1.5rem;
-  border-radius: var(--w-r-sm);
+  border-radius: var(--plugin-ncm-r-sm);
   font-size: 0.6875rem;
 }
 
@@ -215,20 +219,20 @@
   border-radius: 999px;
   display: inline-block;
   flex-shrink: 0;
-  background: var(--w-soft);
-  transition: background-color var(--dur-sm) var(--ease-out-strong), transform var(--dur-xs) var(--ease-overshoot);
+  background: var(--plugin-ncm-soft);
+  transition: background-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out-strong), transform var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-overshoot);
 }
 
 .wb-dot--ok {
-  background: var(--w-ok);
+  background: var(--plugin-ncm-ok);
 }
 
 .wb-dot--warn {
-  background: var(--w-warn);
+  background: var(--plugin-ncm-warn);
 }
 
 .wb-dot--danger {
-  background: var(--w-danger);
+  background: var(--plugin-ncm-danger);
 }
 
 /* 4px 细进度/健康条 */
@@ -236,30 +240,30 @@
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: var(--w-active);
+  background: var(--plugin-ncm-active);
   overflow: hidden;
   display: flex;
 }
 
 .wb-bar-seg {
   height: 100%;
-  transition: width var(--dur-md) var(--ease-out-strong);
+  transition: width var(--plugin-ncm-dur-md) var(--plugin-ncm-ease-out-strong);
 }
 
 .wb-bar-seg--ok {
-  background: var(--w-ok);
+  background: var(--plugin-ncm-ok);
 }
 
 .wb-bar-seg--warn {
-  background: var(--w-warn);
+  background: var(--plugin-ncm-warn);
 }
 
 .wb-bar-seg--danger {
-  background: var(--w-danger);
+  background: var(--plugin-ncm-danger);
 }
 
 .wb-bar-seg--accent {
-  background: var(--w-accent);
+  background: var(--plugin-ncm-accent);
 }
 
 /* 通用卡片顶栏与工具条（撑满 VCard .card-header，右端操作自然靠右） */
@@ -290,8 +294,8 @@
   gap: 0.5rem;
   flex-wrap: wrap;
   padding: 0.55rem 1.25rem;
-  border-bottom: 1px solid var(--w-line);
-  background: var(--w-subtle);
+  border-bottom: 1px solid var(--plugin-ncm-line);
+  background: var(--plugin-ncm-subtle);
 }
 
 /* 1. 音源权限矩阵表 */
@@ -307,22 +311,22 @@
 }
 
 .wb-matrix thead tr {
-  background: var(--w-subtle);
+  background: var(--plugin-ncm-subtle);
 }
 
 .wb-matrix th {
   text-align: left;
   font-size: 0.75rem;
   font-weight: 500;
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
   padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid var(--w-line);
+  border-bottom: 1px solid var(--plugin-ncm-line);
   white-space: nowrap;
 }
 
 .wb-matrix td {
   padding: 0.75rem 0.75rem;
-  border-bottom: 1px solid var(--w-line);
+  border-bottom: 1px solid var(--plugin-ncm-line);
   vertical-align: middle;
 }
 
@@ -346,21 +350,21 @@
 }
 
 .wb-matrix-row {
-  transition: background-color var(--dur-xs) var(--ease-in);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-matrix-row--dirty {
-  background: var(--w-accent-soft);
+  background: var(--plugin-ncm-accent-soft);
 }
 
 .wb-matrix-row--active {
-  background: var(--w-hover);
+  background: var(--plugin-ncm-hover);
 }
 
 @media (hover: hover) {
   .wb-matrix-row:hover {
-    background: var(--w-hover);
-    transition: background-color var(--dur-sm) var(--ease-out);
+    background: var(--plugin-ncm-hover);
+    transition: background-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out);
   }
 }
 
@@ -385,8 +389,8 @@
   justify-content: space-between;
   gap: 0.625rem;
   padding: 0.7rem 1.25rem;
-  border-bottom: 1px solid var(--w-line);
-  transition: background-color var(--dur-xs) var(--ease-in);
+  border-bottom: 1px solid var(--plugin-ncm-line);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-server-row:last-child {
@@ -395,7 +399,7 @@
 
 @media (hover: hover) {
   .wb-server-row:hover {
-    background: var(--w-hover);
+    background: var(--plugin-ncm-hover);
   }
 }
 
@@ -406,22 +410,22 @@
   height: 1.875rem;
   padding: 0 0.5rem;
   border: 1px solid transparent;
-  border-radius: var(--w-r-sm);
-  background: var(--w-subtle);
+  border-radius: var(--plugin-ncm-r-sm);
+  background: var(--plugin-ncm-subtle);
   color: inherit;
   font-size: 0.8125rem;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color var(--dur-xs) var(--ease-in),
-    border-color var(--dur-xs) var(--ease-in),
-    transform var(--dur-xs) var(--ease-out-strong);
+    background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    border-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    transform var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-out-strong);
 }
 
 .wb-cell-btn:hover:not(:disabled) {
-  background: var(--w-active);
-  border-color: var(--w-line-strong);
-  transition: background-color var(--dur-sm) var(--ease-out), border-color var(--dur-sm) var(--ease-out);
+  background: var(--plugin-ncm-active);
+  border-color: var(--plugin-ncm-line-strong);
+  transition: background-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out), border-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out);
 }
 
 .wb-cell-btn:active:not(:disabled) {
@@ -429,13 +433,13 @@
 }
 
 .wb-cell-btn--off {
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
 }
 
 .wb-cell-btn--role {
-  background: var(--w-accent-soft);
-  border-color: color-mix(in oklab, var(--w-accent-text) 24%, transparent);
-  color: var(--w-accent-text);
+  background: var(--plugin-ncm-accent-soft);
+  border-color: color-mix(in oklab, var(--plugin-ncm-accent-text) 24%, transparent);
+  color: var(--plugin-ncm-accent-text);
 }
 
 .wb-cell-na {
@@ -443,7 +447,7 @@
   align-items: center;
   justify-content: center;
   width: 2rem;
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
   user-select: none;
 }
 
@@ -466,9 +470,9 @@
   align-items: center;
   width: 100%;
   height: 1.875rem;
-  border-radius: var(--w-r-sm);
-  background: var(--w-subtle);
-  border: 1px solid var(--w-line);
+  border-radius: var(--plugin-ncm-r-sm);
+  background: var(--plugin-ncm-subtle);
+  border: 1px solid var(--plugin-ncm-line);
   overflow: hidden;
 }
 
@@ -477,17 +481,17 @@
   height: 100%;
   border: 0;
   background: transparent;
-  color: var(--w-muted);
+  color: var(--plugin-ncm-muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 0.875rem;
-  transition: background-color var(--dur-xs) var(--ease-in);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-stepper-btn:hover:not(:disabled) {
-  background: var(--w-active);
+  background: var(--plugin-ncm-active);
   color: inherit;
 }
 
@@ -522,12 +526,12 @@
 
 .wb-stepper-input:focus {
   outline: none;
-  background: var(--w-hover);
+  background: var(--plugin-ncm-hover);
 }
 
 .wb-stepper:focus-within,
 .music-scope :is(.wb-provider-btn, .wb-icon-btn, .wb-cell-btn, .btn, [role='switch']):focus-visible {
-  outline: 2px solid var(--w-ring);
+  outline: 2px solid var(--plugin-ncm-ring);
   outline-offset: 2px;
 }
 
@@ -535,24 +539,24 @@
   width: 1.875rem;
   height: 1.875rem;
   border: 0;
-  border-radius: var(--w-r-sm);
+  border-radius: var(--plugin-ncm-r-sm);
   background: transparent;
-  color: var(--w-muted);
+  color: var(--plugin-ncm-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background-color var(--dur-xs) var(--ease-in),
-    color var(--dur-xs) var(--ease-in),
-    transform var(--dur-xs) var(--ease-out-strong);
+    background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    transform var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-out-strong);
 }
 
 .wb-icon-btn:hover:not(:disabled) {
-  background: var(--w-hover);
+  background: var(--plugin-ncm-hover);
   color: inherit;
-  transition: background-color var(--dur-sm) var(--ease-out), color var(--dur-sm) var(--ease-out);
+  transition: background-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out), color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out);
 }
 
 .wb-icon-btn:active:not(:disabled) {
@@ -560,11 +564,11 @@
 }
 
 .wb-icon-btn--star {
-  color: var(--w-warn-text);
+  color: var(--plugin-ncm-warn-text);
 }
 
 .wb-chevron {
-  transition: transform var(--dur-sm) var(--ease-out-strong);
+  transition: transform var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out-strong);
 }
 
 @media (hover: hover) {
@@ -583,18 +587,18 @@
   gap: 0.75rem;
   padding: 0.45rem 0.5rem 0.45rem 0.875rem;
   border-radius: 999px;
-  background: var(--w-bg-elevated, var(--w-bg));
-  border: 1px solid var(--w-line-strong);
-  box-shadow: var(--ui-shadow-lg, 0 10px 30px color-mix(in srgb, #000 18%, transparent));
+  background: var(--plugin-ncm-bg-elevated, var(--plugin-ncm-bg));
+  border: 1px solid var(--plugin-ncm-line-strong);
+  box-shadow: var(--ui-shadow-lg);
   z-index: 30;
 }
 
 .wb-pill-enter-active {
-  transition: opacity var(--dur-sm) var(--ease-out-strong), transform var(--dur-sm) var(--ease-out-strong);
+  transition: opacity var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out-strong), transform var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out-strong);
 }
 
 .wb-pill-leave-active {
-  transition: opacity var(--dur-xs) var(--ease-in), transform var(--dur-xs) var(--ease-in);
+  transition: opacity var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in), transform var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-pill-enter-from,
@@ -607,7 +611,7 @@
 .wb-drawer-mask {
   position: fixed;
   inset: 0;
-  background: var(--ui-color-scrim, color-mix(in srgb, #000 32%, transparent));
+  background: var(--ui-color-overlay);
   z-index: 60;
   display: flex;
   justify-content: flex-end;
@@ -616,9 +620,9 @@
 .wb-drawer {
   width: min(500px, calc(100vw - 1rem));
   height: 100%;
-  background: var(--w-bg-elevated, var(--w-bg));
-  border-left: 1px solid var(--w-line-strong);
-  box-shadow: var(--ui-shadow-xl, -12px 0 36px color-mix(in srgb, #000 18%, transparent));
+  background: var(--plugin-ncm-bg-elevated, var(--plugin-ncm-bg));
+  border-left: 1px solid var(--plugin-ncm-line-strong);
+  box-shadow: var(--ui-shadow-xl);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -630,13 +634,13 @@
   justify-content: space-between;
   gap: 0.75rem;
   padding: 0.875rem 1rem;
-  border-bottom: 1px solid var(--w-line);
+  border-bottom: 1px solid var(--plugin-ncm-line);
   flex-shrink: 0;
 }
 
 .wb-drawer-tabs {
   padding: 0.5rem 1rem;
-  border-bottom: 1px solid var(--w-line);
+  border-bottom: 1px solid var(--plugin-ncm-line);
   flex-shrink: 0;
 }
 
@@ -650,16 +654,16 @@
 }
 
 .wb-drawer-enter-active {
-  transition: opacity var(--dur-md) var(--ease-out);
+  transition: opacity var(--plugin-ncm-dur-md) var(--plugin-ncm-ease-out);
 }
 .wb-drawer-leave-active {
-  transition: opacity var(--dur-xs) var(--ease-in);
+  transition: opacity var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 .wb-drawer-enter-active .wb-drawer {
-  transition: transform var(--dur-md) var(--ease-out-strong);
+  transition: transform var(--plugin-ncm-dur-md) var(--plugin-ncm-ease-out-strong);
 }
 .wb-drawer-leave-active .wb-drawer {
-  transition: transform var(--dur-xs) var(--ease-in);
+  transition: transform var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 .wb-drawer-enter-from,
 .wb-drawer-leave-to {
@@ -679,9 +683,9 @@
 
 .wb-pin-slot {
   padding: 0.625rem 0.75rem;
-  border-radius: var(--w-r-md);
-  background: var(--w-subtle);
-  border: 1px solid var(--w-line);
+  border-radius: var(--plugin-ncm-r-md);
+  background: var(--plugin-ncm-subtle);
+  border: 1px solid var(--plugin-ncm-line);
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -701,9 +705,9 @@
   align-items: center;
   gap: 0.55rem;
   padding: 0.7rem 1.25rem;
-  border-bottom: 1px solid var(--w-line);
-  background: var(--w-subtle);
-  transition: background-color var(--dur-xs) var(--ease-in);
+  border-bottom: 1px solid var(--plugin-ncm-line);
+  background: var(--plugin-ncm-subtle);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-quickbar:focus-within {
@@ -715,19 +719,19 @@
   min-width: 0;
   height: 2rem;
   padding: 0 0.625rem;
-  border: 1px solid var(--w-input-border);
-  border-radius: var(--w-r-sm);
-  background: var(--w-bg);
+  border: 1px solid var(--plugin-ncm-input-border);
+  border-radius: var(--plugin-ncm-r-sm);
+  background: var(--plugin-ncm-bg);
   color: inherit;
   font-size: 0.8125rem;
-  transition: border-color var(--dur-xs) var(--ease-in), box-shadow var(--dur-xs) var(--ease-in);
+  transition: border-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in), box-shadow var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-input:focus {
   outline: none;
-  border-color: var(--w-ring);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--w-ring) 22%, transparent);
-  transition: border-color var(--dur-sm) var(--ease-out), box-shadow var(--dur-sm) var(--ease-out);
+  border-color: var(--plugin-ncm-ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--plugin-ncm-ring) 22%, transparent);
+  transition: border-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out), box-shadow var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out);
 }
 
 .wb-input--ghost {
@@ -744,21 +748,21 @@
 .wb-select-sm {
   height: 1.75rem;
   padding: 0 0.45rem;
-  border: 1px solid var(--w-input-border);
-  border-radius: var(--w-r-sm);
-  background: var(--w-bg);
+  border: 1px solid var(--plugin-ncm-input-border);
+  border-radius: var(--plugin-ncm-r-sm);
+  background: var(--plugin-ncm-bg);
   color: inherit;
   font-size: 0.75rem;
   cursor: pointer;
 }
 
 .wb-select-sm:focus-visible {
-  outline: 2px solid var(--w-ring);
+  outline: 2px solid var(--plugin-ncm-ring);
   outline-offset: 1px;
 }
 
 .wb-select-sm option {
-  background-color: var(--w-bg);
+  background-color: var(--plugin-ncm-bg);
   color: var(--ui-color-foreground);
 }
 
@@ -767,8 +771,8 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.625rem 1rem;
-  background: var(--w-subtle);
-  border-bottom: 1px solid var(--w-line);
+  background: var(--plugin-ncm-subtle);
+  border-bottom: 1px solid var(--plugin-ncm-line);
 }
 
 .wb-drag-row {
@@ -776,8 +780,8 @@
   align-items: center;
   gap: 0.625rem;
   padding: 0.7rem 1.25rem;
-  border-bottom: 1px solid var(--w-line);
-  transition: background-color var(--dur-xs) var(--ease-in), opacity var(--dur-xs) var(--ease-in);
+  border-bottom: 1px solid var(--plugin-ncm-line);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in), opacity var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-drag-row:last-child {
@@ -786,7 +790,7 @@
 
 @media (hover: hover) {
   .wb-drag-row:hover {
-    background: var(--w-hover);
+    background: var(--plugin-ncm-hover);
   }
 }
 
@@ -795,11 +799,11 @@
 }
 
 .wb-drag-row--over {
-  box-shadow: inset 0 2px 0 0 var(--w-accent);
+  box-shadow: inset 0 2px 0 0 var(--plugin-ncm-accent);
 }
 
 .wb-drag-handle {
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
   cursor: grab;
   display: inline-flex;
   align-items: center;
@@ -821,14 +825,14 @@
   background: transparent;
   color: inherit;
   padding: 0.2rem 0.25rem;
-  border-radius: var(--w-r-sm);
+  border-radius: var(--plugin-ncm-r-sm);
   cursor: pointer;
   text-align: left;
-  transition: background-color var(--dur-xs) var(--ease-in);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-health-btn:hover {
-  background: var(--w-active);
+  background: var(--plugin-ncm-active);
 }
 
 /* 4. Connected Accounts 卡片网格（UC 个人中心） */
@@ -842,65 +846,65 @@
 .wb-account-card {
   min-width: 0;
   padding: 0.875rem 1rem;
-  border-radius: var(--w-r-lg);
-  background: var(--w-bg);
-  border: 1px solid var(--w-line);
+  border-radius: var(--plugin-ncm-r-lg);
+  background: var(--plugin-ncm-bg);
+  border: 1px solid var(--plugin-ncm-line);
   box-shadow: var(--ui-shadow-2xs);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 0.75rem;
   transition:
-    border-color var(--dur-xs) var(--ease-in),
-    background-color var(--dur-xs) var(--ease-in),
-    box-shadow var(--dur-xs) var(--ease-in);
+    border-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    box-shadow var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 @media (hover: hover) {
   .wb-account-card:not(.wb-account-card--locked):hover {
-    border-color: var(--w-line-strong);
+    border-color: var(--plugin-ncm-line-strong);
     box-shadow: var(--ui-shadow-sm);
   }
 }
 
 .wb-account-card--locked {
   opacity: 0.62;
-  background: var(--w-subtle);
+  background: var(--plugin-ncm-subtle);
 }
 
 .wb-account-card--danger {
-  border-color: color-mix(in oklab, var(--w-danger) 42%, var(--w-line));
+  border-color: color-mix(in oklab, var(--plugin-ncm-danger) 42%, var(--plugin-ncm-line));
 }
 
 .wb-account-card--warn {
-  border-color: color-mix(in oklab, var(--w-warn) 42%, var(--w-line));
+  border-color: color-mix(in oklab, var(--plugin-ncm-warn) 42%, var(--plugin-ncm-line));
 }
 
 .wb-account-foot {
   overflow-wrap: anywhere;
   padding-top: 0.625rem;
-  border-top: 1px solid var(--w-line);
+  border-top: 1px solid var(--plugin-ncm-line);
 }
 
 .wb-status-text--ok {
-  color: var(--w-ok-text);
+  color: var(--plugin-ncm-ok-text);
 }
 
 .wb-status-text--danger {
-  color: var(--w-danger-text);
+  color: var(--plugin-ncm-danger-text);
 }
 
 .wb-status-text--warn {
-  color: var(--w-warn-text);
+  color: var(--plugin-ncm-warn-text);
 }
 
 .wb-callout {
   margin: 0;
   padding: 0.6rem 0.75rem;
-  border-radius: var(--w-r-md);
+  border-radius: var(--plugin-ncm-r-md);
   border: 1px solid color-mix(in oklab, var(--ui-color-info) 28%, transparent);
-  background: var(--w-info-soft);
-  color: var(--w-info-text);
+  background: var(--plugin-ncm-info-soft);
+  color: var(--plugin-ncm-info-text);
   font-size: 0.75rem;
   line-height: 1.55;
 }
@@ -927,9 +931,9 @@
 
 .wb-kpi {
   padding: 0.875rem 1rem;
-  border-radius: var(--w-r-lg);
-  background: var(--w-bg);
-  border: 1px solid var(--w-line);
+  border-radius: var(--plugin-ncm-r-lg);
+  background: var(--plugin-ncm-bg);
+  border: 1px solid var(--plugin-ncm-line);
   box-shadow: var(--ui-shadow-2xs);
   display: flex;
   flex-direction: column;
@@ -937,8 +941,8 @@
 }
 
 .wb-drawer .wb-kpi {
-  background: var(--w-subtle);
-  border-radius: var(--w-r-md);
+  background: var(--plugin-ncm-subtle);
+  border-radius: var(--plugin-ncm-r-md);
   box-shadow: none;
   padding: 0.75rem 0.875rem;
 }
@@ -960,9 +964,9 @@
 
 .wb-corner-frame {
   position: relative;
-  border-radius: var(--w-r-md);
-  border: 1px solid var(--w-line-strong);
-  background: var(--w-subtle);
+  border-radius: var(--plugin-ncm-r-md);
+  border: 1px solid var(--plugin-ncm-line-strong);
+  background: var(--plugin-ncm-subtle);
   overflow: hidden;
   padding: 0.35rem;
   display: flex;
@@ -991,7 +995,7 @@
   width: 4px;
   height: 4px;
   border-radius: 999px;
-  background: var(--w-line-strong);
+  background: var(--plugin-ncm-line-strong);
 }
 
 .wb-corner-lines {
@@ -1004,7 +1008,7 @@
 .wb-corner-lines span {
   height: 3px;
   border-radius: 2px;
-  background: var(--w-line);
+  background: var(--plugin-ncm-line);
 }
 
 .wb-corner-disc {
@@ -1013,7 +1017,7 @@
   width: 22px;
   height: 22px;
   border-radius: 999px;
-  border: 1.5px dashed var(--w-line-strong);
+  border: 1.5px dashed var(--plugin-ncm-line-strong);
   background: transparent;
   cursor: pointer;
   padding: 0;
@@ -1021,9 +1025,9 @@
   align-items: center;
   justify-content: center;
   transition:
-    transform var(--dur-sm) var(--ease-overshoot),
-    border-color var(--dur-xs) var(--ease-in),
-    background-color var(--dur-xs) var(--ease-in);
+    transform var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-overshoot),
+    border-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-corner-disc--left {
@@ -1036,14 +1040,14 @@
 
 .wb-corner-disc:hover {
   border-style: solid;
-  border-color: var(--w-accent);
+  border-color: var(--plugin-ncm-accent);
   transform: scale(1.08);
 }
 
 .wb-corner-disc--active {
   border-style: solid;
-  border-color: var(--w-accent);
-  background: var(--w-accent);
+  border-color: var(--plugin-ncm-accent);
+  background: var(--plugin-ncm-accent);
   transform: scale(1.06);
 }
 
@@ -1052,21 +1056,21 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--ui-color-primary-foreground, #fff);
+  background: var(--ui-color-primary-foreground);
 }
 
 /* 7. 编辑器 Omni Picker & 扫码区 & 列表 */
 .wb-omni-box {
   margin: 0.5rem 0;
-  border: 1px solid var(--w-line-strong);
-  border-radius: var(--w-r-lg);
-  background: var(--w-bg-elevated, var(--w-bg));
+  border: 1px solid var(--plugin-ncm-line-strong);
+  border-radius: var(--plugin-ncm-r-lg);
+  background: var(--plugin-ncm-bg-elevated, var(--plugin-ncm-bg));
   overflow: hidden;
-  transition: border-color var(--dur-xs) var(--ease-in);
+  transition: border-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-omni-box--selected {
-  border-color: var(--w-accent);
+  border-color: var(--plugin-ncm-accent);
 }
 
 .wb-card-actions {
@@ -1074,7 +1078,7 @@
   align-items: center;
   gap: 0.125rem;
   opacity: 0.65;
-  transition: opacity var(--dur-xs) var(--ease-in);
+  transition: opacity var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 @media (hover: hover) {
@@ -1087,7 +1091,7 @@
 .wb-hits {
   max-height: 14rem;
   overflow-y: auto;
-  border-top: 1px solid var(--w-line);
+  border-top: 1px solid var(--plugin-ncm-line);
 }
 
 .wb-hit {
@@ -1097,7 +1101,7 @@
   gap: 0.625rem;
   padding: 0.45rem 0.75rem;
   border: 0;
-  border-bottom: 1px solid var(--w-line);
+  border-bottom: 1px solid var(--plugin-ncm-line);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -1110,7 +1114,7 @@
 
 .wb-hit--active,
 .wb-hit:hover {
-  background: var(--w-hover);
+  background: var(--plugin-ncm-hover);
 }
 
 .wb-qr-wrap {
@@ -1126,9 +1130,9 @@
   width: min(184px, 100%);
   aspect-ratio: 1;
   padding: 10px;
-  border-radius: var(--w-r-md);
-  background: #fff;
-  border: 1px solid var(--w-line-strong);
+  border-radius: var(--plugin-ncm-r-md);
+  background: white;
+  border: 1px solid var(--plugin-ncm-line-strong);
   box-shadow: var(--ui-shadow-sm);
 }
 
@@ -1209,9 +1213,9 @@
   flex-wrap: wrap;
   gap: 0.375rem;
   padding: 0.25rem;
-  border-radius: var(--w-r-md);
-  border: 1px solid var(--w-line);
-  background: var(--w-subtle);
+  border-radius: var(--plugin-ncm-r-md);
+  border: 1px solid var(--plugin-ncm-line);
+  background: var(--plugin-ncm-subtle);
 }
 
 .wb-seg-btn {
@@ -1224,26 +1228,26 @@
   height: 2.125rem;
   padding: 0 0.75rem;
   border: 1px solid transparent;
-  border-radius: var(--w-r-sm);
+  border-radius: var(--plugin-ncm-r-sm);
   background: transparent;
-  color: var(--w-muted);
+  color: var(--plugin-ncm-muted);
   font-size: 0.8125rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color var(--dur-xs) var(--ease-in),
-    border-color var(--dur-xs) var(--ease-in),
-    color var(--dur-xs) var(--ease-in),
-    transform var(--dur-xs) var(--ease-out-strong);
+    background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    border-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in),
+    transform var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-out-strong);
 }
 
 .wb-seg-btn:hover:not(:disabled) {
-  background: var(--w-hover);
+  background: var(--plugin-ncm-hover);
   color: inherit;
   transition:
-    background-color var(--dur-sm) var(--ease-out),
-    color var(--dur-sm) var(--ease-out);
+    background-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out),
+    color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out);
 }
 
 .wb-seg-btn:active:not(:disabled) {
@@ -1251,7 +1255,7 @@
 }
 
 .wb-seg-btn:focus-visible {
-  outline: 2px solid var(--w-ring);
+  outline: 2px solid var(--plugin-ncm-ring);
   outline-offset: 1px;
 }
 
@@ -1261,17 +1265,17 @@
 }
 
 .wb-seg-btn--on {
-  background: var(--w-bg);
-  border-color: var(--w-line-strong);
+  background: var(--plugin-ncm-bg);
+  border-color: var(--plugin-ncm-line-strong);
   color: inherit;
-  box-shadow: var(--ui-shadow-xs, 0 1px 2px color-mix(in srgb, #000 8%, transparent));
+  box-shadow: var(--ui-shadow-xs);
 }
 
 .wb-advanced-box {
   margin-top: 0.25rem;
-  border: 1px solid var(--w-line);
-  border-radius: var(--w-r-md);
-  background: var(--w-subtle);
+  border: 1px solid var(--plugin-ncm-line);
+  border-radius: var(--plugin-ncm-r-md);
+  background: var(--plugin-ncm-subtle);
   overflow: hidden;
 }
 
@@ -1288,25 +1292,25 @@
   font-size: 0.8125rem;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--dur-xs) var(--ease-in);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-advanced-btn:hover {
-  background: var(--w-hover);
-  transition: background-color var(--dur-sm) var(--ease-out);
+  background: var(--plugin-ncm-hover);
+  transition: background-color var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out);
 }
 
 .wb-advanced-body {
   padding: 0.75rem;
-  border-top: 1px solid var(--w-line);
-  background: var(--w-bg);
+  border-top: 1px solid var(--plugin-ncm-line);
+  background: var(--plugin-ncm-bg);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
 }
 
 .wb-advanced-chevron {
-  transition: transform var(--dur-sm) var(--ease-out-strong);
+  transition: transform var(--plugin-ncm-dur-sm) var(--plugin-ncm-ease-out-strong);
 }
 
 .wb-advanced-chevron--open {
@@ -1322,10 +1326,10 @@
 .wb-code {
   margin: 0;
   padding: 0.75rem;
-  border-radius: var(--w-r-md);
-  border: 1px solid var(--w-line);
-  background: var(--w-code-bg);
-  color: var(--w-code-fg);
+  border-radius: var(--plugin-ncm-r-md);
+  border: 1px solid var(--plugin-ncm-line);
+  background: var(--plugin-ncm-code-bg);
+  color: var(--plugin-ncm-code-fg);
   max-height: 22rem;
   overflow: auto;
   line-height: 1.5;
@@ -1336,9 +1340,9 @@
 .wb-list-rows {
   max-height: 14rem;
   overflow-y: auto;
-  border-radius: var(--w-r-sm);
-  border: 1px solid var(--w-line);
-  background: var(--w-subtle);
+  border-radius: var(--plugin-ncm-r-sm);
+  border: 1px solid var(--plugin-ncm-line);
+  background: var(--plugin-ncm-subtle);
 }
 
 .wb-list-item {
@@ -1347,7 +1351,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0.375rem 0.625rem;
-  border-bottom: 1px solid var(--w-line);
+  border-bottom: 1px solid var(--plugin-ncm-line);
   font-size: 0.75rem;
 }
 
@@ -1359,22 +1363,22 @@
   height: 1.625rem;
   padding: 0 0.55rem;
   border-radius: 999px;
-  border: 1px solid var(--w-line);
+  border: 1px solid var(--plugin-ncm-line);
   background: transparent;
-  color: var(--w-muted);
+  color: var(--plugin-ncm-muted);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: background-color var(--dur-xs) var(--ease-in), color var(--dur-xs) var(--ease-in);
+  transition: background-color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in), color var(--plugin-ncm-dur-xs) var(--plugin-ncm-ease-in);
 }
 
 .wb-filter-chip--on {
-  background: var(--w-accent-soft);
-  border-color: color-mix(in oklab, var(--w-accent-text) 48%, transparent);
-  color: var(--w-accent-text);
+  background: var(--plugin-ncm-accent-soft);
+  border-color: color-mix(in oklab, var(--plugin-ncm-accent-text) 48%, transparent);
+  color: var(--plugin-ncm-accent-text);
 }
 
-/* InfoTip（Tip 025 悬停意图 + 桥接区 + 触发边 transform-origin） */
+/* InfoTip（基于 Halo 2.28 VPopover，自动逃逸 overflow 容器与窄屏边界） */
 .wb-infotip {
   position: relative;
   display: inline-flex;
@@ -1388,7 +1392,7 @@
   padding: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--w-soft);
+  color: var(--plugin-ncm-soft);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1398,62 +1402,20 @@
 .wb-infotip-btn:hover,
 .wb-infotip-btn:focus-visible {
   color: inherit;
-  background: var(--w-hover);
+  background: var(--plugin-ncm-hover);
   outline: none;
 }
 
-.wb-infotip-pop {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%);
-  transform-origin: bottom center;
-  width: min(16rem, calc(100vw - 2rem));
-  padding: 0.45rem 0.625rem;
-  border-radius: var(--w-r-sm);
-  border: 1px solid var(--w-line-strong);
-  background: var(--w-bg-elevated, var(--w-bg));
-  color: inherit;
+.wb-infotip-popover {
+  max-width: min(16rem, calc(100vw - 2rem));
+}
+
+.wb-infotip-text {
+  display: block;
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 1.45;
-  box-shadow: var(--ui-shadow-lg, 0 8px 24px color-mix(in srgb, #000 18%, transparent));
-  z-index: 80;
   text-wrap: pretty;
-}
-
-.wb-infotip-pop::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  height: 10px;
-}
-
-.wb-infotip-pop--bottom {
-  bottom: auto;
-  top: calc(100% + 8px);
-  transform-origin: top center;
-}
-
-.wb-infotip-pop--bottom::after {
-  top: auto;
-  bottom: 100%;
-}
-
-.wb-tip-enter-active {
-  transition: opacity var(--dur-sm) var(--ease-out-strong), transform var(--dur-sm) var(--ease-out-strong);
-}
-
-.wb-tip-leave-active {
-  transition: opacity var(--dur-xs) var(--ease-in), transform var(--dur-xs) var(--ease-in);
-}
-
-.wb-tip-enter-from,
-.wb-tip-leave-to {
-  opacity: 0;
-  transform: translateX(-50%) scale(0.96);
 }
 
 @media (max-width: 768px) {
@@ -1476,9 +1438,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .music-scope {
-    --dur-xs: 0ms;
-    --dur-sm: 0ms;
-    --dur-md: 0ms;
+    --plugin-ncm-dur-xs: 0ms;
+    --plugin-ncm-dur-sm: 0ms;
+    --plugin-ncm-dur-md: 0ms;
   }
 
   .music-scope :is(.wb-cell-btn, .wb-stepper-btn, .wb-icon-btn, .wb-seg-btn):active:not(:disabled),

@@ -1,5 +1,78 @@
 # Folia Web 适配计划与验收矩阵
 
+## v1.0.10 基线与 Halo 2.28.1 适配验收
+
+`v1.0.10` 在延续 `v1.0.9` 与 Folia Major 固定提交（`4bae38ec993a0164f44c5515312d8d9444e73cac`，`folia-major@0.8.2`）的基础上，完成全量安全与稳定性修复（`SafeNetworkGuard` 零阻塞解析与混淆 IP 防护、历史兼容路由限流、`config-defaults` RBAC 对齐、SPA 模板缓存、预检任务生命周期清理、Halo 2.28.1 `site.darkLogo` 适配）、Console/UC 的 Halo 2.28 深度对齐（`@layer halo-plugins.plugin-ncm` 100% 合规、`VPageShell`/`VPopover`/Reka UI 对齐、同页切 Tab 防丢脏改动、预检轮询防重入）以及前台文章卡片 CLS 修复、小播放器旧 Safari 兼容与可见状态提示、Folia 动态登录态与 `bfcache` 重连修复。
+
+### 自动化校验与全量构建记录（v1.0.10，2026-12-25，共 2,143 项自动化测试全部通过）
+
+| 检查项 | 实际执行命令 | 结果 | 明细 |
+| --- | --- | --- | --- |
+| 全量构建与打包 | `VITEST_MAX_WORKERS=3 ./gradlew check jar :ui:check --console=plain` | 通过 | `BUILD SUCCESSFUL`（1m 29s）：完成 `:buildFolia`（25 PNG + 2 JPEG 瘦身 `4244 KB -> 762 KB`）、`:checkFolia`、`:ui:assemble`（ESM）、`:ui:buildMiniPlayer`、`:ui:buildQrHelper`、`:generatePluginComponentsIdx`、`:jar`、`:test` 与 `:ui:check` |
+| Java 后端单测 & ArchUnit | `./gradlew test`（含于全量构建） | 通过 | 70 个测试类 / 872 项测试全部通过（0 失败 / 0 跳过；含新增回归用例） |
+| 管理端 & 个人中心 UI 类型检查 | `cd ui && pnpm type-check` | 通过 | `vue-tsc --build` 退出码 0 |
+| 管理端 & 个人中心 UI 单测 | `cd ui && pnpm exec vitest run`（含于 `:ui:check`） | 通过 | 19/19 文件、187/187 测试通过 |
+| UI 只读 Lint | `pnpm --dir ui run lint` | 通过 | `oxlint .`（52 files, 144 rules）+ `eslint . --cache` 0 errors / 0 warnings |
+| JAR 产物与 CSS `@layer` 核查 | `build/libs/plugin-ncm-1.0.10.jar` ZIP 校验 | 通过 | 体积 **9.7 MB**；`plugin.yaml` 为 `version: "1.0.10"`、`requires: ">=2.28.1"`；`META-INF/LICENSE`、`META-INF/licenses/`（6 份）、`META-INF/plugin-components.idx`、`config-clients/folia.json`、`static/folia/source/halo-folia-source.tar.gz`、`static/mini-player/*`、`static/card.css`、`static/card.js` 齐备；UI CSS **100% 归入 `@layer halo-plugins.plugin-ncm`**（`ConsoleProvidersView.3i6bjwYj.css` 3,618 B 与 `consoleLayout.BMXNQAK9.css` 27,098 B 未分层 CSS 均为 `0 B`） |
+| Mini-Player 类型检查 | `pnpm --dir ui exec tsc --noEmit --project ../frontstage/mini-player/tsconfig.json` | 通过 | 退出码 0 |
+| Folia Web 补丁与单测校验 | `VITEST_MAX_WORKERS=3 node frontstage/folia/build.mjs --check` | 通过 | `replayPatch` 5/5、`folia-major@0.8.2` typecheck 通过、Vitest 86/86 文件 / 1,079/1,079 测试通过 |
+
+### Halo 2.28.1 本地 8090 热重载与真机实测（2026-12-25）
+
+- **官方热重载与容器日志**：宿主机与本机容器 `halo`（`halo-pro:2.28.1`，源码直挂 `file:///data/plugins/plugin-ncm/`）的 `build/resources/main/plugin.yaml` SHA-256 校验一致（`98aa2170c9229d6a6a40ffc560b201b1d037cb93f801ddec167c25d222ba55ed`）。经由 Halo Console 插件详情页（`/console/plugins/plugin-ncm`）执行官方「更多 → 重载 → 确定」，`plugin-ncm` 由 `1.0.9` 平滑升级至 **`1.0.10`**，状态 **`STARTED`**（`lastStartTime: 2026-12-25T12:27:17.228168808Z`），完整保留开发挂载及全部 8 个 Extension 索引快照；`docker logs --since 2026-12-25T12:26:59Z halo` 全程 **0 条 `WARN` / 0 条 `ERROR`**。
+
+#### 8 个 HTTP 接口实测
+
+| 接口 | 状态码 | 实测结果 |
+| --- | :---: | --- |
+| `GET /apis/api.music.5ee.net/v1alpha1/branding` | `200` | 返回正常品牌配置 JSON（`title: "网抑云"`、`pageEnabled: true`） |
+| `GET /music/v1/providers` | `200` | 返回全部 5 大音源（`netease`/`subsonic`/`fnmusic`/`qq`/`kugou`），`ownerKey: "guest"` |
+| `GET /music/v1/featured` | `200` | 返回 2 张精选歌单 |
+| `GET /music` | `200` | `#halo-music-config` 中 `version: "1.0.10"`、`<title>网抑云</title>`、`icons: 2` |
+| `GET /music/lyric/186016` | `200` | 返回 4,239 B 合法歌词 JSON（无 500，已接入公开限流） |
+| `GET /music/card/song/186016` | `200` | 返回 615 B 合法卡片 JSON（无 500，已接入公开限流） |
+| `GET /plugins/plugin-ncm/assets/static/card.css` | `200` | 已生效 `:is(.ncm-card, .music-card)[data-music-card]`，已清空废弃 `.ncm-pc__` 规则 |
+| `GET /` | `200` | 注入静态资源版本均更新为 `?v=1.0.10-25dce415`（`appearance.js` / `theme.css` / `index.js`） |
+
+#### 4 端页面 `ego-browser` 真机验收
+
+| 页面 | 视口与交互实测 | `console.error` / `pageerror` |
+| --- | --- | :---: |
+| `/console/tools/music` | `VPageShell`（`.v-page`）与页头正常；`VPopover` 问号提示点击可见；「音源 ↔ 精选歌单」Tab 切换正常；点击「网易云音乐」打开抽屉且具备 `aria-modal="true"` 与 `data-halo-overlay`（ESC 关闭）；暗色主题（`data-theme="dark"`）令牌生效 | **0 / 0** |
+| `/uc/music` | `VPageShell` 渲染正常，5 大音源卡片全部就绪 | **0 / 0** |
+| `/music`（桌面 `1280×800` / 手机 `390×844`） | `cfgVersion: "1.0.10"`，桌面 `scrollWidth: 1280` 与手机 `scrollWidth: 390` 均无横向溢出，主应用挂载正常 | **0 / 0** |
+| `/`（博客首页） | `<script data-ncm-mini-player>` 指向 `index.js?v=1.0.10-25dce415`，`<ncm-mini-player>`、`window.MusicPlayer` 与 `window.NcmThemePlayer` 全部就绪 | **0 / 0** |
+
+### 未执行与未覆盖场景说明
+
+1. **离线播放器浏览器验收脚本未执行**：`build.mjs --check --player-resources build/resources/main` 的前置校验（`replayPatch` 5/5、`folia-major@0.8.2` typecheck、Vitest 86/86 文件 / 1,079 项）已全部通过，但 `verifyPlayer.mjs` 启动阶段依赖上游 Playwright 锁定的浏览器版本 `chromium_headless_shell-1243`，本机缓存缺失该版本而跳过（补齐对应缓存后可复跑）。
+2. **本次 8090 实测未覆盖场景**：可选依赖 `ai-foundation` 缺省态（未安装时的启停及 `aiModelSelector` 降级渲染）、Halo 2.28.1 默认编辑器（Tiptap）`ExtensionMusicCard` 打开预览弹窗不丢内容回归（`#10974`）、多主题下 `site.darkLogo` 切换、真实账号网易云 Cookie 更新与 Halo 原生失效通知投递，以及独立停用/卸载时的 8 个 Scheme 注销与 MQTT 连接释放。
+
+## v1.0.9 基线与 Halo 2.28.1 适配验收
+
+`v1.0.6 ~ v1.0.9` 在锁定 Folia Major 固定提交（`4bae38ec993a0164f44c5515312d8d9444e73cac`，`folia-major@0.8.2`）的基础上，持续推进多音源协议对齐（v1.0.6）、Halo `2.28.1` 最低版本门禁与组件/令牌升级（v1.0.7）、网易云 Cookie 手动导入与 5 音源 Halo 原生失效通知（v1.0.8）、以及网易云 Cookie 原地更新与失效重连体验优化（v1.0.9）。
+
+### 自动化校验记录（v1.0.9，2026-12-25）
+
+| 检查项 | 实际执行命令 | 结果 | 明细 |
+| --- | --- | --- | --- |
+| Java 后端单测 & ArchUnit | `./gradlew test -PskipUi -PskipFolia --console=plain` | 通过 | 69 个测试类 / 862 项测试全部通过（0 失败 / 0 跳过） |
+| 管理端 & 个人中心 UI 类型检查 | `cd ui && pnpm type-check` | 通过 | `vue-tsc --build` 退出码 0 |
+| 管理端 & 个人中心 UI 单测 | `cd ui && pnpm exec vitest run` | 通过 | 18/18 文件、182/182 测试通过 |
+| UI 只读 Lint | `cd ui && pnpm exec oxlint . && pnpm exec eslint .` | 通过 | 0 errors / 0 warnings |
+| Mini-Player 类型检查 | `pnpm --dir ui exec tsc --noEmit --project ../frontstage/mini-player/tsconfig.json` | 通过 | 退出码 0 |
+| Folia Web 补丁与单测校验 | `VITEST_MAX_WORKERS=3 node frontstage/folia/build.mjs --check` | 通过 | `replayPatch` 5/5、`folia-major@0.8.2` typecheck 通过、Vitest 86/86 文件 / 1,079/1,079 测试通过 |
+
+### Halo 2.28.1 适配基线与待真机验收项
+
+- **版本基线**：`plugin.yaml` 要求 `requires: ">=2.28.1"`（Halo `v2.28.1` `#10974` 修复了 Halo 2.28.0 编辑器打开预览弹窗导致无 `NodeViewContent` 的 Vue NodeView 内容丢失问题，本插件文章音乐卡片 `ExtensionMusicCard` 为 `atom: true` Vue NodeView，受此问题影响）。
+- **待真机验收项**（以下场景尚未在 Halo `2.28.1` 真实运行实例完成端到端实测，后续发布前需补齐）：
+  1. **插件全生命周期**：在 Halo `2.28.1` 实例完成安装、启用（确认 `STARTED`）、停用、热重载与卸载，验证 8 个 Scheme 注销及定时/MQTT 资源释放。
+  2. **明暗色与多主题外观**：浏览器实测 `data-theme="light"/"dark"`、多套 Console/UC 主题预设及 390px 窄屏下的布局、对比度与 CSS 层级隔离。
+  3. **Reka UI 弹层与下拉交互**：实测 `VModal`/`VDialog`/`VDropdown` 的开关、ESC、遮罩点击隔离与抽屉内弹窗叠加。
+  4. **编辑器与 FormKit 2.10.0**：在 Halo 2.28.1 默认编辑器（Tiptap）验证 `ExtensionMusicCard` 打开预览弹窗后内容不丢失（`#10974`），验证 ByteMD 兼容以及 `settings.yaml`（含 `notifications` 分组）与 `MusicCornerPicker` 排版。
+  5. **可选依赖 `ai-foundation` 缺省态与真实账号流程**：未安装 `ai-foundation` 时验证启动无报错及 `aiModelSelector` 降级渲染；真实账号验证网易云 Cookie 导入/原地更新与 Halo 原生失效通知（`plugin-ncm-binding-expired`）投递。
+
 ## v1.0.5 正式包验收
 
 2026-12-13 使用正式版本号在隔离目录重新构建。Java 754 项、管理端与小播放器 127 项、Folia 1,009 项全部通过，补丁重放 5 项通过。从正式包中提取资源，复验五种语言、九个播放场景和按需加载失败后的恢复。九个场景均有播放进度，未记录中断。

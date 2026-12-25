@@ -982,8 +982,20 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean pageEnabled,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String defaultHomeTab,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean showMyPlaylistsTab,
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean showLocalTab
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean showLocalTab,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String darkIcon
     ) {
+        public BrandingResponse(
+            String title,
+            String subtitle,
+            String icon,
+            boolean pageEnabled,
+            String defaultHomeTab,
+            boolean showMyPlaylistsTab,
+            boolean showLocalTab
+        ) {
+            this(title, subtitle, icon, pageEnabled, defaultHomeTab, showMyPlaylistsTab, showLocalTab, null);
+        }
     }
 
     @Schema(name = "MusicLibraryDeleteResponse")

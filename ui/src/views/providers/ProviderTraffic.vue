@@ -242,143 +242,145 @@ function points(recent: number[]) {
 </template>
 
 <style scoped>
-.traffic {
-  container-type: inline-size;
-  padding: 0.625rem clamp(0.5rem, 2vw, 1.25rem);
-  border-bottom: 1px solid var(--w-line);
-  font-size: 0.8125rem;
-}
-.traffic-toolbar {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: 0.5rem;
-  align-items: center;
-}
-.traffic-feedback {
-  display: flex;
-  justify-content: flex-end;
-  color: var(--w-muted);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-.traffic-window {
-  display: none;
-}
-.traffic .wb-seg-group {
-  padding: 0.125rem;
-  gap: 0.125rem;
-}
-.traffic .wb-seg-btn {
-  padding: 0 0.5rem;
-  height: 1.75rem;
-  font-size: 0.75rem;
-}
-.traffic .wb-icon-btn:focus-visible {
-  outline: 2px solid var(--w-accent);
-}
-.traffic-note,
-thead,
-.traffic-cloud {
-  font-size: 0.75rem;
-  color: var(--w-muted);
-}
-.traffic-note {
-  margin: 0.5rem 0 0;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-table {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: collapse;
-  margin-top: 0.375rem;
-}
-th,
-td {
-  text-align: right;
-  padding-block: 0.3125rem;
-  font-weight: inherit;
-  line-height: 1.4;
-  vertical-align: middle;
-}
-th:first-child {
-  width: 43%;
-  text-align: left;
-}
-tbody tr:first-child {
-  font-weight: 600;
-  border-bottom: 1px solid var(--w-line);
-}
-.traffic-cloud th {
-  padding-inline-start: 0.75rem;
-}
-.traffic-name {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
-  overflow-wrap: anywhere;
-}
-tbody .traffic-name {
-  min-height: 1.375rem;
-}
-.traffic-name svg {
-  width: min(45%, 12rem);
-  height: 1.375rem;
-  flex-shrink: 0;
-  color: var(--w-accent-text);
-}
-.traffic-name .traffic-idle {
-  color: var(--w-soft);
-}
-@container (max-width: 34rem) {
-  table {
-    font-size: 0.75rem;
+@layer halo-plugins.plugin-ncm {
+  .traffic {
+    container-type: inline-size;
+    padding: 0.625rem clamp(0.5rem, 2vw, 1.25rem);
+    border-bottom: 1px solid var(--plugin-ncm-line);
+    font-size: 0.8125rem;
   }
-  th:first-child {
-    width: 25%;
-  }
-  th:nth-child(2) {
-    width: 28%;
-  }
-  .traffic-name {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.125rem;
-  }
-  /* 无流量时也留出折线所在行，轮询不推动下方的音源开关。 */
-  tbody .traffic-name {
-    display: grid;
-    grid-template-rows: auto 1rem;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .traffic-name svg {
-    width: 100%;
-    height: 1rem;
-  }
-  .traffic-cloud th {
-    padding-inline-start: 0.25rem;
-  }
-}
-@container (max-width: 26rem) {
   .traffic-toolbar {
-    grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 0.375rem;
-  }
-  .traffic .wb-seg-group {
-    justify-self: start;
-    max-width: 100%;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 0.5rem;
+    align-items: center;
   }
   .traffic-feedback {
-    grid-row: 2;
-    grid-column: 1 / -1;
-    justify-content: space-between;
+    display: flex;
+    justify-content: flex-end;
+    color: var(--plugin-ncm-muted);
+    font-size: 0.75rem;
+    line-height: 1.4;
   }
   .traffic-window {
-    display: inline;
-  }
-  .traffic-axis {
     display: none;
+  }
+  .traffic .wb-seg-group {
+    padding: 0.125rem;
+    gap: 0.125rem;
+  }
+  .traffic .wb-seg-btn {
+    padding: 0 0.5rem;
+    height: 1.75rem;
+    font-size: 0.75rem;
+  }
+  .traffic .wb-icon-btn:focus-visible {
+    outline: 2px solid var(--plugin-ncm-accent);
+  }
+  .traffic-note,
+  thead,
+  .traffic-cloud {
+    font-size: 0.75rem;
+    color: var(--plugin-ncm-muted);
+  }
+  .traffic-note {
+    margin: 0.5rem 0 0;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    margin-top: 0.375rem;
+  }
+  th,
+  td {
+    text-align: right;
+    padding-block: 0.3125rem;
+    font-weight: inherit;
+    line-height: 1.4;
+    vertical-align: middle;
+  }
+  th:first-child {
+    width: 43%;
+    text-align: left;
+  }
+  tbody tr:first-child {
+    font-weight: 600;
+    border-bottom: 1px solid var(--plugin-ncm-line);
+  }
+  .traffic-cloud th {
+    padding-inline-start: 0.75rem;
+  }
+  .traffic-name {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    overflow-wrap: anywhere;
+  }
+  tbody .traffic-name {
+    min-height: 1.375rem;
+  }
+  .traffic-name svg {
+    width: min(45%, 12rem);
+    height: 1.375rem;
+    flex-shrink: 0;
+    color: var(--plugin-ncm-accent-text);
+  }
+  .traffic-name .traffic-idle {
+    color: var(--plugin-ncm-soft);
+  }
+  @container (max-width: 34rem) {
+    table {
+      font-size: 0.75rem;
+    }
+    th:first-child {
+      width: 25%;
+    }
+    th:nth-child(2) {
+      width: 28%;
+    }
+    .traffic-name {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.125rem;
+    }
+    /* 无流量时也留出折线所在行，轮询不推动下方的音源开关。 */
+    tbody .traffic-name {
+      display: grid;
+      grid-template-rows: auto 1rem;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .traffic-name svg {
+      width: 100%;
+      height: 1rem;
+    }
+    .traffic-cloud th {
+      padding-inline-start: 0.25rem;
+    }
+  }
+  @container (max-width: 26rem) {
+    .traffic-toolbar {
+      grid-template-columns: minmax(0, 1fr) auto;
+      row-gap: 0.375rem;
+    }
+    .traffic .wb-seg-group {
+      justify-self: start;
+      max-width: 100%;
+    }
+    .traffic-feedback {
+      grid-row: 2;
+      grid-column: 1 / -1;
+      justify-content: space-between;
+    }
+    .traffic-window {
+      display: inline;
+    }
+    .traffic-axis {
+      display: none;
+    }
   }
 }
 </style>
