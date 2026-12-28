@@ -1,7 +1,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { getMusicBranding, type MusicBrandingView } from '@/api'
 
-export const DEFAULT_BRAND_ICON = '/plugins/plugin-ncm/assets/static/brand-mark.png'
+const DEFAULT_BRAND_ICON = '/plugins/plugin-ncm/assets/static/brand-mark.png'
 
 const brandingState = ref<MusicBrandingView>({
   title: '网抑云',

@@ -1,18 +1,18 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import type { AxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, onBeforeUnmount } from 'vue'
+import type { RequestOptions } from '@/api'
 import { encodeResourceRef } from '@/api/resourceRef'
 import { ExtensionMusicCard } from '@/editor'
 import MusicCardNodeView from '@/editor/MusicCardNodeView.vue'
 
 const http = vi.hoisted(() => ({
-  send: vi.fn<(req: AxiosRequestConfig) => Promise<{ data: unknown }>>(),
+  send: vi.fn<(req: RequestOptions) => Promise<{ data: unknown }>>(),
   toastError: vi.fn<(msg: string) => void>(),
   formSubmits: new Map<string, () => void>(),
 }))
 
-vi.mock('@formkit/core', () => ({
+vi.mock('@formkit/vue', () => ({
   submitForm: (id: string) => http.formSubmits.get(id)?.(),
 }))
 
@@ -20,7 +20,7 @@ vi.mock('@halo-dev/api-client', () => ({
   axiosInstance: {
     defaults: {},
     request: http.send,
-    get: (url: string, config?: AxiosRequestConfig) =>
+    get: (url: string, config?: RequestOptions) =>
       http.send({ method: 'GET', url, ...config }),
   },
 }))

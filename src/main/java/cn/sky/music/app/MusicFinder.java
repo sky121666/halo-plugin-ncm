@@ -105,6 +105,7 @@ public class MusicFinder {
             .filter(f -> f.getSpec() != null && f.getSpec().isPublished())
             .map(FeaturedPlaylist::getSpec)
             .sort(Comparator.comparingInt(FeaturedPlaylist.Spec::getSortOrder))
+            .concatMap(spec -> access.withFeaturedCoverUrl(RequestGuard.ResolvedCaller.anonymous(), spec))
             .timeout(TIMEOUT)
             .onErrorResume(e -> Flux.empty());
     }
@@ -202,7 +203,8 @@ public class MusicFinder {
                     RequestGuard.ResolvedCaller.anonymous(), false, false, null)
                 .flatMap(auth -> auth.provider().capability(MusicProvider.SearchCapability.class)
                     .filter(cap -> !cap.requiresAccountForSearch())
-                    .map(cap -> cap.search(auth.callerContext(), query, SearchScope.TRACK, 0, safe))
+                    .map(cap -> cap.search(auth.callerContext(), query, SearchScope.TRACK, 0, safe)
+                        .map(res -> access.withCoverUrls(auth, res)))
                     .orElseGet(Mono::empty)))
             .timeout(TIMEOUT)
             .onErrorResume(e -> Mono.empty());
@@ -228,16 +230,19 @@ public class MusicFinder {
         return access.resolvePlaybackOrRead(ref.provider(), ref.serverId(),
                 RequestGuard.ResolvedCaller.anonymous(), false, true, ref)
             .flatMap(auth -> auth.provider().capability(MusicProvider.CatalogCapability.class)
-                .map(cap -> cap.getTracks(auth.callerContext(), List.of(ref.itemId())))
-                .orElseGet(() -> Mono.just(List.of())))
-            .flatMap(list -> list.isEmpty() ? Mono.empty() : Mono.just(list.get(0)));
+                .map(cap -> cap.getTracks(auth.callerContext(), List.of(ref.itemId()))
+                    .flatMap(list -> list.isEmpty()
+                        ? Mono.empty()
+                        : Mono.just(access.withCoverUrl(auth, list.get(0)))))
+                .orElseGet(Mono::empty));
     }
 
     private Mono<PlaylistDetail> playlistInternal(ResourceRef ref, int limit) {
         return access.resolvePlaybackOrRead(ref.provider(), ref.serverId(),
                 RequestGuard.ResolvedCaller.anonymous(), false, true, ref)
             .flatMap(auth -> auth.provider().capability(MusicProvider.CatalogCapability.class)
-                .map(cap -> access.readPlaylist(auth, ref, cap, 0, limit))
+                .map(cap -> access.readPlaylist(auth, ref, cap, 0, limit)
+                    .map(pl -> access.withCoverUrls(auth, pl)))
                 .orElseGet(Mono::empty));
     }
 

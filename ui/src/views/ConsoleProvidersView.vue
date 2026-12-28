@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { submitForm } from '@formkit/core'
+import { submitForm } from '@formkit/vue'
 import {
   Dialog,
   Toast,
@@ -18,13 +18,7 @@ import {
 } from '@halo-dev/components'
 import { computed, type DirectiveBinding, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import RiAddLine from '~icons/ri/add-line'
-import RiArrowDownSLine from '~icons/ri/arrow-down-s-line'
-import RiArrowRightSLine from '~icons/ri/arrow-right-s-line'
-import RiMore2Fill from '~icons/ri/more-2-fill'
-import RiRefreshLine from '~icons/ri/refresh-line'
-import RiServerLine from '~icons/ri/server-line'
-import RiShieldKeyholeLine from '~icons/ri/shield-keyhole-line'
+import { RiAddLine, RiArrowDownSLine, RiArrowRightSLine, RiMore2Fill, RiRefreshLine, RiServerLine, RiShieldKeyholeLine } from '@/components/icons'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,

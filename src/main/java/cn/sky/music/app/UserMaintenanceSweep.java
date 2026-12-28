@@ -19,7 +19,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Sort;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -35,8 +36,8 @@ import run.halo.app.extension.index.query.Queries;
  * One name-ordered page per type per run. Cursors are only progress hints, never evidence
  * that a user's library is complete. Deleting a row cannot shift the next page past a key.
  */
-@Slf4j
 final class UserMaintenanceSweep {
+    private static final Logger log = LoggerFactory.getLogger(UserMaintenanceSweep.class);
     static final int DEFAULT_CONFIG_PAGE_SIZE = 100;
     static final int DEFAULT_MANIFEST_PAGE_SIZE = 100;
     static final int DEFAULT_SHARD_PAGE_SIZE = 200;

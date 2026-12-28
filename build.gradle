@@ -2,7 +2,6 @@ import groovy.json.JsonSlurper
 
 plugins {
     id 'java'
-    id 'io.freefair.lombok' version '9.2.0'
     id 'run.halo.plugin.devtools' version '0.9.0'
 }
 
@@ -21,7 +20,6 @@ dependencies {
     testImplementation 'run.halo.aifoundation:api:1.4.0'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'io.projectreactor:reactor-test'
-    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.1'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
@@ -65,7 +63,7 @@ tasks.register('processUiResources', Sync) {
 }
 
 def generatingApi = gradle.startParameter.taskNames.any {
-    it.contains('generateApiClient') || it.contains('generateOpenApiDocs') || it.contains('generateRoleTemplates')
+    it.contains('generateOpenApiDocs') || it.contains('generateRoleTemplates')
 }
 def skipUi = generatingApi || providers.gradleProperty('skipUi').isPresent()
 def skipFolia = generatingApi || providers.gradleProperty('skipFolia').isPresent()
@@ -79,18 +77,8 @@ if (!skipFolia) {
         inputs.file(frontstageManifestFile)
         // writeSourceBundle also packages the adapter tests for offline verification.
         inputs.dir(foliaSources)
-        frontstageManifest.inputs.sharedMiniPlayerFiles.each { path ->
-            def f = file(path)
-            if (f.exists()) inputs.file(f)
-        }
         def brandMark = file(frontstageManifest.inputs.brandMark)
         if (brandMark.exists()) inputs.file(brandMark)
-        def modelsDir = file(frontstageManifest.inputs.generatedModelsDir)
-        if (modelsDir.exists()) {
-            inputs.files(fileTree(modelsDir) {
-                frontstageManifest.inputs.generatedModelGlobs.each { include it }
-            })
-        }
         outputs.dir(foliaResources)
         commandLine 'node', foliaSources.file('build.mjs').asFile.absolutePath
     }
@@ -193,8 +181,5 @@ haloPlugin {
         groupedApiMappings = [
             '/v3/api-docs/musicApis': 'musicApis.json'
         ]
-        generator {
-            outputDir = file("${projectDir}/ui/src/api/generated")
-        }
     }
 }

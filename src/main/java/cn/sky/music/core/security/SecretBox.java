@@ -24,7 +24,8 @@ import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import run.halo.app.plugin.PluginsRootGetter;
@@ -42,9 +43,10 @@ import run.halo.app.plugin.PluginsRootGetter;
  *   <li>以上均不可用时进入 <b>fail-closed</b> 状态，拒绝写入任何持久凭据</li>
  * </ol>
  */
-@Slf4j
 @Component
 public class SecretBox {
+
+    private static final Logger log = LoggerFactory.getLogger(SecretBox.class);
 
     public static final String PREFIX = "enc:v2:";
     public static final int IV_BYTES = 12;

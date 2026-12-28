@@ -14,15 +14,9 @@ import {
   VTag,
 } from '@halo-dev/components'
 import { consoleApiClient } from '@halo-dev/api-client'
-import { isAxiosError } from 'axios'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import RiArrowGoBackLine from '~icons/ri/arrow-go-back-line'
-import RiCodeSSlashLine from '~icons/ri/code-s-slash-line'
-import RiExternalLinkLine from '~icons/ri/external-link-line'
-import RiRefreshLine from '~icons/ri/refresh-line'
-import RiSendPlaneLine from '~icons/ri/send-plane-line'
-import RiSettings3Line from '~icons/ri/settings-3-line'
+import { RiArrowGoBackLine, RiCodeSSlashLine, RiExternalLinkLine, RiRefreshLine, RiSendPlaneLine, RiSettings3Line } from '@/components/icons'
 import {
   formatApiError,
   formatBytes,
@@ -34,6 +28,7 @@ import {
   type MusicLibrarySyncConsoleStatusResponse,
   type MusicProviderView,
 } from '@/api'
+import { isAxiosError } from '@/api/httpError'
 import InfoTip from '@/components/InfoTip.vue'
 import { formatAudienceMode } from './musicLabels'
 

@@ -4,9 +4,7 @@ import { VButton, VEmpty, VPageHeader, VPageShell, VSpace, VTabbar } from '@halo
 import { utils } from '@halo-dev/ui-shared'
 import { computed, defineAsyncComponent, provide, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import RiExternalLinkLine from '~icons/ri/external-link-line'
-import RiMusic2Line from '~icons/ri/music-2-line'
-import RiSettings3Line from '~icons/ri/settings-3-line'
+import { RiExternalLinkLine, RiMusic2Line, RiSettings3Line } from '@/components/icons'
 import { useMusicBranding } from '@/composables/useMusicBranding'
 import {
   UNSAVED_LEAVE_GUARD_KEY,

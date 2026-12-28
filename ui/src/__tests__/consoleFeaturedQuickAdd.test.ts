@@ -1,10 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import type { AxiosRequestConfig } from 'axios'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RequestOptions } from '@/api'
 import ConsoleFeaturedView from '@/views/ConsoleFeaturedView.vue'
 
 const mockState = vi.hoisted(() => ({
-  send: vi.fn<(req: AxiosRequestConfig) => Promise<{ data: unknown }>>(),
+  send: vi.fn<(req: RequestOptions) => Promise<{ data: unknown }>>(),
   toastError: vi.fn<(msg: string) => void>(),
   toastSuccess: vi.fn<(msg: string) => void>(),
 }))
@@ -13,7 +13,7 @@ vi.mock('@halo-dev/api-client', () => ({
   axiosInstance: {
     defaults: {},
     request: mockState.send,
-    get: (url: string, config?: AxiosRequestConfig) =>
+    get: (url: string, config?: RequestOptions) =>
       mockState.send({ method: 'GET', url, ...config }),
   },
 }))

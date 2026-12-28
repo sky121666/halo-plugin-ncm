@@ -13,11 +13,11 @@ import {
   type Range,
 } from '@halo-dev/richtext-editor'
 import { markRaw } from 'vue'
-import RiMusic2Line from '~icons/ri/music-2-line'
+import { RiMusic2Line } from '@/components/icons'
 import { decodeResourceRef } from '@/api/resourceRef'
 import MusicCardNodeView from './MusicCardNodeView.vue'
 
-export const MUSIC_CARD_NODE = 'musicCard'
+const MUSIC_CARD_NODE = 'musicCard'
 
 function insertMusicCard(editor: Editor, range?: Range) {
   const chain = editor.chain().focus()

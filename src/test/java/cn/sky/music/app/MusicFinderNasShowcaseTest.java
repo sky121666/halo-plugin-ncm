@@ -78,9 +78,12 @@ class MusicFinderNasShowcaseTest {
         var published = publishPlaylist("p1", "nas-a", "p1", true, "a-1");
         publishPlaylist("draft", "nas-a", "draft", false, "secret-1");
 
-        assertThat(finder.featuredPlaylists().collectList().block())
+        var featured = finder.featuredPlaylists().collectList().block();
+        assertThat(featured)
             .extracting(FeaturedPlaylist.Spec::getPlaylistId)
             .containsExactly("p1");
+        assertThat(featured.getFirst().getCoverRef()).isNull();
+        assertThat(featured.getFirst().getCoverUrl()).startsWith("/music/v1/media/").contains("ticket=");
 
         var detail = finder.playlist(PROVIDER, "p1", 20).block();
         assertThat(detail).isNotNull();
@@ -89,6 +92,7 @@ class MusicFinderNasShowcaseTest {
             assertThat(track.ref().serverId()).isEqualTo("nas-a");
             assertThat(track.ref().itemId()).isEqualTo("a-1");
             assertThat(track.title()).isEqualTo("Track a-1");
+            assertThat(track.coverUrl()).startsWith("/music/v1/media/").contains("ticket=");
         });
         assertThat(calls).anySatisfy(call -> {
             assertThat(call.endpoint()).isEqualTo("getPlaylist");
@@ -104,6 +108,7 @@ class MusicFinderNasShowcaseTest {
         assertThat(track).isNotNull();
         assertThat(track.title()).isEqualTo("Track a-1");
         assertThat(track.ref().serverId()).isEqualTo("nas-a");
+        assertThat(track.coverUrl()).startsWith("/music/v1/media/").contains("ticket=");
 
         var trackByRef = finder.trackByRef(ResourceRefCodec.encode(track.ref())).block();
         assertThat(trackByRef).isNotNull();
@@ -200,6 +205,8 @@ class MusicFinderNasShowcaseTest {
         spec.setPlaylistId(playlistId);
         spec.setEncodedRef(ResourceRefCodec.encode(
             new ResourceRef(PROVIDER, serverId, ResourceKind.PLAYLIST, playlistId)));
+        spec.setCoverRef(ResourceRefCodec.encode(
+            new ResourceRef(PROVIDER, serverId, ResourceKind.COVER, "pl-cover-" + playlistId)));
         spec.setTitle("Playlist " + playlistId + " on " + serverId);
         spec.setTrackCount(trackIds.length);
         spec.setPublished(published);

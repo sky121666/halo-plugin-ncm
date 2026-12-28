@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { axiosInstance } from '@halo-dev/api-client'
-import { AxiosError, AxiosHeaders } from 'axios'
 import {
   formatApiError,
   formatBytes,
+  isAxiosError,
   localizeNetworkGuardMessage,
+  musicConsoleApi,
   MusicProviderPolicyViewBindModeEnum,
   refreshConsoleFeaturedMetadata,
   splitCommaList,
@@ -119,12 +120,13 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     )
     expect(localizeNetworkGuardMessage('Blocked reserved/loopback/metadata IP address')).toContain('安全策略禁止访问')
 
-    const lanErr = new AxiosError('Request failed with status code 403', undefined, undefined, undefined, {
-      status: 403,
-      statusText: 'Forbidden',
-      headers: {},
-      config: { headers: new AxiosHeaders() },
-      data: { message: 'Private LAN address rejected (allowLan is disabled)' },
+    const lanErr = Object.assign(new Error('Request failed with status code 403'), {
+      isAxiosError: true,
+      response: {
+        status: 403,
+        statusText: 'Forbidden',
+        data: { message: 'Private LAN address rejected (allowLan is disabled)' },
+      },
     })
     expect(formatApiError(lanErr, '更新失败')).toContain('允许内网')
   })
@@ -273,5 +275,11 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
       { headers: { 'X-Music-Request': '1' } },
     )
     postSpy.mockRestore()
+  })
+
+  it('rejects null response in isAxiosError and empty required path params in API client', () => {
+    expect(isAxiosError({ response: null })).toBe(false)
+    expect(isAxiosError({ response: { status: 400 } })).toBe(true)
+    expect(() => musicConsoleApi.getConsoleProviderPolicy({ p: '' })).toThrow(/Required parameter p/)
   })
 })

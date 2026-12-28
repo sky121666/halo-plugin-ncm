@@ -1,12 +1,21 @@
 <script setup lang="ts">
 import '@/views/consoleLayout.css'
-import type { FormKitFrameworkContext } from '@formkit/core'
 import { computed } from 'vue'
 
 type Corner = 'bottom-left' | 'bottom-right'
 
+interface CornerPickerContext {
+  label?: string
+  viewport?: unknown
+  _value?: unknown
+  disabled?: boolean
+  node: {
+    input: (value: unknown) => unknown
+  }
+}
+
 const props = defineProps<{
-  context: FormKitFrameworkContext
+  context: CornerPickerContext
 }>()
 
 const viewport = computed<'wide' | 'compact'>(() =>

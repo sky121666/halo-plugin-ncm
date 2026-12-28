@@ -18,12 +18,7 @@ import {
 } from '@halo-dev/components'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import RiExternalLinkLine from '~icons/ri/external-link-line'
-import RiLockLine from '~icons/ri/lock-line'
-import RiMore2Fill from '~icons/ri/more-2-fill'
-import RiMusic2Line from '~icons/ri/music-2-line'
-import RiNotification3Line from '~icons/ri/notification-3-line'
-import RiRefreshLine from '~icons/ri/refresh-line'
+import { RiExternalLinkLine, RiLockLine, RiMore2Fill, RiMusic2Line, RiNotification3Line, RiRefreshLine } from '@/components/icons'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,

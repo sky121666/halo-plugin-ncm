@@ -1,12 +1,7 @@
 <script setup lang="ts">
 import { VButton, VTag } from '@halo-dev/components'
 import { computed, ref } from 'vue'
-import RiAddLine from '~icons/ri/add-line'
-import RiArrowLeftRightLine from '~icons/ri/arrow-left-right-line'
-import RiCheckLine from '~icons/ri/check-line'
-import RiDeleteBinLine from '~icons/ri/delete-bin-line'
-import RiEditLine from '~icons/ri/edit-line'
-import RiFileCopyLine from '~icons/ri/file-copy-line'
+import { RiAddLine, RiArrowLeftRightLine, RiCheckLine, RiDeleteBinLine, RiEditLine, RiFileCopyLine } from '@/components/icons'
 import InfoTip from './InfoTip.vue'
 
 const model = defineModel<string[]>({ required: true })

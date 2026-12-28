@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { submitForm } from '@formkit/core'
+import { submitForm } from '@formkit/vue'
 import { Toast, VButton, VModal, VSpace } from '@halo-dev/components'
 import { computed, reactive, ref, watch } from 'vue'
 import {

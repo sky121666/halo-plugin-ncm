@@ -15,6 +15,10 @@
     "correctness": "error"
   },
   "ignorePatterns": [
-    "src/api/generated/**"
-  ]
+    "build/**",
+    "dist/**"
+  ],
+  "rules": {
+    "no-unused-vars": "error"
+  }
 }

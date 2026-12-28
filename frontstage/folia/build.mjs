@@ -57,26 +57,6 @@ function validArchive(file) {
     return existsSync(file) && sha256Of(file) === sha256;
 }
 
-function globToRegex(glob) {
-    const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-    return new RegExp(`^${escaped}$`);
-}
-
-function collectGeneratedModels(destDir) {
-    mkdirSync(destDir, { recursive: true });
-    const modelsDir = resolve(pluginRoot, manifest.inputs.generatedModelsDir);
-    if (!existsSync(modelsDir)) return 0;
-    const matchers = (manifest.inputs.generatedModelGlobs ?? []).map(globToRegex);
-    let copied = 0;
-    for (const name of readdirSync(modelsDir)) {
-        if (matchers.some(re => re.test(name))) {
-            cpSync(join(modelsDir, name), join(destDir, name));
-            copied++;
-        }
-    }
-    return copied;
-}
-
 function buildSourceNotice(targetDir, upstreamLicensePath, includeUpstream) {
     mkdirSync(targetDir, { recursive: true });
     cpSync(upstreamLicensePath, join(targetDir, 'LICENSE'));
@@ -96,7 +76,7 @@ function buildSourceNotice(targetDir, upstreamLicensePath, includeUpstream) {
     ].join('\n'));
 }
 
-function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath, projectDir, options = {}) {
+function writeSourceBundle(sourceOutDir, workDir, upstreamLicensePath, projectDir, options = {}) {
     mkdirSync(sourceOutDir, { recursive: true });
     const bundleStage = join(workDir, 'source-bundle-root');
     mkdirSync(join(bundleStage, 'frontstage/folia'), { recursive: true });
@@ -112,23 +92,12 @@ function writeSourceBundle(sourceOutDir, workDir, modelsDir, upstreamLicensePath
     const testsDir = join(directory, 'tests');
     if (existsSync(testsDir)) cpSync(testsDir, join(bundleStage, 'frontstage/folia/tests'), { recursive: true });
 
-    for (const rel of manifest.inputs.sharedMiniPlayerFiles ?? []) {
-        const abs = resolve(pluginRoot, rel);
-        if (existsSync(abs)) {
-            const target = join(bundleStage, rel);
-            mkdirSync(dirname(target), { recursive: true });
-            cpSync(abs, target);
-        }
-    }
     const brandMark = resolve(pluginRoot, manifest.inputs.brandMark);
     if (existsSync(brandMark)) {
         const target = join(bundleStage, manifest.inputs.brandMark);
         mkdirSync(dirname(target), { recursive: true });
         cpSync(brandMark, target);
     }
-    const modelsTarget = join(bundleStage, manifest.inputs.generatedModelsDir);
-    mkdirSync(modelsTarget, { recursive: true });
-    cpSync(modelsDir, modelsTarget, { recursive: true });
 
     if (projectDir) {
         const lockFile = join(projectDir, 'package-lock.json');
@@ -169,7 +138,7 @@ function ensureUpstreamArchive(workDir) {
     renameSync(download, archivePath);
 }
 
-function stageProject(workDir, modelsDir) {
+function stageProject(workDir) {
     const project = join(workDir, 'upstream');
     mkdirSync(project);
     run('tar', ['-xzf', archivePath, '--strip-components=1', '-C', project], workDir);
@@ -177,14 +146,6 @@ function stageProject(workDir, modelsDir) {
     if (existsSync(adapterDir)) {
         cpSync(adapterDir, join(project, 'src/halo'), { recursive: true });
     }
-    for (const rel of manifest.inputs.sharedMiniPlayerFiles ?? []) {
-        const abs = resolve(pluginRoot, rel);
-        if (existsSync(abs)) {
-            mkdirSync(join(project, 'src/halo'), { recursive: true });
-            cpSync(abs, join(project, 'src/halo', basename(abs)));
-        }
-    }
-    cpSync(modelsDir, join(project, 'src/halo/generated'), { recursive: true });
     return { project, patchedTests };
 }
 
@@ -213,10 +174,8 @@ const archiveOptions = {
 
 function build(workDir) {
     ensureUpstreamArchive(workDir);
-    const modelsDir = join(workDir, 'api-models');
-    collectGeneratedModels(modelsDir);
 
-    const { project, patchedTests } = stageProject(workDir, modelsDir);
+    const { project, patchedTests } = stageProject(workDir);
     const upstreamLicense = join(project, 'LICENSE');
 
     if (modeArchiveOnly) {
@@ -226,7 +185,7 @@ function build(workDir) {
         if (!archiveOutOverride) {
             rmSync(out, { recursive: true, force: true });
         }
-        writeSourceBundle(out, workDir, modelsDir, upstreamLicense, project, archiveOptions);
+        writeSourceBundle(out, workDir, upstreamLicense, project, archiveOptions);
         console.log(`AGPL source archive verified and written to ${out}`);
         return;
     }
@@ -309,7 +268,7 @@ function build(workDir) {
         mkdirSync(privateEntry, { recursive: true });
         writeFileSync(join(privateEntry, 'index.html'), index);
 
-        writeSourceBundle(join(assets, 'source'), workDir, modelsDir, upstreamLicense, project, archiveOptions);
+        writeSourceBundle(join(assets, 'source'), workDir, upstreamLicense, project, archiveOptions);
         rmSync(outputDir, { recursive: true, force: true });
         renameSync(staging, outputDir);
         console.log(`folia-major packaged at ${revision.slice(0, 12)}`);

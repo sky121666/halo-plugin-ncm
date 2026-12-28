@@ -14,7 +14,7 @@ import org.springdoc.core.fn.builders.operation.Builder;
 import org.springframework.http.MediaType;
 
 /**
- * Springdoc Functional Router OpenAPI 声明辅助方法（确保 {@code generateApiClient} 生成完整强类型参数、请求头与 DTO）。
+ * Springdoc Functional Router OpenAPI 声明辅助方法（确保 {@code generateOpenApiDocs} 导出完整强类型参数、请求头与 DTO）。
  */
 final class OpenApiSupport {
 

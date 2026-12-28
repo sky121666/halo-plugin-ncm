@@ -24,7 +24,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -48,9 +49,10 @@ import run.halo.app.extension.ReactiveExtensionClient;
  * <p>孤立用户清扫由 {@link UserMaintenanceSweep} 按表分页增量推进：每轮有界，跨轮最终覆盖，
  * 不再整表 {@code listAll + collectList}。
  */
-@Slf4j
 @Component
 public class MusicMaintenanceScheduler {
+
+    private static final Logger log = LoggerFactory.getLogger(MusicMaintenanceScheduler.class);
 
     private static final Duration SWEEP_INTERVAL = Duration.ofSeconds(60);
     private static final int RETIRE_BATCH_SIZE = 50;

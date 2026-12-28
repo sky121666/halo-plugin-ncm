@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { isAxiosError } from 'axios'
 import {
   computed,
   onActivated,
@@ -9,13 +8,14 @@ import {
   ref,
   shallowRef,
 } from 'vue'
-import RiInformationLine from '~icons/ri/information-line'
+import { RiInformationLine } from '@/components/icons'
 import {
   musicConsoleApi,
   type MusicProviderView,
   type MusicTrafficRow,
   type MusicTrafficSummary,
 } from '@/api'
+import { isAxiosError } from '@/api/httpError'
 
 const props = defineProps<{ providers: Pick<MusicProviderView, 'id' | 'displayName'>[] }>()
 

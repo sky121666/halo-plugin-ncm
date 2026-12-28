@@ -14,21 +14,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 供 Halo 2.28 {@code SpringdocRouteBuilder} 与 {@code ./gradlew generateApiClient} 导出的强类型 OpenAPI DTO。
+ * 供 Halo 2.28 {@code SpringdocRouteBuilder} 与 {@code ./gradlew generateOpenApiDocs} 导出的强类型 OpenAPI DTO。
  * <p>
- * 所有模型显式标注 {@code Music*} schema 名称，避免内部类重名，并与前端 {@code ui/src/api/generated/} 保持单一事实来源。
+ * 所有模型显式标注 {@code Music*} schema 名称，避免内部类重名，并与前端 {@code ui/src/api/types.ts} 保持结构对齐。
  */
 public final class MusicApiDtos {
 
     private MusicApiDtos() {
-    }
-
-    @Schema(name = "MusicErrorResponse")
-    public record ErrorResponse(
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String error,
-        @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String message,
-        Long retryAfterSeconds
-    ) {
     }
 
     @Schema(name = "MusicProviderBadge")

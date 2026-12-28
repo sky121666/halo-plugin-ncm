@@ -1,22 +1,27 @@
-import groovy.json.JsonSlurper
+import org.apache.tools.ant.taskdefs.condition.Os
 
 plugins {
     id 'base'
-    id "com.github.node-gradle.node" version "7.1.0"
 }
 
 group 'cn.sky.music.ui'
 
-node {
-    pnpmVersion.set(providers.fileContents(layout.projectDirectory.file('package.json')).asText.map { manifest ->
-        new JsonSlurper().parseText(manifest).packageManager.substring('pnpm@'.length())
-    })
+def pnpmCmd = Os.isFamily(Os.FAMILY_WINDOWS) ? 'pnpm.cmd' : 'pnpm'
+
+tasks.register('pnpmInstall', Exec) {
+    group = 'build'
+    description = 'Install UI dependencies with frozen lockfile via system pnpm'
+    workingDir = layout.projectDirectory.asFile
+    commandLine pnpmCmd, 'install', '--frozen-lockfile'
+    inputs.files('package.json', 'pnpm-lock.yaml')
+    outputs.file('node_modules/.modules.yaml')
 }
 
-tasks.register('pnpmBuild', PnpmTask) {
+tasks.register('pnpmBuild', Exec) {
     group = 'build'
     description = 'Build the minimal v1 multi-provider UI modules using pnpm'
-    args = ['build']
+    workingDir = layout.projectDirectory.asFile
+    commandLine pnpmCmd, 'build'
     dependsOn tasks.named('pnpmInstall')
     inputs.dir(layout.projectDirectory.dir('src'))
     inputs.files(fileTree(
@@ -25,10 +30,11 @@ tasks.register('pnpmBuild', PnpmTask) {
     outputs.dir(layout.buildDirectory.dir('dist'))
 }
 
-tasks.register('pnpmCheck', PnpmTask) {
+tasks.register('pnpmCheck', Exec) {
     group = 'verification'
     description = 'Type-check and run the UI unit tests using pnpm'
-    args = ['check']
+    workingDir = layout.projectDirectory.asFile
+    commandLine pnpmCmd, 'check'
     dependsOn tasks.named('pnpmInstall')
 }
 
@@ -36,37 +42,40 @@ def miniPlayerSource = rootProject.layout.projectDirectory.dir('frontstage/mini-
 def miniPlayerModules = layout.buildDirectory.dir('mini-player-modules')
 
 // Keep the paths imported by pages that were cached before index.js became self-contained.
-tasks.register('buildMiniPlayerModules', PnpmTask) {
+tasks.register('buildMiniPlayerModules', Exec) {
     group = 'build'
     description = 'Type-check and emit legacy MIT player modules'
+    workingDir = layout.projectDirectory.asFile
     dependsOn tasks.named('pnpmInstall')
     inputs.dir(miniPlayerSource)
     inputs.files('package.json', 'pnpm-lock.yaml')
     outputs.dir(miniPlayerModules)
     // tsc leaves a removed source's output behind on incremental builds.
     doFirst { miniPlayerModules.get().asFile.deleteDir() }
-    args = ['exec', 'tsc', '--project', miniPlayerSource.file('tsconfig.json').asFile.absolutePath,
-        '--outDir', miniPlayerModules.get().asFile.absolutePath]
+    commandLine pnpmCmd, 'exec', 'tsc', '--project', miniPlayerSource.file('tsconfig.json').asFile.absolutePath,
+        '--outDir', miniPlayerModules.get().asFile.absolutePath
 }
 
-tasks.register('buildMiniPlayer', PnpmTask) {
+tasks.register('buildMiniPlayer', Exec) {
     group = 'build'
     description = 'Bundle the theme-independent MIT mini-player'
+    workingDir = layout.projectDirectory.asFile
     dependsOn tasks.named('buildMiniPlayerModules')
     inputs.dir(miniPlayerModules)
     inputs.files('vite.mini.config.ts', 'package.json', 'pnpm-lock.yaml')
     outputs.dir(layout.buildDirectory.dir('mini-player'))
-    args = ['exec', 'vite', 'build', '--config', 'vite.mini.config.ts']
+    commandLine pnpmCmd, 'exec', 'vite', 'build', '--config', 'vite.mini.config.ts'
 }
 
-tasks.register('buildQrHelper', PnpmTask) {
+tasks.register('buildQrHelper', Exec) {
     group = 'build'
     description = 'Bundle local MIT node-qrcode ESM helper for same-origin /music QR rendering'
+    workingDir = layout.projectDirectory.asFile
     dependsOn tasks.named('pnpmInstall')
     inputs.file(layout.projectDirectory.file('src/qrHelper.ts'))
     inputs.file(layout.projectDirectory.file('vite.qr.config.ts'))
     outputs.dir(layout.buildDirectory.dir('qr'))
-    args = ['exec', 'vite', 'build', '--config', 'vite.qr.config.ts']
+    commandLine pnpmCmd, 'exec', 'vite', 'build', '--config', 'vite.qr.config.ts'
 }
 
 tasks.named('check') {

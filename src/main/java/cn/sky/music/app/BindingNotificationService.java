@@ -11,7 +11,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -31,9 +32,10 @@ import run.halo.app.notification.UserIdentity;
  * 仅在绑定状态首次从 {@code ACTIVE} 跃迁为 {@code REBIND_REQUIRED} 时发送，
  * 且通知载荷严格不包含任何 Cookie、Token 或 Secret 原文。
  */
-@Slf4j
 @Component
 public class BindingNotificationService {
+
+    private static final Logger log = LoggerFactory.getLogger(BindingNotificationService.class);
 
     public static final String REASON_TYPE_BINDING_EXPIRED = "plugin-ncm-binding-expired";
 

@@ -14,9 +14,7 @@ import {
   VTag,
 } from '@halo-dev/components'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import RiCloseLine from '~icons/ri/close-line'
-import RiMore2Fill from '~icons/ri/more-2-fill'
-import RiRefreshLine from '~icons/ri/refresh-line'
+import { RiCloseLine, RiMore2Fill, RiRefreshLine } from '@/components/icons'
 import {
   formatApiError,
   formatBytes,

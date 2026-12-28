@@ -1,29 +1,12 @@
 import { axiosInstance } from '@halo-dev/api-client'
-import { isAxiosError } from 'axios'
-import {
-  ApiMusic5eeNetV1alpha1MusicApi,
-  ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi,
-  MusicV1FrontstageApi,
-  UcApiMusic5eeNetV1alpha1MusicUcApi,
-  type MusicFeaturedPlaylistView,
-} from './generated'
+import { isAxiosError } from './httpError'
+import type { MusicFeaturedPlaylistView } from './types'
 
-/*
- * ./generated 由 Halo 官方 Gradle DevTools (`./gradlew generateApiClient`) 根据后端
- * SpringdocRouteBuilder OpenAPI 契约自动生成，请勿手动修改。
- * 此处仅绑定宿主共享的 `axiosInstance`（自带登录会话与错误处理），不手写 fetch 或重复 DTO。
- */
+export * from './client'
+export { isAxiosError, type HttpErrorLike } from './httpError'
+export * from './types'
 
 export const MUSIC_WRITE_HEADER = { xMusicRequest: '1' } as const
-
-export const musicPublicApi = new ApiMusic5eeNetV1alpha1MusicApi(undefined, '', axiosInstance)
-export const musicConsoleApi = new ConsoleApiMusic5eeNetV1alpha1MusicConsoleApi(
-  undefined,
-  '',
-  axiosInstance,
-)
-export const musicUcApi = new UcApiMusic5eeNetV1alpha1MusicUcApi(undefined, '', axiosInstance)
-export const musicFrontstageApi = new MusicV1FrontstageApi(undefined, '', axiosInstance)
 
 export interface MusicBrandingView {
   title: string
@@ -46,8 +29,6 @@ export function refreshConsoleFeaturedMetadata(id: string) {
     { headers: { 'X-Music-Request': MUSIC_WRITE_HEADER.xMusicRequest } },
   )
 }
-
-export * from './generated'
 
 export function localizeNetworkGuardMessage(message: string): string {
   if (message.includes('Private LAN address rejected')) {

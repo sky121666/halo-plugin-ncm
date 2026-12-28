@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { submitForm } from '@formkit/core'
+import { submitForm } from '@formkit/vue'
 import { Toast, VButton, VDescription, VDescriptionItem, VModal, VSpace } from '@halo-dev/components'
 import { computed, ref, watch } from 'vue'
-import RiArrowDownSLine from '~icons/ri/arrow-down-s-line'
+import { RiArrowDownSLine } from '@/components/icons'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,

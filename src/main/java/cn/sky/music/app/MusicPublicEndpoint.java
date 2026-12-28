@@ -230,38 +230,43 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> branding(ServerRequest req) {
-        Mono<MusicSettings.Frontstage> cfgMono = settings == null
-            ? Mono.just(MusicSettings.Frontstage.DEFAULT)
-            : settings.frontstage();
-        Mono<String> darkLogoMono = settings == null
-            ? Mono.just("")
-            : settings.siteDarkLogo();
-        return Mono.zip(cfgMono, darkLogoMono).flatMap(tuple -> {
-            var cfg = tuple.getT1();
-            String darkIcon = MusicFrontstageRouter.resolveDarkIcon(cfg, tuple.getT2());
-            return HttpSupport.okJson(
-                new MusicApiDtos.BrandingResponse(
-                    cfg.pageTitle(),
-                    cfg.pageSubtitle(),
-                    cfg.pageIcon(),
-                    cfg.pageEnabled(),
-                    cfg.defaultHomeTab(),
-                    cfg.showMyPlaylistsTab(),
-                    cfg.showLocalTab(),
-                    darkIcon),
-                "public, max-age=0, s-maxage=30");
-        }).onErrorResume(HttpSupport::handleError);
+        return enforcePublicReadRateLimit(req, "branding")
+            .then(Mono.defer(() -> {
+                Mono<MusicSettings.Frontstage> cfgMono = settings == null
+                    ? Mono.just(MusicSettings.Frontstage.DEFAULT)
+                    : settings.frontstage();
+                Mono<String> darkLogoMono = settings == null
+                    ? Mono.just("")
+                    : settings.siteDarkLogo();
+                return Mono.zip(cfgMono, darkLogoMono).flatMap(tuple -> {
+                    var cfg = tuple.getT1();
+                    String darkIcon = MusicFrontstageRouter.resolveDarkIcon(cfg, tuple.getT2());
+                    return HttpSupport.okJson(
+                        new MusicApiDtos.BrandingResponse(
+                            cfg.pageTitle(),
+                            cfg.pageSubtitle(),
+                            cfg.pageIcon(),
+                            cfg.pageEnabled(),
+                            cfg.defaultHomeTab(),
+                            cfg.showMyPlaylistsTab(),
+                            cfg.showLocalTab(),
+                            darkIcon),
+                        "public, max-age=0, s-maxage=30");
+                });
+            }))
+            .onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> listProviders(ServerRequest req) {
-        return guard.resolveCaller(req)
-            .flatMap(caller -> Flux.fromIterable(registry.all())
-                .concatMap(p -> poolService.getOrCreatePool(p.descriptor().id())
-                    .map(pool -> access.describeForCaller(p, pool.getSpec(), caller)))
-                .collectList()
-                .flatMap(items -> HttpSupport.okJson(
-                    Map.of("items", items, "ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest"),
-                    HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)))
+        return enforcePublicReadRateLimit(req, "api-providers")
+            .then(Mono.defer(() -> guard.resolveCaller(req)
+                .flatMap(caller -> Flux.fromIterable(registry.all())
+                    .concatMap(p -> poolService.getOrCreatePool(p.descriptor().id())
+                        .map(pool -> access.describeForCaller(p, pool.getSpec(), caller)))
+                    .collectList()
+                    .flatMap(items -> HttpSupport.okJson(
+                        Map.of("items", items, "ownerKey", caller.authenticated() && caller.ownerKey() != null ? caller.ownerKey() : "guest"),
+                        HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)))))
             .onErrorResume(HttpSupport::handleError);
     }
 
@@ -271,29 +276,30 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> configDefaults(ServerRequest req) {
-        return Mono.defer(() -> {
-            String clientId = HttpSupport.singleQueryParam(req, "client");
-            String target = (clientId == null || clientId.isBlank()) ? "folia" : clientId.trim();
-            ClientConfigPolicy policy = requirePolicy(target);
-            return client.fetch(ClientConfigExtension.class, ClientConfigExtension.siteDefaultsName(target))
-                .map(ext -> {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("client", policy.client());
-                    body.put("schemaVersion", policy.schemaVersion());
-                    body.put("revision", ext.getSpec().getRevision());
-                    body.put("hasPrevious", ext.getSpec().getPreviousPayloadJson() != null
-                        && !ext.getSpec().getPreviousPayloadJson().isBlank());
-                    body.put("config", configValues(policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true)));
-                    return body;
-                })
-                .defaultIfEmpty(Map.of(
-                    "client", policy.client(),
-                    "schemaVersion", policy.schemaVersion(),
-                    "revision", 0L,
-                    "hasPrevious", false,
-                    "config", Map.of()))
-                .flatMap(body -> HttpSupport.okJson(body, "public, max-age=0, s-maxage=60"));
-        }).onErrorResume(HttpSupport::handleError);
+        return Mono.defer(() -> enforcePublicReadRateLimit(req, "config-defaults")
+            .then(Mono.defer(() -> {
+                String clientId = HttpSupport.singleQueryParam(req, "client");
+                String target = (clientId == null || clientId.isBlank()) ? "folia" : clientId.trim();
+                ClientConfigPolicy policy = requirePolicy(target);
+                return client.fetch(ClientConfigExtension.class, ClientConfigExtension.siteDefaultsName(target))
+                    .map(ext -> {
+                        Map<String, Object> body = new LinkedHashMap<>();
+                        body.put("client", policy.client());
+                        body.put("schemaVersion", policy.schemaVersion());
+                        body.put("revision", ext.getSpec().getRevision());
+                        body.put("hasPrevious", ext.getSpec().getPreviousPayloadJson() != null
+                            && !ext.getSpec().getPreviousPayloadJson().isBlank());
+                        body.put("config", configValues(policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), true)));
+                        return body;
+                    })
+                    .defaultIfEmpty(Map.of(
+                        "client", policy.client(),
+                        "schemaVersion", policy.schemaVersion(),
+                        "revision", 0L,
+                        "hasPrevious", false,
+                        "config", Map.of()))
+                    .flatMap(body -> HttpSupport.okJson(body, "public, max-age=0, s-maxage=60"));
+            }))).onErrorResume(HttpSupport::handleError);
     }
 
     private record ConfigUpdate(long expectedRevision, ClientConfigPolicy.SanitizedResult sanitized) {
@@ -862,6 +868,17 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to load config policy for " + clientId, e);
         }
+    }
+
+    private Mono<Void> enforcePublicReadRateLimit(ServerRequest req, String bucket) {
+        if (settings == null || limiter == null) return Mono.empty();
+        return settings.network().flatMap(net -> {
+            String ip = MusicSettings.resolveClientIp(req, net);
+            if (!limiter.tryAcquire("pub:" + bucket + ":" + ip, net.rateLimitPublicPerMinute())) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "Rate limit exceeded"));
+            }
+            return Mono.empty();
+        });
     }
 
     private Mono<Void> enforceUserConfigRateLimit(RequestGuard.ResolvedCaller caller, boolean write) {

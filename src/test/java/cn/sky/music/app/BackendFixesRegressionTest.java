@@ -102,6 +102,32 @@ class BackendFixesRegressionTest {
     }
 
     @Test
+    void publicReadEndpointsEnforcePublicRateLimit() {
+        var fake = new FakeExtensionClient();
+        var secretStore = new V1SecretStore(fake.client(), SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32])));
+        var poolService = new AccountPoolService(fake.client(), secretStore, () -> FIXED_NOW, PoolAdmission.defaults(), "node-1");
+        var registry = new ProviderRegistry(List.of());
+        var access = new MusicAccessService(registry, poolService, secretStore, fake.client(),
+            new MediaTicketService(MediaTicketService.randomKey(), () -> FIXED_NOW), () -> FIXED_NOW);
+        var settings = new MusicSettings(null, fake.client()) {
+            @Override
+            public Mono<Network> network() {
+                return Mono.just(new Network("", "", false, List.of(), 1, 1, 120, 30, 300, 600, 16, 2));
+            }
+        };
+        var endpoint = new MusicPublicEndpoint(registry, poolService, access, new RequestGuard(fake.client(), null),
+            fake.client(), settings, null, new RateLimiter(1024, () -> FIXED_NOW), () -> FIXED_NOW);
+        var web = WebTestClient.bindToRouterFunction(endpoint.endpoint()).build();
+
+        for (String path : List.of("/branding", "/providers", "/config-defaults?client=folia")) {
+            web.get().uri(path).exchange().expectStatus().isOk();
+            web.get().uri(path).exchange()
+                .expectStatus().isEqualTo(429)
+                .expectBody().jsonPath("$.error").isEqualTo("rate_limited");
+        }
+    }
+
+    @Test
     void resolveLinkRejectsOversizedBody() {
         var fake = new FakeExtensionClient();
         var secretStore = new V1SecretStore(fake.client(), SecretBox.fromMasterKeys("k1", Map.of("k1", new byte[32])));

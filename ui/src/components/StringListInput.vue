@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { VButton } from '@halo-dev/components'
-import RiAddLine from '~icons/ri/add-line'
-import RiDeleteBinLine from '~icons/ri/delete-bin-line'
+import { RiAddLine, RiDeleteBinLine } from '@/components/icons'
 import InfoTip from './InfoTip.vue'
 
 const model = defineModel<string[]>({ required: true })

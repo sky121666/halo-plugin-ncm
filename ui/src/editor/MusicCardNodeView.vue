@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import '@/views/consoleLayout.css'
-import { submitForm } from '@formkit/core'
+import { submitForm } from '@formkit/vue'
 import { Toast, VAvatar, VButton, VSpace, VTag } from '@halo-dev/components'
 import { NodeViewWrapper, type NodeViewProps } from '@halo-dev/richtext-editor'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
-import RiDeleteBinLine from '~icons/ri/delete-bin-line'
-import RiEditLine from '~icons/ri/edit-line'
-import RiLinkM from '~icons/ri/link-m'
-import RiSearchLine from '~icons/ri/search-line'
+import { RiDeleteBinLine, RiEditLine, RiLinkM, RiSearchLine } from '@/components/icons'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,

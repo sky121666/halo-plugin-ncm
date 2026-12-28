@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { VPopover } from '@halo-dev/components'
-import RiInformationLine from '~icons/ri/information-line'
+import { RiInformationLine } from '@/components/icons'
 
 const props = withDefaults(
   defineProps<{

@@ -9,7 +9,8 @@ import cn.sky.music.core.model.UserLibraryPlaylist;
 import cn.sky.music.core.model.UserLibraryScratchpad;
 import cn.sky.music.core.pool.ProviderAccountPool;
 import java.util.List;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import run.halo.app.extension.Extension;
 import run.halo.app.extension.GroupVersionKind;
@@ -21,8 +22,9 @@ import run.halo.app.plugin.PluginContext;
  * {@code plugin-ncm} v1.0.0 插件生命周期入口（单 JAR 一体交付）。
  */
 @Component
-@Slf4j
 public class MusicPlugin extends BasePlugin {
+
+    private static final Logger log = LoggerFactory.getLogger(MusicPlugin.class);
 
     private static final List<Class<? extends Extension>> V1_MODELS = List.of(
         ProviderAccountPool.class,

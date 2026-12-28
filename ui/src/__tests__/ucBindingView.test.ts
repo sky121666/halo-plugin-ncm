@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import type { AxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { RequestOptions } from '@/api'
 import UcBindingView from '../views/UcBindingView.vue'
 
 const toast = vi.hoisted(() => ({
@@ -9,7 +9,7 @@ const toast = vi.hoisted(() => ({
   error: vi.fn<(message: string) => void>(),
 }))
 const http = vi.hoisted(() => ({
-  send: vi.fn<(req: AxiosRequestConfig) => Promise<{ data: unknown }>>(),
+  send: vi.fn<(req: RequestOptions) => Promise<{ data: unknown }>>(),
   query: {} as Record<string, string>,
 }))
 const confirmRelease = vi.hoisted(() => vi.fn<(options: { onConfirm: () => Promise<void> }) => void>())
@@ -289,7 +289,7 @@ it.each([true, false])('lets a bound user release an interrupted update without 
   await flushPromises()
   const cancel = http.send.mock.calls.find(([r]) => r.url?.endsWith('/binding/cancel'))![0]
   expect(cancel.headers).toMatchObject({ 'X-Music-Expected-Owner': 'member' })
-  expect(JSON.parse(cancel.data)).toEqual({ opId: 'stale' })
+  expect(JSON.parse(String(cancel.data))).toEqual({ opId: 'stale' })
   expect(requests().some((u) => u?.endsWith('/unbind'))).toBe(false)
   expect(toast.success).toHaveBeenCalledTimes(canceled ? 1 : 0)
   expect(view.text()).toContain('更新 Cookie')

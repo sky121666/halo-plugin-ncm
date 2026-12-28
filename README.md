@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.10-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.11-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -25,6 +25,15 @@
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
+
+### v1.0.11 更新与升级
+
+> **要求 Halo >=2.28.1**，兼容从 `v1.0.10` 直接平滑升级，界面功能与配置契约零变化。
+
+- **依赖与工程深度瘦身**　UI 直接依赖精简至 20 项（`-44.4%`），移除 `102` 个冗余 OpenAPI 生成文件、整包图标库与重复 ESLint/Prettier 依赖，改用轻量强类型客户端、22 个内联 RemixIcon SVG 组件与 `oxlint` 单一静态检查；后端移除 `lombok`、`node-gradle` 插件与 `archunit-junit5` 依赖，核心架构边界测试改为零依赖 JDK 21 字节码常量池扫描（整包体积进一步缩减至 **9.6 MB**）。
+- **主题 Finder 封面签发与接口加固**　修复 `musicFinder` 的 `featuredPlaylists()`、`track*`、`playlist*` 与 `searchTracks` 漏签同源封面票据的问题，使 NAS Showcase 等代理封面音源在 Halo 主题模板中可直接渲染封面；为 `/apis/api.music.5ee.net/v1alpha1/{branding,providers,config-defaults}` 补齐按 IP 公开限流；补齐前端 API 客户端必填路径参数校验与资料库 `/doc` 删除路由契约断言。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.11) · [账号连接与站点管理](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.11/docs/站点管理.md) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.11/docs/Folia-Web-适配验收.md)
 
 ### v1.0.10 更新与升级
 

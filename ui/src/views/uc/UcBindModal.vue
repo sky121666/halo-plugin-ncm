@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { submitForm } from '@formkit/core'
+import { submitForm } from '@formkit/vue'
 import { Toast, VButton, VEmpty, VLoading, VModal, VSpace } from '@halo-dev/components'
-import { isAxiosError } from 'axios'
 import QRCode from 'qrcode'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
@@ -14,6 +13,7 @@ import {
   type MusicUcBindingStartView,
   type MusicUcNasServerView,
 } from '@/api'
+import { isAxiosError } from '@/api/httpError'
 import { formatFieldLabel, formatPollState, isSensitiveField } from '../musicLabels'
 
 const props = defineProps<{

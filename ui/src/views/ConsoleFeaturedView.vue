@@ -15,15 +15,7 @@ import {
   VTag,
 } from '@halo-dev/components'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import RiAddLine from '~icons/ri/add-line'
-import RiCloseLine from '~icons/ri/close-line'
-import RiDraggable from '~icons/ri/draggable'
-import RiLinkM from '~icons/ri/link-m'
-import RiMore2Fill from '~icons/ri/more-2-fill'
-import RiRefreshLine from '~icons/ri/refresh-line'
-import RiStarFill from '~icons/ri/star-fill'
-import RiStarLine from '~icons/ri/star-line'
-import RiStopFill from '~icons/ri/stop-fill'
+import { RiAddLine, RiCloseLine, RiDraggable, RiLinkM, RiMore2Fill, RiRefreshLine, RiStarFill, RiStarLine, RiStopFill } from '@/components/icons'
 import {
   formatApiError,
   MUSIC_WRITE_HEADER,

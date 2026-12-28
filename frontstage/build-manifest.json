@@ -17,12 +17,7 @@
     ]
   },
   "inputs": {
-    "brandMark": "src/main/resources/static/brand-mark.png",
-    "sharedMiniPlayerFiles": [],
-    "generatedModelsDir": "ui/src/api/generated/models",
-    "generatedModelGlobs": [
-      "music-*.ts"
-    ]
+    "brandMark": "src/main/resources/static/brand-mark.png"
   },
   "configPolicy": "frontstage/folia/adapter/foliaConfigPolicy.json",
   "archive": {
