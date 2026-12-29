@@ -1,5 +1,16 @@
 # Folia Web 适配计划与验收矩阵
 
+## v1.0.12 基线与上游巡检对齐（#6）
+
+`v1.0.12` 在 `v1.0.11`（依赖与工程深度瘦身、`musicFinder` 封面票据签发与公开接口 IP 限流）的基础上，完成每周上游巡检（`#6`）收口：对齐 `qq-music-api v3.4.0`（放行 QQ 推荐偏好 30 天过期状态 `code == 1` 读写、统一清洗 QQ 专辑/歌手/歌单/榜单简介的 `<br>` 与 HTML 实体）；审计 `folia-major v0.8.4..v0.8.6` 共 175 笔提交，维持 `4bae38ec993a` 稳定隔离基线（零触碰仅授权官方版的 `FontStroke` 权重），精准移植多词封面占位符 Unicode 码点提取修复与 LRC 行首整秒/双括号/连续多时间戳兼容修复，并将 `.github/workflows/upstream-sentinel.yml` 更新至 `qq: v3.4.0`、`folia-major: 已审 v0.8.6`。
+
+### 自动化校验与本机热重载实测记录（v1.0.12，2026-12-29，共 2,188 项自动化测试全部通过）
+
+| 检查项 | 实际执行命令 / 方式 | 结果 | 明细 |
+| --- | --- | --- | --- |
+| 全量构建与打包 | `./gradlew check jar :ui:check --console=plain && pnpm --dir ui run lint` | 通过 | `BUILD SUCCESSFUL`：Java 单测 & `ArchitectureBoundaryTest` **876/876** 通过；Folia `replayPatch` 5/5 + typecheck + Vitest **88 文件 / 1,124 项** 通过（含 `coverPlaceholders.test.ts` 与 `parserCore.test.ts`）；UI Vitest **19 文件 / 188 项** 通过；`oxlint` 0 errors / 0 warnings |
+| 本机 `localhost:8090` 热重载与真机实测 | `PUT /apis/api.console.halo.run/v1alpha1/plugins/plugin-ncm/reload` + `ego-browser` | 通过 | 插件原地热重载 `STARTED`、后端日志 0 报错；真实绑定 QQ 账号读取 `recommendation-preferences` 返回 `200 OK`；QQ 榜单与搜索接口 `200 OK` 且简介 0 残留 `<br>`/`&nbsp;`；`/music` 渲染正常，已核验编译后 chunk 包含封面码点与 LRC 行首规范化修复 |
+
 ## v1.0.10 基线与 Halo 2.28.1 适配验收
 
 `v1.0.10` 在延续 `v1.0.9` 与 Folia Major 固定提交（`4bae38ec993a0164f44c5515312d8d9444e73cac`，`folia-major@0.8.2`）的基础上，完成全量安全与稳定性修复（`SafeNetworkGuard` 零阻塞解析与混淆 IP 防护、历史兼容路由限流、`config-defaults` RBAC 对齐、SPA 模板缓存、预检任务生命周期清理、Halo 2.28.1 `site.darkLogo` 适配）、Console/UC 的 Halo 2.28 深度对齐（`@layer halo-plugins.plugin-ncm` 100% 合规、`VPageShell`/`VPopover`/Reka UI 对齐、同页切 Tab 防丢脏改动、预检轮询防重入）以及前台文章卡片 CLS 修复、小播放器旧 Safari 兼容与可见状态提示、Folia 动态登录态与 `bfcache` 重连修复。

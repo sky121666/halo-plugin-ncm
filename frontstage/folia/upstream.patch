@@ -7699,6 +7699,19 @@ index 8c0cbb7..f6f9439 100644
  
  type Cluster = Oklab & { weight: number; };
  
+diff --git a/src/utils/coverPlaceholders.ts b/src/utils/coverPlaceholders.ts
+index ea2fdef..35b210b 100644
+--- a/src/utils/coverPlaceholders.ts
++++ b/src/utils/coverPlaceholders.ts
+@@ -13,7 +13,7 @@ const getDisplayText = (label: string, fallback: string) => {
+     if (words.length >= 2) {
+         return words
+             .slice(0, 2)
+-            .map(word => word.charAt(0).toUpperCase())
++            .map(word => Array.from(word)[0].toUpperCase())
+             .join('');
+     }
+ 
 diff --git a/src/utils/coverUrl.ts b/src/utils/coverUrl.ts
 index d8f01f5..854eec0 100644
 --- a/src/utils/coverUrl.ts
@@ -7863,6 +7876,43 @@ index ef67c3b..216a9e8 100644
          .map(song => ({
              song,
              details: calculateMatchScoreDetails(target, song)
+diff --git a/src/utils/lyrics/formatDetection.ts b/src/utils/lyrics/formatDetection.ts
+index 4c74a9e..227113b 100644
+--- a/src/utils/lyrics/formatDetection.ts
++++ b/src/utils/lyrics/formatDetection.ts
+@@ -1,3 +1,5 @@
++import { normalizeLrcLineHeads } from './lrcTimestamp';
++
+ export type TimedLyricFormat = 'lrc' | 'enhanced-lrc' | 'vtt' | 'ttml';
+ export type NonTtmlTimedLyricFormat = Exclude<TimedLyricFormat, 'ttml'>;
+ export type ExplicitFileTimedLyricFormat = Exclude<TimedLyricFormat, 'lrc' | 'enhanced-lrc'> | 'yrc' | 'qrc' | 'krc';
+@@ -41,7 +43,7 @@ export function detectTimedLyricFormat(content?: string): TimedLyricFormat {
+ 
+     if (
+         ENHANCED_LRC_ANGLE_REGEX.test(normalized) ||
+-        ENHANCED_LRC_INLINE_BRACKET_REGEX.test(normalized)
++        ENHANCED_LRC_INLINE_BRACKET_REGEX.test(normalizeLrcLineHeads(normalized))
+     ) {
+         return 'enhanced-lrc';
+     }
+diff --git a/src/utils/lyrics/lrcTimestamp.ts b/src/utils/lyrics/lrcTimestamp.ts
+index b85a96c..eac16e7 100644
+--- a/src/utils/lyrics/lrcTimestamp.ts
++++ b/src/utils/lyrics/lrcTimestamp.ts
+@@ -12,3 +12,13 @@ export const formatLrcTimestamp = (timestampMs: number): string => {
+     const centiseconds = Math.floor((totalMs % 1000) / 10);
+     return `[${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}]`;
+ };
++
++// Only the run of tags at the start of a line is its time (several when a line repeats). A clock
++// later in the text must not become a word timestamp.
++const LINE_HEAD_TAGS = /^[ \t]*(?:(?:\[\[\d{2,3}:\d{2}(?:[.:]\d{2,3})?\]\]|\[\d{2,3}:\d{2}(?:[.:]\d{2,3})?\])(?!\]))+/gm;
++const HEAD_TAG = /\[\[?(\d{2,3}:\d{2})([.:]\d{2,3})?\]\]?/g;
++
++export const normalizeLrcLineHeads = (text: string): string => text.replace(
++    LINE_HEAD_TAGS,
++    (head) => head.trim().replace(HEAD_TAG, (_tag, clock: string, fraction?: string) => `[${clock}${fraction ?? '.00'}]`)
++);
 diff --git a/src/utils/lyrics/lyricMatchSources.ts b/src/utils/lyrics/lyricMatchSources.ts
 index 83c305a..1681c69 100644
 --- a/src/utils/lyrics/lyricMatchSources.ts
@@ -7903,6 +7953,80 @@ index e5c603f..6134305 100644
      }
      return getSourceName(source);
  };
+diff --git a/src/utils/lyrics/parserCore.ts b/src/utils/lyrics/parserCore.ts
+index f387826..dfe51a5 100644
+--- a/src/utils/lyrics/parserCore.ts
++++ b/src/utils/lyrics/parserCore.ts
+@@ -1,3 +1,4 @@
++import { normalizeLrcLineHeads } from './lrcTimestamp';
+ import { LyricData, Line, Word } from '../../types';
+ import type { TimedLyricFormat } from './formatDetection';
+ import { annotateLyricLines } from './renderHints';
+@@ -316,7 +317,7 @@ const parseTimedTextEntries = (content: string): ParsedTimedEntriesResult => {
+     const rawLines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
+ 
+     for (const rawLine of rawLines) {
+-        const line = rawLine.trim();
++        const line = normalizeLrcLineHeads(rawLine.trim());
+         if (!line) {
+             continue;
+         }
+@@ -378,7 +379,7 @@ export const parseLRC = (
+     let lastStartTime = Number.NEGATIVE_INFINITY;
+ 
+     for (const rawLine of lrcString.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+-        const entry = parseSimpleTimedTextEntry(rawLine);
++        const entry = parseSimpleTimedTextEntry(normalizeLrcLineHeads(rawLine));
+         if (!entry || entry.text.length === 0) {
+             continue;
+         }
+@@ -821,7 +822,7 @@ export const parseEnhancedLRC = (
+     let lastStartTime = Number.NEGATIVE_INFINITY;
+ 
+     for (const rawLine of rawLines) {
+-        const line = rawLine.trim();
++        const line = normalizeLrcLineHeads(rawLine.trim());
+         if (!line) {
+             continue;
+         }
+diff --git a/src/utils/lyrics/timelineSplitter.ts b/src/utils/lyrics/timelineSplitter.ts
+index 39343b6..4e06c00 100644
+--- a/src/utils/lyrics/timelineSplitter.ts
++++ b/src/utils/lyrics/timelineSplitter.ts
+@@ -1,3 +1,5 @@
++import { normalizeLrcLineHeads } from './lrcTimestamp';
++
+ export const hasCjkScript = (text: string): boolean => /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/u.test(text);
+ 
+ export const isRomanizationCandidate = (text: string): boolean => {
+@@ -24,7 +26,8 @@ export function splitCombinedTimeline(rawText: string): { main: string, trans: s
+         isBlank: boolean,
+     }> = [];
+ 
+-    for (const line of lines) {
++    for (const raw of lines) {
++        const line = normalizeLrcLineHeads(raw);
+         timeRegex.lastIndex = 0;
+         let match: RegExpExecArray | null;
+         let timestampSignature = '';
+@@ -51,7 +54,7 @@ export function splitCombinedTimeline(rawText: string): { main: string, trans: s
+             const hasMultipleBracketTimestamps = line.indexOf('[', 1) !== -1;
+ 
+             extracted.push({
+-                raw: line,
++                raw,
+                 timestampSignature,
+                 startTimestamp,
+                 isEnhancedLike: enhancedAngleRegex.test(line) || (hasMultipleBracketTimestamps && enhancedBracketRegex.test(line)),
+@@ -59,7 +62,7 @@ export function splitCombinedTimeline(rawText: string): { main: string, trans: s
+             });
+         } else {
+             extracted.push({
+-                raw: line,
++                raw,
+                 timestampSignature: '',
+                 startTimestamp: '',
+                 isEnhancedLike: false,
 diff --git a/src/utils/playbackNeighbors.ts b/src/utils/playbackNeighbors.ts
 index 5619cd7..489db2d 100644
 --- a/src/utils/playbackNeighbors.ts
@@ -8338,7 +8462,7 @@ index 0000000..06d611a
 +    });
 +});
 diff --git a/test/unit/lyrics/lyricMatchSearch.test.ts b/test/unit/lyrics/lyricMatchSearch.test.ts
-index fc1662c..704b238 100644
+index fc1662c..3fafe7c 100644
 --- a/test/unit/lyrics/lyricMatchSearch.test.ts
 +++ b/test/unit/lyrics/lyricMatchSearch.test.ts
 @@ -1,6 +1,6 @@
@@ -8450,6 +8574,65 @@ index fc1662c..704b238 100644
 +        env.sources = ['netease', 'amll', 'qq'];
 +    });
  });
+diff --git a/test/unit/lyrics/parserCore.test.ts b/test/unit/lyrics/parserCore.test.ts
+index b3b426c..6cc1693 100644
+--- a/test/unit/lyrics/parserCore.test.ts
++++ b/test/unit/lyrics/parserCore.test.ts
+@@ -69,6 +69,54 @@ describe('parserCore', () => {
+         expect(resolveExplicitFileTimedLyricFormat('song.txt')).toBeUndefined();
+     });
+ 
++    it.each(['[00:01.00]', '[00:01]', '[[00:01.00]]', '[[00:01]]'])(
++        'uses the same line and estimated word times for %s',
++        (tag) => {
++            const input = '\uFEFF' + tag + '星灯亮起\r\n[00:05.125]纸船';
++            expect(detectTimedLyricFormat(input)).toBe('lrc');
++            const result = parseLRC(input);
++            expect(result.lines.map(line => line.startTime)).toEqual([1, 5.125]);
++            expect(result.isWordByWord).toBe(false);
++            expect(result).toEqual(parseLRC('[00:01.00]星灯亮起\n[00:05.125]纸船'));
++        }
++    );
++
++    it('splits matching line heads without losing translations, romanization or blank markers', () => {
++        const { main, trans, romanization } = splitCombinedTimeline(
++            '[[00:01]]\n[00:01]星灯\n[[00:01.00]]星光\n[00:01.00]xing deng\n[[00:05.37]]纸船'
++        );
++        const lyrics = parseLRC(main, trans, {}, romanization);
++        expect(lyrics.lines).toMatchObject([
++            { startTime: 1, fullText: '星灯', translation: '星光', romanization: 'xing deng' },
++            { startTime: 5.37, fullText: '纸船' }
++        ]);
++    });
++
++    it('recognizes enhanced lines with alternate heads and keeps precise word tags', () => {
++        const text = '[[00:01]]星[00:01.325]灯[00:02.00]\n[00:03]纸船';
++        expect(detectTimedLyricFormat(text)).toBe('enhanced-lrc');
++        const parsed = parseEnhancedLRC(text);
++        expect(parsed.isWordByWord).toBe(true);
++        expect(parsed.lines).toMatchObject([
++            { fullText: '星灯', words: [
++                { text: '星', startTime: 1, endTime: 1.325 },
++                { text: '灯', startTime: 1.325, endTime: 2 }
++            ] },
++            { fullText: '纸船', startTime: 3 }
++        ]);
++    });
++
++    it('normalizes every tag of a repeated line head, not only the first', () => {
++        expect(parseLRC('[00:01][[00:05]]副歌\n[00:09]尾').lines.filter(line => line.fullText).map(line => line.fullText))
++            .toEqual(parseLRC('[00:01.00][00:05.00]副歌\n[00:09.00]尾').lines.filter(line => line.fullText).map(line => line.fullText));
++    });
++
++    it('leaves bracketed text alone and rejects incomplete or nested line markers', () => {
++        const text = '[00:01.00]at [12:34] or [[12:35]]\n[[00:02]a\n[00:03]]b\n[[[00:04]]]c\n[00:05.]d';
++        expect(detectTimedLyricFormat(text)).toBe('lrc');
++        expect(parseLRC(text).lines).toMatchObject([{ startTime: 1, fullText: 'at [12:34] or [[12:35]]' }]);
++    });
++
+     it('parses standard LRC with translation matching and interlude insertion', () => {
+         const lyrics = parseLRC(
+             '[00:04.00]Hello world\n[00:10.00]再见',
 diff --git a/test/unit/mod-system/foliumDto.test.ts b/test/unit/mod-system/foliumDto.test.ts
 index e53ab4f..418039d 100644
 --- a/test/unit/mod-system/foliumDto.test.ts
@@ -8488,6 +8671,26 @@ index 018b669..8ec7c49 100644
          // No sub-interface of the provider is left out of the table.
          const slots = Object.entries(FOLIUM_SOURCE_MEMBER_DESTINATIONS.OnlineMusicProvider)
              .filter(([slot, destination]) => slot !== 'capabilities' && (destination.startsWith('derived from') || destination === 'dto'))
+diff --git a/test/unit/navidrome/coverPlaceholders.test.ts b/test/unit/navidrome/coverPlaceholders.test.ts
+index ca2b19e..980a1fd 100644
+--- a/test/unit/navidrome/coverPlaceholders.test.ts
++++ b/test/unit/navidrome/coverPlaceholders.test.ts
+@@ -16,6 +16,15 @@ describe('coverPlaceholders', () => {
+         expect(decoded).toContain('stop-color="#e0f2fe"');
+     });
+ 
++    it.each([
++        ['🎧 Focus', '🎧F'],
++        ['Music 🎵', 'M🎵'],
++        ['𠮷野 家', '𠮷家'],
++    ])('keeps complete code points in placeholder initials for %s', (label, initials) => {
++        const svg = decodeURIComponent(createCoverPlaceholder(label));
++        expect(svg).toContain(`>${initials}</text>`);
++    });
++
+     it('prefers artistImageUrl over coverArt for navidrome artists', () => {
+         const getCoverArtUrl = vi.fn((coverArtId: string, size?: number) => `cover:${coverArtId}:${size}`);
+ 
 diff --git a/test/unit/onlineMusic/onlineFailureCase.test.ts b/test/unit/onlineMusic/onlineFailureCase.test.ts
 index 3ceba9f..9c056b0 100644
 --- a/test/unit/onlineMusic/onlineFailureCase.test.ts

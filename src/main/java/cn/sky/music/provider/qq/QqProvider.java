@@ -190,6 +190,10 @@ public class QqProvider implements
     private static final Pattern TOPLIST_PERIOD = Pattern.compile("[0-9_-]{1,20}");
     private static final Pattern TOPLIST_REF = Pattern.compile(
         TOPLIST_REF_PREFIX + "([1-9][0-9]{0,17})(?:-(" + TOPLIST_PERIOD.pattern() + "))?");
+    private static final Pattern DESCRIPTION_BR = Pattern.compile("(?i)<br\\s*/?>");
+    private static final Pattern DESCRIPTION_ENTITY = Pattern.compile(
+        "&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|nbsp|quot|apos|lt|gt|amp);");
+    private static final Pattern DESCRIPTION_MULTI_BLANK = Pattern.compile("\\n(?:[ \\t]*\\n)+");
     private static final int MAX_TOPLIST_PAGE_SIZE = 100;
     private static final long MAX_COVER_BYTES = 5L * 1024 * 1024;
     private static final Pattern VALID_ALBUM_MID = Pattern.compile("^[A-Za-z0-9]{1,32}$");
@@ -457,7 +461,7 @@ public class QqProvider implements
     public Mono<AlbumDetail> getAlbum(CallerContext ctx, String albumId) {
         return readAlbum(albumId).map(data -> {
             AlbumSummary summary = mapAlbum(data);
-            return new AlbumDetail(summary, albumArtists(data), data.path("desc").asText(""),
+            return new AlbumDetail(summary, albumArtists(data), cleanQqDescription(data.path("desc").asText("")),
                 albumTracks(data, summary, 0, data.path("list").size()).items());
         });
     }
@@ -520,7 +524,7 @@ public class QqProvider implements
                 name, avatar, coverProxyRefForUrl(avatar),
                 new CollectionMetadata(nullableCount(data.path("total_song")), nullableCount(data.path("total_album")),
                     List.of(), null, null, null, null, null, null));
-            return new ArtistDetail(artist, data.path("singer_brief").asText(""),
+            return new ArtistDetail(artist, cleanQqDescription(data.path("singer_brief").asText("")),
                 tracksFromRows(requireArray(data, "songlist"), 10), List.of());
         });
     }
@@ -796,7 +800,8 @@ public class QqProvider implements
         PlaylistSummary summary = new PlaylistSummary(
             known == null ? new ResourceRef(ID, null, ResourceKind.PLAYLIST, Long.toString(tid)) : known.ref(),
             firstNonBlank(title, known == null ? null : known.title()),
-            firstNonBlank(dir.path("desc").asText(""), known == null ? null : known.description()),
+            firstNonBlank(cleanQqDescription(dir.path("desc").asText("")),
+                known == null ? null : cleanQqDescription(known.description())),
             cover, coverProxyRefForUrl(cover),
             firstNonBlank(dir.path("host_nick").asText(""), dir.path("creator").path("nick").asText(""),
                 known == null ? null : known.creatorName()),
@@ -983,10 +988,48 @@ public class QqProvider implements
 
     private static PlaylistSummary toplistSummary(String ref, JsonNode top, int total) {
         String cover = upgradeHttps(firstNonBlankOrNull(top.path("frontPicUrl").asText(""), top.path("headPicUrl").asText("")));
-        String description = top.path("intro").asText("").replaceAll("(?i)<br\\s*/?>", "\n").trim();
+        String description = cleanQqDescription(top.path("intro").asText(""));
         return new PlaylistSummary(new ResourceRef(ID, null, ResourceKind.PLAYLIST, ref),
             top.path("title").asText(), description, cover, coverProxyRefForUrl(cover),
             "QQ 音乐", "", total, false, false, top.path("period").asText(""), null, PlaylistKind.TOPLIST);
+    }
+
+    static String cleanQqDescription(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
+        normalized = DESCRIPTION_BR.matcher(normalized).replaceAll("\n");
+        var matcher = DESCRIPTION_ENTITY.matcher(normalized);
+        var sb = new StringBuilder(normalized.length());
+        while (matcher.find()) {
+            String token = matcher.group(1);
+            String replacement = switch (token) {
+                case "nbsp" -> " ";
+                case "quot" -> "\"";
+                case "apos" -> "'";
+                case "lt" -> "<";
+                case "gt" -> ">";
+                case "amp" -> "&";
+                default -> {
+                    if (token.startsWith("#")) {
+                        boolean hex = token.length() > 1 && (token.charAt(1) == 'x' || token.charAt(1) == 'X');
+                        try {
+                            int cp = Integer.parseInt(token.substring(hex ? 2 : 1), hex ? 16 : 10);
+                            if (cp > 0 && cp <= Character.MAX_CODE_POINT
+                                && (cp < Character.MIN_SURROGATE || cp > Character.MAX_SURROGATE)) {
+                                yield new String(Character.toChars(cp));
+                            }
+                        } catch (NumberFormatException ignored) {
+                            // Keep malformed numeric reference literal.
+                        }
+                    }
+                    yield matcher.group(0);
+                }
+            };
+            matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(sb);
+        String decoded = sb.toString().replace('\u00A0', ' ');
+        return DESCRIPTION_MULTI_BLANK.matcher(decoded).replaceAll("\n\n").trim();
     }
 
     @Override
@@ -2222,7 +2265,8 @@ public class QqProvider implements
         else kind = isOfficialFavorite(row) ? PlaylistKind.ALGORITHMIC : null;
         return new PlaylistSummary(new ResourceRef(ID, null, ResourceKind.PLAYLIST,
             tid != 0 ? Long.toString(tid) : LIKED_PLAYLIST_REF),
-            title.isEmpty() ? "我喜欢" : title, firstText(row, "desc", "description", "subtitle"), cover, coverProxyRefForUrl(cover),
+            title.isEmpty() ? "我喜欢" : title, cleanQqDescription(firstText(row, "desc", "description", "subtitle")),
+            cover, coverProxyRefForUrl(cover),
             firstNonBlank(row.path("nickname").asText(""), row.path("creator").path("nick").asText(""),
                 row.path("creator").path("name").asText("")),
             owned ? uin : firstNonBlank(row.path("hostUin").asText(""), row.path("creator").path("uin").asText(""),

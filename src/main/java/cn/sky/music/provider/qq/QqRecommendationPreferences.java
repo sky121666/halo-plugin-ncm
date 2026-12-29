@@ -142,7 +142,9 @@ final class QqRecommendationPreferences {
     }
 
     private static List<Profile> profiles(JsonNode page) {
-        if (!page.path("code").isIntegralNumber() || page.path("code").intValue() != 0) {
+        JsonNode codeNode = page.path("code");
+        int code = codeNode.intValue();
+        if (!codeNode.isIntegralNumber() || !codeNode.canConvertToInt() || (code != 0 && code != 1)) {
             throw badResponse("QQ preference page rejected the read");
         }
         JsonNode rows = page.path("data").path("ProfileScore");

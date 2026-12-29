@@ -504,6 +504,77 @@ class QqWebParityTest {
     }
 
     @Test
+    void expiredRecommendationPreferencesCodeOneStillReadsAndWritesWhileOtherCodesFail() {
+        AtomicInteger scores = new AtomicInteger(50);
+        AtomicInteger pageCode = new AtomicInteger(1);
+        var provider = provider(request -> {
+            if (request.method().equals("GET")) {
+                return reply(200, """
+                    <script>window.__ssrFirstPageData__ = {"code":%d,"data":{"ProfileScore":[
+                      {"ProfileKey":"10008","ProfileName":"Familiarity","CurrentScore":%d,"IsBlack":false}]}};</script>
+                    """.formatted(pageCode.get(), scores.get()));
+            }
+            Call call = call(request);
+            assertThat(call.method()).isEqualTo("SetUserProfile");
+            scores.set(75);
+            pageCode.set(0);
+            return call.ok("{\"Msg\":\"accepted\"}");
+        });
+
+        assertThat(provider.getRecommendationPreferences(OWNER).block().items()).hasSize(1);
+        var changes = new RecommendationPreferenceChanges(Map.of("10008", "75"), Map.of());
+        assertThat(provider.saveRecommendationPreferences(OWNER, changes).block().confirmed()).isTrue();
+
+        pageCode.set(2);
+        assertThatThrownBy(() -> provider.getRecommendationPreferences(OWNER).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode())
+            .isEqualTo(MusicErrorCode.PROTOCOL_ERROR);
+    }
+
+    @Test
+    void cleansLegacyBreaksAndHtmlEntitiesInQqDescriptions() {
+        assertThat(QqProvider.cleanQqDescription(
+            " 第一行<BR />第二行&#160;🎶&#127875;&#x1F383;&nbsp;&quot;引号&apos; &lt;歌名&gt; &amp; <3 "))
+            .isEqualTo("第一行\n第二行 🎶🎃🎃 \"引号' <歌名> & <3");
+        assertThat(QqProvider.cleanQqDescription(
+            "第一段<br>\r\n<br />\n第二段"))
+            .isEqualTo("第一段\n\n第二段");
+        assertThat(QqProvider.cleanQqDescription(
+            "&lt;br&gt; &amp;lt; &amp;#160; &#x110000; &#1114112; &#xD800; &unknown;"))
+            .isEqualTo("<br> &lt; &#160; &#x110000; &#1114112; &#xD800; &unknown;");
+        assertThat(QqProvider.cleanQqDescription("<br/>&nbsp;")).isEmpty();
+
+        var provider = provider(request -> {
+            if (request.url().contains("fcg_v8_album_info_cp.fcg")) {
+                return reply(200, """
+                    {"code":0,"data":{"mid":"001Alb0001","name":"Album","desc":"专辑第一段<br><br>第二段&nbsp;&amp;lt;",
+                      "singername":"Artist","singermid":"001Art0001","list":[]}}
+                    """);
+            }
+            if (request.url().contains("fcg_ucc_getcdinfo_byids_cp.fcg")) {
+                return reply(200, """
+                    {"code":0,"cdlist":[{"disstid":"90001","dissname":"歌单","desc":"第一段<br>第二段&quot;词&quot;","dir_show":1,"total_song_num":0,"songlist":[]}]}
+                    """);
+            }
+            Call call = call(request);
+            if (call.method().equals("get_singer_detail_info")) {
+                return call.ok("""
+                    {"singer_info":{"mid":"001Art0001","name":"Artist"},"singer_brief":"简介A<BR />简介B&#160;&#127875;","total_song":0,"songlist":[]}
+                    """);
+            }
+            return call.ok("""
+                {"dirinfo":{"id":90001,"title":"歌单","desc":"第一段<br>第二段&quot;词&quot;","dir_show":1,"songnum":0},"total_song_num":0,"songlist":[]}
+                """);
+        });
+
+        assertThat(provider.getAlbum(GUEST, "001Alb0001").block().description()).isEqualTo("专辑第一段\n\n第二段 &lt;");
+        assertThat(provider.getArtist(GUEST, "001Art0001").block().bio()).isEqualTo("简介A\n简介B 🎃");
+        assertThat(provider.getPlaylist(GUEST, "90001", 0, 20).block().summary().description())
+            .isEqualTo("第一段\n第二段\"词\"");
+    }
+
+    @Test
     void numericTrackPlaysWithTheCanonicalMidAndPaidOrTakenDownDoesNotBecomeFree() {
         var provider = provider(request -> {
             if (request.method().equals("POST")) {

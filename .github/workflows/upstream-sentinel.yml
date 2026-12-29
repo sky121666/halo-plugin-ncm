@@ -48,10 +48,10 @@ jobs:
 
           repos = [
               ("netease (NeteaseCloudMusicApi, MIT)", "MFC-Creations/NeteaseCloudMusicApi", "v4.42.1", "v4.42.1", "release"),
-              ("qq (qq-music-api, MIT)", "yakult-green-tea/qq-music-api", "v3.3.9", "v3.3.9", "release"),
+              ("qq (qq-music-api, MIT)", "yakult-green-tea/qq-music-api", "v3.4.0", "v3.4.0", "release"),
               ("kugou (KuGouMusicApi, MIT)", "MakcRe/KuGouMusicApi", "v1.6.3", "v1.6.3", "release"),
               ("subsonic (OpenSubsonic)", "opensubsonic/opensubsonic.github.io", "916f0804861c", "916f0804861c", "commit"),
-              ("frontstage (folia-major, AGPL-3.0)", "chthollyphile/folia-major", f"{pinned_folia[:12]} (已审 v0.8.4)", "v0.8.4", "release_info_commit"),
+              ("frontstage (folia-major, AGPL-3.0)", "chthollyphile/folia-major", f"{pinned_folia[:12]} (已审 v0.8.6)", "v0.8.6", "release_info_commit"),
           ]
 
           rows = []
@@ -126,7 +126,7 @@ jobs:
               "",
               "### 人工升级前核对清单",
               "- [ ] 核对上游变更日志与许可证无变化",
-              "- [ ] 跑通 `./gradlew check build`（Java 单测 + ArchUnit + UI + mini-player + folia-major typecheck/Vitest/AGPL 归档）",
+              "- [ ] 跑通 `./gradlew check build`（Java 单测 + ArchitectureBoundaryTest + UI + mini-player + folia-major typecheck/Vitest/AGPL 归档）",
               "- [ ] 使用真实测试账号/NAS 复测受影响音源的登录、播放与 Range 代理",
           ])
           pathlib.Path("sentinel-report.md").write_text(body, encoding="utf-8")

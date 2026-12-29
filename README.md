@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.11-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.12-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -25,6 +25,15 @@
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
+
+### v1.0.12 更新与升级
+
+> **要求 Halo >=2.28.1**，兼容从 `v1.0.11` 直接平滑升级，界面功能与配置契约零变化。
+
+- **QQ 音乐协议对齐（`qq-music-api v3.4.0`）**　放行 QQ 推荐偏好页满 30 天未调节时的过期状态（`code == 1`），修复久未调整偏好的 QQ 账号无法读取或保存推荐偏好的问题；统一清洗 QQ 专辑、歌手、歌单与榜单简介中的遗留 `<br>` 标签及命名/数字 HTML 实体（单遍解码防二次反转义）。
+- **Folia Web 稳定性与歌词兼容（已审 `folia-major v0.8.6`）**　维持 `4bae38ec993a` AGPL-3.0 稳定隔离基线（不引入上游仅授权官方版的 `FontStroke` 权重），移植多词封面占位符按 Unicode 码点提取首字（修复含 Emoji / 扩展区汉字标题在 Navidrome / Subsonic 等页面触发 `URIError` 黑屏）及 LRC 行首整秒 `[00:01]`、双括号 `[[00:01]]` 与连续重复时间戳兼容修复；同步更新上游巡检哨兵基线（`#6`）。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.12) · [账号连接与站点管理](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.12/docs/站点管理.md) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.12/docs/Folia-Web-适配验收.md)
 
 ### v1.0.11 更新与升级
 
