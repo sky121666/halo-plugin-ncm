@@ -84,10 +84,6 @@ import { registerHaloOnlineProvider } from './haloSourceAdapter';
 declare global {
     interface Window {
         __HALO_MUSIC_AUDIO_LOCK__?: AudioOwnershipHandle;
-        __HALO_MUSIC_CONFIG_SNAPSHOT__?: {
-            defaults: Record<string, unknown>;
-            personal: { revision: number; config: Record<string, unknown> } | null;
-        };
     }
 }
 
@@ -736,10 +732,7 @@ export async function bootHaloFrontstage(): Promise<boolean> {
         refreshHaloProvidersFromAuth();
     });
 
-    void initHaloConfigSyncDriver(createFoliaStoreDriver()).then(res => {
-        if (typeof window === 'undefined') return;
-        window.__HALO_MUSIC_CONFIG_SNAPSHOT__ = res;
-    });
+    void initHaloConfigSyncDriver(createFoliaStoreDriver());
 
     void initHaloLibrarySyncDriver();
     void refreshHaloAiStatus();

@@ -249,7 +249,6 @@ export const musicLyricsPath = '/music?view=lyrics';
 
 const MUSIC_PATH = '/music';
 const SHARED_SESSION_KEY = 'halo_music_shared_playback_v1';
-const LEGACY_SESSION_KEY = 'halo_music_mini_state_v1';
 const LAST_OWNER_KEY = 'halo_music_last_owner_v1';
 const LOCK_CHANNEL = 'halo-music-audio-owner-v1';
 const LOCK_STORAGE = 'halo_music_audio_owner_v1';
@@ -431,6 +430,7 @@ export class FoliaPlayer {
     private savedPreview: SavedPreview | null;
     private attempt?: { promise: Promise<PlayResult>; finish(result: PlayResult): void };
     private readonly onExpandCallbacks = new Set<(open: boolean) => void>();
+    private readonly listeners = new AbortController();
 
     constructor(
         private readonly publish: () => void,
@@ -461,6 +461,7 @@ export class FoliaPlayer {
     }
 
     private installCrossTabListeners(): void {
+        const { signal } = this.listeners;
         window.addEventListener('storage', ev => {
             if (ev.key === LOCK_STORAGE) {
                 if (ev.newValue) {
@@ -481,7 +482,7 @@ export class FoliaPlayer {
             } else if (ev.key === AUTH_STORAGE && ev.newValue) {
                 try { this.handleAuthMessage(JSON.parse(ev.newValue)); } catch { /* ignore */ }
             }
-        });
+        }, { signal });
 
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
@@ -491,13 +492,13 @@ export class FoliaPlayer {
                 this.providerHandoff = null;
                 this.providerRequestVersion += 1;
             }
-        });
+        }, { signal });
 
         window.addEventListener('online', () => {
             if (this.providerRefreshFailed && !this.providerRefresh && document.visibilityState === 'visible') {
                 void this.refreshProvidersAndScope(true);
             }
-        });
+        }, { signal });
 
         window.addEventListener('pagehide', () => {
             this.pageHidden = true;
@@ -507,7 +508,7 @@ export class FoliaPlayer {
             this.cancelPending();
             try { this.lockChannel?.close(); } catch { /* ignore */ }
             try { this.authChannel?.close(); } catch { /* ignore */ }
-        });
+        }, { signal });
         window.addEventListener('pageshow', event => {
             if (!event.persisted || !this.pageHidden) return;
             this.pageHidden = false;
@@ -516,7 +517,25 @@ export class FoliaPlayer {
             this.latestClaim = undefined;
             this.connectChannels();
             this.publish();
-        });
+        }, { signal });
+    }
+
+    dispose(): void {
+        this.listeners.abort();
+        this.bootstrapCancelled = true;
+        this.providerHandoff = null;
+        this.providerRequestVersion += 1;
+        this.cancelPending();
+        this.unsubscribe?.();
+        this.unsubscribe = undefined;
+        try { this.lockChannel?.close(); } catch { /* ignore */ }
+        try { this.authChannel?.close(); } catch { /* ignore */ }
+        this.lockChannel = undefined;
+        this.authChannel = undefined;
+        this.shell?.dialog.remove();
+        this.shell = undefined;
+        this.engine = undefined;
+        this.opening = undefined;
     }
 
     private handleLockMessage(raw: unknown): void {
@@ -572,7 +591,6 @@ export class FoliaPlayer {
         this.cancelPending();
         try {
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
-            window.sessionStorage.removeItem(LEGACY_SESSION_KEY);
         } catch {
             // ignore
         }
@@ -918,7 +936,7 @@ export class FoliaPlayer {
         this.attempt = { promise, finish };
 
         void this.runWithEngine(async (engine, signal) => {
-            if (engine.view().track.id && !this.failure && !this.notice) {
+            if (engine.view().track.id) {
                 await engine.resume();
                 return;
             }
@@ -930,7 +948,7 @@ export class FoliaPlayer {
                     finish('error');
                 }
             }
-        }).catch(() => finish('error'));
+        });
 
         return promise;
     }
@@ -988,7 +1006,6 @@ export class FoliaPlayer {
         this.cancelPending();
         try {
             window.sessionStorage.removeItem(SHARED_SESSION_KEY);
-            window.sessionStorage.removeItem(LEGACY_SESSION_KEY);
         } catch {
             // ignore
         }
@@ -1350,10 +1367,10 @@ export function createMusicPlayer(
         prev: async () => { playback.step(-1); },
         seek: (seconds: number) => playback.seek(seconds),
         setVolume: (v: number) => {
-            if (Number.isFinite(v)) playback.controls?.setVolume(clamp(v, 0, 1));
+            if (!playback.playingElsewhere && Number.isFinite(v)) playback.controls?.setVolume(clamp(v, 0, 1));
         },
         setLoopMode: (mode: LoopMode) => {
-            if (mode === 'off' || mode === 'all' || mode === 'one') playback.controls?.setLoopMode(mode);
+            if (!playback.playingElsewhere && (mode === 'off' || mode === 'all' || mode === 'one')) playback.controls?.setLoopMode(mode);
         },
         setExpanded: (expanded: boolean) => playback.setExpanded(expanded),
         clear: () => playback.clear(),

@@ -41,6 +41,9 @@ const emit = defineEmits<{
 }>()
 
 const busy = ref(false)
+let createSessionSeq = 0
+let editSessionSeq = 0
+let showcaseSessionSeq = 0
 const advancedOpen = ref(false)
 const editAdvancedOpen = ref(false)
 const selectedProviderId = ref('')
@@ -110,6 +113,7 @@ const selectedFlow = computed<MusicAuthFlowView | null>(
 watch(
   () => props.createOpen,
   (open) => {
+    createSessionSeq++
     if (open) {
       selectedProviderId.value = pickInitialProviderId()
       advancedOpen.value = false
@@ -189,6 +193,7 @@ watch(
 watch(
   () => props.editTarget,
   (target) => {
+    editSessionSeq++
     editAdvancedOpen.value = false
     if (target) {
       editForm.value = {
@@ -218,6 +223,7 @@ watch(
 watch(
   () => props.showcaseTarget,
   (target) => {
+    showcaseSessionSeq++
     const flows = target?.provider.showcaseAuthFlows ?? []
     showcaseForm.value = {
       flowId: target ? (flows[0]?.id ?? '') : '',
@@ -229,6 +235,7 @@ watch(
 )
 
 async function submitCreate() {
+  if (busy.value) return
   const target = createProvider.value
   if (!target) {
     Toast.error('暂无可用托管音源')
@@ -246,6 +253,7 @@ async function submitCreate() {
     Toast.error('请添加内网 CIDR')
     return
   }
+  const seq = createSessionSeq
   busy.value = true
   try {
     await musicConsoleApi.createConsoleNasServer({
@@ -261,10 +269,12 @@ async function submitCreate() {
         maxConcurrentStreams: Math.max(1, Math.min(64, Math.trunc(Number(d.maxConcurrentStreams) || 8))),
       },
     })
+    if (seq !== createSessionSeq || !props.createOpen) return
     Toast.success('服务器已注册')
     emit('update:createOpen', false)
     emit('saved', target.id)
   } catch (e) {
+    if (seq !== createSessionSeq || !props.createOpen) return
     Toast.error(formatApiError(e, '注册失败'))
   } finally {
     busy.value = false
@@ -272,6 +282,7 @@ async function submitCreate() {
 }
 
 async function submitEdit() {
+  if (busy.value) return
   const target = props.editTarget
   if (!target) return
   const d = editForm.value
@@ -280,6 +291,7 @@ async function submitEdit() {
     Toast.error('请添加内网 CIDR')
     return
   }
+  const seq = editSessionSeq
   busy.value = true
   try {
     await musicConsoleApi.updateConsoleNasServer({
@@ -294,10 +306,12 @@ async function submitEdit() {
         spkiSha256Pins: d.spkiPins.map((s) => s.trim()).filter(Boolean),
       },
     })
+    if (seq !== editSessionSeq || props.editTarget !== target) return
     Toast.success('服务器已更新')
     emit('update:editTarget', null)
     emit('saved', target.provider.id)
   } catch (e) {
+    if (seq !== editSessionSeq || props.editTarget !== target) return
     Toast.error(formatApiError(e, '更新失败'))
   } finally {
     busy.value = false
@@ -305,6 +319,7 @@ async function submitEdit() {
 }
 
 async function submitShowcase() {
+  if (busy.value) return
   const target = props.showcaseTarget
   if (!target || !selectedFlow.value) return
   const d = showcaseForm.value
@@ -321,6 +336,7 @@ async function submitShowcase() {
     }
     credentials[field] = val
   }
+  const seq = showcaseSessionSeq
   busy.value = true
   try {
     await musicConsoleApi.updateConsoleShowcase({
@@ -333,11 +349,13 @@ async function submitShowcase() {
         acknowledgeCopyrightAndBandwidth: true,
       },
     })
+    if (seq !== showcaseSessionSeq || props.showcaseTarget !== target) return
     showcaseForm.value.credentials = {}
     Toast.success('展柜已启用')
     emit('update:showcaseTarget', null)
     emit('saved', target.provider.id)
   } catch (e) {
+    if (seq !== showcaseSessionSeq || props.showcaseTarget !== target) return
     Toast.error(formatApiError(e, '保存失败'))
   } finally {
     busy.value = false

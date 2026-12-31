@@ -73,16 +73,6 @@ public class MusicSettings {
         boolean resumeAcrossPages
     ) {
         public static final Player DEFAULT = new Player(false, true, "bottom-right", "bottom-right", false, true);
-
-        public Player(
-            boolean enabled,
-            boolean showMiniVinyl,
-            String position,
-            boolean autoPlayOnEnter,
-            boolean resumeAcrossPages
-        ) {
-            this(enabled, showMiniVinyl, position, position, autoPlayOnEnter, resumeAcrossPages);
-        }
     }
 
     public record Network(
@@ -280,53 +270,46 @@ public class MusicSettings {
             .onErrorResume(e -> Mono.empty());
         Mono<JsonNode> limitsMono = fetcher.getSettingValue("limits")
             .onErrorResume(e -> Mono.empty());
-        Mono<JsonNode> legacyMono = fetcher.getSettingValue("network")
-            .onErrorResume(e -> Mono.empty());
         return Mono.zip(
             proxyMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty()),
-            limitsMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty()),
-            legacyMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty())
+            limitsMono.map(java.util.Optional::of).defaultIfEmpty(java.util.Optional.empty())
         ).map(t -> {
             JsonNode p = t.getT1().orElse(null);
             JsonNode l = t.getT2().orElse(null);
-            JsonNode leg = t.getT3().orElse(null);
-            if (p == null && l == null && leg == null) return Network.DEFAULT;
-            JsonNode pSrc = p != null ? p : leg;
-            JsonNode lSrc = l != null ? l : leg;
+            if (p == null && l == null) return Network.DEFAULT;
             return new Network(
-                readText(pSrc, leg, "outboundProxy", "").trim(),
-                readText(pSrc, leg, "outboundProxySecret", "").trim(),
-                readBool(pSrc, leg, "trustProxyHeaders", false),
-                parseCidrs(firstField(pSrc, leg, "trustedProxies")),
-                clamp(readInt(pSrc, leg, "proxyHops", 1), 1, 10),
-                clamp(readInt(lSrc, leg, "rateLimitPublicPerMinute", 120), 1, 6000),
-                clamp(readInt(lSrc, leg, "rateLimitUserPerMinute", 120), 1, 6000),
-                clamp(readInt(lSrc, leg, "searchPerMinute", 30), 1, 1200),
-                clamp(readInt(lSrc, leg, "publicCacheSeconds", 300), 0, 3600),
-                clamp(readInt(lSrc, leg, "siteContentCacheSeconds", 600), 0, 7200),
-                clamp(readInt(lSrc, leg, "proxyMaxConcurrentSite", 16), 1, 256),
-                clamp(readInt(lSrc, leg, "proxyMaxConcurrentPerIp", 2), 1, 16));
+                readText(p, "outboundProxy", "").trim(),
+                readText(p, "outboundProxySecret", "").trim(),
+                readBool(p, "trustProxyHeaders", false),
+                parseCidrs(fieldOrNull(p, "trustedProxies")),
+                clamp(readInt(p, "proxyHops", 1), 1, 10),
+                clamp(readInt(l, "rateLimitPublicPerMinute", 120), 1, 6000),
+                clamp(readInt(l, "rateLimitUserPerMinute", 120), 1, 6000),
+                clamp(readInt(l, "searchPerMinute", 30), 1, 1200),
+                clamp(readInt(l, "publicCacheSeconds", 300), 0, 3600),
+                clamp(readInt(l, "siteContentCacheSeconds", 600), 0, 7200),
+                clamp(readInt(l, "proxyMaxConcurrentSite", 16), 1, 256),
+                clamp(readInt(l, "proxyMaxConcurrentPerIp", 2), 1, 16));
         }).onErrorReturn(Network.DEFAULT);
     }
 
-    private static JsonNode firstField(JsonNode primary, JsonNode fallback, String key) {
-        if (primary != null && primary.has(key) && !primary.get(key).isNull()) return primary.get(key);
-        if (fallback != null && fallback.has(key) && !fallback.get(key).isNull()) return fallback.get(key);
+    private static JsonNode fieldOrNull(JsonNode node, String key) {
+        if (node != null && node.has(key) && !node.get(key).isNull()) return node.get(key);
         return null;
     }
 
-    private static String readText(JsonNode primary, JsonNode fallback, String key, String def) {
-        JsonNode n = firstField(primary, fallback, key);
+    private static String readText(JsonNode node, String key, String def) {
+        JsonNode n = fieldOrNull(node, key);
         return n == null ? def : n.asString(def);
     }
 
-    private static boolean readBool(JsonNode primary, JsonNode fallback, String key, boolean def) {
-        JsonNode n = firstField(primary, fallback, key);
+    private static boolean readBool(JsonNode node, String key, boolean def) {
+        JsonNode n = fieldOrNull(node, key);
         return n == null ? def : n.asBoolean(def);
     }
 
-    private static int readInt(JsonNode primary, JsonNode fallback, String key, int def) {
-        JsonNode n = firstField(primary, fallback, key);
+    private static int readInt(JsonNode node, String key, int def) {
+        JsonNode n = fieldOrNull(node, key);
         return n == null ? def : n.asInt(def);
     }
 
@@ -359,7 +342,7 @@ public class MusicSettings {
             .map(n -> new Ai(
                 n.path("enabled").asBoolean(false),
                 n.path("modelName").asString("").trim(),
-                parseAiAudience(n.path("audience").asString("ADMIN_ONLY")),
+                parseAudienceMode(n.path("audience").asString("ADMIN_ONLY")),
                 parseStringSet(n.path("allowedRoles")),
                 clamp(n.path("dailyCallLimit").asInt(100), 0, 10000)))
             .defaultIfEmpty(Ai.DEFAULT)
@@ -371,7 +354,7 @@ public class MusicSettings {
         return fetcher.getSettingValue("librarySync")
             .map(n -> new LibrarySync(
                 n.path("enabled").asBoolean(true),
-                parseLibrarySyncAudience(n.path("audience").asString("ADMIN_ONLY")),
+                parseAudienceMode(n.path("audience").asString("ADMIN_ONLY")),
                 parseStringSet(n.path("allowedRoles")),
                 clamp(n.path("maxPlaylistsPerUser").asInt(50), 1, 200),
                 clamp(n.path("maxTracksPerPlaylist").asInt(500), 50, 1000),
@@ -459,17 +442,7 @@ public class MusicSettings {
         return "bottom-left".equalsIgnoreCase(raw) ? "bottom-left" : "bottom-right";
     }
 
-    private static AudiencePolicy.Mode parseAiAudience(String raw) {
-        if (raw == null || raw.isBlank()) return AudiencePolicy.Mode.ADMIN_ONLY;
-        return switch (raw.trim().toUpperCase(Locale.ROOT)) {
-            case "ALL", "AUTHENTICATED" -> AudiencePolicy.Mode.AUTHENTICATED;
-            case "ROLE_ALLOWLIST" -> AudiencePolicy.Mode.ROLE_ALLOWLIST;
-            case "DISABLED" -> AudiencePolicy.Mode.DISABLED;
-            default -> AudiencePolicy.Mode.ADMIN_ONLY;
-        };
-    }
-
-    private static AudiencePolicy.Mode parseLibrarySyncAudience(String raw) {
+    private static AudiencePolicy.Mode parseAudienceMode(String raw) {
         if (raw == null || raw.isBlank()) return AudiencePolicy.Mode.ADMIN_ONLY;
         return switch (raw.trim().toUpperCase(Locale.ROOT)) {
             case "ALL", "AUTHENTICATED" -> AudiencePolicy.Mode.AUTHENTICATED;

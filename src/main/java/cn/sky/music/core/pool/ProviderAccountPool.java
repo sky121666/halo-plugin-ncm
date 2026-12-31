@@ -417,7 +417,6 @@ public class ProviderAccountPool extends AbstractExtension {
         private String secretName;
         private String pendingSecretName;
         private String pendingOpId;
-        private String pendingWriteKeyId;
         private long showcaseEpoch = 1L;
         private boolean active;
         private Instant updatedAt;
@@ -462,14 +461,6 @@ public class ProviderAccountPool extends AbstractExtension {
             this.pendingOpId = pendingOpId;
         }
 
-        public String getPendingWriteKeyId() {
-            return this.pendingWriteKeyId;
-        }
-
-        public void setPendingWriteKeyId(String pendingWriteKeyId) {
-            this.pendingWriteKeyId = pendingWriteKeyId;
-        }
-
         public long getShowcaseEpoch() {
             return this.showcaseEpoch;
         }
@@ -503,7 +494,6 @@ public class ProviderAccountPool extends AbstractExtension {
                 && Objects.equals(this.secretName, that.secretName)
                 && Objects.equals(this.pendingSecretName, that.pendingSecretName)
                 && Objects.equals(this.pendingOpId, that.pendingOpId)
-                && Objects.equals(this.pendingWriteKeyId, that.pendingWriteKeyId)
                 && this.showcaseEpoch == that.showcaseEpoch
                 && this.active == that.active
                 && Objects.equals(this.updatedAt, that.updatedAt);
@@ -511,12 +501,12 @@ public class ProviderAccountPool extends AbstractExtension {
 
         @Override
         public int hashCode() {
-            return Objects.hash(this.showcaseId, this.upstreamSubject, this.secretName, this.pendingSecretName, this.pendingOpId, this.pendingWriteKeyId, this.showcaseEpoch, this.active, this.updatedAt);
+            return Objects.hash(this.showcaseId, this.upstreamSubject, this.secretName, this.pendingSecretName, this.pendingOpId, this.showcaseEpoch, this.active, this.updatedAt);
         }
 
         @Override
         public String toString() {
-            return "ShowcaseEntry(" + "showcaseId=" + this.showcaseId + ", upstreamSubject=" + this.upstreamSubject + ", secretName=" + this.secretName + ", pendingSecretName=" + this.pendingSecretName + ", pendingOpId=" + this.pendingOpId + ", pendingWriteKeyId=" + this.pendingWriteKeyId + ", showcaseEpoch=" + this.showcaseEpoch + ", active=" + this.active + ", updatedAt=" + this.updatedAt + ")";
+            return "ShowcaseEntry(" + "showcaseId=" + this.showcaseId + ", upstreamSubject=" + this.upstreamSubject + ", secretName=" + this.secretName + ", pendingSecretName=" + this.pendingSecretName + ", pendingOpId=" + this.pendingOpId + ", showcaseEpoch=" + this.showcaseEpoch + ", active=" + this.active + ", updatedAt=" + this.updatedAt + ")";
         }
     }
 

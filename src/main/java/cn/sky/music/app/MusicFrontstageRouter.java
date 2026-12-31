@@ -136,21 +136,6 @@ public class MusicFrontstageRouter {
         this(registry, poolService, access, mediaProxy, guard, settings, limiter, client, (PluginContext) null, null);
     }
 
-    public MusicFrontstageRouter(
-        ProviderRegistry registry,
-        AccountPoolService poolService,
-        MusicAccessService access,
-        MediaProxyHandler mediaProxy,
-        RequestGuard guard,
-        MusicSettings settings,
-        RateLimiter limiter,
-        ReactiveExtensionClient client,
-        ObjectProvider<PluginContext> pluginContextProvider
-    ) {
-        this(registry, poolService, access, mediaProxy, guard, settings, limiter, client,
-            pluginContextProvider == null ? null : pluginContextProvider.getIfAvailable(), null);
-    }
-
     @Autowired
     public MusicFrontstageRouter(
         ProviderRegistry registry,
@@ -779,7 +764,7 @@ public class MusicFrontstageRouter {
         return resolveResource(req, ref)
             .flatMap(auth -> {
                 return settings.network().flatMap(net ->
-                    HttpSupport.requireResponse(lyricDocument(auth, ref))
+                    HttpSupport.requireResponse(trackPersonalRebindRejection(auth, lyricDocument(auth, ref)))
                         .flatMap(doc -> HttpSupport.okJson(toTimedLyricPayload(doc),
                             auth.cacheControl(net.publicCacheSeconds()))));
             });
@@ -949,11 +934,14 @@ public class MusicFrontstageRouter {
                                 out.put("tracks", legacyTracks(auth, pl.tracks()));
                                 out.put("path", legacySharePath("playlist", ref.itemId()));
                             } else {
-                                out.put("tracks", pl.tracks().stream().map(t -> Map.of(
-                                    "ref", ResourceRefCodec.encode(t.ref()),
-                                    "id", t.ref().itemId(),
-                                    "title", t.title(),
-                                    "durationMs", t.durationMs())).toList());
+                                out.put("tracks", pl.tracks().stream().map(t -> {
+                                    Map<String, Object> row = new LinkedHashMap<>();
+                                    row.put("ref", ResourceRefCodec.encode(t.ref()));
+                                    row.put("id", t.ref().itemId());
+                                    row.put("title", t.title() == null ? "" : t.title());
+                                    row.put("durationMs", t.durationMs());
+                                    return row;
+                                }).toList());
                                 out.put("path", pagePath);
                             }
                             return HttpSupport.okJsonWithScope(out, auth.cacheControl(net.siteContentCacheSeconds()), scope);

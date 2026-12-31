@@ -28,7 +28,6 @@ public final class QqMqttCodec {
     public static final byte TYPE_SUBSCRIBE = (byte) 0x82;
     public static final byte TYPE_SUBACK = (byte) 0x90;
     public static final byte TYPE_PINGREQ = (byte) 0xC0;
-    public static final byte TYPE_PINGRESP = (byte) 0xD0;
     public static final byte TYPE_DISCONNECT = (byte) 0xE0;
 
     private QqMqttCodec() {
@@ -71,10 +70,14 @@ public final class QqMqttCodec {
     }
 
     public static VarInt decodeVariableInteger(byte[] buf, int offset) {
+        return decodeVariableInteger(buf, offset, buf.length);
+    }
+
+    private static VarInt decodeVariableInteger(byte[] buf, int offset, int limit) {
         int multiplier = 1;
         int value = 0;
         for (int i = 0; i < 4; i++) {
-            if (offset + i >= buf.length) return null;
+            if (offset + i >= limit) return null;
             int digit = buf[offset + i] & 0xFF;
             value += (digit & 0x7F) * multiplier;
             if ((digit & 0x80) == 0) {
@@ -197,9 +200,13 @@ public final class QqMqttCodec {
         VarInt rem = decodeVariableInteger(packet, 1);
         if (rem == null) throw new IllegalArgumentException("Truncated CONNACK");
         int pos = 1 + rem.bytesRead();
+        int end = pos + rem.value();
+        if (end > packet.length || pos + 2 > end) {
+            throw new IllegalArgumentException("Truncated CONNACK");
+        }
         boolean sessionPresent = (packet[pos] & 0x01) != 0;
         int reasonCode = packet[pos + 1] & 0xFF;
-        ParsedProperties props = parseProperties(packet, pos + 2);
+        ParsedProperties props = parseProperties(packet, pos + 2, end);
         return new ConnAckPacket(sessionPresent, reasonCode, props);
     }
 
@@ -214,25 +221,32 @@ public final class QqMqttCodec {
         int end = start + rem.value();
         if (end > packet.length) throw new IllegalArgumentException("PUBLISH length overflow");
 
-        int topicLen = readUint16(packet, start);
-        String topic = new String(packet, start + 2, topicLen, StandardCharsets.UTF_8);
+        int topicLen = readUint16(packet, start, end);
+        String topic = readUtf8(packet, start + 2, topicLen, end);
         int pos = start + 2 + topicLen;
         int packetId = 0;
         if (qos > 0) {
-            packetId = readUint16(packet, pos);
+            packetId = readUint16(packet, pos, end);
             pos += 2;
         }
-        ParsedProperties props = parseProperties(packet, pos);
+        ParsedProperties props = parseProperties(packet, pos, end);
         byte[] payload = Arrays.copyOfRange(packet, props.nextOffset(), end);
         return new PublishPacket(topic, qos, packetId, props, payload);
     }
 
     public static ParsedProperties parseProperties(byte[] buf, int offset) {
-        VarInt len = decodeVariableInteger(buf, offset);
+        return parseProperties(buf, offset, buf.length);
+    }
+
+    private static ParsedProperties parseProperties(byte[] buf, int offset, int limit) {
+        if (offset < 0 || offset > limit || limit > buf.length) {
+            throw new IllegalArgumentException("MQTT properties offset out of bounds");
+        }
+        VarInt len = decodeVariableInteger(buf, offset, limit);
         if (len == null) throw new IllegalArgumentException("Truncated MQTT properties");
         int cursor = offset + len.bytesRead();
         int end = cursor + len.value();
-        if (end > buf.length) throw new IllegalArgumentException("MQTT properties overflow");
+        if (end > limit) throw new IllegalArgumentException("MQTT properties overflow");
 
         Map<String, String> userProps = new LinkedHashMap<>();
         String serverRef = null;
@@ -241,48 +255,54 @@ public final class QqMqttCodec {
             int id = buf[cursor++] & 0xFF;
             switch (id) {
                 case 0x26 -> {
-                    int kLen = readUint16(buf, cursor);
-                    String k = new String(buf, cursor + 2, kLen, StandardCharsets.UTF_8);
+                    int kLen = readUint16(buf, cursor, end);
+                    String k = readUtf8(buf, cursor + 2, kLen, end);
                     cursor += 2 + kLen;
-                    int vLen = readUint16(buf, cursor);
-                    String v = new String(buf, cursor + 2, vLen, StandardCharsets.UTF_8);
+                    int vLen = readUint16(buf, cursor, end);
+                    String v = readUtf8(buf, cursor + 2, vLen, end);
                     cursor += 2 + vLen;
                     userProps.put(k, v);
                 }
                 case 0x1C -> {
-                    int sLen = readUint16(buf, cursor);
-                    serverRef = new String(buf, cursor + 2, sLen, StandardCharsets.UTF_8);
+                    int sLen = readUint16(buf, cursor, end);
+                    serverRef = readUtf8(buf, cursor + 2, sLen, end);
                     cursor += 2 + sLen;
                 }
                 case 0x1F -> {
-                    int rLen = readUint16(buf, cursor);
-                    reason = new String(buf, cursor + 2, rLen, StandardCharsets.UTF_8);
+                    int rLen = readUint16(buf, cursor, end);
+                    reason = readUtf8(buf, cursor + 2, rLen, end);
                     cursor += 2 + rLen;
                 }
-                default -> cursor = skipProperty(buf, cursor, id);
+                default -> cursor = skipProperty(buf, cursor, end, id);
             }
         }
         return new ParsedProperties(Map.copyOf(userProps), serverRef, reason, end);
     }
 
-    private static int skipProperty(byte[] buf, int offset, int id) {
-        return switch (id) {
-            case 0x03, 0x08, 0x12, 0x15, 0x1A, 0x1C, 0x1F -> offset + 2 + readUint16(buf, offset);
+    private static int skipProperty(byte[] buf, int offset, int limit, int id) {
+        int next = switch (id) {
+            case 0x03, 0x08, 0x12, 0x15, 0x1A, 0x09, 0x16 -> offset + 2 + readUint16(buf, offset, limit);
             case 0x13, 0x21, 0x22, 0x23 -> offset + 2;
             case 0x02, 0x11, 0x18, 0x27 -> offset + 4;
             case 0x01, 0x17, 0x19, 0x24, 0x25, 0x28, 0x29, 0x2A -> offset + 1;
-            case 0x09, 0x16 -> offset + 2 + readUint16(buf, offset);
             case 0x0B -> {
-                VarInt v = decodeVariableInteger(buf, offset);
+                VarInt v = decodeVariableInteger(buf, offset, limit);
                 if (v == null) throw new IllegalArgumentException("Truncated subscription identifier");
                 yield offset + v.bytesRead();
             }
             default -> throw new IllegalArgumentException("Unsupported MQTT 5.0 property 0x" + Integer.toHexString(id));
         };
+        if (next > limit) throw new IllegalArgumentException("Truncated MQTT 5.0 property 0x" + Integer.toHexString(id));
+        return next;
     }
 
-    private static int readUint16(byte[] buf, int offset) {
-        if (offset + 2 > buf.length) throw new IllegalArgumentException("Truncated uint16");
+    private static int readUint16(byte[] buf, int offset, int limit) {
+        if (offset + 2 > limit) throw new IllegalArgumentException("Truncated uint16");
         return ((buf[offset] & 0xFF) << 8) | (buf[offset + 1] & 0xFF);
+    }
+
+    private static String readUtf8(byte[] buf, int offset, int length, int limit) {
+        if (length < 0 || offset + length > limit) throw new IllegalArgumentException("Truncated MQTT UTF-8 string");
+        return new String(buf, offset, length, StandardCharsets.UTF_8);
     }
 }

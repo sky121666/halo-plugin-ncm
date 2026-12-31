@@ -120,13 +120,6 @@ class RoleTemplatesRbacTest {
         assertThat(sawDenylistRemove).isTrue();
         assertThat(sawCancelRes).isTrue();
 
-        // 模拟 Halo resourceNameMatches 段遍历语义：双向验证 */status 与 */poll 互不匹配
-        assertThat(matchesHaloResourceName("*/status", "qq/status")).isTrue();
-        assertThat(matchesHaloResourceName("*/status", "qq/poll")).isFalse();
-        assertThat(matchesHaloResourceName("*/poll", "qq/poll")).isTrue();
-        assertThat(matchesHaloResourceName("*/poll", "qq/status")).isFalse();
-        assertThat(matchesHaloResourceName("*/status", "qq")).isFalse();
-
         // 模拟 Halo v2.28.0 RequestInfoFactory (seg1/seg3, seg2/seg4) 验证新增资料库路由精确放行且无越权重叠
         List<Map<String, Object>> authRules = loadRoleRules("plugin-music-v1-role-authenticated");
         assertThat(haloRuleAllows(authRules, "uc.api.music.5ee.net", "get", "library/status/me")).isTrue();

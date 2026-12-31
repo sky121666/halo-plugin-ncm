@@ -140,30 +140,14 @@ function scheduleHide() {
   }, HIDE_DELAY_MS)
 }
 
-function onButtonMouseEnter() {
-  scheduleShow()
-}
-
 function onButtonMouseLeave() {
   if (!canHover()) return
   scheduleHide()
 }
 
-function onTooltipMouseEnter() {
-  clearHideTimer()
-}
-
 function onTooltipMouseLeave() {
   if (!canHover()) return
   scheduleHide()
-}
-
-function onButtonFocus() {
-  showNow()
-}
-
-function onButtonBlur() {
-  hideNow()
 }
 
 function onButtonClick() {
@@ -235,10 +219,10 @@ onBeforeUnmount(() => {
     :aria-label="`${provider.displayName}音频传输，${delivery.label}`"
     :aria-expanded="shown"
     :aria-describedby="shown ? tooltipId : undefined"
-    @mouseenter="onButtonMouseEnter"
+    @mouseenter="scheduleShow"
     @mouseleave="onButtonMouseLeave"
-    @focus="onButtonFocus"
-    @blur="onButtonBlur"
+    @focus="showNow"
+    @blur="hideNow"
     @click.stop="onButtonClick"
   >
     {{ delivery.label }}
@@ -251,7 +235,7 @@ onBeforeUnmount(() => {
       class="wb-audio-tooltip"
       data-halo-overlay
       :style="tooltipStyle"
-      @mouseenter="onTooltipMouseEnter"
+      @mouseenter="clearHideTimer"
       @mouseleave="onTooltipMouseLeave"
     >
       <span class="wb-audio-detail" role="tooltip">{{ delivery.detail }}</span>

@@ -324,7 +324,6 @@ public class MusicFinder {
                 && pool.getMetadata() != null && pool.getMetadata().getDeletionTimestamp() == null
                 && ProviderAccountPool.poolName(pool.getSpec().getProviderId()).equals(pool.getMetadata().getName()))
             .map(ProviderAccountPool::getSpec)
-            .filter(spec -> !isBlank(spec.getProviderId()))
             .collectList()
             .doOnNext(specs -> {
                 Set<String> disabled = specs.stream()

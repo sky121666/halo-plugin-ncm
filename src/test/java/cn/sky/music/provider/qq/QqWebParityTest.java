@@ -14,7 +14,6 @@ import cn.sky.music.spi.model.MediaModels.PlayFailureReason;
 import cn.sky.music.spi.model.MediaModels.PlayStatus;
 import cn.sky.music.spi.model.MusicModels.AvailabilityHint;
 import cn.sky.music.spi.model.MusicModels.ListeningRankRange;
-import cn.sky.music.spi.model.MusicModels.PersonalFmRequest;
 import cn.sky.music.spi.model.MusicModels.RecommendationPreferenceChanges;
 import cn.sky.music.spi.model.MusicModels.SearchScope;
 import cn.sky.music.spi.model.MusicModels.Track;

@@ -180,7 +180,6 @@ public final class SafeNetworkGuard {
         if (doubleColon >= 0 && s.indexOf("::", doubleColon + 2) >= 0) return false;
         boolean compressed = doubleColon >= 0;
         String[] halves = compressed ? s.split("::", -1) : new String[] { s };
-        if (compressed && halves.length != 2) return false;
         int totalGroups = 0;
         for (int hIdx = 0; hIdx < halves.length; hIdx++) {
             String half = halves[hIdx];
@@ -233,6 +232,9 @@ public final class SafeNetworkGuard {
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Empty redirect location");
         }
         URI next = current.resolve(locationHeader.trim()).normalize();
+        if (next.getUserInfo() != null) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Credentials in redirect URL are forbidden");
+        }
         String rawPath = next.getRawPath() == null ? "/" : next.getRawPath();
         String rawLower = rawPath.toLowerCase(Locale.ROOT);
         if (rawLower.contains("%2e") || rawLower.contains("%2f") || rawLower.contains("%5c") || rawPath.contains("\\")) {
@@ -399,10 +401,6 @@ public final class SafeNetworkGuard {
             }
         }
         return true;
-    }
-
-    static void verifyPinnedLeaf(X509Certificate[] chain, Set<String> pins) throws CertificateException {
-        verifyPinnedLeaf(chain, pins, null);
     }
 
     static void verifyPinnedLeaf(X509Certificate[] chain, Set<String> pins, String peerHost) throws CertificateException {

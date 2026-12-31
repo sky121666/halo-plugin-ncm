@@ -59,7 +59,11 @@ function cancelEdit() {
 
 function removeAt(idx: number) {
   model.value = model.value.filter((_, i) => i !== idx)
-  if (editingIdx.value === idx) cancelEdit()
+  if (editingIdx.value === idx) {
+    cancelEdit()
+  } else if (editingIdx.value !== null && editingIdx.value > idx) {
+    editingIdx.value -= 1
+  }
 }
 
 function promoteStandby() {

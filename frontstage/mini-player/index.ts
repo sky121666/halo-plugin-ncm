@@ -51,7 +51,6 @@ declare global {
     interface Window {
         MusicPlayer?: MusicPlayerApi;
         NcmThemePlayer?: NcmThemePlayerApi;
-        ncmReturnToBlog?: () => void;
     }
 }
 
@@ -246,9 +245,10 @@ function initMiniPlayer(): void {
             this.playButton.addEventListener('click', () => void controls.toggle());
             this.slider.addEventListener('input', () => controls.seek(this.slider.valueAsNumber));
             this.trackLink.addEventListener('click', event => {
-                if (!this.trackLink.hasAttribute('href') || event.defaultPrevented) return;
+                const href = this.trackLink.getAttribute('href');
+                if (!href || event.defaultPrevented) return;
                 this.setOpen(false);
-                playback.openLyrics(event, musicLyricsPath);
+                playback.openLyrics(event, href);
             });
             this.button.addEventListener('keydown', this.moveWithKeyboard);
             this.root.addEventListener('keydown', event => {
@@ -275,16 +275,15 @@ function initMiniPlayer(): void {
                 }, signal);
                 const contactsReady = this.observeContactControls(signal);
                 window.addEventListener('load', this.scheduleGeometry, {once: true, signal});
-                const positionReady = preferences.refresh(false);
-                void Promise.all([positionReady, contactsReady]).then(() => {
+                preferences.refresh();
+                void contactsReady.then(() => {
                     if (signal.aborted) return;
                     this.initialPlacementReady = true;
                     this.reveal();
                 });
-                window.addEventListener('online', () => void preferences.refresh(true), {signal});
-                window.addEventListener('focus', () => void preferences.refresh(), {signal});
+                window.addEventListener('focus', () => preferences.refresh(), {signal});
                 window.addEventListener('pageshow', event => {
-                    if (event.persisted) void preferences.refresh(true);
+                    if (event.persisted) preferences.refresh();
                 }, {signal});
             } else {
                 this.initialPlacementReady = true;

@@ -24,7 +24,7 @@ const onComplete = async (): Promise<LibraryLoginCompletion> => ({
 const descriptor: HaloProviderDescriptorDto = {
     id: 'qq', displayName: 'QQ', badge: { glyph: 'Q', color: '#16A34A' }, order: 10, enabled: true,
     playbackSurface: 'audio', accessModel: 'PUBLIC_GUEST_AND_ACCOUNT', serverModel: 'FIXED_UPSTREAM',
-    capabilities: ['AUTH'], authFlows: [
+    capabilities: ['AUTH'], operations: ['AUTH'], authFlows: [
         { id: 'qq', kind: 'QR', label: '手机 QQ', multiReplicaStateless: false, requiresUpstreamServer: false, fields: [] },
     ],
     lyricFormats: [], supportsGuestPreflight: false,
@@ -155,7 +155,8 @@ describe('Halo QR login pane diagnostics', () => {
         const bindingId = 'synthetic-private-binding';
         const complete = async () => {
             const confirmedProvider = createHaloOnlineProvider({
-                ...descriptor, capabilities: ['AUTH', 'LIBRARY_READ'], effective: { ...descriptor.effective, bound: true, bindingId },
+                ...descriptor, capabilities: ['AUTH', 'LIBRARY_READ'], operations: ['AUTH', 'PROFILE'],
+                effective: { ...descriptor.effective, bound: true, bindingId },
             });
             await confirmedProvider.auth?.getLoginStatus().catch(() => undefined);
             return onComplete();

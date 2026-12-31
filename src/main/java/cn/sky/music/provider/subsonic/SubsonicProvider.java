@@ -990,7 +990,7 @@ public class SubsonicProvider implements
 
     private static Track mapTrack(CallerContext ctx, JsonNode s, Map<String, String> opaqueIds) {
         String id = itemId(s);
-        ResourceRef cover = s.has("coverArt") ? coverRef(ctx, s.path("coverArt").asText()) : null;
+        ResourceRef cover = coverRef(ctx, s.path("coverArt").asText(""));
         String albumId = s.path("albumId").asText("");
         AlbumSummary album = !albumId.isBlank()
             ? new AlbumSummary(new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, albumId),
@@ -1022,7 +1022,7 @@ public class SubsonicProvider implements
             new ResourceRef(ID, ctx.serverId(), ResourceKind.ALBUM, itemId(al)),
             al.path("name").asText(al.path("title").asText("")),
             null,
-            al.has("coverArt") ? coverRef(ctx, al.path("coverArt").asText()) : null,
+            coverRef(ctx, al.path("coverArt").asText("")),
             null,
             collectionCounts(al.path("songCount").asInt(-1), -1));
     }
@@ -1047,7 +1047,7 @@ public class SubsonicProvider implements
             pl.path("name").asText(""),
             pl.path("comment").asText(""),
             null,
-            pl.has("coverArt") ? coverRef(ctx, pl.path("coverArt").asText()) : null,
+            coverRef(ctx, pl.path("coverArt").asText("")),
             owner,
             owner,
             pl.path("songCount").asInt(0),

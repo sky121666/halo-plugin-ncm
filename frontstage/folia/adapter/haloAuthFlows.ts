@@ -78,6 +78,7 @@ export function setHaloProviderDescriptors(descriptors: readonly HaloProviderDes
 }
 
 export function getHaloProviderDescriptor(providerId: string): HaloProviderDescriptorDto | null {
+    if (descriptorOwnerKey !== getActivePrivacyScope().ownerKey) return null;
     return descriptorMap.get(providerId) ?? null;
 }
 

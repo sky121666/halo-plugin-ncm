@@ -45,9 +45,12 @@ function fixture(data: object = playlist, player?: object) {
   return { doc, win, fetcher, load, start, ready, play }
 }
 
+const activePlayers: FoliaPlayer[] = []
+
 function bridge(engine: object) {
   vi.stubGlobal('BroadcastChannel', undefined)
   const playback = new FoliaPlayer(() => {})
+  activePlayers.push(playback)
   const idle = playback.view()
   Object.assign(playback, { engine: { view: () => idle, ...engine } })
   return createMusicPlayer(playback, new Set())
@@ -61,7 +64,10 @@ function pendingPlayback() {
   return { promise, reject }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  while (activePlayers.length > 0) activePlayers.pop()!.dispose()
+  vi.unstubAllGlobals()
+})
 
 describe('article card playback', () => {
   it('uses the full playlist even when the player loads after the 20-track preview', async () => {

@@ -41,8 +41,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
 
-/** 覆盖 MQTT 5.0 帧编解码、0x9C 同域重定向、QoS1 PUBACK、断连/重复/过期/关闭释放，以及 QQ 试听 null 起点与 opaqueIds。 */
+/** QQ 音乐 Provider 的认证通道、MQTT 5.0 协议、搜索/榜单/音质降级、封面代理与资料回退单元测试。 */
 class QqMqttAndChannelTest {
+
+    private static final byte[] FAKE_PNG = new byte[] {
+        (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+    };
 
     private static String musicuPayload(SafeHttpClient.Request request) {
         if ("GET".equals(request.method())) {
@@ -187,7 +192,7 @@ class QqMqttAndChannelTest {
         AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-08T00:00:00Z"));
         var mgr = new QqMqttSessionManager(now::get);
         AtomicBoolean closed1 = new AtomicBoolean(false);
-        var s1 = mgr.register("k1", "qqmusic", now.get().plusSeconds(120), () -> closed1.set(true));
+        var s1 = mgr.register(null, "k1", "qqmusic", now.get().plusSeconds(120), () -> closed1.set(true));
 
         // 1. 首次 CONFIRMED 生效并关闭底层 socket，重复回调被幂等忽略
         assertThat(s1.accept(new AuthPollResult(PollState.CONFIRMED, "0", null, null, "ok", "Sky", null, false, Map.of(), Map.of()))).isTrue();
@@ -197,7 +202,7 @@ class QqMqttAndChannelTest {
 
         // 2. 未终态断连 -> 标 CHANNEL_UNAVAILABLE 且提示显式重选通道（不静默切换非等价身份）
         AtomicBoolean closed2 = new AtomicBoolean(false);
-        var s2 = mgr.register("k2", "qq", now.get().plusSeconds(120), () -> closed2.set(true));
+        var s2 = mgr.register(null, "k2", "qq", now.get().plusSeconds(120), () -> closed2.set(true));
         s2.onDisconnect("EOF");
         assertThat(closed2.get()).isTrue();
         var snap2 = s2.snapshot(now.get());
@@ -206,7 +211,7 @@ class QqMqttAndChannelTest {
 
         // 3. 过期清理释放资源
         AtomicBoolean closed3 = new AtomicBoolean(false);
-        mgr.register("k3", "qqmusic", now.get().plusSeconds(30), () -> closed3.set(true));
+        mgr.register(null, "k3", "qqmusic", now.get().plusSeconds(30), () -> closed3.set(true));
         now.set(now.get().plusSeconds(31));
         assertThat(mgr.purgeExpired()).isEqualTo(1);
         assertThat(closed3.get()).isTrue();
@@ -271,11 +276,7 @@ class QqMqttAndChannelTest {
             });
         };
 
-        byte[] fakePng = new byte[] {
-            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x01, 0x02
-        };
-        String fakePngB64 = Base64.getEncoder().encodeToString(fakePng);
+        String fakePngB64 = Base64.getEncoder().encodeToString(FAKE_PNG);
         SafeHttpClient qrHttp = req -> {
             String body = new String(req.body(), StandardCharsets.UTF_8);
             if (body.contains("CreateQRCode")) {
@@ -314,10 +315,16 @@ class QqMqttAndChannelTest {
 
             // 轮询等待虚拟线程消费完 PUBLISH
             AuthPollResult poll = null;
-            for (int i = 0; i < 40; i++) {
+            long waitDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < waitDeadline) {
                 poll = provider.pollAuth("qq", null, null, started.sessionState(), Map.of()).block();
                 if (poll != null && poll.state() == PollState.CONFIRMED) break;
-                try { Thread.sleep(25); } catch (InterruptedException ignored) {}
+                try {
+                    Thread.sleep(25);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("Interrupted while waiting for MQTT PUBLISH consumption", ex);
+                }
             }
             assertThat(poll).isNotNull();
             assertThat(poll.state()).isEqualTo(PollState.CONFIRMED);
@@ -413,10 +420,6 @@ class QqMqttAndChannelTest {
 
     @Test
     void wechatQrAuthFollowsRealQrconnectPollAndMusicuExchange() {
-        byte[] fakePng = new byte[] {
-            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
-        };
         AtomicInteger pollStep = new AtomicInteger();
         SafeHttpClient stubHttp = req -> {
             if (req.url().startsWith("https://open.weixin.qq.com/connect/qrconnect")) {
@@ -424,7 +427,7 @@ class QqMqttAndChannelTest {
                     "<script>var u=\"https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid=081wxUuidXYZ\";</script>".getBytes(StandardCharsets.UTF_8)));
             }
             if (req.url().equals("https://open.weixin.qq.com/connect/qrcode/081wxUuidXYZ")) {
-                return Mono.just(new SafeHttpClient.Response(200, Map.of("Content-Type", List.of("image/png")), fakePng));
+                return Mono.just(new SafeHttpClient.Response(200, Map.of("Content-Type", List.of("image/png")), FAKE_PNG));
             }
             if (req.url().startsWith("https://lp.open.weixin.qq.com/connect/l/qrconnect")) {
                 int step = pollStep.incrementAndGet();
@@ -474,17 +477,13 @@ class QqMqttAndChannelTest {
 
     @Test
     void ptloginQrExchangesCodeStrictlyAndRejectsUntrustedRedirectHost() {
-        byte[] fakePng = new byte[] {
-            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
-        };
         String qrsig = "TestQrSigValue_123456";
         AtomicReference<String> ptPollBody = new AtomicReference<>(
             "ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?pttype=1&uin=10086','0','登录成功！','PtUser')");
         SafeHttpClient stubHttp = req -> {
             if (req.url().startsWith("https://xui.ptlogin2.qq.com/ssl/ptqrshow")) {
                 return Mono.just(new SafeHttpClient.Response(200,
-                    Map.of("Set-Cookie", List.of("qrsig=" + qrsig + "; Path=/; HttpOnly")), fakePng));
+                    Map.of("Set-Cookie", List.of("qrsig=" + qrsig + "; Path=/; HttpOnly")), FAKE_PNG));
             }
             if (req.url().startsWith("https://xui.ptlogin2.qq.com/ssl/ptqrlogin")) {
                 assertThat(req.url()).contains("ptqrtoken=" + QqProvider.hash33(qrsig, 0));
@@ -985,5 +984,103 @@ class QqMqttAndChannelTest {
         assertThat(proxyReq).isNotNull();
         assertThat(proxyReq.expectImage()).isTrue();
         assertThat(proxyReq.url()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
+    }
+
+    @Test
+    void profileHomepageRejectsMismatchedAccountOrNonHostWithProtocolError() {
+        CallerContext user = CallerContext.user("u1", "b1", null, null, null,
+            Map.of("uin", "123456", "musickey", "mk-1", "loginType", "6"),
+            Map.of("qimei", "q1", "guid", "100000001"));
+        for (String creatorJson : List.of(
+            "{\"uin\":\"999999\",\"nick\":\"Other\",\"ishost\":1}",
+            "{\"uin\":\"123456\",\"nick\":\"NotHost\",\"ishost\":0}"
+        )) {
+            SafeHttpClient stub = req -> {
+                if (req.url().contains("musicu.fcg")) {
+                    return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                        "{\"req\":{\"code\":0,\"data\":{\"info\":{}}}}".getBytes(StandardCharsets.UTF_8)));
+                }
+                if (req.url().startsWith("https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg")) {
+                    String json = "{\"code\":0,\"data\":{\"creator\":" + creatorJson + "}}";
+                    return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+                }
+                return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+            };
+            QqProvider provider = new QqProvider(stub, () -> Instant.parse("2026-12-09T00:00:00Z"), null);
+            assertThatThrownBy(() -> provider.getProfile(user).block())
+                .isInstanceOfSatisfying(MusicException.class, e -> {
+                    assertThat(e.errorCode()).isEqualTo(MusicErrorCode.PROTOCOL_ERROR);
+                    assertThat(e.getMessage()).contains("different account");
+                });
+        }
+    }
+
+    @Test
+    void mqttFallbackPreservesHintNickAndCodecRejectsTruncatedFrames() {
+        SafeHttpClient stub = req -> {
+            String body = new String(req.body(), StandardCharsets.UTF_8);
+            if (body.contains("\"Login\"")) {
+                return Mono.just(new SafeHttpClient.Response(500, Map.of(), new byte[0]));
+            }
+            if (body.contains("GetLoginUserInfo")) {
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(),
+                    "{\"req\":{\"code\":0,\"data\":{\"info\":{}}}}".getBytes(StandardCharsets.UTF_8)));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+        QqProvider provider = new QqProvider(stub, () -> Instant.parse("2026-12-09T00:00:00Z"), null);
+        var confirmed = provider.confirmAuth("qq", null, null, Map.of(),
+            Map.of("channel", "qq", "qrKey", "qr-1", "qimei", "q1", "guid", "100000001",
+                "mqttUin", "123456", "mqttToken", "mk-1", "nickname", "ScannedNick"),
+            Map.of()).block();
+        assertThat(confirmed).isNotNull();
+        assertThat(confirmed.profile().nickname()).isEqualTo("ScannedNick");
+
+        // Malformed short CONNACK / PUBLISH / properties throw IllegalArgumentException (not AIOOBE / SIOOBE)
+        assertThatThrownBy(() -> QqMqttCodec.parseConnAck(new byte[] {0x20, (byte) 0x80, 0x01, 0x00}))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> QqMqttCodec.parsePublish(new byte[] {0x30, 0x03, 0x00, 0x10, 0x41}))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> QqMqttCodec.parseProperties(new byte[] {0x04, 0x1C, 0x00, 0x10, 0x41}, 0))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void toplistFallsBackToSongmidAndSkipsInvalidTrackAndFailedReservationReleasesSlot() {
+        SafeHttpClient stub = req -> {
+            String payload = musicuPayload(req);
+            if (payload.contains("\"GetDetail\"")) {
+                String json = """
+                    {"req":{"code":0,"data":{"data":{"topId":4,"title":"热歌榜","totalNum":2},"songInfoList":[
+                      {"mid":"","songmid":"001VALIDMID","name":"Valid Track"},
+                      {"mid":"bad/mid!","id":0,"name":"Invalid Track"}
+                    ]}}}
+                    """;
+                return Mono.just(new SafeHttpClient.Response(200, Map.of(), json.getBytes(StandardCharsets.UTF_8)));
+            }
+            if (payload.contains("CreateQRCode")) {
+                return Mono.just(new SafeHttpClient.Response(503, Map.of(), new byte[0]));
+            }
+            return Mono.error(new AssertionError("Unexpected URL: " + req.url()));
+        };
+        QqProvider provider = new QqProvider(stub, () -> Instant.parse("2026-12-09T00:00:00Z"),
+            (url, sub, listener) -> CompletableFuture.failedFuture(new IllegalStateException("fail")));
+        try {
+            var toplist = provider.getPlaylist(CallerContext.guest(Map.of()), "toplist-4", 0, 10).block();
+            assertThat(toplist).isNotNull();
+            assertThat(toplist.tracks()).singleElement()
+                .extracting(t -> t.ref().itemId()).isEqualTo("001VALIDMID");
+
+            Instant deadline = Instant.parse("2026-12-09T00:05:00Z");
+            assertThatThrownBy(() -> provider.startReservedAuth("retry-slot", deadline, "qq", null, null, Map.of(), Map.of()).block())
+                .isInstanceOf(MusicException.class);
+            assertThat(provider.localAuthReservationIds()).doesNotContain("retry-slot");
+            // Retrying the same opId must NOT fail with CONFLICT
+            assertThatThrownBy(() -> provider.startReservedAuth("retry-slot", deadline, "qq", null, null, Map.of(), Map.of()).block())
+                .isInstanceOfSatisfying(MusicException.class,
+                    e -> assertThat(e.errorCode()).isNotEqualTo(MusicErrorCode.CONFLICT));
+        } finally {
+            provider.shutdown();
+        }
     }
 }

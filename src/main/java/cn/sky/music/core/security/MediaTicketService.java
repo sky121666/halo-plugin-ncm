@@ -42,16 +42,6 @@ public class MediaTicketService {
         ResourceRef ref,
         Instant expiresAt
     ) {
-        public TicketClaims(
-            String scope,
-            String bindingId,
-            long authzEpoch,
-            long showcaseEpoch,
-            ResourceRef ref,
-            Instant expiresAt
-        ) {
-            this(scope, bindingId, authzEpoch, showcaseEpoch, authzEpoch, ref, expiresAt);
-        }
     }
 
     public record CoverTicket(ResourceRef ref, String token, String artworkIdentity) {

@@ -26,7 +26,7 @@ function unavailablePlaylistError(): Error & { cardFailure: 'unavailable' } {
 function markCatalogNetworkFailure(error: unknown): unknown {
     // This catch wraps only haloFetchJson, so a TypeError here is the Fetch API's
     // network failure rather than a message-based provider guess.
-    if (error instanceof TypeError && typeof error === 'object') {
+    if (error instanceof TypeError) {
         (error as TypeError & { cardFailure?: 'network' }).cardFailure = 'network';
     }
     return error;

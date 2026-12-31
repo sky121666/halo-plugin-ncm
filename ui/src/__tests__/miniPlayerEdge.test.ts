@@ -69,10 +69,19 @@ function engineStub(overrides: Record<string, unknown> = {}) {
   }
 }
 
+const activePlayers: FoliaPlayer[] = []
+
+function createPlayer() {
+  const player = new FoliaPlayer(() => {})
+  activePlayers.push(player)
+  return player
+}
+
 beforeEach(() => {
   vi.stubGlobal('BroadcastChannel', undefined)
 })
 afterEach(() => {
+  while (activePlayers.length > 0) activePlayers.pop()!.dispose()
   document.querySelector('dialog[data-ncm-folia-view]')?.remove()
   vi.unstubAllGlobals()
 })
@@ -117,26 +126,33 @@ describe('article card edge probes', () => {
 
 describe('theme bridge edge probes', () => {
   it('getSnapshot and subscribe stay safe when cleared with no engine', () => {
-    const playback = new FoliaPlayer(() => {})
+    const playback = createPlayer()
     const views = new Set<() => void>()
     const theme = createThemePlayer(playback, views)
     playback.clear()
-    expect(() => theme.getSnapshot()).not.toThrow()
-    expect(() => theme.getQueue()).not.toThrow()
-    expect(() => theme.prepare()).not.toThrow()
-    const unsubscribe = theme.subscribe(() => {})
-    expect(() => unsubscribe()).not.toThrow()
+    const snap = theme.getSnapshot()
+    expect(snap.phase).toBe('idle')
+    expect(snap.track.id).toBe('')
+    expect(theme.getQueue()).toEqual([])
+    const received: unknown[] = []
+    const unsubscribe = theme.subscribe((s) => received.push(s))
+    expect(received).toHaveLength(1)
+    unsubscribe()
+    expect(views.size).toBe(0)
   })
 
-  it('step and playAt ignore out-of-range indices without throwing', async () => {
-    const playback = new FoliaPlayer(() => {})
+  it('step and playAt enforce bounds and forward valid calls', async () => {
+    const playback = createPlayer()
     const views = new Set<() => void>()
+    const playAt = vi.fn<(i: number) => boolean>((i) => i === 0)
+    const step = vi.fn<(dir: -1 | 1) => void>()
     Object.assign(playback, {
       engine: engineStub({
+        step,
         controls: {
           getQueue: () => [],
-          getSettings: () => ({}),
-          playAt: (i: number) => i === 0,
+          getSettings: () => ({ canPlayAt: true }),
+          playAt,
           setVolume: () => true,
           setLoopMode: () => true,
           setLiked: async () => {},
@@ -144,8 +160,11 @@ describe('theme bridge edge probes', () => {
       }),
     })
     const theme = createThemePlayer(playback, views)
-    expect(() => theme.playAt(-1)).not.toThrow()
-    expect(() => theme.playAt(999)).not.toThrow()
-    await expect(theme.step(1)).resolves.toBeUndefined()
+    expect(theme.playAt(-1)).toBe(false)
+    expect(theme.playAt(999)).toBe(false)
+    expect(theme.playAt(0)).toBe(true)
+    expect(playAt).toHaveBeenCalledTimes(3)
+    await theme.step(1)
+    expect(step).toHaveBeenCalledExactlyOnceWith(1)
   })
 })

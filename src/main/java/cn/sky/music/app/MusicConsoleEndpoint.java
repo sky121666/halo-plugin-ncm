@@ -109,23 +109,6 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
         PreflightJobService preflight,
         RequestGuard guard,
         MusicProvider.MusicClock clock,
-        org.springframework.beans.factory.ObjectProvider<SafeHttpClientImpl> safeHttpClientProvider,
-        org.springframework.beans.factory.ObjectProvider<MusicSettings> settingsProvider
-    ) {
-        this(registry, poolService, secretStore, client, access, preflight, guard, clock,
-            safeHttpClientProvider == null ? null : safeHttpClientProvider.getIfAvailable(),
-            settingsProvider == null ? null : settingsProvider.getIfAvailable());
-    }
-
-    public MusicConsoleEndpoint(
-        ProviderRegistry registry,
-        AccountPoolService poolService,
-        V1SecretStore secretStore,
-        ReactiveExtensionClient client,
-        MusicAccessService access,
-        PreflightJobService preflight,
-        RequestGuard guard,
-        MusicProvider.MusicClock clock,
         SafeHttpClientImpl safeHttpClient,
         MusicSettings settings
     ) {
@@ -588,7 +571,7 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                             });
                     }).then())
                 // 第二步：持续分批撤销关联绑定/预留/Showcase（单次请求最多 20 批，剩余由后台维护定时器继续排空）
-                .then(drainRetiredUpTo(p, serverId, 50, 20))
+                .then(poolService.drainRetiredServerUpTo(p, serverId, 50, 20))
                 .flatMap(drained -> HttpSupport.okJson(Map.of(
                     "retired", true, "serverId", serverId, "drainedBatch", drained),
                     HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
@@ -612,14 +595,6 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
             .next()
             .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.UPSTREAM_UNAVAILABLE,
                 "No reachable FN Connect relay endpoint discovered for fnId; please specify explicit HTTPS baseUrl")));
-    }
-
-    private Mono<Integer> drainRetiredUpTo(String providerId, String serverId, int batchSize, int maxRounds) {
-        if (maxRounds <= 0) return Mono.just(0);
-        return poolService.drainRetiredServerBatch(providerId, serverId, batchSize)
-            .flatMap(n -> n < batchSize
-                ? Mono.just(n)
-                : drainRetiredUpTo(providerId, serverId, batchSize, maxRounds - 1).map(rest -> n + rest));
     }
 
     private Mono<ServerResponse> getShowcase(ServerRequest req) {
@@ -939,8 +914,14 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                     .flatMap(body -> client.fetch(FeaturedPlaylist.class, FeaturedPlaylist.extensionName(id))
                         .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.NOT_FOUND, "Featured playlist not found")))
                         .flatMap(fp -> {
-                            if (body.containsKey("title")) fp.getSpec().setTitle(String.valueOf(body.get("title")));
-                            if (body.containsKey("description")) fp.getSpec().setDescription(String.valueOf(body.get("description")));
+                            if (body.containsKey("title")) {
+                                Object rawTitle = body.get("title");
+                                fp.getSpec().setTitle(rawTitle == null ? null : String.valueOf(rawTitle));
+                            }
+                            if (body.containsKey("description")) {
+                                Object rawDesc = body.get("description");
+                                fp.getSpec().setDescription(rawDesc == null ? null : String.valueOf(rawDesc));
+                            }
                             if (body.containsKey("coverUrl")) {
                                 Object rawCov = body.get("coverUrl");
                                 String trimmed = rawCov == null ? "" : String.valueOf(rawCov).trim();
@@ -1131,7 +1112,10 @@ public class MusicConsoleEndpoint implements CustomEndpoint {
                                     latest.getSpec().setRevision(detail.summary().revision());
                                     if ((latest.getSpec().getCoverUrl() == null || latest.getSpec().getCoverUrl().isBlank())
                                         && detail.summary().coverUrl() != null && !detail.summary().coverUrl().isBlank()) {
-                                        latest.getSpec().setCoverUrl(detail.summary().coverUrl());
+                                        String safeCov = sanitizeFeaturedCoverUrl(detail.summary().coverUrl());
+                                        if (safeCov != null) {
+                                            latest.getSpec().setCoverUrl(safeCov);
+                                        }
                                     }
                                     if ((latest.getSpec().getCreatorName() == null || latest.getSpec().getCreatorName().isBlank())
                                         && detail.summary().creatorName() != null && !detail.summary().creatorName().isBlank()) {

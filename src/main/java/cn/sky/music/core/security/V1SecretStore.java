@@ -58,10 +58,6 @@ public class V1SecretStore {
     ) {
     }
 
-    public String currentWriteKeyId() {
-        return box.primaryKeyId();
-    }
-
     /**
      * 创建新的不可变加密 Secret（Step 2：必须在 Pool CAS 登记候选名之后调用）。
      * 返回实际加密所使用的 {@code keyId}，供发布 CAS 校验是否被退钥拦截。
@@ -195,27 +191,6 @@ public class V1SecretStore {
             .build();
         return client.listAll(Secret.class, opts, org.springframework.data.domain.Sort.unsorted())
             .filter(V1SecretStore::isOwnedV1);
-    }
-
-    /** 检查某批 Secret 中是否仍存在使用 {@code retiredKeyIds} 加密的字段（5 步轮换第 4 步核验）。 */
-    public Mono<List<String>> findSecretsUsingKeyIds(String provider, Set<String> retiredKeyIds) {
-        if (retiredKeyIds == null || retiredKeyIds.isEmpty()) {
-            return Mono.just(List.of());
-        }
-        ListOptions opts = ListOptions.builder()
-            .labelSelector()
-                .eq(GenerationLabels.LABEL_PLUGIN, GenerationLabels.PLUGIN_NAME)
-                .eq(GenerationLabels.LABEL_GENERATION, GenerationLabels.GENERATION_V1)
-                .eq(GenerationLabels.LABEL_PROVIDER, provider)
-            .end()
-            .build();
-        return client.listAll(Secret.class, opts, org.springframework.data.domain.Sort.unsorted())
-            .filter(V1SecretStore::isOwnedV1)
-            .filter(s -> s.getStringData() != null && s.getStringData().values().stream()
-                .anyMatch(v -> v != null && v.startsWith(SecretBox.PREFIX)
-                    && retiredKeyIds.contains(SecretBox.extractKeyId(v))))
-            .map(s -> s.getMetadata().getName())
-            .collectList();
     }
 
     public static boolean isOwnedV1(Secret s) {

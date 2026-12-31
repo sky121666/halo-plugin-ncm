@@ -7,10 +7,11 @@
 // the request to happen here. The owner/binding version check stays in the entry path itself.
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getHaloProviderDescriptors, setHaloProviderDescriptors } from '../../../src/halo/haloAuthFlows';
+import { getHaloProviderDescriptor, getHaloProviderDescriptors, setHaloProviderDescriptors } from '../../../src/halo/haloAuthFlows';
 import type { HaloProviderDescriptorDto } from '../../../src/halo/haloApi';
-import { loadHaloFeaturedPlaylists } from '../../../src/halo/haloFeaturedStore';
-import { loadHaloPlaylistSongs, playHaloEntryPlaylist } from '../../../src/halo/haloDirectAndSession';
+import { loadHaloFeaturedPlaylists, resetHaloFeaturedStoreForTests } from '../../../src/halo/haloFeaturedStore';
+import { playHaloEntryPlaylist } from '../../../src/halo/haloDirectAndSession';
+import { loadHaloPlaylistSongs } from '../../../src/halo/haloPlaylistPlayback';
 import { resetHaloPrivacyScopeForTests, setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
 import { encodeResourceRef } from '../../../src/halo/resourceRef';
 import { makeSongCurrent } from '../../../src/components/app/playback/currentSong';
@@ -49,6 +50,7 @@ const playSong = vi.fn((song: SongResult, queue?: SongResult[]) => {
 
 beforeEach(() => {
     resetHaloPrivacyScopeForTests();
+    resetHaloFeaturedStoreForTests();
     setHaloProviderDescriptors(null);
     makeSongCurrent(null);
     usePlaybackStore.getState().setPlayQueue([]);
@@ -75,6 +77,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    resetHaloFeaturedStoreForTests();
     config.remove();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
@@ -103,9 +106,8 @@ describe('Halo entry playlist reuses the startup reads', () => {
         await vi.waitFor(() => expect(usePlaybackStore.getState().currentSong?.id).toBe('first-track'));
         await play;
 
-        // Featured still comes from the store loaded by the test above; the provider list is the
-        // one that had no boot answer here, so it is read.
         expect(calls.filter(url => url === '/music/v1/providers')).toHaveLength(1);
+        expect(calls.filter(url => url === '/music/v1/featured')).toHaveLength(1);
     });
 
     it('does not retry a successful snapshot with no enabled audio providers', async () => {
@@ -117,10 +119,12 @@ describe('Halo entry playlist reuses the startup reads', () => {
     it('forgets a synchronized list once the listening owner changes', () => {
         setHaloProviderDescriptors([descriptor()]);
         expect(getHaloProviderDescriptors()).toHaveLength(1);
+        expect(getHaloProviderDescriptor(provider)?.id).toBe(provider);
 
         setActivePrivacyScope('someone-else', {});
 
         expect(getHaloProviderDescriptors()).toBeNull();
+        expect(getHaloProviderDescriptor(provider)).toBeNull();
     });
 
     it('drops the answer when the owner changed while the catalog page was on its way', async () => {

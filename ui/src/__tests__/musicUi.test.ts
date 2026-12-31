@@ -10,7 +10,6 @@ import {
   musicConsoleApi,
   MusicProviderPolicyViewBindModeEnum,
   refreshConsoleFeaturedMetadata,
-  splitCommaList,
 } from '@/api'
 import { buildSharePath, decodeResourceRef, encodeResourceRef } from '@/api/resourceRef'
 import {
@@ -51,12 +50,6 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     expect(formatBytes(512)).toBe('512 B')
     expect(formatBytes(2048)).toBe('2.0 KiB')
     expect(formatBytes(1024 * 1024)).toBe('1.00 MiB')
-    expect(splitCommaList('role-a, role-b，role-c\nrole-d ')).toEqual([
-      'role-a',
-      'role-b',
-      'role-c',
-      'role-d',
-    ])
     expect(formatApiError(new Error('boom'), 'fallback')).toBe('boom')
     expect(formatApiError(null, 'fallback')).toBe('fallback')
     expect(MusicProviderPolicyViewBindModeEnum.RoleAllowlist).toBe('ROLE_ALLOWLIST')
@@ -223,9 +216,6 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
       resolve(import.meta.dirname, '../views/ConsoleFeaturedView.vue'),
       'utf8',
     )
-    expect(featuredSrc).toContain('wb-quickbar')
-    expect(featuredSrc).toContain('onDrop')
-    expect(featuredSrc).toContain('wb-health-btn')
     expect(featuredSrc).toContain('refreshConsoleFeaturedMetadata')
     expect(featuredSrc).toContain('同步元信息')
 
@@ -250,7 +240,6 @@ describe('UI v1 workbench, official capabilities, and low-noise contracts', () =
     )
     expect(editorView).not.toContain('netease')
     expect(editorView).toContain('submitForm(')
-    expect(editorView).toContain('onOmniKeydown')
 
     const ucModal = readFileSync(
       resolve(import.meta.dirname, '../views/uc/UcBindModal.vue'),

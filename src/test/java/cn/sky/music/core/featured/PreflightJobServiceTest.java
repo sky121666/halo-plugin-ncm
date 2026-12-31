@@ -61,7 +61,6 @@ class PreflightJobServiceTest {
     void shutdownCancelsRunningJobsAndConcurrentStartDeduplicatesAtomically() throws Exception {
         var svc = new PreflightJobService(() -> Instant.parse("2026-12-08T00:00:00Z"));
         List<Track> tracks = List.of(track("1", AvailabilityHint.UNKNOWN));
-        CountDownLatch gate = new CountDownLatch(1);
         AtomicInteger launches = new AtomicInteger();
 
         int threads = 6;
@@ -93,7 +92,6 @@ class PreflightJobServiceTest {
         for (Thread w : workers) {
             w.join(3000);
         }
-        gate.countDown();
         assertThat(ids).hasSize(1);
         String onlyJobId = ids.iterator().next();
 
@@ -101,5 +99,52 @@ class PreflightJobServiceTest {
         var afterShutdown = svc.get(onlyJobId).orElseThrow();
         assertThat(afterShutdown.state()).isEqualTo(PreflightJobService.JobState.CANCELED);
         assertThat(launches.get()).isLessThanOrEqualTo(1);
+    }
+
+    @Test
+    void evictionBeyondMaxStoredJobsDoesNotRecurseInComputeAndOnFinishKeepsStateConsistent() throws Exception {
+        var tick = new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2026-12-08T00:00:00Z"));
+        var svc = new PreflightJobService(() -> tick.updateAndGet(t -> t.plusSeconds(1)));
+        List<Track> freeTrack = List.of(track("t1", AvailabilityHint.FREE_FULL));
+
+        // B021: 超过 MAX_STORED_JOBS (128) 个已完成任务后启动新任务触发驱逐，不得抛 Recursive update / 死锁
+        String lastCompletedId = null;
+        for (int i = 0; i < 135; i++) {
+            CountDownLatch done = new CountDownLatch(1);
+            var st = svc.startOrReuse("feat-" + (i % 5), "rev-" + i, freeTrack, 1, null,
+                summary -> Mono.fromRunnable(done::countDown));
+            assertThat(done.await(3, TimeUnit.SECONDS)).isTrue();
+            lastCompletedId = st.jobId();
+        }
+        assertThat(svc.get(lastCompletedId)).isPresent();
+
+        // B022: onFinish 执行期间状态仍为 RUNNING；若在 onFinish 期间 cancel，状态变为 CANCELED 而非 COMPLETED
+        CountDownLatch enteredOnFinish = new CountDownLatch(1);
+        var cancelingJob = svc.startOrReuse("feat-cancel", "rev-1", freeTrack, 1, null,
+            summary -> Mono.defer(() -> {
+                enteredOnFinish.countDown();
+                return Mono.never();
+            }));
+        assertThat(enteredOnFinish.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(svc.get(cancelingJob.jobId()).orElseThrow().state()).isEqualTo(PreflightJobService.JobState.RUNNING);
+        svc.cancel(cancelingJob.jobId());
+        assertThat(svc.get(cancelingJob.jobId()).orElseThrow().state()).isEqualTo(PreflightJobService.JobState.CANCELED);
+
+        // B022: onFinish 失败时直接从 RUNNING 变为 FAILED，不曾提前标记 COMPLETED
+        CountDownLatch failTriggered = new CountDownLatch(1);
+        var failingJob = svc.startOrReuse("feat-fail", "rev-1", freeTrack, 1, null,
+            summary -> Mono.defer(() -> {
+                failTriggered.countDown();
+                return Mono.error(new RuntimeException("persist failed"));
+            }));
+        assertThat(failTriggered.await(3, TimeUnit.SECONDS)).isTrue();
+        long deadline = System.currentTimeMillis() + 3000;
+        while (svc.get(failingJob.jobId()).orElseThrow().state() == PreflightJobService.JobState.RUNNING
+            && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+        var failed = svc.get(failingJob.jobId()).orElseThrow();
+        assertThat(failed.state()).isEqualTo(PreflightJobService.JobState.FAILED);
+        assertThat(failed.error()).contains("persist failed");
     }
 }

@@ -46,7 +46,6 @@ describe('Featured discovery store edge cases', () => {
         const items = await store.loadHaloFeaturedPlaylists();
         expect(items).toEqual([]);
         expect(store.getHaloFeaturedState()).toMatchObject({ items: [], loaded: true, active: false });
-        expect(store.isHaloFeaturedTabActive()).toBe(false);
     });
 
     it('sorts published playlists by order and activates only when items exist', async () => {
@@ -57,7 +56,6 @@ describe('Featured discovery store edge cases', () => {
         const items = await store.loadHaloFeaturedPlaylists();
         expect(items.map(item => item.title)).toEqual(['first', 'second', 'third']);
         store.setHaloFeaturedTabActive(true);
-        expect(store.isHaloFeaturedTabActive()).toBe(true);
         expect(store.getHaloFeaturedState().active).toBe(true);
     });
 
@@ -65,12 +63,12 @@ describe('Featured discovery store edge cases', () => {
         const store = await fresh();
         api.fetchHaloFeatured.mockRejectedValueOnce(new Error('upstream 503'));
         await expect(store.loadHaloFeaturedPlaylists()).resolves.toEqual([]);
-        expect(store.getHaloFeaturedState().loaded).toBe(true);
+        expect(store.getHaloFeaturedState().loaded).toBe(false);
 
         const recovered = [featured('recovered', 1)];
         api.fetchHaloFeatured.mockResolvedValueOnce(recovered);
-        await expect(store.loadHaloFeaturedPlaylists(true)).resolves.toEqual(recovered);
-        expect(store.getHaloFeaturedState().items).toEqual(recovered);
+        await expect(store.loadHaloFeaturedPlaylists()).resolves.toEqual(recovered);
+        expect(store.getHaloFeaturedState()).toMatchObject({ loaded: true, items: recovered });
     });
 
     it('keeps the last published list visible when a forced reload fails', async () => {

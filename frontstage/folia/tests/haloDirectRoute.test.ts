@@ -42,8 +42,8 @@ function register(ref: HaloResourceRef, bindingId: string | null, serverId = bin
     config.type = 'application/json';
     config.textContent = JSON.stringify({ authenticated: Boolean(bindingId), ownerKey });
     document.head.append(config);
-    setHaloProviderDescriptors([desc]);
     setActivePrivacyScope(ownerKey, { [ref.provider]: { bindingId, serverId, authzEpoch: 0 } });
+    setHaloProviderDescriptors([desc]);
     unregister = registerHaloOnlineProvider(desc);
 }
 

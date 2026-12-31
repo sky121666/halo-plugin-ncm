@@ -178,28 +178,46 @@ public final class QqMqttClient {
                 .buildAsync(URI.create(wssUrl), wsListener)
                 .thenApply(ws -> new MqttSocket() {
                     private final AtomicBoolean socketClosed = new AtomicBoolean(false);
+                    private final Object sendLock = new Object();
+                    private CompletableFuture<?> sendChain = CompletableFuture.completedFuture(null);
 
                     @Override
                     public void send(byte[] data) {
-                        if (!socketClosed.get()) {
-                            ws.sendBinary(ByteBuffer.wrap(data), true);
+                        synchronized (sendLock) {
+                            if (socketClosed.get()) return;
+                            ByteBuffer buf = ByteBuffer.wrap(data);
+                            sendChain = sendChain.handle((ignored, err) -> null)
+                                .thenCompose(ignored -> socketClosed.get()
+                                    ? CompletableFuture.completedFuture(null)
+                                    : ws.sendBinary(buf, true));
                         }
                     }
 
                     @Override
                     public void close() {
                         if (socketClosed.compareAndSet(false, true)) {
-                            try {
-                                ws.sendBinary(ByteBuffer.wrap(QqMqttCodec.buildDisconnectPacket(0x00)), true);
-                            } catch (RuntimeException ignored) {
-                                // ignore best-effort disconnect frame
-                            }
-                            try {
-                                ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").whenComplete((sent, error) -> {
-                                    if (error != null) ws.abort();
-                                });
-                            } catch (RuntimeException ignored) {
-                                ws.abort();
+                            synchronized (sendLock) {
+                                sendChain = sendChain.handle((ignored, err) -> null)
+                                    .thenCompose(ignored -> {
+                                        try {
+                                            return ws.sendBinary(
+                                                ByteBuffer.wrap(QqMqttCodec.buildDisconnectPacket(0x00)), true);
+                                        } catch (RuntimeException ignoredEx) {
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+                                    })
+                                    .handle((ignored, err) -> null)
+                                    .thenCompose(ignored -> {
+                                        try {
+                                            return ws.sendClose(WebSocket.NORMAL_CLOSURE, "done")
+                                                .whenComplete((sent, error) -> {
+                                                    if (error != null) ws.abort();
+                                                });
+                                        } catch (RuntimeException ignoredEx) {
+                                            ws.abort();
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+                                    });
                             }
                         }
                     }
@@ -303,14 +321,11 @@ public final class QqMqttClient {
             MqttSocket activeSocket = null;
             ScheduledFuture<?> pingFuture = null;
             AtomicBoolean stopped = new AtomicBoolean(false);
-            Runnable stopper = () -> {
-                stopped.set(true);
-            };
             try {
                 Connected conn = connectWithRedirects(qrcodeId, clientId, session);
                 activeSocket = conn.socket();
                 final MqttSocket sock = activeSocket;
-                stopper = () -> {
+                Runnable stopper = () -> {
                     if (stopped.compareAndSet(false, true)) {
                         sock.close();
                     }
@@ -448,7 +463,7 @@ public final class QqMqttClient {
             byte[] pkt = item.packet();
             int type = pkt[0] & 0xF0;
             if (type == (QqMqttCodec.TYPE_SUBACK & 0xF0)) {
-                int reason = pkt.length > 0 ? (pkt[pkt.length - 1] & 0xFF) : 0x80;
+                int reason = pkt[pkt.length - 1] & 0xFF;
                 if (reason >= 0x80) {
                     throw new IllegalStateException("MQTT SUBACK rejected: 0x" + Integer.toHexString(reason));
                 }
@@ -514,11 +529,11 @@ public final class QqMqttClient {
                     if (!sessionPatch.containsKey("mqttToken")) {
                         String flatUin = firstText(payload, "uin", "musicid", "str_musicid");
                         String flatKey = firstText(payload, "musickey", "qm_keyst", "musicKey");
-                        if (flatUin != null && !flatUin.isBlank() && flatKey != null && !flatKey.isBlank()) {
+                        if (flatUin != null && flatKey != null) {
                             sessionPatch.put("mqttUin", flatUin);
                             sessionPatch.put("mqttToken", flatKey);
                             String lt = firstText(payload, "tmeLoginType", "loginType");
-                            if (lt != null && !lt.isBlank()) sessionPatch.put("mqttLoginType", lt);
+                            if (lt != null) sessionPatch.put("mqttLoginType", lt);
                         }
                     }
                     String nick = textOrNull(payload, "nickname");

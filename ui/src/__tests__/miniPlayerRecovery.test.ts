@@ -22,6 +22,14 @@ function ready(target: FoliaFrame) {
   return engine
 }
 
+const activePlayers: FoliaPlayer[] = []
+
+function createPlayer() {
+  const player = new FoliaPlayer(() => {}, undefined, false)
+  activePlayers.push(player)
+  return player
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('BroadcastChannel', undefined)
@@ -29,15 +37,10 @@ beforeEach(() => {
     'fetch',
     vi.fn(async () => Response.json({ items: [] })),
   )
-  const lifetime = new AbortController()
-  const listen = window.addEventListener.bind(window)
-  vi.spyOn(window, 'addEventListener').mockImplementation((type, fn, options) => {
-    listen(type, fn, { ...(typeof options === 'object' && options), signal: lifetime.signal })
-  })
-  return () => lifetime.abort()
 })
 
 afterEach(() => {
+  while (activePlayers.length > 0) activePlayers.pop()!.dispose()
   document.querySelector('dialog[data-ncm-folia-view]')?.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -45,7 +48,7 @@ afterEach(() => {
 })
 
 it('ignores late events after timeout and lets only the newest selection play', async () => {
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const first = player.play()
   const old = frame()
   await vi.advanceTimersByTimeAsync(25_000)
@@ -73,7 +76,7 @@ it('ignores late events after timeout and lets only the newest selection play', 
 })
 
 it('releases a failed frame immediately and ignores errors after readiness', async () => {
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const first = player.play()
   const old = frame()
   old.dispatchEvent(new Event('error'))
@@ -100,7 +103,7 @@ it('does not let a timed out frame consume the pending provider reply on retry',
         }),
     ),
   )
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const refresh = player.refreshProvidersAndScope(false)
   const first = player.play()
   const stale = frame().ncmProviderHandoff
@@ -118,7 +121,7 @@ it('does not let a timed out frame consume the pending provider reply on retry',
 })
 
 it('keeps clear effective while the shared frame is starting', async () => {
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const request = player.playTrack('cancel')
   player.clear()
   const engine = ready(frame())
@@ -128,7 +131,7 @@ it('keeps clear effective while the shared frame is starting', async () => {
 
 it('refreshes a failed provider lookup once on reconnect without starting playback', async () => {
   vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'))
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   await player.refreshProvidersAndScope(false)
   window.dispatchEvent(new Event('online'))
   window.dispatchEvent(new Event('online'))
@@ -149,7 +152,7 @@ it('reopens ownership channels once on BFCache return and probes for a new owner
     close = vi.fn<() => void>()
   }
   vi.stubGlobal('BroadcastChannel', Channel)
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const claim = () => new MessageEvent('message', { data: { kind: 'claim', tabId: 'other' } })
   channels[0]!.dispatchEvent(claim())
   expect(player.playingElsewhere).toBe(true)
@@ -168,7 +171,7 @@ it('reopens ownership channels once on BFCache return and probes for a new owner
 })
 
 it('plays on the first explicit retry, without a second click or a second entry request', async () => {
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const first = player.play()
   await vi.advanceTimersByTimeAsync(25_000)
   expect(await first).toBe('error')
@@ -199,7 +202,7 @@ it('plays on the first explicit retry, without a second click or a second entry 
 })
 
 it('does not start delayed bootstrap playback after a BFCache trip', async () => {
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const boot = player.bootstrap(true)
   await vi.advanceTimersByTimeAsync(50)
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
@@ -210,7 +213,7 @@ it('does not start delayed bootstrap playback after a BFCache trip', async () =>
 })
 
 it('detects a loaded error document without waiting for the bridge timeout', async () => {
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const first = player.play()
   const failed = frame()
   expect(failed.contentDocument?.URL).toContain('/music')
@@ -238,7 +241,7 @@ it.each([
   [429, 1],
 ])('rechecks only a transient provider response on reconnect (%i)', async (status, count) => {
   vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }))
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   await player.refreshProvidersAndScope(false)
   window.dispatchEvent(new Event('online'))
   await vi.advanceTimersByTimeAsync(0)
@@ -257,7 +260,7 @@ function ownershipFixture() {
     close() {}
   }
   vi.stubGlobal('BroadcastChannel', Channel)
-  const player = new FoliaPlayer(() => {}, undefined, false)
+  const player = createPlayer()
   const send = (kind: string, tabId: string, claimedAt?: number, seq = 1) =>
     channels[0]!.dispatchEvent(
       new MessageEvent('message', { data: { kind, tabId, claimedAt, seq } }),

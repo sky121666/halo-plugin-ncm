@@ -18,6 +18,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RiAddLine, RiCloseLine, RiDraggable, RiLinkM, RiMore2Fill, RiRefreshLine, RiStarFill, RiStarLine, RiStopFill } from '@/components/icons'
 import {
   formatApiError,
+  isAxiosError,
   MUSIC_WRITE_HEADER,
   musicConsoleApi,
   musicFrontstageApi,
@@ -58,6 +59,8 @@ const loadError = ref('')
 let pollTimer: number | null = null
 let pollController: AbortController | null = null
 let pollInFlight = false
+const pollFailures: Record<string, number> = {}
+const MAX_POLL_FAILURES = 5
 let resolveSeq = 0
 let peekSeq = 0
 
@@ -255,10 +258,12 @@ async function togglePeek() {
       }
     })
     peekRef.value = encodedRef
-  } catch {
+  } catch (e) {
     if (seq !== peekSeq || quickPreview.value?.encodedRef !== encodedRef) return
     peekTracks.value = []
     peekRef.value = ''
+    peekOpen.value = false
+    Toast.error(formatApiError(e, '加载曲目失败'))
   } finally {
     if (seq === peekSeq) {
       peekLoading.value = false
@@ -412,6 +417,7 @@ function removeItem(item: MusicFeaturedPlaylistView) {
           id: item.id,
         })
         delete jobs[item.id]
+        delete pollFailures[item.id]
         Toast.success('已删除')
         await loadData()
       } catch (e) {
@@ -448,6 +454,7 @@ async function startPreflight(item: MusicFeaturedPlaylistView) {
       id: item.id,
     })
     jobs[item.id] = data
+    delete pollFailures[item.id]
     ensurePolling()
     Toast.success(isResume ? '已续跑' : '已启动预检')
   } catch (e) {
@@ -525,6 +532,7 @@ async function pollTick(controller: AbortController) {
   }
   pollInFlight = true
   let anyDone = false
+  let maxFailures = 0
   try {
     for (const [fid, j] of running) {
       if (signal.aborted || pollController !== controller) return
@@ -534,11 +542,27 @@ async function pollTick(controller: AbortController) {
           { signal },
         )
         if (signal.aborted || pollController !== controller) return
+        delete pollFailures[fid]
         jobs[fid] = data
         if (data.state !== 'RUNNING') anyDone = true
-      } catch {
+      } catch (e) {
         if (signal.aborted || pollController !== controller) return
-        // retry next tick
+        const status = isAxiosError(e) ? e.response?.status : undefined
+        if (status === 401 || status === 403 || status === 404 || status === 410) {
+          delete jobs[fid]
+          delete pollFailures[fid]
+          Toast.error(formatApiError(e, '预检任务已失效，已停止轮询'))
+        } else {
+          const count = (pollFailures[fid] ?? 0) + 1
+          pollFailures[fid] = count
+          if (count >= MAX_POLL_FAILURES) {
+            delete jobs[fid]
+            delete pollFailures[fid]
+            Toast.error(formatApiError(e, '预检状态轮询失败，已停止'))
+          } else {
+            maxFailures = Math.max(maxFailures, count)
+          }
+        }
       }
     }
     if (anyDone && !signal.aborted && pollController === controller) {
@@ -554,10 +578,11 @@ async function pollTick(controller: AbortController) {
     if (pollController === controller) {
       pollInFlight = false
       if (!signal.aborted && hasRunningJobs()) {
+        const delay = maxFailures > 0 ? Math.min(15_000, 1500 * Math.pow(2, maxFailures - 1)) : 1500
         pollTimer = window.setTimeout(() => {
           pollTimer = null
           void pollTick(controller)
-        }, 1500)
+        }, delay)
       } else {
         stopPolling()
       }
@@ -629,7 +654,6 @@ onBeforeUnmount(stopPolling)
         placeholder="粘贴歌单分享链接，回车识别加入…"
         aria-label="粘贴歌单分享链接"
         @keydown.enter.prevent="resolveQuick"
-        @paste="() => { /* 保留回车或点按钮触发 */ }"
       />
       <VButton
         v-if="quickInput.trim()"

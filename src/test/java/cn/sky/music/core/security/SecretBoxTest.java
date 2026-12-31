@@ -54,12 +54,11 @@ class SecretBoxTest {
         dual.put("k2", k2);
         dual.put("k1", k1);
         SecretBox step2 = SecretBox.fromMasterKeys("k2", dual);
-        assertThat(step2.needsReseal(oldCt)).isTrue();
+        assertThat(SecretBox.extractKeyId(oldCt)).isEqualTo("k1");
         assertThat(step2.decrypt(oldCt, aad)).isEqualTo("tok-xyz");
 
         String resealed = step2.encrypt(step2.decrypt(oldCt, aad), aad);
         assertThat(SecretBox.extractKeyId(resealed)).isEqualTo("k2");
-        assertThat(step2.needsReseal(resealed)).isFalse();
 
         // 退钥后旧密文不可解密，重封密文正常解密
         SecretBox step5 = SecretBox.fromMasterKeys("k2", Map.of("k2", k2));

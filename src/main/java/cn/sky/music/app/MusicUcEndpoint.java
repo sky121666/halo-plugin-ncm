@@ -94,7 +94,6 @@ public class MusicUcEndpoint implements CustomEndpoint {
 
     private static final String TAG = "uc.api.music.5ee.net/v1alpha1/MusicUc";
     private static final ParameterizedTypeReference<Map<String, Object>> MAP_TYPE = new ParameterizedTypeReference<>() {};
-    private static final HexFormat HEX = HexFormat.of();
     private static final Set<String> BOUND_SERVER_VIEWS = Set.of(
         "bound-server", "bound-albums", "bound-artists", "bound-random-tracks");
     /** 个人曲库写操作的全部动作；{@code POST}/{@code PUT} 共用一份，未知动作保持 404。 */
@@ -357,29 +356,30 @@ public class MusicUcEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> listAvailableServers(ServerRequest req) {
-        String p = req.pathVariable("p");
-        MusicProvider provider = registry.require(p);
-        return guard.requireAuthenticated(req)
-            .flatMap(caller -> {
-                if (provider.descriptor().serverModel() != MusicProvider.ServerModel.ADMIN_MANAGED_SERVER) {
-                    return HttpSupport.okJson(new MusicApiDtos.UcNasServerListResponse(List.of()),
-                        HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
-                }
-                return client.listAll(ServerDefinition.class, ListOptions.builder().build(), Sort.unsorted())
-                    .filter(d -> d.getSpec() != null
-                        && p.equals(d.getSpec().getProviderId())
-                        && !d.getSpec().isRetired())
-                    .map(d -> new MusicApiDtos.UcNasServerView(
-                        d.getSpec().getServerId(),
-                        d.getSpec().getDisplayName() != null && !d.getSpec().getDisplayName().isBlank()
-                            ? d.getSpec().getDisplayName()
-                            : redactHostHint(d.getSpec().getBaseUrl()),
-                        redactHostHint(d.getSpec().getBaseUrl())))
-                    .collectList()
-                    .flatMap(items -> HttpSupport.okJson(new MusicApiDtos.UcNasServerListResponse(items),
-                        HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-            })
-            .onErrorResume(HttpSupport::handleError);
+        return Mono.defer(() -> {
+            String p = req.pathVariable("p");
+            MusicProvider provider = registry.require(p);
+            return guard.requireAuthenticated(req)
+                .flatMap(caller -> {
+                    if (provider.descriptor().serverModel() != MusicProvider.ServerModel.ADMIN_MANAGED_SERVER) {
+                        return HttpSupport.okJson(new MusicApiDtos.UcNasServerListResponse(List.of()),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE);
+                    }
+                    return client.listAll(ServerDefinition.class, ListOptions.builder().build(), Sort.unsorted())
+                        .filter(d -> d.getSpec() != null
+                            && p.equals(d.getSpec().getProviderId())
+                            && !d.getSpec().isRetired())
+                        .map(d -> new MusicApiDtos.UcNasServerView(
+                            d.getSpec().getServerId(),
+                            d.getSpec().getDisplayName() != null && !d.getSpec().getDisplayName().isBlank()
+                                ? d.getSpec().getDisplayName()
+                                : redactHostHint(d.getSpec().getBaseUrl()),
+                            redactHostHint(d.getSpec().getBaseUrl())))
+                        .collectList()
+                        .flatMap(items -> HttpSupport.okJson(new MusicApiDtos.UcNasServerListResponse(items),
+                            HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+                });
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private static String redactHostHint(String baseUrl) {
@@ -396,48 +396,49 @@ public class MusicUcEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> bindingStatus(ServerRequest req) {
-        String p = req.pathVariable("p");
-        MusicProvider provider = registry.require(p);
-        return guard.requireAuthenticated(req).flatMap(caller -> {
-            guard.assertExpectedOwner(req, caller);
-            boolean refresh = HttpSupport.booleanQueryParam(req, "refreshProfile");
-            if (refresh) guard.assertSameOrigin(req, "profile check");
-            return poolService.getOrCreatePool(p).flatMap(pool -> {
-                var spec = pool.getSpec();
-                var binding = spec.getBindings().get(caller.ownerKey());
-                if (!refresh || binding == null || binding.getStatus() != ProviderAccountPool.BindingStatus.ACTIVE
-                    || !Operation.PROFILE.supportedBy(provider)
-                    || !MusicAccessService.canReadLibrary(spec, caller)) {
-                    // 调用方请求了验活但本次无权或无法执行，不能把本地 ACTIVE 摘要当作成功。
-                    return Mono.just(bindingSummary(provider, caller, pool, refresh));
-                }
-                // The status still describes a binding if the upstream is unavailable. Never use
-                // saved profile fields to authenticate a personal library read.
-                return enforceUserRateLimit(caller, "me:" + p)
-                    .then(access.resolvePersonal(p, binding.getServerId(), binding.getBindingId(), caller, false))
-                    .onErrorResume(MusicException.class, error -> {
-                        // A missing stored credential fails before the provider can check the profile.
-                        if (error.errorCode() != MusicErrorCode.REBIND_REQUIRED) return Mono.error(error);
-                        return poolService.requireRebindIfCurrent(p, caller.ownerKey(), binding)
-                            .flatMap(transitioned -> transitioned && notifications != null
-                                ? notifications.notifyBindingExpired(provider, caller.ownerKey(), binding)
-                                : Mono.empty())
-                            .then(Mono.empty());
-                    })
-                    .flatMap(auth -> profiles.read(req, auth, true))
-                    .map(profile -> true).defaultIfEmpty(false)
-                    .onErrorReturn(MusicException.class, false)
-                    .flatMap(verified -> poolService.getOrCreatePool(p).map(current -> {
-                        // 本次结果只适用于发起请求时的绑定，不能沿用到后来换绑的账号。
-                        var latest = current.getSpec().getBindings().get(caller.ownerKey());
-                        boolean unavailable = !verified || latest == null
-                            || !Objects.equals(binding.getBindingId(), latest.getBindingId())
-                            || !MusicAccessService.canReadLibrary(current.getSpec(), caller);
-                        return bindingSummary(provider, caller, current, unavailable);
-                    }));
-            });
-        }).flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
-            .onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        return Mono.defer(() -> {
+            String p = req.pathVariable("p");
+            MusicProvider provider = registry.require(p);
+            return guard.requireAuthenticated(req).flatMap(caller -> {
+                guard.assertExpectedOwner(req, caller);
+                boolean refresh = HttpSupport.booleanQueryParam(req, "refreshProfile");
+                if (refresh) guard.assertSameOrigin(req, "profile check");
+                return poolService.getOrCreatePool(p).flatMap(pool -> {
+                    var spec = pool.getSpec();
+                    var binding = spec.getBindings().get(caller.ownerKey());
+                    if (!refresh || binding == null || binding.getStatus() != ProviderAccountPool.BindingStatus.ACTIVE
+                        || !Operation.PROFILE.supportedBy(provider)
+                        || !MusicAccessService.canReadLibrary(spec, caller)) {
+                        // 调用方请求了验活但本次无权或无法执行，不能把本地 ACTIVE 摘要当作成功。
+                        return Mono.just(bindingSummary(provider, caller, pool, refresh));
+                    }
+                    // The status still describes a binding if the upstream is unavailable. Never use
+                    // saved profile fields to authenticate a personal library read.
+                    return enforceUserRateLimit(caller, "me:" + p)
+                        .then(access.resolvePersonal(p, binding.getServerId(), binding.getBindingId(), caller, false))
+                        .onErrorResume(MusicException.class, error -> {
+                            // A missing stored credential fails before the provider can check the profile.
+                            if (error.errorCode() != MusicErrorCode.REBIND_REQUIRED) return Mono.error(error);
+                            return poolService.requireRebindIfCurrent(p, caller.ownerKey(), binding)
+                                .flatMap(transitioned -> transitioned && notifications != null
+                                    ? notifications.notifyBindingExpired(provider, caller.ownerKey(), binding)
+                                    : Mono.empty())
+                                .then(Mono.empty());
+                        })
+                        .flatMap(auth -> profiles.read(req, auth, true))
+                        .map(profile -> true).defaultIfEmpty(false)
+                        .onErrorReturn(MusicException.class, false)
+                        .flatMap(verified -> poolService.getOrCreatePool(p).map(current -> {
+                            // 本次结果只适用于发起请求时的绑定，不能沿用到后来换绑的账号。
+                            var latest = current.getSpec().getBindings().get(caller.ownerKey());
+                            boolean unavailable = !verified || latest == null
+                                || !Objects.equals(binding.getBindingId(), latest.getBindingId())
+                                || !MusicAccessService.canReadLibrary(current.getSpec(), caller);
+                            return bindingSummary(provider, caller, current, unavailable);
+                        }));
+                });
+            }).flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(error -> HttpSupport.handleError(error, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
     }
 
     private Map<String, Object> bindingSummary(
@@ -697,7 +698,7 @@ public class MusicUcEndpoint implements CustomEndpoint {
                                 // 以已验签 nonce 作为一次性风控令牌去重键（避免原始文本编码变体绕过）
                                 String riskHash = verified == null
                                     ? null
-                                    : sha256Hex("risk:" + p + ":" + caller.ownerKey() + ":" + verified.nonce());
+                                    : HttpSupport.sha256Hex("risk:" + p + ":" + caller.ownerKey() + ":" + verified.nonce());
                                 Instant finalRiskExp = verified != null
                                     ? verified.expiresAt()
                                     : clock.now().plus(Duration.ofMinutes(15));
@@ -1269,172 +1270,103 @@ public class MusicUcEndpoint implements CustomEndpoint {
     }
 
     private Mono<Void> enforceUserRateLimit(RequestGuard.ResolvedCaller caller, String bucket) {
-        if (settings == null || limiter == null) return Mono.empty();
-        return settings.network().flatMap(net -> {
-            if (!limiter.tryAcquire("uc:" + bucket + ":" + caller.ownerKey(), net.rateLimitUserPerMinute())) {
-                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
-            }
-            return Mono.empty();
-        });
+        return HttpSupport.enforceUserRateLimit(settings, limiter, caller, "uc:" + bucket + ":", false);
     }
 
     private Mono<Void> enforceLibraryRateLimit(RequestGuard.ResolvedCaller caller, boolean write) {
-        if (settings == null || limiter == null) return Mono.empty();
-        return settings.network().flatMap(net -> {
-            int limit = write ? Math.min(60, net.rateLimitUserPerMinute()) : net.rateLimitUserPerMinute();
-            String key = (write ? "uc:lib-write:" : "uc:lib-read:") + caller.ownerKey();
-            if (!limiter.tryAcquire(key, limit)) {
-                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
-            }
-            return Mono.empty();
-        });
+        return HttpSupport.enforceUserRateLimit(settings, limiter, caller,
+            write ? "uc:lib-write:" : "uc:lib-read:", write);
     }
 
     // ---------- 个人资料库云端分片路由处理 ----------
 
-    private Mono<ServerResponse> libraryStatus(ServerRequest req) {
-        return guard.requireAuthenticated(req)
+    private <T> Mono<ServerResponse> handleLibraryRead(
+        ServerRequest req, java.util.function.Function<RequestGuard.ResolvedCaller, Mono<T>> action
+    ) {
+        return Mono.defer(() -> guard.requireAuthenticated(req)
             .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-            .flatMap(caller -> enforceLibraryRateLimit(caller, false)
-                .then(libraryService.getStatus(caller)))
-            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
+            .flatMap(caller -> enforceLibraryRateLimit(caller, false).then(action.apply(caller)))
+            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE)))
             .onErrorResume(HttpSupport::handleError);
+    }
+
+    private <T> Mono<ServerResponse> handleLibraryWrite(
+        ServerRequest req, java.util.function.BiFunction<RequestGuard.ResolvedCaller, com.fasterxml.jackson.databind.JsonNode, Mono<T>> action
+    ) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
+                    .flatMap(body -> action.apply(caller, body)))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private <T> Mono<ServerResponse> handleLibraryDelete(
+        ServerRequest req, java.util.function.BiFunction<RequestGuard.ResolvedCaller, Long, Mono<T>> action
+    ) {
+        return Mono.defer(() -> {
+            guard.assertSameOriginWrite(req);
+            return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
+                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
+                    .then(action.apply(caller, HttpSupport.expectedRevision(req))))
+                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
+    }
+
+    private Mono<ServerResponse> libraryStatus(ServerRequest req) {
+        return handleLibraryRead(req, libraryService::getStatus);
     }
 
     private Mono<ServerResponse> getLibraryManifest(ServerRequest req) {
-        return guard.requireAuthenticated(req)
-            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-            .flatMap(caller -> enforceLibraryRateLimit(caller, false)
-                .then(libraryService.getManifest(caller)))
-            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
-            .onErrorResume(HttpSupport::handleError);
+        return handleLibraryRead(req, libraryService::getManifest);
     }
 
     private Mono<ServerResponse> putLibraryManifest(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
-                    .flatMap(body -> libraryService.putManifest(caller, body)))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryWrite(req, libraryService::putManifest);
     }
 
     private Mono<ServerResponse> deleteLibraryManifest(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deleteAll(caller, HttpSupport.expectedRevision(req))))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryDelete(req, libraryService::deleteAll);
     }
 
     private Mono<ServerResponse> getLibraryPlaylist(ServerRequest req) {
-        return Mono.defer(() -> {
-            String id = req.pathVariable("id");
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, false)
-                    .then(libraryService.getPlaylist(caller, id)))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryRead(req, caller -> libraryService.getPlaylist(caller, req.pathVariable("id")));
     }
 
     private Mono<ServerResponse> putLibraryPlaylist(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            String id = req.pathVariable("id");
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
-                    .flatMap(body -> libraryService.putPlaylist(caller, id, body)))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryWrite(req, (caller, body) -> libraryService.putPlaylist(caller, req.pathVariable("id"), body));
     }
 
     private Mono<ServerResponse> deleteLibraryPlaylist(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            String id = req.pathVariable("id");
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deletePlaylist(caller, id, HttpSupport.expectedRevision(req))))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryDelete(req, (caller, rev) -> libraryService.deletePlaylist(caller, req.pathVariable("id"), rev));
     }
 
     private Mono<ServerResponse> getLibraryScratchpad(ServerRequest req) {
-        return guard.requireAuthenticated(req)
-            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-            .flatMap(caller -> enforceLibraryRateLimit(caller, false)
-                .then(libraryService.getScratchpad(caller)))
-            .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
-            .onErrorResume(HttpSupport::handleError);
+        return handleLibraryRead(req, libraryService::getScratchpad);
     }
 
     private Mono<ServerResponse> putLibraryScratchpad(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
-                    .flatMap(body -> libraryService.putScratchpad(caller, body)))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryWrite(req, libraryService::putScratchpad);
     }
 
     private Mono<ServerResponse> deleteLibraryScratchpad(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deleteScratchpad(caller, HttpSupport.expectedRevision(req))))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryDelete(req, libraryService::deleteScratchpad);
     }
 
     private Mono<ServerResponse> getLibraryNotes(ServerRequest req) {
-        return Mono.defer(() -> {
-            String shard = req.pathVariable("shard");
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, false)
-                    .then(libraryService.getNotes(caller, shard)))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryRead(req, caller -> libraryService.getNotes(caller, req.pathVariable("shard")));
     }
 
     private Mono<ServerResponse> putLibraryNotes(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            String shard = req.pathVariable("shard");
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(UserLibraryService.readBoundedJsonObject(req, UserLibraryService.MAX_BODY_BYTES))
-                    .flatMap(body -> libraryService.putNotes(caller, shard, body)))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryWrite(req, (caller, body) -> libraryService.putNotes(caller, req.pathVariable("shard"), body));
     }
 
     private Mono<ServerResponse> deleteLibraryNotes(ServerRequest req) {
-        return Mono.defer(() -> {
-            guard.assertSameOriginWrite(req);
-            String shard = req.pathVariable("shard");
-            return guard.requireAuthenticated(req)
-                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-                .flatMap(caller -> enforceLibraryRateLimit(caller, true)
-                    .then(libraryService.deleteNotes(caller, shard, HttpSupport.expectedRevision(req))))
-                .flatMap(res -> HttpSupport.okJson(res, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
-        }).onErrorResume(HttpSupport::handleError);
+        return handleLibraryDelete(req, (caller, rev) -> libraryService.deleteNotes(caller, req.pathVariable("shard"), rev));
     }
 
     private Mono<ServerResponse> bindingJsonResponse(
@@ -1515,14 +1447,6 @@ public class MusicUcEndpoint implements CustomEndpoint {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(riskTokenHmacKey, "HmacSHA256"));
             return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private static String sha256Hex(String text) {
-        try {
-            return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }

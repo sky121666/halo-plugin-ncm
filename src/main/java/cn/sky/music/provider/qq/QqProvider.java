@@ -975,8 +975,9 @@ public class QqProvider implements
                 JsonNode rows = optionalRows(answer, "songInfoList");
                 List<Track> tracks = new ArrayList<>();
                 for (JsonNode row : rows) {
-                    if (!row.path("mid").asText(row.path("songmid").asText("")).isBlank()) {
-                        tracks.add(mapTrack(row));
+                    if (!firstNonBlank(row.path("mid").asText(""), row.path("songmid").asText("")).isBlank()) {
+                        Track track = mapTrack(row);
+                        if (track != null) tracks.add(track);
                     }
                 }
                 int nextOffset = offset + rows.size();
@@ -1462,8 +1463,24 @@ public class QqProvider implements
                 }
                 reservedQrs.put(opId, new ReservedQr(deadline, null, false));
             }
-            return startAuthAt(channel, deviceFields, deadline, opId).doOnCancel(() -> cancelAuth(opId));
+            return startAuthAt(channel, deviceFields, deadline, opId)
+                .doOnCancel(() -> cancelAuth(opId))
+                .doOnError(err -> releaseFailedReservedQr(opId));
         });
+    }
+
+    private void releaseFailedReservedQr(String opId) {
+        if (opId == null) return;
+        ReservedQr removed = null;
+        synchronized (reservedQrs) {
+            ReservedQr current = reservedQrs.get(opId);
+            if (current != null && !current.canceled()) {
+                removed = reservedQrs.remove(opId);
+            }
+        }
+        if (removed != null && removed.session() != null) {
+            mqttSessions.closeSession(removed.session());
+        }
     }
 
     @Override
@@ -1869,9 +1886,9 @@ public class QqProvider implements
                 CallerContext probeCtx = CallerContext.user("pending", "pending", null, null, null,
                     candidateCreds, Map.of("qimei", qimei, "guid", guid));
                 return readVerifiedProfile(probeCtx, musicid)
-                    .map(prof -> buildConfirmResult(channel, musicid, mqttToken, "", "",
-                        prof.nickname() != null ? prof.nickname() : hintNick,
-                        prof.avatarUrl() != null ? prof.avatarUrl() : hintAvatar,
+                    .map(prof -> buildConfirmResult(channel, musicid, mqttToken,
+                        firstNonBlank(prof.nickname(), hintNick),
+                        firstNonBlankOrNull(prof.avatarUrl(), hintAvatar),
                         accountLoginType, qimei, guid))
                     .onErrorMap(verifyErr -> exchangeErr instanceof MusicException me ? me
                         : new MusicException(MusicErrorCode.AUTH_EXPIRED, "QQ MQTT credential exchange failed", exchangeErr));
@@ -1909,7 +1926,7 @@ public class QqProvider implements
         int loginType = d.path("loginType").asInt(defaultLoginType);
         String nick = firstNonBlank(firstText(d, "nick", "nickname"), hintNick, "QQ-" + uin);
         String avatar = firstNonBlankOrNull(firstText(d, "headimgurl", "avatarUrl"), hintAvatar);
-        AuthConfirmResult confirmed = buildConfirmResult(channel, uin, musickey, "", "", nick, avatar, loginType, qimei, guid);
+        AuthConfirmResult confirmed = buildConfirmResult(channel, uin, musickey, nick, avatar, loginType, qimei, guid);
         Map<String, String> fields = new LinkedHashMap<>(confirmed.credentialFields());
         copyCredentialFields(d, fields);
         return new AuthConfirmResult(uin, confirmed.profile(), fields, confirmed.deviceFields(), true, false, credentialExpiry(d));
@@ -1935,7 +1952,7 @@ public class QqProvider implements
     }
 
     private AuthConfirmResult buildConfirmResult(
-        String channel, String uin, String musickey, String refreshKey, String encryptedUin,
+        String channel, String uin, String musickey,
         String nickname, String avatarUrl, int loginType, String qimei, String guid
     ) {
         Map<String, String> creds = new LinkedHashMap<>();
@@ -1943,8 +1960,6 @@ public class QqProvider implements
         creds.put("musickey", musickey);
         creds.put("channel", channel);
         creds.put("loginType", String.valueOf(loginType));
-        if (refreshKey != null && !refreshKey.isBlank()) creds.put("refresh_key", refreshKey);
-        if (!encryptedUin.isBlank()) creds.put("encryptUin", encryptedUin);
         UserProfile profile = new UserProfile(uin, nickname == null || nickname.isBlank() ? "QQ-" + uin : nickname,
             upgradeHttps(avatarUrl), false, Map.of("channel", channel, "loginType", String.valueOf(loginType)));
         return new AuthConfirmResult(
@@ -2038,7 +2053,8 @@ public class QqProvider implements
         if (!profile.nickname().isBlank() && profile.avatarUrl() != null) return Mono.just(profile);
         return fetchProfileHomepage(ctx, uin)
             .defaultIfEmpty(new UserProfile(uin, "", null, false, Map.of()))
-            .onErrorReturn(new UserProfile(uin, "", null, false, Map.of()))
+            .onErrorReturn(err -> !(err instanceof MusicException me && me.errorCode() == MusicErrorCode.PROTOCOL_ERROR),
+                new UserProfile(uin, "", null, false, Map.of()))
             .map(home -> new UserProfile(uin, firstNonBlank(profile.nickname(), home.nickname(), "QQ-" + uin),
                 firstNonBlankOrNull(profile.avatarUrl(), home.avatarUrl()), profile.vip() || home.vip(), profile.extras()));
     }
@@ -2091,7 +2107,7 @@ public class QqProvider implements
                         || creator.path("is_vip").asInt(0) > 0
                         || creator.path("vipinfo").path("is_vip").asInt(0) > 0;
                     return new UserProfile(uin, nick, avatar, vip, Map.of());
-                } catch (Exception e) {
+                } catch (IOException e) {
                     return new UserProfile(uin, "", null, false, Map.of());
                 }
             });
@@ -3850,39 +3866,26 @@ public class QqProvider implements
         return val.isEmpty() ? null : val;
     }
 
+    private record ShareLinkRule(Pattern pattern, ResourceKind kind) {
+    }
+
+    private static final List<ShareLinkRule> SHARE_LINK_RULES = List.of(
+        new ShareLinkRule(Pattern.compile("y\\.qq\\.com/[^\\s]*?(?:songDetail/|song/)([A-Za-z0-9]{6,32})", Pattern.CASE_INSENSITIVE), ResourceKind.TRACK),
+        new ShareLinkRule(Pattern.compile("y\\.qq\\.com/[^\\s]*?[?&]songmid=([A-Za-z0-9]{6,32})", Pattern.CASE_INSENSITIVE), ResourceKind.TRACK),
+        new ShareLinkRule(Pattern.compile("y\\.qq\\.com/[^\\s]*?(?:playlist/|playsquare/|details\\.html\\?[^\\s]*?(?:id|tid)=|taoge\\.html\\?[^\\s]*?id=)([0-9]{4,20})", Pattern.CASE_INSENSITIVE), ResourceKind.PLAYLIST),
+        new ShareLinkRule(Pattern.compile("y\\.qq\\.com/[^\\s]*?(?:albumDetail/|album/)([A-Za-z0-9]{6,32})", Pattern.CASE_INSENSITIVE), ResourceKind.ALBUM)
+    );
+
     @Override
-    public java.util.Optional<ParsedLink> parseShareLink(String rawInput) {
-        if (rawInput == null || rawInput.isBlank()) return java.util.Optional.empty();
-        var lower = rawInput;
-        var song = java.util.regex.Pattern.compile(
-            "y\\.qq\\.com/[^\\s]*?(?:songDetail/|song/)([A-Za-z0-9]{6,32})",
-            java.util.regex.Pattern.CASE_INSENSITIVE
-        ).matcher(lower);
-        if (song.find()) {
-            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, song.group(1)));
+    public Optional<ParsedLink> parseShareLink(String rawInput) {
+        if (rawInput == null || rawInput.isBlank()) return Optional.empty();
+        for (ShareLinkRule rule : SHARE_LINK_RULES) {
+            Matcher matcher = rule.pattern().matcher(rawInput);
+            if (matcher.find()) {
+                return Optional.of(new ParsedLink(rule.kind(), matcher.group(1)));
+            }
         }
-        var songParam = java.util.regex.Pattern.compile(
-            "y\\.qq\\.com/[^\\s]*?[?&]songmid=([A-Za-z0-9]{6,32})",
-            java.util.regex.Pattern.CASE_INSENSITIVE
-        ).matcher(lower);
-        if (songParam.find()) {
-            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, songParam.group(1)));
-        }
-        var playlist = java.util.regex.Pattern.compile(
-            "y\\.qq\\.com/[^\\s]*?(?:playlist/|playsquare/|details\\.html\\?[^\\s]*?(?:id|tid)=|taoge\\.html\\?[^\\s]*?id=)([0-9]{4,20})",
-            java.util.regex.Pattern.CASE_INSENSITIVE
-        ).matcher(lower);
-        if (playlist.find()) {
-            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, playlist.group(1)));
-        }
-        var album = java.util.regex.Pattern.compile(
-            "y\\.qq\\.com/[^\\s]*?(?:albumDetail/|album/)([A-Za-z0-9]{6,32})",
-            java.util.regex.Pattern.CASE_INSENSITIVE
-        ).matcher(lower);
-        if (album.find()) {
-            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.ALBUM, album.group(1)));
-        }
-        return java.util.Optional.empty();
+        return Optional.empty();
     }
 
     @Override

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     assertExportScopeStable,
     buildOwnerScopeTag,
+    buildProviderPurgePrefix,
     buildProviderScopeTag,
     buildScopeTag,
     buildScopeTagFromDescriptors,
@@ -14,11 +15,9 @@ import {
     getScopedLocalStorageKey,
     resetHaloPrivacyScopeForTests,
     resolveOwnerKeyFromDescriptors,
-    restoreQueueIfScopeMatches,
     setActivePrivacyScope,
     toScopedCacheKey,
     unwrapScopedCacheKey,
-    wrapQueueForCurrentScope,
 } from '../../../src/halo/haloPrivacyScope';
 import {
     createAudioOwnershipCoordinator,
@@ -44,8 +43,8 @@ import {
 } from '../../../src/halo/haloDirectAndSession';
 import {
     diffRevokedProviders,
+    purgeIndexedDbCacheByPrefixes,
     purgeOwnerEphemeralIndexedDbCache,
-    purgeProviderIndexedDbCache,
 } from '../../../src/halo/haloAuthRevocation';
 import { createHaloOnlineProvider, parseHaloBackendLyrics, registerHaloOnlineProvider } from '../../../src/halo/haloSourceAdapter';
 import { omni } from '../../../src/services/onlineMusic/omni';
@@ -184,6 +183,12 @@ function publicSourceDescriptor(id: string): HaloProviderDescriptorDto {
         accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
         serverModel: 'FIXED_UPSTREAM',
         capabilities: ['SEARCH', 'EXPLORE', 'CATALOG', 'AUTH', 'LIBRARY_READ', 'LIBRARY_WRITE'],
+        operations: [
+            'SEARCH_TRACKS', 'SEARCH_ALBUMS', 'SEARCH_PLAYLISTS', 'EXPLORE_HOME',
+            'TRACK_DETAIL', 'PLAYLIST_DETAIL', 'PLAYLIST_TRACKS', 'ALBUM_DETAIL', 'ALBUM_TRACKS',
+            'ARTIST_DETAIL', 'ARTIST_TRACKS', 'AUTH', 'PROFILE', 'USER_PLAYLISTS', 'SAVED_ALBUMS', 'LIKED_TRACK_IDS',
+            'TRACK_LIKE', 'PLAYLIST_CREATE', 'PLAYLIST_ADD_TRACKS', 'PLAYLIST_REMOVE_TRACKS', 'PLAYLIST_SUBSCRIBE',
+        ],
         authFlows: [],
         lyricFormats: [],
         supportsGuestPreflight: true,
@@ -203,6 +208,15 @@ function registerTestHaloSources(descriptors: readonly HaloProviderDescriptorDto
         };
     });
     return () => cleanup.forEach(unregister => unregister());
+}
+
+async function resetOwnerDatabases(ownerKey: string): Promise<void> {
+    setActivePrivacyScope(ownerKey, {});
+    syncFoliaPlaylistsDatabaseScope();
+    syncSongNotesDatabaseScope();
+    await resetFoliaPlaylistStorage();
+    await songNotesDatabase().delete();
+    await songNotesDatabase().open();
 }
 
 describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, dynamic providers)', () => {
@@ -256,7 +270,6 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const aliceLyricSegKey = toScopedCacheKey('lyricSeg_online:netease:trk-ncm');
         const alicePlCoverKey = toScopedCacheKey('local_collection_cover_playlist:pl-1');
         const deviceLocalCoverKey = toScopedCacheKey('cover_local_flac-1');
-        const aliceQueue = wrapQueueForCurrentScope(['trk-secret', 'trk-2'], 0, 42.5);
 
         expect(aliceSubLyricKey).toContain(buildProviderScopeTag('subsonic'));
         expect(aliceLastSongKey).toContain(buildOwnerScopeTag());
@@ -264,7 +277,6 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(deviceLocalCoverKey).toBe('cover_local_flac-1');
         expect(unwrapScopedCacheKey(aliceSubLyricKey)).toBe('lyric_online:subsonic:trk-secret');
         expect(unwrapScopedCacheKey(aliceSubAudioKey)).toBe('audio_online:subsonic:trk-secret');
-        expect(restoreQueueIfScopeMatches(aliceQueue)?.items).toEqual(['trk-secret', 'trk-2']);
 
         // Unscoped bare legacy lyric keys must never leak in Halo mode
         expect(unwrapScopedCacheKey('lyric_online:netease:12345')).toBeNull();
@@ -288,7 +300,6 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(unwrapScopedCacheKey(alicePlCoverKey)).toBeNull();
         // Tier-3 device key stays visible across Halo accounts
         expect(unwrapScopedCacheKey(deviceLocalCoverKey)).toBe('cover_local_flac-1');
-        expect(restoreQueueIfScopeMatches(aliceQueue)).toBeNull();
         expect(() => assertExportScopeStable(aliceGen, aliceTag)).toThrow(/HALO_SCOPE_CHANGED/);
 
         // 3. Back to Alice after ONLY netease authzEpoch bumps 1 -> 2:
@@ -305,7 +316,6 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(unwrapScopedCacheKey(aliceDualThemeKey)).toBe('dual_theme_online:netease:trk-ncm');
         expect(unwrapScopedCacheKey(aliceLyricSegKey)).toBe('lyricSeg_online:netease:trk-ncm');
         expect(unwrapScopedCacheKey(alicePlCoverKey)).toBe('local_collection_cover_playlist:pl-1');
-        expect(restoreQueueIfScopeMatches(aliceQueue)).toBeNull();
 
         // 4. When subsonic itself rotates binding/epoch, subsonic Tier-2 cache is rejected too!
         setActivePrivacyScope('alice', {
@@ -386,6 +396,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'ACCOUNT_ONLY',
             serverModel: 'ADMIN_MANAGED_SERVER',
             capabilities: ['CATALOG', 'SEARCH', 'PLAYBACK', 'LYRICS', 'AUTH', 'LIBRARY_READ'],
+            operations: ['TRACK_DETAIL', 'SEARCH_TRACKS', 'PLAYBACK', 'LYRICS', 'AUTH', 'PROFILE', 'USER_PLAYLISTS'],
             authFlows: [],
             lyricFormats: ['lrc'],
             supportsGuestPreflight: false,
@@ -500,6 +511,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
             serverModel: 'FIXED_UPSTREAM',
             capabilities: ['AUTH', 'PLAYBACK'],
+            operations: ['AUTH', 'PLAYBACK'],
             authFlows: [{ id: 'qr', kind: 'QR', label: '网易云 App 扫码', multiReplicaStateless: true, requiresUpstreamServer: false, fields: [] }],
             lyricFormats: ['lrc'],
             supportsGuestPreflight: true,
@@ -541,6 +553,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE',
             serverModel: 'ADMIN_MANAGED_SERVER',
             capabilities: ['AUTH', 'PLAYBACK'],
+            operations: ['AUTH', 'PLAYBACK'],
             authFlows: [{ id: 'password', kind: 'PASSWORD', label: '用户名密码', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['username', 'password'] }],
             lyricFormats: ['lrc'],
             supportsGuestPreflight: false,
@@ -717,6 +730,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'ACCOUNT_ONLY_WITH_SHOWCASE',
             serverModel: 'ADMIN_MANAGED_SERVER',
             capabilities: ['AUTH', 'PLAYBACK'],
+            operations: ['AUTH', 'PLAYBACK'],
             authFlows: [
                 { id: 'password', kind: 'SERVER_FORM', label: '账号与密码', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['username', 'password'] },
                 { id: 'apikey', kind: 'SERVER_FORM', label: 'API Key', multiReplicaStateless: true, requiresUpstreamServer: true, fields: ['apiKey'] },
@@ -831,7 +845,10 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             netease: { bindingId: 'b-ncm', authzEpoch: 1, serverId: null },
             subsonic: { bindingId: 'b-sub', authzEpoch: 1, serverId: 'srv-1' },
         });
-        const removed = await purgeProviderIndexedDbCache('alice', 'netease');
+        const removed = await purgeIndexedDbCacheByPrefixes([
+            buildProviderPurgePrefix('alice', 'netease'),
+            buildProviderPurgePrefix('alice', '_shared'),
+        ]);
         expect(removed).toBe(3); // lyric, user_home_snapshot, cover descriptor for netease
         expect(await readCacheEntry('lyric_online:netease:s1')).toBeNull();
         expect(await readCacheEntry('online_provider_netease_user_home_snapshot')).toBeNull();
@@ -1008,12 +1025,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         });
 
         enableHaloPrivacyScope(true);
-        setActivePrivacyScope('sync-user', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('sync-user');
         useScratchpadStore.setState({ entries: [] });
 
         const localSong = {
@@ -1200,7 +1212,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const tagActiveOnly = buildScopeTagFromDescriptors(withDisabledRemoved);
         expect(tagWithAll).toBe(tagActiveOnly);
 
-        // Mirrors mini-player/index.ts `computeScopeTag` exact algorithm
+        // Mirrors frontstage/mini-player/foliaPlayer.ts `computeScopeTag` algorithm
         const miniTag = (() => {
             const active = descriptors
                 .filter(p => p.enabled !== false && (!p.playbackSurface || p.playbackSurface === 'audio'))
@@ -1224,6 +1236,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
             serverModel: 'FIXED_UPSTREAM',
             capabilities: ['CATALOG', 'PLAYBACK', 'EXPLORE'],
+            operations: ['PLAYLIST_DETAIL', 'PLAYLIST_TRACKS', 'PLAYBACK', 'EXPLORE_HOME'],
             authFlows: [],
             lyricFormats: ['lrc'],
             supportsGuestPreflight: true,
@@ -1310,6 +1323,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'PUBLIC_GUEST_AND_ACCOUNT',
             serverModel: 'FIXED_UPSTREAM',
             capabilities: ['SEARCH'],
+            operations: ['SEARCH_TRACKS'],
             authFlows: [],
             lyricFormats: [],
             supportsGuestPreflight: true,
@@ -1504,12 +1518,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         enableHaloPrivacyScope(true);
 
         // Seed guest stash
-        setActivePrivacyScope('guest', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('guest');
 
         const demoSong: SongResult = {
             id: 'g-1',
@@ -1538,12 +1547,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         }));
 
         // Switch to logged-in user `carol`
-        setActivePrivacyScope('carol', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('carol');
         useScratchpadStore.setState({ entries: [] });
 
         const found = await inspectGuestStash();
@@ -1582,12 +1586,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         vi.stubGlobal('window', { localStorage: mem, addEventListener: () => {}, setTimeout, clearTimeout });
 
         enableHaloPrivacyScope(true);
-        setActivePrivacyScope('quota-user', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('quota-user');
 
         const onlineSong: SongResult = {
             id: 'trk-q1',
@@ -1687,12 +1686,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         vi.stubGlobal('window', { localStorage: mem, addEventListener: () => {}, setTimeout, clearTimeout });
 
         enableHaloPrivacyScope(true);
-        setActivePrivacyScope('alice', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('alice');
 
         let releaseAliceManifest!: () => void;
         const aliceManifestGate = new Promise<void>(resolve => { releaseAliceManifest = resolve; });
@@ -1776,6 +1770,11 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const mem = new MemoryStorage();
         vi.stubGlobal('localStorage', mem);
         vi.stubGlobal('window', { localStorage: mem, addEventListener: () => {}, setTimeout, clearTimeout });
+        vi.stubGlobal('document', {
+            getElementById: (id: string) => id === 'halo-music-config'
+                ? { textContent: JSON.stringify({ authenticated: true, ownerKey: 'alice' }) }
+                : null,
+        });
 
         expect(sanitizeCoverUrlForCloud('https://nas/cover.jpg')).toBeNull();
         expect(sanitizeCoverUrlForCloud('https://player.lan/cover.jpg')).toBeNull();
@@ -1786,9 +1785,8 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         const bobDraftKey = getScopedLocalStorageKey('halo_music_config_pending_v1', 'bob');
         mem.setItem(bobDraftKey, JSON.stringify({ language: 'zh-TW' }));
 
-        let releasePull!: () => void;
-        const pullGate = new Promise<void>(resolve => { releasePull = resolve; });
         const appliedConfigs: Record<string, unknown>[] = [];
+        let initPersonalPulls = 0;
 
         vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
             const url = String(input);
@@ -1796,10 +1794,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
                 return new Response(JSON.stringify({ revision: 1, hasPrevious: false, config: { language: 'zh-CN' } }), { status: 200 });
             }
             if (url.includes('/my-configs/folia')) {
-                if (getActivePrivacyScope().ownerKey === 'alice') {
-                    await pullGate;
-                    return new Response(JSON.stringify({ revision: 2, config: { language: 'en' } }), { status: 200 });
-                }
+                initPersonalPulls += 1;
                 return new Response(JSON.stringify({ revision: 1, config: { language: 'zh-CN' } }), { status: 200 });
             }
             if (url.endsWith('/providers')) {
@@ -1813,10 +1808,13 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             apply: cfg => { appliedConfigs.push(cfg); },
             subscribe: () => () => {},
         });
-        // Re-open gate after initial load
-        releasePull();
+        expect(initPersonalPulls).toBe(1);
+
+        let markAlicePullStarted!: () => void;
+        const alicePullStarted = new Promise<void>(resolve => { markAlicePullStarted = resolve; });
         let releaseSecondPull!: () => void;
         const secondPullGate = new Promise<void>(resolve => { releaseSecondPull = resolve; });
+        let aliceSecondPulls = 0;
         vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
             const hdr = new Headers(init?.headers).get('X-Music-Expected-Owner');
@@ -1824,6 +1822,8 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
                 return new Response(JSON.stringify({ revision: 1, hasPrevious: false, config: { language: 'zh-CN' } }), { status: 200 });
             }
             if (url.includes('/my-configs/folia') && hdr === 'alice') {
+                aliceSecondPulls += 1;
+                markAlicePullStarted();
                 await secondPullGate;
                 return new Response(JSON.stringify({ revision: 3, config: { language: 'en' } }), { status: 200 });
             }
@@ -1837,13 +1837,15 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         }));
 
         const stalePull = pullMyCloudConfig();
-        await new Promise(r => setTimeout(r, 10));
+        await alicePullStarted;
         setActivePrivacyScope('bob', {});
         await handleHaloConfigSyncOwnerChange('bob');
         releaseSecondPull();
         await stalePull;
 
-        // Bob's pending draft must remain untouched and Alice's late `en` config must not be applied after switch
+        // Alice's async pull genuinely reached the server, Bob's pending draft remained untouched,
+        // and Alice's late `en` config was dropped after switching to Bob.
+        expect(aliceSecondPulls).toBe(1);
         expect(mem.getItem(bobDraftKey)).toBe(JSON.stringify({ language: 'zh-TW' }));
         expect(appliedConfigs.some(c => c.language === 'en')).toBe(false);
 
@@ -1857,12 +1859,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         vi.stubGlobal('window', { localStorage: mem });
         enableHaloPrivacyScope(true);
 
-        setActivePrivacyScope('guest', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('guest');
 
         mem.setItem('folia_scratchpad_entries', JSON.stringify({
             version: 1,
@@ -1877,12 +1874,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             }],
         }));
 
-        setActivePrivacyScope('dave', {});
-        syncFoliaPlaylistsDatabaseScope();
-        syncSongNotesDatabaseScope();
-        await resetFoliaPlaylistStorage();
-        await songNotesDatabase().delete();
-        await songNotesDatabase().open();
+        await resetOwnerDatabases('dave');
         useScratchpadStore.setState({ entries: [] });
 
         const spy = vi.spyOn(Dexie, 'delete').mockRejectedValueOnce(new Error('IndexedDB blocked'));
@@ -1986,6 +1978,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             accessModel: 'ACCOUNT_ONLY',
             serverModel: 'ADMIN_MANAGED_SERVER',
             capabilities: ['CATALOG', 'SEARCH', 'PLAYBACK', 'LYRICS', 'AUTH', 'LIBRARY_READ', 'LIBRARY_WRITE', 'MEDIA_PROXY'],
+            operations: ['SAVED_ALBUMS', 'PLAYLIST_DETAIL', 'USER_PLAYLIST_PAGE'],
             authFlows: [],
             lyricFormats: ['folia', 'lrc', 'plain'],
             supportsGuestPreflight: false,
@@ -2019,6 +2012,9 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
                         { ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-1' }, title: 'A1' },
                         { ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-2' }, title: 'A2' },
                     ],
+                    total: 3,
+                    hasMore: true,
+                    nextOffset: 2,
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }
             if (url.includes('offset=2&limit=2')) {
@@ -2026,6 +2022,9 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
                     items: [
                         { ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-3' }, title: 'A3' },
                     ],
+                    total: 3,
+                    hasMore: false,
+                    nextOffset: 3,
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }
             if (url.includes('offset=10&limit=2')) {
@@ -2036,11 +2035,11 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
             if (url.includes('offset=12&limit=2')) {
                 return new Response(JSON.stringify({
                     items: [{ ref: { provider: 'fnmusic', serverId: 'srv-fn-1', kind: 'ALBUM', itemId: 'al-3' }, title: 'A3' }],
-                    hasMore: true,
-                    nextOffset: 11,
+                    hasMore: false,
+                    nextOffset: 12,
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }
-            return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            return new Response(JSON.stringify({ items: [], hasMore: false, total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         }));
 
         const page1 = await provider.library!.getUserAlbums!('alice', 2, 0);
@@ -2063,7 +2062,7 @@ describe('Halo Folia thin adapter (privacy isolation, audio lock, ResourceRef, d
         expect(stalePage.nextOffset).toBe(12);
 
         await provider.library!.getUserAlbums!('alice', 500, 0);
-        expect(requestedUrls).toContain('/apis/uc.api.music.5ee.net/v1alpha1/providers/fnmusic/me/albums?offset=0&limit=200');
+        expect(requestedUrls).toContain('/apis/uc.api.music.5ee.net/v1alpha1/providers/fnmusic/me/albums?offset=0&limit=200&serverId=srv-fn-1&expectedBindingId=bind-fn-1');
     });
 
     it('parses NetEase/QQ/Kugou backend lyrics via LyricParserFactory instead of leaving lyrics null', async () => {

@@ -18,9 +18,6 @@ function parseSchemeToken(raw?: string | null): ResolvedScheme | null {
   const val = raw.trim().toLowerCase()
   if (val === 'light') return 'light'
   if (val === 'dark') return 'dark'
-  if (val === 'light dark' || val === 'dark light' || val === 'auto' || val === 'system') {
-    return null
-  }
   return null
 }
 

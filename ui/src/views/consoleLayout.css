@@ -23,10 +23,8 @@
   --plugin-ncm-ok-text: var(--ui-color-success-strong, var(--ui-color-success));
   --plugin-ncm-warn: var(--ui-color-warning);
   --plugin-ncm-warn-text: var(--ui-color-warning-strong, var(--ui-color-warning));
-  --plugin-ncm-warn-soft: var(--ui-color-warning-soft, color-mix(in oklab, var(--ui-color-warning) 12%, transparent));
   --plugin-ncm-danger: var(--ui-color-danger);
   --plugin-ncm-danger-text: var(--ui-color-danger-strong, var(--ui-color-danger));
-  --plugin-ncm-danger-soft: var(--ui-color-danger-soft, color-mix(in oklab, var(--ui-color-danger) 12%, transparent));
   --plugin-ncm-info-text: var(--ui-color-info-strong, var(--ui-color-info));
   --plugin-ncm-info-soft: var(--ui-color-info-soft, color-mix(in oklab, var(--ui-color-info) 12%, transparent));
   --plugin-ncm-input-border: var(--ui-color-input, var(--plugin-ncm-line-strong));
@@ -229,10 +227,6 @@
 
 .wb-dot--warn {
   background: var(--plugin-ncm-warn);
-}
-
-.wb-dot--danger {
-  background: var(--plugin-ncm-danger);
 }
 
 /* 4px 细进度/健康条 */

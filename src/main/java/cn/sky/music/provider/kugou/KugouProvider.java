@@ -2130,9 +2130,7 @@ public class KugouProvider implements
         params.put("platid", "1");
         params.put("p", pParam);
         params.put("signature", KugouCrypto.signatureAndroidParams(params, aes.cipherHex(), false));
-        String url = "https://userservice.kugou.com/risk/v3/r_register_dev?" + params.entrySet().stream()
-            .map(e -> enc(e.getKey()) + "=" + enc(e.getValue()))
-            .collect(Collectors.joining("&"));
+        String url = "https://userservice.kugou.com/risk/v3/r_register_dev?" + encodeParams(params);
         Map<String, List<String>> headers = Map.of(
             "Content-Type", List.of("text/plain; charset=utf-8"),
             "mid", List.of(mid),
@@ -2287,19 +2285,14 @@ public class KugouProvider implements
     private record CloudListPage(int number, JsonNode rows, int albumCount, int playlistCount, boolean hasMore) {}
 
     private Mono<CloudListPage> readCloudListPage(CallerContext ctx, int page, int pageSize) {
-        String uid = ctx.credentials().getOrDefault("userid", "");
-        String token = ctx.credentials().getOrDefault("token", "");
-        if (ctx.identityKind() != IdentityKind.USER || positiveId(uid) == 0 || token.isBlank()) {
-            return Mono.error(new MusicException(MusicErrorCode.REBIND_REQUIRED, "Missing KuGou userid or token"));
-        }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("userid", uid);
-        body.put("token", token);
-        body.put("total_ver", 979);
-        body.put("type", 2);
-        body.put("page", page);
-        body.put("pagesize", pageSize);
-        return androidPost(ctx, CLOUD_LIST_PATH, Map.of("plat", "1"), body, CLOUD_LIST_ROUTER)
+        return Mono.defer(() -> {
+            Map<String, Object> body = accountBody(ctx);
+            body.put("total_ver", 979);
+            body.put("type", 2);
+            body.put("page", page);
+            body.put("pagesize", pageSize);
+            return androidPost(ctx, CLOUD_LIST_PATH, Map.of("plat", "1"), body, CLOUD_LIST_ROUTER);
+        })
             .switchIfEmpty(Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Missing KuGou cloud list response")))
             .map(root -> {
                 JsonNode data = requireReadData(root, "cloud list");
@@ -2620,14 +2613,15 @@ public class KugouProvider implements
         return Mono.defer(() -> {
             List<String> hashes = requireTrackHashes(trackIds);
             List<Integer> positions = indices == null ? List.of() : indices;
+            List<String> rowIds = expectedPlaylistRowIds == null ? List.of() : expectedPlaylistRowIds;
             if ((!positions.isEmpty() && (positions.size() != hashes.size() || new HashSet<>(positions).size() != positions.size()))
-                || (!expectedPlaylistRowIds.isEmpty() && expectedPlaylistRowIds.size() != positions.size())) {
+                || (!rowIds.isEmpty() && rowIds.size() != positions.size())) {
                 throw playlistSelectionChanged();
             }
             return findEditablePlaylist(ctx, playlistId)
                 .flatMap(playlist -> scanPlaylistRows(ctx, playlist.globalId(), expectedPlaylistRevision, true).collectList()
                     .flatMap(rows -> deletePlaylistRows(ctx, playlist,
-                        selectPlaylistRows(ctx, playlist, rows, hashes, positions, expectedPlaylistRowIds))));
+                        selectPlaylistRows(ctx, playlist, rows, hashes, positions, rowIds))));
         });
     }
 
@@ -3423,7 +3417,7 @@ public class KugouProvider implements
             java.util.regex.Pattern.CASE_INSENSITIVE
         ).matcher(rawInput);
         if (gcid.find()) {
-            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, gcid.group(1).replace(".html", "")));
+            return java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, gcid.group(1)));
         }
         var mix = java.util.regex.Pattern.compile(
             "kugou\\.com/[^\\s]*?mixsong/([A-Za-z0-9]{4,32})",

@@ -38,8 +38,6 @@ import { activeHaloBinding, markHaloPlaylistRow, streamHaloPlaylist } from './ha
 import { buildScopeTag, getActivePrivacyScope } from './haloPrivacyScope';
 import { decodeResourceRef, encodeResourceRef, type HaloResourceRef, type ResourceKindName } from './resourceRef';
 
-export { loadHaloPlaylistSongs, mapRawCatalogTracks } from './haloPlaylistPlayback';
-
 export interface FoliaFrameLike extends HTMLIFrameElement {
     ncmPlayback?: unknown;
     ncmReturnToBlog?: () => void;

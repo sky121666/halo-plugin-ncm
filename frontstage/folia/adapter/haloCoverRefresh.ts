@@ -11,15 +11,12 @@
 // cached for a short while, and a result produced after the owner/binding changed is dropped.
 import type { SongResult } from '../types';
 import { getOnlineMusicProvider } from '../services/onlineMusic/providerRegistry';
-import { COVER_RENEWAL_GRACE_MS, isCoverUrlRenewable } from '../utils/coverUrl';
+import { isCoverUrlRenewable } from '../utils/coverUrl';
 import { isHaloTicketedCoverUrl } from './haloProviderCovers';
 import { haloTrackRef, resourceData } from './haloProviderResources';
 import { getActivePrivacyScope } from './haloPrivacyScope';
 import { encodeResourceRef } from './resourceRef';
 
-export const HALO_COVER_RENEWAL_WINDOW_MS = COVER_RENEWAL_GRACE_MS;
-
-const SIGNED_COVER_EXPIRY = /[#&]exp=(\d{1,12})(?:&|$)/;
 const SIGNED_COVER_INITIAL = /[#&]initial=(\d{1,5})(?:&|$)/;
 const MAX_REFRESH_ENTRIES = 512;
 const NEGATIVE_CACHE_MS = 30_000;
@@ -41,15 +38,6 @@ type CoverRequest = {
 };
 
 type CoverUpdate = { coverUrl: string | null; failed: boolean; remember?: boolean };
-
-/** The `exp` the server put on a Halo cover ticket, in milliseconds; null when it has none. */
-export function haloCoverTicketExpiry(value: string | null | undefined): number | null {
-    if (!value) return null;
-    const recorded = SIGNED_COVER_EXPIRY.exec(value)?.[1];
-    if (recorded === undefined) return null;
-    const seconds = Number(recorded);
-    return Number.isFinite(seconds) ? seconds * 1000 : null;
-}
 
 /** True while `renewCover=1` would still be accepted: a Halo COVER ticket inside `exp` + 10 minutes. */
 export function isHaloCoverWithinRenewalWindow(value: string | null | undefined, now = Date.now()): boolean {
@@ -286,12 +274,6 @@ export async function refreshHaloSongCovers(
         if (!update?.coverUrl) return song;
         return applyCover(song, update.coverUrl);
     });
-}
-
-/** Refresh one song's cover when needed; the same song comes back when nothing can be done. */
-export async function refreshHaloSongCover(song: SongResult, options: RefreshOptions = {}): Promise<SongResult> {
-    const [refreshed] = await refreshHaloSongCovers([song], options);
-    return refreshed ?? song;
 }
 
 /**

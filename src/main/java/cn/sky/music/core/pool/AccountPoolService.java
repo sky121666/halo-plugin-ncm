@@ -241,7 +241,7 @@ public class AccountPoolService {
             boolean alreadyHoldsSlot = existingBinding != null || prevRes != null;
             if (!alreadyHoldsSlot) {
                 int occupied = countOccupied(spec, now);
-                if (spec.getEffectiveMaxBindings() > 0 && occupied >= spec.getEffectiveMaxBindings()) {
+                if (occupied >= spec.getEffectiveMaxBindings()) {
                     throw new MusicException(MusicErrorCode.QUOTA_EXCEEDED,
                         "Provider binding quota reached (" + occupied + "/" + spec.getEffectiveMaxBindings() + ")");
                 }
@@ -344,10 +344,6 @@ public class AccountPoolService {
             if (res == null || !req.opId().equals(res.getOpId())) {
                 return MutateResult.commitAndFail(new MusicException(MusicErrorCode.GONE, "Reservation not found or superseded"));
             }
-            if (!res.activeAt(now)) {
-                retireReservation(spec, req.ownerKey(), res, TerminalState.EXPIRED, now);
-                return MutateResult.commitAndFail(new MusicException(MusicErrorCode.GONE, "Reservation expired"));
-            }
             assertBindEligible(spec, req.ownerKey(), req.caller(), req.roleContains(), res.getServerId());
 
             if (res.isCredentialUpdate()) {
@@ -425,20 +421,20 @@ public class AccountPoolService {
      */
     public Mono<Binding> commit(CommitRequest req) {
         String newBindingId = UUID.randomUUID().toString();
-        return updatePoolWithRetry(req.providerId(), spec -> {
+        return updatePoolWithOutcome(req.providerId(), spec -> {
             Instant now = clock.now();
             pruneExpired(spec, now);
 
             // 幂等检查（优先查 bindings.lastCommitOpId，不依赖 terminalOps 未淘汰）
             Binding current = spec.getBindings().get(req.ownerKey());
             if (current != null && req.opId().equals(current.getLastCommitOpId())) {
-                return current;
+                return MutateResult.ok(current);
             }
             TerminalOp term = spec.getTerminalOps().get(req.opId());
             if (term != null && term.getState() == TerminalState.COMMITTED
                 && req.ownerKey().equals(term.getOwnerKey())) {
                 if (current != null && Objects.equals(term.getBindingId(), current.getBindingId())) {
-                    return current;
+                    return MutateResult.ok(current);
                 }
                 throw new MusicException(MusicErrorCode.CONFLICT,
                     "Operation was committed previously but binding has since changed or been revoked");
@@ -447,10 +443,6 @@ public class AccountPoolService {
             Reservation res = spec.getReservations().get(req.ownerKey());
             if (res == null || !req.opId().equals(res.getOpId())) {
                 throw new MusicException(MusicErrorCode.GONE, "Reservation not found or superseded");
-            }
-            if (!res.activeAt(now)) {
-                retireReservation(spec, req.ownerKey(), res, TerminalState.EXPIRED, now);
-                throw new MusicException(MusicErrorCode.GONE, "Reservation expired");
             }
             if (req.attemptId() != null) {
                 ConfirmDispatch d = res.getConfirmDispatch();
@@ -468,8 +460,8 @@ public class AccountPoolService {
             if (res.getKind() == ReservationKind.REBIND) {
                 if (current == null || !Objects.equals(res.getTargetBindingId(), current.getBindingId())) {
                     retireReservation(spec, req.ownerKey(), res, TerminalState.REVOKED, now);
-                    throw new MusicException(MusicErrorCode.CONFLICT,
-                        "REBIND target binding no longer matches current binding");
+                    return MutateResult.commitAndFail(new MusicException(MusicErrorCode.CONFLICT,
+                        "REBIND target binding no longer matches current binding"));
                 }
                 checkCredentialUpdate(res, current, req.accountId());
             } else if (current != null) {
@@ -534,7 +526,7 @@ public class AccountPoolService {
             }
 
             recordTerminal(spec, req.opId(), req.ownerKey(), TerminalState.COMMITTED, newBindingId, now);
-            return created;
+            return MutateResult.ok(created);
         });
     }
 
@@ -597,7 +589,7 @@ public class AccountPoolService {
                     ProfileSummary merged = target.getProfile() != null ? target.getProfile() : new ProfileSummary();
                     String prevNick = merged.getNickname() == null ? "" : merged.getNickname();
                     String prevAvatar = merged.getAvatarUrl() == null ? "" : merged.getAvatarUrl();
-                    if (!candidateNick.isEmpty() && !isFallbackNickname(providerId, target.getAccountId(), candidateNick)) {
+                    if (!candidateNick.isEmpty() && !isFallbackNickname(target.getAccountId(), candidateNick)) {
                         merged.setNickname(candidateNick);
                     } else if (prevNick.isBlank() && !candidateNick.isEmpty()) {
                         merged.setNickname(candidateNick);
@@ -643,10 +635,6 @@ public class AccountPoolService {
             && !isFallbackNickname(b.getAccountId(), candidateNick);
         boolean avatarChanged = !candidateAvatar.isEmpty() && !candidateAvatar.equals(curAvatar);
         return nickChanged || avatarChanged;
-    }
-
-    private static boolean isFallbackNickname(String providerId, String accountId, String nick) {
-        return isFallbackNickname(accountId, nick);
     }
 
     private static boolean isFallbackNickname(String accountId, String nick) {
@@ -1051,17 +1039,6 @@ public class AccountPoolService {
 
     /** 管理员取消指定活动预留（可选同时拉黑 {@code ownerKey}）。 */
     public Mono<Boolean> adminCancelReservation(
-        String providerId,
-        String ownerKey,
-        String opId,
-        boolean deny,
-        String adminActor,
-        String reason
-    ) {
-        return adminCancelReservation(providerId, ownerKey, opId, deny, adminActor, reason, null);
-    }
-
-    public Mono<Boolean> adminCancelReservation(
         String providerId, String ownerKey, String opId, boolean deny, String adminActor, String reason, AuthCapability auth
     ) {
         return cancelMatchingReservation(providerId, ownerKey, opId, auth, TerminalState.REVOKED, (spec, now) -> {
@@ -1291,6 +1268,15 @@ public class AccountPoolService {
             admission.reclaimTerminalOpsIfTight(spec);
             return drained;
         });
+    }
+
+    /** 连续分批排空已退役服务器的关联绑定、预留与 Showcase，最多执行 {@code maxRounds} 轮。 */
+    public Mono<Integer> drainRetiredServerUpTo(String providerId, String serverId, int batchSize, int maxRounds) {
+        if (maxRounds <= 0) return Mono.just(0);
+        return drainRetiredServerBatch(providerId, serverId, batchSize)
+            .flatMap(n -> n < batchSize
+                ? Mono.just(n)
+                : drainRetiredServerUpTo(providerId, serverId, batchSize, maxRounds - 1).map(rest -> n + rest));
     }
 
     /** Showcase 意图先行 Step 1：登记 {@code pendingSecretName}。 */

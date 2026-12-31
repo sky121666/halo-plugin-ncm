@@ -1,5 +1,16 @@
 # Folia Web 适配计划与验收矩阵
 
+## v1.0.13 全仓缺陷修复与代码精简验收
+
+`v1.0.13` 完成 340 个源文件与测试文件（116,842 行）的全量只读对抗式审计及全量修复：修复 **57 项真实缺陷**（含全部 10 项 P1：`PreflightJobService` 并发映射递归更新、`AccountPoolService` `quota=0` 绕过与 `REBIND` 失配、`QqProvider` 主页账号串号异常被吞、`MusicFrontstageRouter` 歌单卡片空标题 NPE、`haloAuthFlows` 跨号描述符守卫、`haloConfigSync` 切号同步、`haloFeaturedStore` 失败误锁 `loaded`、`ConsoleProvidersView` 批量保存半提交及假绿异步竞态测试）并清理 **161 项死代码与重复样板**（111 个文件净减 474 行）。
+
+### 自动化校验与本机端到端实测记录（v1.0.13，2026-12-31，共 2,189 项自动化测试全部通过）
+
+| 检查项 | 实际执行命令 / 方式 | 结果 | 明细 |
+| --- | --- | --- | --- |
+| 全量构建与打包 | `./gradlew check jar :ui:check --console=plain && pnpm --dir ui run lint` | 通过 | `BUILD SUCCESSFUL`：Java 单测 & `ArchitectureBoundaryTest` **884/884** 通过；Folia `replayPatch` 5/5 + typecheck + Vitest **88 文件 / 1,118 项** 通过；UI Vitest **19 文件 / 187 项** 通过；`oxlint` 0 errors / 0 warnings |
+| 本机 `localhost:8090` 热重载与真机实测 | `PUT .../plugins/plugin-ncm/reload` + `ego-browser` + 多源真实接口 | 通过 | 插件原地热重载 `STARTED`、后端日志 0 报错；`/console/tools/music`、`/uc/music`、`/music` 与首页 `/`（`window.MusicPlayer` / `NcmThemePlayer v1`）均正常加载且 0 断图；网易云/QQ/酷狗/飞牛 4 个真实绑定账号及三源搜索/取链/歌词实测均通过 |
+
 ## v1.0.12 基线与上游巡检对齐（#6）
 
 `v1.0.12` 在 `v1.0.11`（依赖与工程深度瘦身、`musicFinder` 封面票据签发与公开接口 IP 限流）的基础上，完成每周上游巡检（`#6`）收口：对齐 `qq-music-api v3.4.0`（放行 QQ 推荐偏好 30 天过期状态 `code == 1` 读写、统一清洗 QQ 专辑/歌手/歌单/榜单简介的 `<br>` 与 HTML 实体）；审计 `folia-major v0.8.4..v0.8.6` 共 175 笔提交，维持 `4bae38ec993a` 稳定隔离基线（零触碰仅授权官方版的 `FontStroke` 权重），精准移植多词封面占位符 Unicode 码点提取修复与 LRC 行首整秒/双括号/连续多时间戳兼容修复，并将 `.github/workflows/upstream-sentinel.yml` 更新至 `qq: v3.4.0`、`folia-major: 已审 v0.8.6`。

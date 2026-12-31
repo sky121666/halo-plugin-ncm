@@ -7,7 +7,6 @@ export type PositionEdits = Partial<Record<Layout, Point | null>>;
 export type Side = 'left' | 'right' | 'top' | 'bottom';
 
 export const layouts = ['wide', 'compact'] as const;
-export const defaultPosition: Point = {x: 1, y: 1};
 export const layoutFor = (width: number): Layout => width <= 520 ? 'compact' : 'wide';
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
 

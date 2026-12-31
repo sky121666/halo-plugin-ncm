@@ -39,8 +39,8 @@ function descriptor(serverId: string, bindingId: string, canWrite = true): HaloP
 
 function bind(serverId = 'nas-a', bindingId = 'binding-a', canWrite = true) {
     const desc = descriptor(serverId, bindingId, canWrite);
-    setHaloProviderDescriptors([desc]);
     setActivePrivacyScope('owner-a', { subsonic: { serverId, bindingId, authzEpoch: 0 } });
+    setHaloProviderDescriptors([desc]);
     return desc;
 }
 

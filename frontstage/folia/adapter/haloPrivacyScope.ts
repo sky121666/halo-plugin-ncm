@@ -339,12 +339,6 @@ export function getScopedLocalStorageKey(
     return owner === null ? baseKey : `${baseKey}::${owner}`;
 }
 
-export function isScopedCacheKey(rawKey: string, scope: HaloPrivacySnapshot = currentScope): boolean {
-    if (!haloRuntimeEnabled) return false;
-    if (rawKey.startsWith(HALO_SCOPE_PREFIX)) return false;
-    return classifyCacheKeyTier(rawKey, scope).tier !== 'device';
-}
-
 /** Prefix Tier-1 / Tier-2 keys with their respective Halo scope tag; Tier-3 device keys stay unscoped. */
 export function toScopedCacheKey(rawKey: string, scope: HaloPrivacySnapshot = currentScope): string {
     if (!haloRuntimeEnabled || rawKey.startsWith(HALO_SCOPE_PREFIX)) return rawKey;
@@ -406,43 +400,6 @@ export function unwrapScopedCacheKey(
 ): string | null {
     if (!haloRuntimeEnabled) return storedKey;
     return unwrapScopedCacheKeyForSnapshot(storedKey, scope);
-}
-
-export interface ScopedQueueEnvelope<T> {
-    scopeTag: string;
-    ownerKey: string;
-    savedAt: number;
-    items: T[];
-    activeIndex: number;
-    positionSec: number;
-}
-
-export function wrapQueueForCurrentScope<T>(
-    items: T[],
-    activeIndex: number,
-    positionSec: number,
-    scope: HaloPrivacySnapshot = currentScope,
-): ScopedQueueEnvelope<T> {
-    return {
-        scopeTag: buildScopeTag(scope),
-        ownerKey: scope.ownerKey,
-        savedAt: Date.now(),
-        items: items.slice(),
-        activeIndex,
-        positionSec,
-    };
-}
-
-/** Returns null if the persisted queue belongs to a different Halo user, binding, or revoked authzEpoch. */
-export function restoreQueueIfScopeMatches<T>(
-    envelope: unknown,
-    scope: HaloPrivacySnapshot = currentScope,
-): ScopedQueueEnvelope<T> | null {
-    if (!envelope || typeof envelope !== 'object') return null;
-    const candidate = envelope as Partial<ScopedQueueEnvelope<T>>;
-    if (typeof candidate.scopeTag !== 'string' || !Array.isArray(candidate.items)) return null;
-    if (candidate.scopeTag !== buildScopeTag(scope)) return null;
-    return candidate as ScopedQueueEnvelope<T>;
 }
 
 /** Throws if Halo user identity / binding / authzEpoch changed while a batch export (e.g. collectOnlineLyrics) ran. */

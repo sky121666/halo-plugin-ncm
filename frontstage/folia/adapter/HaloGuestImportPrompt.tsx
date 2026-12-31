@@ -35,7 +35,6 @@ import {
     useScratchpadStore,
     type ScratchpadEntry,
 } from '../stores/useScratchpadStore';
-import { setStoredString } from '../stores/storagePrimitives';
 import { setStatusMessage } from '../stores/useStatusMessageStore';
 import { hasHaloRuntimeConfig } from './haloApi';
 import { getHaloLibrarySyncSnapshot, triggerHaloLibrarySyncNow } from './haloLibrarySync';
@@ -289,11 +288,7 @@ export async function importGuestStashIntoCurrentOwner(): Promise<boolean> {
         if (merged.length !== current.length) {
             useScratchpadStore.setState({ entries: merged });
             try {
-                if (typeof window !== 'undefined' && window.localStorage) {
-                    window.localStorage.setItem(expectedScratchKey, JSON.stringify({ version: 1, entries: merged }));
-                } else {
-                    setStoredString(SCRATCHPAD_STORAGE_KEY, JSON.stringify({ version: 1, entries: merged }));
-                }
+                window.localStorage.setItem(expectedScratchKey, JSON.stringify({ version: 1, entries: merged }));
             } catch {
                 // ignore quota error
             }

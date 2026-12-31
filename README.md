@@ -1,7 +1,7 @@
 # 🎵 网抑云 · Halo 多音源音乐插件
 
 ![Halo](https://img.shields.io/badge/Halo-%E2%89%A5%202.28.1-111827?style=flat-square)
-![Version](https://img.shields.io/badge/Release-v1.0.12-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v1.0.13-2563EB?style=flat-square)
 ![Sources](https://img.shields.io/badge/%E5%8E%9F%E7%94%9F%E9%9F%B3%E6%BA%90-5%20%E5%A4%A7%E5%B9%B3%E5%8F%B0-0EA5E9?style=flat-square)
 ![Package](https://img.shields.io/badge/%E5%AE%89%E8%A3%85%E5%8C%85-~11%20MB-16A34A?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2B%20AGPL--3.0-475569?style=flat-square)
@@ -25,6 +25,15 @@
 | 🩵 **飞牛音乐 (fnOS)** (`fnmusic`) | 🔒 仅本人 | 🔒 仅本人已绑定可见 | 手动选源 / ID | 🔒 按当前查看者的绑定读取 | fnOS 账号密码（支持 FN Connect） | `Folia` · `LRC` · 纯文本 |
 
 OpenSubsonic / Navidrome 和飞牛由 Halo 接入。站点的 `GET /music/v1/providers` 提供逐项操作 `operations`、能力分组 `capabilities`、开关 `enabled` 与当前访问权限 `effective`。
+
+### v1.0.13 更新与升级
+
+> **要求 Halo >=2.28.1**，兼容从 `v1.0.12` 直接平滑升级，界面功能、视觉样式与对外接口契约零变化。
+
+- **全仓深度缺陷修复（57 项，含 10 项 P1）**　修复 `PreflightJobService` 并发映射递归更新风险、`AccountPoolService` 配额为 `0` 时的限额绕过与 `REBIND` 失配清理、`QqProvider` 主页账号串号异常被 `catch` 吞掉、`MusicFrontstageRouter` 歌单卡片空标题 NPE、`haloAuthFlows` 跨号描述符缓存守卫、`haloConfigSync` 切号状态同步、`haloFeaturedStore` 失败误锁 `loaded` 状态、`ConsoleProvidersView` 批量保存半提交，以及管理台/个人中心弹窗防重入、轮询错误退避、失败缓存毒化与小播放器监听器生命周期等 47 项 P2 稳定性问题，并补齐回归单测。
+- **全仓代码精简与死代码清理（161 项）**　移除 `HierarchicalCache`、`ui/src/api/client.ts` 遗留生成包装层、`haloPrivacyScope` 死队列封装等未引用代码，合并 `MusicUcEndpoint`、`haloConfigSync` 等重复样板逻辑（111 个文件净减 474 行，2,189 项自动化测试全绿）。
+
+[版本说明](https://github.com/sky121666/halo-plugin-ncm/releases/tag/v1.0.13) · [账号连接与站点管理](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.13/docs/站点管理.md) · [Folia Web 适配与验收](https://github.com/sky121666/halo-plugin-ncm/blob/v1.0.13/docs/Folia-Web-适配验收.md)
 
 ### v1.0.12 更新与升级
 

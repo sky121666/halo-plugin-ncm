@@ -73,12 +73,7 @@ class ThemeIndependentConsumerTest {
         var tickets = new MediaTicketService(MediaTicketService.randomKey(), clock);
         var access = new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock);
         var guard = new RequestGuard(fake.client(), null);
-        var settings = new MusicSettings(null) {
-            @Override public Mono<Frontstage> frontstage() { return Mono.just(Frontstage.DEFAULT); }
-            @Override public Mono<Player> player() { return Mono.just(Player.DEFAULT); }
-            @Override public Mono<Network> network() { return Mono.just(Network.DEFAULT); }
-            @Override public Mono<Ai> ai() { return Mono.just(new Ai(true, 10)); }
-        };
+        var settings = new MusicSettings(null);
 
         // 写入 2 条已发布 + 1 条草稿精选歌单
         var fp1 = new FeaturedPlaylist.Spec();

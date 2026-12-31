@@ -5,9 +5,10 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeSongCurrent } from '../../../src/components/app/playback/currentSong';
 import {
-    handleHaloDirectRoute, loadHaloPlaylistSongs, mapRawCatalogTracks, restoreHaloSharedPlaybackSession,
+    handleHaloDirectRoute, restoreHaloSharedPlaybackSession,
     saveHaloSharedPlaybackSnapshot, sharedTrackToSongResult, type HaloRuntimeBridgeOptions, type SharedMiniTrack,
 } from '../../../src/halo/haloDirectAndSession';
+import { loadHaloPlaylistSongs, mapRawCatalogTracks } from '../../../src/halo/haloPlaylistPlayback';
 import { serializeSongToLibraryTrack } from '../../../src/halo/haloLibrarySync';
 import { buildScopeTag, resetHaloPrivacyScopeForTests, setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
 import { mapTrack } from '../../../src/halo/haloProviderResources';

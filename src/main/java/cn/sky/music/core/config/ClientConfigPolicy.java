@@ -126,10 +126,6 @@ public class ClientConfigPolicy {
         while (it.hasNext()) {
             var e = it.next();
             String key = e.getKey();
-            if ("__proto__".equals(key) || "constructor".equals(key) || "prototype".equals(key)) {
-                ignored.add(key);
-                continue;
-            }
             FieldRule rule = fields.get(key);
             if (rule == null) {
                 ignored.add(key);

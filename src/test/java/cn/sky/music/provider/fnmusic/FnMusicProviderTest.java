@@ -23,6 +23,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -1037,7 +1038,9 @@ class FnMusicProviderTest {
     @Test
     void mapsInvalidArgumentsResponsesAndControlCharIdsToInvalidArgument() {
         CallerContext ctx = personalContext();
+        AtomicInteger httpCalls = new AtomicInteger();
         var provider = new FnMusicProvider(req -> {
+            httpCalls.incrementAndGet();
             if (req.url().contains("http400")) {
                 return Mono.just(new SafeHttpClient.Response(400, Map.of(), new byte[0]));
             }
@@ -1063,8 +1066,43 @@ class FnMusicProviderTest {
         assertThatThrownBy(() -> provider.getPlaylist(ctx, "http400", 0, 10).block())
             .isInstanceOfSatisfying(MusicException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
+
+        int callsBeforeLocalReject = httpCalls.get();
         assertThatThrownBy(() -> provider.getAlbum(ctx, "bad\nid").block())
             .isInstanceOfSatisfying(MusicException.class,
                 e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.INVALID_ARGUMENT));
+        assertThat(httpCalls.get()).isEqualTo(callsBeforeLocalReject);
+    }
+
+    @Test
+    void loadsMultiPagePlaylistsWithoutTotalAndMapsUppercaseAlbumGuid() {
+        CallerContext ctx = personalContext();
+        var provider = new FnMusicProvider(req -> {
+            if (req.url().endsWith("/playlist/list")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[{"guid":"pl-1","name":"P1"},{"guid":"pl-2","name":"P2"}]}}
+                    """);
+            }
+            if (req.url().contains("/playlist/list?page=2&size=2")) {
+                return jsonOk("""
+                    {"code":0,"data":{"list":[{"guid":"pl-3","name":"P3"}]}}
+                    """);
+            }
+            if (req.url().contains("tr-1")) {
+                return jsonOk("""
+                    {"code":0,"data":{"guid":"tr-1","title":"OnlyUpperGuid","albumGUID":"al-upper-1"}}
+                    """);
+            }
+            return jsonOk("{\"code\":0,\"data\":{\"total\":0}}");
+        }, Instant::now);
+
+        var playlists = provider.getUserPlaylists(ctx).block();
+        assertThat(playlists).extracting(p -> p.ref().itemId()).contains("pl-1", "pl-2", "pl-3");
+
+        var tracks = provider.getTracks(ctx, List.of("tr-1")).block();
+        assertThat(tracks).singleElement().satisfies(track -> {
+            assertThat(track.album()).isNotNull();
+            assertThat(track.album().ref().itemId()).isEqualTo("al-upper-1");
+        });
     }
 }

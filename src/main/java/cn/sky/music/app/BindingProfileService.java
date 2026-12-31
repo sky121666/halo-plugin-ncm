@@ -30,10 +30,6 @@ final class BindingProfileService {
     private final RequestGuard guard;
     private final BindingNotificationService notifications;
 
-    BindingProfileService(AccountPoolService pools, V1SecretStore secrets, MusicAccessService access, RequestGuard guard) {
-        this(pools, secrets, access, guard, null);
-    }
-
     BindingProfileService(
         AccountPoolService pools,
         V1SecretStore secrets,

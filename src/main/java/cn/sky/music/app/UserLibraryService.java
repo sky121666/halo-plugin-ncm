@@ -291,7 +291,13 @@ public class UserLibraryService {
                 }
 
                 var byId = new LinkedHashMap<String, UserLibraryManifest.PlaylistHeader>();
-                for (var stored : spec.getPlaylists()) byId.put(stored.getId(), stored);
+                if (spec.getPlaylists() != null) {
+                    for (var stored : spec.getPlaylists()) {
+                        if (stored != null && stored.getId() != null) {
+                            byId.put(stored.getId(), stored);
+                        }
+                    }
+                }
                 for (var header : incomingPlaylists) {
                     var stored = byId.get(header.getId());
                     header.setRevision(stored == null ? 0 : stored.getRevision());
@@ -759,7 +765,6 @@ public class UserLibraryService {
         }
         List<UserLibraryManifest.PlaylistHeader> out = new ArrayList<>(arr.size());
         Set<String> seenIds = new LinkedHashSet<>();
-        boolean sawFavorite = false;
         for (JsonNode item : arr) {
             if (!item.isObject()) {
                 throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Each playlist header must be an object");
@@ -776,17 +781,10 @@ public class UserLibraryService {
                 throw new MusicException(MusicErrorCode.INVALID_ARGUMENT,
                     "Only playlist id 'favorites' may set isFavorite=true");
             }
-            boolean isFav = isFavId;
-            if (isFav) {
-                if (sawFavorite) {
-                    throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "At most one favorite playlist allowed");
-                }
-                sawFavorite = true;
-            }
             UserLibraryManifest.PlaylistHeader h = new UserLibraryManifest.PlaylistHeader();
             h.setId(id);
             h.setName(clampClean(item.path("name").asText(""), 128));
-            h.setFavorite(isFav);
+            h.setFavorite(isFavId);
             h.setRank(readFiniteDouble(item.get("rank"), 1024.0, "playlists[].rank"));
             h.setTrackCount(0);
             h.setRevision(0L);

@@ -104,33 +104,19 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
     private volatile CachedPublicClient publicClient;
 
     public SafeHttpClientImpl(Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup) {
-        this(serverPolicyLookup, () -> Mono.just(""));
-    }
-
-    public SafeHttpClientImpl(
-        Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup,
-        Supplier<Mono<String>> outboundProxySupplier
-    ) {
-        this.serverPolicyLookup = serverPolicyLookup;
-        this.outboundProxySupplier = outboundProxySupplier == null
-            ? () -> Mono.just(OutboundProxy.NONE)
-            : () -> outboundProxySupplier.get()
-                .defaultIfEmpty("")
-                .map(raw -> new OutboundProxy(raw, "", ""));
-        this.publicClient = createPublicClient(OutboundProxy.NONE);
+        this(serverPolicyLookup, null);
     }
 
     public static SafeHttpClientImpl withProxyConfig(
         Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup,
         Supplier<Mono<OutboundProxy>> proxyConfigSupplier
     ) {
-        return new SafeHttpClientImpl(serverPolicyLookup, proxyConfigSupplier, true);
+        return new SafeHttpClientImpl(serverPolicyLookup, proxyConfigSupplier);
     }
 
     private SafeHttpClientImpl(
         Function<String, Mono<ServerTrustPolicy>> serverPolicyLookup,
-        Supplier<Mono<OutboundProxy>> proxyConfigSupplier,
-        boolean typed
+        Supplier<Mono<OutboundProxy>> proxyConfigSupplier
     ) {
         this.serverPolicyLookup = serverPolicyLookup;
         this.outboundProxySupplier = proxyConfigSupplier == null
@@ -261,7 +247,12 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
             .maxIdleTime(Duration.ofSeconds(60))
             .maxLifeTime(Duration.ofMinutes(5))
             .build();
-        return new CachedPublicClient(proxySpec, pool, buildClient(pool, PUBLIC_ONLY, proxySpec));
+        try {
+            return new CachedPublicClient(proxySpec, pool, buildClient(pool, PUBLIC_ONLY, proxySpec));
+        } catch (RuntimeException e) {
+            pool.disposeLater().subscribe(null, err -> { /* ignore */ });
+            throw e;
+        }
     }
 
     @Override
@@ -472,7 +463,7 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
                 });
         }
 
-        if (policy.spkiSha256Pins() != null && !policy.spkiSha256Pins().isEmpty()) {
+        if (!policy.spkiSha256Pins().isEmpty()) {
             try {
                 SslContext ssl = SslContextBuilder.forClient()
                     .trustManager(SafeNetworkGuard.createTrustManager(policy.spkiSha256Pins()))
@@ -532,7 +523,8 @@ public class SafeHttpClientImpl implements MusicProvider.SafeHttpClient {
         if (host == null || host.isBlank()) {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Outbound proxy URL must include host");
         }
-        int port = p.getPort() > 0 ? p.getPort() : (scheme.startsWith("socks") ? 1080 : 8080);
+        int rawPort = p.getPort();
+        int port = rawPort == -1 ? (scheme.startsWith("socks") ? 1080 : 8080) : rawPort;
         if (port <= 0 || port > 65535) {
             throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid outbound proxy port");
         }

@@ -300,8 +300,7 @@ export function createHaloOnlineProvider(
     const providerId = desc.id;
     const policy = getHaloSourcePolicy(providerId);
     registerHaloProviderBadgeColor(providerId, desc.badge?.color || '#2563EB');
-    const caps = new Set(desc.capabilities ?? []);
-    const operations = desc.operations ? new Set(desc.operations) : null;
+    const operations = new Set(desc.operations ?? []);
     const defaultServerId = desc.effective?.serverId ?? null;
     const cfg = getHaloRuntimeConfig();
     const ownerKey = desc.effective?.ownerKey ?? cfg.ownerKey;
@@ -328,17 +327,7 @@ export function createHaloOnlineProvider(
         round: HaloQrRound; qrUrl: string; qrImageDataUrl: string; controller: AbortController;
     }>();
 
-    // Older plugin servers do not publish operations. Keep their established entry points and response shapes.
-    const legacyFamilies: Record<string, string> = {
-        AUTH: 'AUTH', PLAYBACK: 'PLAYBACK', LYRICS: 'LYRICS',
-        TRACK_DETAIL: 'CATALOG', PLAYLIST_DETAIL: 'CATALOG', PLAYLIST_TRACKS: 'CATALOG',
-        ALBUM_DETAIL: 'CATALOG', ALBUM_TRACKS: 'CATALOG', ARTIST_DETAIL: 'CATALOG',
-        SEARCH_TRACKS: 'SEARCH', SEARCH_ALBUMS: 'SEARCH', SEARCH_PLAYLISTS: 'SEARCH', EXPLORE_HOME: 'EXPLORE',
-        PROFILE: 'LIBRARY_READ', USER_PLAYLISTS: 'LIBRARY_READ', SAVED_ALBUMS: 'LIBRARY_READ', LIKED_TRACK_IDS: 'LIBRARY_READ',
-        TRACK_LIKE: 'LIBRARY_WRITE', PLAYLIST_CREATE: 'LIBRARY_WRITE', PLAYLIST_ADD_TRACKS: 'LIBRARY_WRITE',
-        PLAYLIST_REMOVE_TRACKS: 'LIBRARY_WRITE', PLAYLIST_SUBSCRIBE: 'LIBRARY_WRITE',
-    };
-    const supports = (operation: string) => desc.enabled && (operations?.has(operation) ?? caps.has(legacyFamilies[operation] ?? ''));
+    const supports = (operation: string) => desc.enabled && operations.has(operation);
     const readOperation = (operation: string) => canReadPersonalCatalog && supports(operation);
     const writeOperation = (operation: string) => readOperation(operation) && desc.effective.canWrite;
     const unsupported = (operation: string) => new OnlineProviderError('unsupported', `${providerId}: ${operation}`, providerId);
@@ -369,14 +358,14 @@ export function createHaloOnlineProvider(
         if (!latestBound) throw rebinding();
         const bindingId = latestBindingId;
         const params = new URLSearchParams(query);
-        if (defaultServerId && operations) params.set('serverId', defaultServerId);
-        if (bindingId && operations) params.set('expectedBindingId', bindingId);
+        if (defaultServerId) params.set('serverId', defaultServerId);
+        if (bindingId) params.set('expectedBindingId', bindingId);
         const result = await request<T>(ucProviderBase, `/me/${view}`, params, { ...init, headers: ownerHeaders(), cache: 'no-store', redirect: 'manual' });
         if (!latestBound || bindingId !== latestBindingId) throw rebinding();
         return result;
     };
     const read = <T>(path: string, query?: HaloQuery, extraHeaders?: Record<string, string>) => {
-        const alreadyBound = operations && canReadPersonalCatalog && latestBound && path !== `/explore/${providerPath}`;
+        const alreadyBound = canReadPersonalCatalog && latestBound && path !== `/explore/${providerPath}`;
         const params = new URLSearchParams(query);
         if (alreadyBound && latestBindingId) params.set('expectedBindingId', latestBindingId);
         let init: RequestInit | undefined;
@@ -396,7 +385,7 @@ export function createHaloOnlineProvider(
         const personalPlaylist = prefersPublicPlaylist && (data?.isPrivate === true
             || (typeof input === 'object' && input !== null && 'isOwned' in input && input.isOwned === true));
         const preferBinding = !prefersPublicPlaylist || !canReadPublicCatalog;
-        const useBinding = Boolean(preferBinding && operations && canReadPersonalCatalog && latestBound && latestBindingId
+        const useBinding = Boolean(preferBinding && canReadPersonalCatalog && latestBound && latestBindingId
             && ref.serverId === defaultServerId);
         const isPrivate = useBinding || ref.kind === 'CLOUD_TRACK' || typeof storedBinding === 'string' || personalPlaylist;
         const bindingId = latestBindingId;
@@ -802,7 +791,6 @@ export function createHaloOnlineProvider(
     const parts = createHaloCatalog({
         providerId,
         serverId: defaultServerId,
-        legacy: operations === null,
         canSearch: searchAllowedBySite && (canReadPublicCatalog || canReadPersonalCatalog),
         canReadCatalog,
         canExplore: canReadPublicCatalog || (canReadPersonalCatalog && supports('EXPLORE_FEED')),
@@ -816,7 +804,6 @@ export function createHaloOnlineProvider(
     const personal = createHaloPersonalLibrary({
         providerId,
         serverId: defaultServerId,
-        legacy: operations === null,
         preferenceEntries: desc.recommendationPreferenceEntries,
         get cloudPlaybackEnabled() { return cloudPlaybackEnabled; },
         cloudTrackDelivery: desc.cloudTrackDelivery,
@@ -912,7 +899,7 @@ export function createHaloOnlineProvider(
             userPlaylists: readOperation('USER_PLAYLIST_PAGE') || readOperation('USER_PLAYLISTS'),
             playlists: Boolean(catalog.getPlaylistTracks),
             albums: Boolean(catalog.getAlbumTracks),
-            artists: Boolean(catalog.getArtistDetail && (catalog.getArtistSongs || !operations)),
+            artists: Boolean(catalog.getArtistDetail && catalog.getArtistSongs),
             songDetail: hasSongDetail,
             recommendations: Boolean(recommendationMethods && (
                 recommendationMethods.getDailySongs || recommendationMethods.getPersonalFm || recommendationMethods.getRecommendedCollections

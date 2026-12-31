@@ -84,17 +84,6 @@ public class MusicMaintenanceScheduler {
         this(registry, poolService, client, null, null, null, null);
     }
 
-    MusicMaintenanceScheduler(
-        ProviderRegistry registry,
-        AccountPoolService poolService,
-        ReactiveExtensionClient client,
-        V1SecretStore secretStore,
-        MusicProvider.MusicClock clock,
-        BindingNotificationService notifications
-    ) {
-        this(registry, poolService, client, secretStore, clock, notifications, new MusicSettings(null));
-    }
-
     @Autowired
     public MusicMaintenanceScheduler(
         ProviderRegistry registry,
@@ -185,7 +174,7 @@ public class MusicMaintenanceScheduler {
                             .toList();
                         return Flux.fromIterable(retired);
                     })
-                    .concatMap(srvId -> drainServerUntilEmpty(providerId, srvId, 10))
+                    .concatMap(srvId -> poolService.drainRetiredServerUpTo(providerId, srvId, RETIRE_BATCH_SIZE, 10))
                     .reduce(0, Integer::sum)
                     .onErrorReturn(0);
                 Mono<Integer> sweepEphemeral = poolService.sweepStaleEphemeralSecrets(providerId)
@@ -298,26 +287,32 @@ public class MusicMaintenanceScheduler {
                         return devMono.flatMap(devFields -> {
                             var ctx = CallerContext.user(ownerKey, binding.getBindingId(), binding.getServerId(),
                                 resolvedUrl, null, credFields, devFields);
-                            return library.getProfile(ctx).timeout(PROBE_TIMEOUT);
+                            return library.getProfile(ctx).timeout(PROBE_TIMEOUT)
+                                .flatMap(profile -> {
+                                    String expected = binding.getAccountId();
+                                    if (profile.accountId() == null || profile.accountId().isBlank()
+                                        || expected != null && !expected.isBlank() && !expected.equals(profile.accountId())) {
+                                        probeBackoff.put(key, clock.now().plus(TRANSIENT_PROBE_BACKOFF));
+                                        return Mono.just(0);
+                                    }
+                                    ProfileSummary summary = new ProfileSummary();
+                                    summary.setNickname(profile.nickname());
+                                    summary.setAvatarUrl(profile.avatarUrl());
+                                    probeBackoff.remove(key);
+                                    return poolService.recordBindingVerified(
+                                        providerId, ownerKey, binding.getBindingId(), summary, Duration.ZERO)
+                                        .thenReturn(1);
+                                })
+                                .switchIfEmpty(Mono.fromSupplier(() -> {
+                                    probeBackoff.put(key, clock.now().plus(TRANSIENT_PROBE_BACKOFF));
+                                    return 0;
+                                }));
                         });
                     })
-                    .switchIfEmpty(Mono.defer(() -> markExpiredAndNotify(provider, ownerKey, binding)
-                        .then(Mono.empty())))
-                    .flatMap(profile -> {
-                        String expected = binding.getAccountId();
-                        if (profile == null || profile.accountId() == null || profile.accountId().isBlank()
-                            || expected != null && !expected.isBlank() && !expected.equals(profile.accountId())) {
-                            probeBackoff.put(key, clock.now().plus(TRANSIENT_PROBE_BACKOFF));
-                            return Mono.just(0);
-                        }
-                        ProfileSummary summary = new ProfileSummary();
-                        summary.setNickname(profile.nickname());
-                        summary.setAvatarUrl(profile.avatarUrl());
+                    .switchIfEmpty(Mono.defer(() -> {
                         probeBackoff.remove(key);
-                        return poolService.recordBindingVerified(
-                            providerId, ownerKey, binding.getBindingId(), summary, Duration.ZERO)
-                            .thenReturn(1);
-                    })
+                        return markExpiredAndNotify(provider, ownerKey, binding).thenReturn(1);
+                    }))
                     .onErrorResume(error -> {
                         if (error instanceof MusicException musicError
                             && musicError.errorCode() == MusicErrorCode.REBIND_REQUIRED) {
@@ -384,13 +379,5 @@ public class MusicMaintenanceScheduler {
             return Mono.just(0);
         }
         return orphanSweep.run();
-    }
-
-    private Mono<Integer> drainServerUntilEmpty(String providerId, String serverId, int maxRounds) {
-        if (maxRounds <= 0) return Mono.just(0);
-        return poolService.drainRetiredServerBatch(providerId, serverId, RETIRE_BATCH_SIZE)
-            .flatMap(n -> n < RETIRE_BATCH_SIZE
-                ? Mono.just(n)
-                : drainServerUntilEmpty(providerId, serverId, maxRounds - 1).map(rest -> n + rest));
     }
 }

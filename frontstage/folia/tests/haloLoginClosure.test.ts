@@ -48,7 +48,7 @@ const pastedCookie = `Cookie: extra=omit; ${sessionCookie}; tracking=omit`;
 const descriptor = (id: string, authFlows = id === 'qq' ? [qq, wechat] : [netease]): HaloProviderDescriptorDto => ({
     id, authFlows, displayName: id, order: 10, enabled: true, badge: { glyph: 'Q', color: '#16A34A' },
     playbackSurface: 'audio', accessModel: 'PUBLIC_GUEST_AND_ACCOUNT', serverModel: 'FIXED_UPSTREAM',
-    capabilities: ['AUTH'], lyricFormats: [], supportsGuestPreflight: false,
+    capabilities: ['AUTH'], operations: ['AUTH'], lyricFormats: [], supportsGuestPreflight: false,
     effective: { ownerKey, canBind: true, bound: false, canPublicRead: true, canWrite: false },
 });
 const announcement = (id: string, flows?: HaloAuthFlowDto[]) => Response.json({

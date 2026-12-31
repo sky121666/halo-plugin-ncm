@@ -90,9 +90,6 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) List<ProviderView> items,
         String ownerKey
     ) {
-        public ProviderListResponse(List<ProviderView> items) {
-            this(items, null);
-        }
     }
 
     @Schema(name = "MusicTrafficSummary")
@@ -977,17 +974,6 @@ public final class MusicApiDtos {
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean showLocalTab,
         @JsonInclude(JsonInclude.Include.NON_NULL) String darkIcon
     ) {
-        public BrandingResponse(
-            String title,
-            String subtitle,
-            String icon,
-            boolean pageEnabled,
-            String defaultHomeTab,
-            boolean showMyPlaylistsTab,
-            boolean showLocalTab
-        ) {
-            this(title, subtitle, icon, pageEnabled, defaultHomeTab, showMyPlaylistsTab, showLocalTab, null);
-        }
     }
 
     @Schema(name = "MusicLibraryDeleteResponse")

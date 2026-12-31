@@ -111,11 +111,6 @@ export async function loadFoliaSiteDefaultsWithMeta(): Promise<{
     }
 }
 
-export async function loadFoliaSiteDefaults(): Promise<Record<string, unknown>> {
-    const res = await loadFoliaSiteDefaultsWithMeta();
-    return res.config;
-}
-
 export async function saveFoliaSiteDefaults(
     config: Record<string, unknown>,
     expectedRevision: number,
@@ -468,6 +463,59 @@ function debouncePersonalPush(ownerAtSchedule: string, genAtSchedule: number): v
     }
 }
 
+function hydrateConfigSnapshot(params: {
+    ownerKey: string;
+    isAuthed: boolean;
+    syncEnabled: boolean;
+    siteRes: { revision: number; hasPrevious: boolean; config: Record<string, unknown> };
+    personalRes: { revision: number; config: Record<string, unknown> } | null;
+    extraSnapshot?: Partial<HaloConfigSyncSnapshot>;
+}): { shouldFlushPending: boolean } {
+    const { ownerKey, isAuthed, syncEnabled, siteRes, personalRes, extraSnapshot } = params;
+    if (Object.keys(siteRes.config).length > 0 && (!isAuthed || !syncEnabled || !personalRes || personalRes.revision === 0)) {
+        applyWithoutLoop(siteRes.config);
+    }
+
+    const pending = readPendingDraft(ownerKey);
+    if (isAuthed && pending && (!syncEnabled || !personalRes)) applyWithoutLoop(pending);
+    personalReadRequired = isAuthed && !personalRes;
+    const stale = Boolean(pending && (personalRes ? draftRevision(ownerKey) !== personalRes.revision : draftRevision(ownerKey) === null));
+    if (isAuthed && syncEnabled && personalRes && driver) {
+        const merged = { ...siteRes.config, ...personalRes.config };
+        if (pending) {
+            applyWithoutLoop({ ...merged, ...pending });
+            lastSyncedConfig = sanitizeLocalFoliaConfig(merged, false);
+        } else {
+            applyWithoutLoop(merged);
+            lastSyncedConfig = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
+        }
+    }
+
+    updateSnapshot({
+        authenticated: isAuthed,
+        syncEnabled,
+        personalRevision: personalRes?.revision ?? 0,
+        hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
+        status: isAuthed && syncEnabled ? (stale ? 'conflict' : !personalRes ? 'error' : pending ? 'pending' : 'saved') : 'local',
+        message: !isAuthed
+            ? '未登录 Halo，设置保存在当前浏览器。'
+            : !syncEnabled
+                ? '云同步已关闭，本机修改不会上传。'
+                : !personalRes ? '无法读取云端配置，本机修改已保留。'
+                : stale ? CONFLICT_HINT : pending
+                    ? '检测到未上传的本机修改，正在重试…'
+                    : (personalRes?.revision ?? 0) > 0
+                        ? '已与云端同步。'
+                        : '已继承站点默认设置，修改后将自动同步。',
+        siteRevision: siteRes.revision,
+        siteHasPrevious: siteRes.hasPrevious,
+        siteDefaults: siteRes.config,
+        ...extraSnapshot,
+    });
+
+    return { shouldFlushPending: Boolean(isAuthed && syncEnabled && personalRes && pending && !stale) };
+}
+
 export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): Promise<{
     defaults: Record<string, unknown>;
     personal: { revision: number; config: Record<string, unknown> } | null;
@@ -500,50 +548,19 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
         return { defaults: siteRes.config, personal: null };
     }
     const isAuthed = rt.authenticated || personalRes !== null;
-
-    if (Object.keys(siteRes.config).length > 0 && (!isAuthed || !syncEnabled || !personalRes || personalRes.revision === 0)) {
-        applyWithoutLoop(siteRes.config);
-    }
-
-    const pending = readPendingDraft(ownerAtStart);
-    if (isAuthed && pending && (!syncEnabled || !personalRes)) applyWithoutLoop(pending);
-    personalReadRequired = isAuthed && !personalRes;
-    const stale = pending && (personalRes ? draftRevision(ownerAtStart) !== personalRes.revision : draftRevision(ownerAtStart) === null);
-    if (isAuthed && syncEnabled && personalRes) {
-        const merged = { ...siteRes.config, ...personalRes.config };
-        if (pending) {
-            applyWithoutLoop({ ...merged, ...pending });
-            lastSyncedConfig = sanitizeLocalFoliaConfig(merged, false);
-        } else {
-            applyWithoutLoop(merged);
-            lastSyncedConfig = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
-        }
-    }
-
-    updateSnapshot({
-        authenticated: isAuthed,
-        isAdmin: rt.isAdmin,
+    const { shouldFlushPending } = hydrateConfigSnapshot({
+        ownerKey: ownerAtStart,
+        isAuthed,
         syncEnabled,
-        personalRevision: personalRes?.revision ?? 0,
-        hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
-        status: isAuthed && syncEnabled ? (stale ? 'conflict' : !personalRes ? 'error' : pending ? 'pending' : 'saved') : 'local',
-        message: !isAuthed
-            ? '未登录 Halo，设置保存在当前浏览器。'
-            : !syncEnabled
-                ? '云同步已关闭，本机修改不会上传。'
-                : !personalRes ? '无法读取云端配置，本机修改已保留。'
-                : stale ? CONFLICT_HINT : pending
-                    ? '检测到未上传的本机修改，正在重试…'
-                    : (personalRes?.revision ?? 0) > 0
-                        ? '已与云端同步。'
-                        : '已继承站点默认设置，修改后将自动同步。',
-        siteStatus: 'ready',
-        siteMessage: siteRes.revision > 0
-            ? `当前已发布第 ${siteRes.revision} 版站点默认（供游客与未保存个人配置的用户继承）。`
-            : '尚未发布站点默认，游客将使用 Folia 内置默认。',
-        siteRevision: siteRes.revision,
-        siteHasPrevious: siteRes.hasPrevious,
-        siteDefaults: siteRes.config,
+        siteRes,
+        personalRes,
+        extraSnapshot: {
+            isAdmin: rt.isAdmin,
+            siteStatus: 'ready',
+            siteMessage: siteRes.revision > 0
+                ? `当前已发布第 ${siteRes.revision} 版站点默认（供游客与未保存个人配置的用户继承）。`
+                : '尚未发布站点默认，游客将使用 Folia 内置默认。',
+        },
     });
 
     driverUnsub = driver.subscribe(() => {
@@ -561,7 +578,7 @@ export async function initHaloConfigSyncDriver(hooks: FoliaConfigDriverHooks): P
         });
     }
 
-    if (isAuthed && syncEnabled && personalRes && pending && !stale) {
+    if (shouldFlushPending) {
         void flushPersonalPush(false);
     }
 
@@ -624,44 +641,14 @@ export async function handleHaloConfigSyncOwnerChange(nextOwnerKey: string): Pro
     ]);
     if (!isConfigSessionStill(normalized, genAtStart)) return;
 
-    const isAuthed = personalRes !== null;
-    const pending = readPendingDraft(normalized);
-    const stale = pending && draftRevision(normalized) !== personalRes?.revision;
-    if (Object.keys(siteRes.config).length > 0 && (!isAuthed || !syncEnabled || !personalRes || personalRes.revision === 0)) {
-        applyWithoutLoop(siteRes.config);
-    }
-    if (isAuthed && pending && (!syncEnabled || !personalRes)) applyWithoutLoop(pending);
-    if (isAuthed && syncEnabled && personalRes) {
-        const merged = { ...siteRes.config, ...personalRes.config };
-        if (pending) {
-            applyWithoutLoop({ ...merged, ...pending });
-            lastSyncedConfig = sanitizeLocalFoliaConfig(merged, false);
-        } else {
-            applyWithoutLoop(merged);
-            lastSyncedConfig = sanitizeLocalFoliaConfig(driver.readCurrent(), false);
-        }
-    }
-    updateSnapshot({
-        authenticated: isAuthed,
+    const { shouldFlushPending } = hydrateConfigSnapshot({
+        ownerKey: normalized,
+        isAuthed: true,
         syncEnabled,
-        personalRevision: personalRes?.revision ?? 0,
-        hasPersonalCloud: (personalRes?.revision ?? 0) > 0,
-        status: isAuthed && syncEnabled ? (stale ? 'conflict' : !personalRes ? 'error' : pending ? 'pending' : 'saved') : 'local',
-        message: !isAuthed
-            ? '未登录 Halo，设置保存在当前浏览器。'
-            : !syncEnabled
-                ? '云同步已关闭，本机修改不会上传。'
-                : !personalRes ? '无法读取云端配置，本机修改已保留。'
-                : stale ? CONFLICT_HINT : pending
-                    ? '检测到未上传的本机修改，正在重试…'
-                    : (personalRes?.revision ?? 0) > 0
-                        ? '已与云端同步。'
-                        : '已继承站点默认设置，修改后将自动同步。',
-        siteRevision: siteRes.revision,
-        siteHasPrevious: siteRes.hasPrevious,
-        siteDefaults: siteRes.config,
+        siteRes,
+        personalRes,
     });
-    if (isAuthed && syncEnabled && personalRes && pending && !stale) {
+    if (shouldFlushPending) {
         void flushPersonalPush(false);
     }
 }
@@ -747,6 +734,7 @@ export async function resetMyCloudConfig(expectedRevision = snapshot.personalRev
     try {
         await clearMyFoliaConfig(expectedRevision, ownerAtStart);
         if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;
+        personalReadRequired = false;
         writePendingDraft(null, ownerAtStart);
         const siteRes = await loadFoliaSiteDefaultsWithMeta();
         if (!isConfigSessionStill(ownerAtStart, genAtStart)) return;

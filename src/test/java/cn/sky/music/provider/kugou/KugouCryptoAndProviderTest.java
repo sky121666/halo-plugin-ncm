@@ -315,10 +315,6 @@ class KugouCryptoAndProviderTest {
             .isEqualTo("6b98ed87b3e5d15b99562a1710c72aa7");
         assertThat(KugouCrypto.signatureAndroidParams(params, body, true))
             .isEqualTo("9e5434aa200da81a6e14df2e79044ebd");
-        assertThat(KugouCrypto.signatureRegisterParams(params))
-            .isEqualTo("ad0bcb628f83d189170e9f422c4b22f0");
-        assertThat(KugouCrypto.signParams(params, body))
-            .isEqualTo("6de3d38e58d703bec5d43a52ef73e530");
         assertThat(KugouCrypto.signParamsKey("1700000000", "1005", "20489", false))
             .isEqualTo("a1f65b6a8fe7e191521406ce8661ae02");
         assertThat(KugouCrypto.signParamsKey("1700000000", "3116", "10518", true))

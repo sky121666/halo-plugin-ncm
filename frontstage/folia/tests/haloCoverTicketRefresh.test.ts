@@ -84,7 +84,6 @@ const pageOf = (all: SongResult[], limit: number, offset: number): OmniPage<Song
 type Harness = {
     deps: OnlineCollectionResourceDeps;
     pages: Array<{ offset: number; limit: number }>;
-    writes: Array<{ tracks: SongResult[] }>;
 };
 
 const harness = (
@@ -94,10 +93,8 @@ const harness = (
     overrides: Partial<OnlineCollectionResourceDeps> = {},
 ): Harness => {
     const pages: Harness['pages'] = [];
-    const writes: Harness['writes'] = [];
     return {
         pages,
-        writes,
         deps: {
             getCollectionTracks: vi.fn(async (_collection, page) => {
                 pages.push({ offset: page.offset, limit: page.limit });
@@ -107,9 +104,7 @@ const harness = (
             getPersonalFm: vi.fn(async () => []),
             getDailySongs: vi.fn(async () => []),
             readCache: vi.fn(async () => cache),
-            writeCache: vi.fn(async (_key, tracks) => {
-                writes.push({ tracks });
-            }),
+            writeCache: vi.fn(async () => {}),
             wait: async () => {},
             now,
             ...overrides,

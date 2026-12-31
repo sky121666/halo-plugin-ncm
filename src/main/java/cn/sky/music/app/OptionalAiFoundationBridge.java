@@ -58,10 +58,6 @@ public final class OptionalAiFoundationBridge {
         return SdkDelegate.generateTheme(extensions, modelName, title, snippet, pureMusic);
     }
 
-    public static Mono<Object> generateSegmentation(ExtensionGetter extensions, List<String> lines) {
-        return generateSegmentation(extensions, null, lines);
-    }
-
     public static Mono<Object> generateSegmentation(
         ExtensionGetter extensions,
         String modelName,

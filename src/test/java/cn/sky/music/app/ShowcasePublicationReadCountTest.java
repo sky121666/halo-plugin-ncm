@@ -87,7 +87,7 @@ class ShowcasePublicationReadCountTest {
 
         var playlistRef = new ResourceRef("subsonic", serverId, ResourceKind.PLAYLIST, PLAYLIST_ID);
         var mediaRef = new ResourceRef("subsonic", serverId, ResourceKind.MEDIA, FIRST_TRACK);
-        var auth = access.resolvePlaybackOrRead("subsonic", serverId, anonymous(), false, true, playlistRef).block();
+        var auth = access.resolvePlaybackOrRead("subsonic", serverId, RequestGuard.ResolvedCaller.anonymous(), false, true, playlistRef).block();
         assertThat(auth).isNotNull();
         assertThat(access.readPlaylist(auth, playlistRef, catalog(), 0, 1).block()).isNotNull();
         // 首次读取还没有成员快照：范围检查和分页读取各需要一次发布清单。
@@ -97,7 +97,7 @@ class ShowcasePublicationReadCountTest {
         publicationListAlls.set(0);
         publicationFetches.set(0);
         // 热路径：成员快照命中后只按 publication name 点读发布记录，不整表 listAll。
-        assertThat(access.resolvePlaybackOrRead("subsonic", serverId, anonymous(), false, true, mediaRef).block())
+        assertThat(access.resolvePlaybackOrRead("subsonic", serverId, RequestGuard.ResolvedCaller.anonymous(), false, true, mediaRef).block())
             .isNotNull();
         assertThat(publicationListAlls.get()).isZero();
         assertThat(publicationFetches.get()).isEqualTo(1);
@@ -113,7 +113,7 @@ class ShowcasePublicationReadCountTest {
         publicationListAlls.set(0);
         publicationFetches.set(0);
         assertThatThrownBy(() -> access.resolvePlaybackOrRead(
-            "subsonic", serverId, anonymous(), false, true, mediaRef).block())
+            "subsonic", serverId, RequestGuard.ResolvedCaller.anonymous(), false, true, mediaRef).block())
             .isInstanceOf(MusicException.class)
             .satisfies(err -> assertThat(((MusicException) err).errorCode()).isEqualTo(MusicErrorCode.FORBIDDEN));
         assertThat(publicationFetches.get()).isGreaterThanOrEqualTo(1);
@@ -125,7 +125,7 @@ class ShowcasePublicationReadCountTest {
         assertThat(access.readPlaylist(auth, playlistRef, catalog(), 0, 1).block()).isNotNull();
         publicationListAlls.set(0);
         publicationFetches.set(0);
-        assertThat(access.resolvePlaybackOrRead("subsonic", serverId, anonymous(), false, true, mediaRef).block())
+        assertThat(access.resolvePlaybackOrRead("subsonic", serverId, RequestGuard.ResolvedCaller.anonymous(), false, true, mediaRef).block())
             .isNotNull();
         assertThat(publicationListAlls.get()).isZero();
         assertThat(publicationFetches.get()).isEqualTo(1);
@@ -133,10 +133,6 @@ class ShowcasePublicationReadCountTest {
 
     private CatalogCapability catalog() {
         return registry.require("subsonic").capability(CatalogCapability.class).orElseThrow();
-    }
-
-    private static RequestGuard.ResolvedCaller anonymous() {
-        return RequestGuard.ResolvedCaller.anonymous();
     }
 
     private void registerShowcase(String serverId) {

@@ -38,7 +38,6 @@ public final class NeteaseCrypto {
 
     private static final String IV = "0102030405060708";
     private static final String PRESET_KEY = "0CoJUm6Qyw8W8jud";
-    private static final String LINUXAPI_KEY = "rFgB&h#%2?^eDg:Q";
     private static final String EAPI_KEY = "e82ckenh8dichen8";
     private static final byte[] XEAPI_STATIC_KEY = HexFormat.of()
         .parseHex("ab1d5a430f6bb04a3f01e81ddd72bd916d5ce591248ac128714806d7f8fb1b84");
@@ -139,10 +138,6 @@ public final class NeteaseCrypto {
         out.put("params", params);
         out.put("encSecKey", rsaNoPadding(reversed));
         return out;
-    }
-
-    public static Map<String, String> linuxapi(String json) {
-        return Map.of("eparams", aesEcbHex(json, LINUXAPI_KEY));
     }
 
     public static Map<String, String> eapi(String urlPath, String jsonText) {

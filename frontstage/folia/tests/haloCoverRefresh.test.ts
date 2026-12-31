@@ -7,14 +7,12 @@ import {
 } from '../../../src/services/onlineMusic/providerRegistry';
 import { setActivePrivacyScope } from '../../../src/halo/haloPrivacyScope';
 import { encodeResourceRef } from '../../../src/halo/resourceRef';
+import { COVER_RENEWAL_GRACE_MS } from '../../../src/utils/coverUrl';
 import {
-    HALO_COVER_RENEWAL_WINDOW_MS,
-    haloCoverTicketExpiry,
     isHaloCoverWithinRenewalWindow,
     needsHaloCoverRefresh,
     preserveHaloCoverSize,
     refreshHaloRestoredCovers,
-    refreshHaloSongCover,
     refreshHaloSongCovers,
     resetHaloCoverRefresh,
 } from '../../../src/halo/haloCoverRefresh';
@@ -92,10 +90,9 @@ afterEach(() => {
 
 describe('Halo cover freshness', () => {
     it('renews only Halo COVER tickets still inside exp + 10 minutes', () => {
-        expect(haloCoverTicketExpiry(cover('a'))).toBe(Math.floor(LIVE_EXP / 1000) * 1000);
         expect(isHaloCoverWithinRenewalWindow(cover('a'), NOW)).toBe(true);
-        expect(isHaloCoverWithinRenewalWindow(cover('a', NOW + HALO_COVER_RENEWAL_WINDOW_MS - 1), NOW)).toBe(true);
-        expect(isHaloCoverWithinRenewalWindow(cover('a', NOW - HALO_COVER_RENEWAL_WINDOW_MS - 1), NOW)).toBe(false);
+        expect(isHaloCoverWithinRenewalWindow(cover('a', NOW + COVER_RENEWAL_GRACE_MS - 1), NOW)).toBe(true);
+        expect(isHaloCoverWithinRenewalWindow(cover('a', NOW - COVER_RENEWAL_GRACE_MS - 1), NOW)).toBe(false);
         expect(isHaloCoverWithinRenewalWindow(staleCover('a'), NOW)).toBe(false);
         expect(needsHaloCoverRefresh(staleCover('a'), NOW)).toBe(true);
         // An old snapshot written before `exp` existed cannot be renewed either.
@@ -169,11 +166,11 @@ describe('Refreshing restored Halo covers', () => {
         setActivePrivacyScope('alice', {});
         const old = song('one', staleCover('one'));
 
-        const refreshing = refreshHaloSongCover(old, { now: NOW });
+        const refreshing = refreshHaloSongCovers([old], { now: NOW });
         setActivePrivacyScope('bob', {});
         answer({ album: { id: 0, name: '', coverUrl: cover('alice-answer') } });
 
-        await expect(refreshing).resolves.toBe(old);
+        await expect(refreshing).resolves.toEqual([old]);
     });
 
     it('does not read old private metadata using the new source binding', async () => {
@@ -185,7 +182,7 @@ describe('Refreshing restored Halo covers', () => {
             old.sourceRef.providerData = { ...old.sourceRef.providerData, haloBindingId: 'old' };
         }
 
-        await expect(refreshHaloSongCover(old)).resolves.toBe(old);
+        await expect(refreshHaloSongCovers([old])).resolves.toEqual([old]);
         expect(playback.detailCalls).toEqual([]);
     });
 
@@ -213,14 +210,14 @@ describe('Refreshing restored Halo covers', () => {
         installProvider(playback);
         const old = song('one', staleCover('one'));
 
-        expect((await refreshHaloSongCover(old)).album?.coverUrl).toBe(old.album?.coverUrl);
+        expect((await refreshHaloSongCovers([old]))[0]?.album?.coverUrl).toBe(old.album?.coverUrl);
         const calls = playback.detailCalls.length;
-        expect((await refreshHaloSongCover(old)).album?.coverUrl).toBe(old.album?.coverUrl);
+        expect((await refreshHaloSongCovers([old]))[0]?.album?.coverUrl).toBe(old.album?.coverUrl);
         expect(playback.detailCalls).toHaveLength(calls);
 
         playback.detail = async id => ({ album: { id: 0, name: '', coverUrl: cover(`late-${id}`) } });
-        const later = await refreshHaloSongCover(old, { now: Date.now() + 31_000 });
-        expect(later.album?.coverUrl).toContain('ticket=fresh.');
-        expect(later.album?.coverUrl).not.toContain('ticket=old.');
+        const [later] = await refreshHaloSongCovers([old], { now: Date.now() + 31_000 });
+        expect(later?.album?.coverUrl).toContain('ticket=fresh.');
+        expect(later?.album?.coverUrl).not.toContain('ticket=old.');
     });
 });

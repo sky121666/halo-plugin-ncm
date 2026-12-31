@@ -1,6 +1,7 @@
 package cn.sky.music.provider;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 import cn.sky.music.provider.fnmusic.FnMusicProvider;
@@ -8,6 +9,7 @@ import cn.sky.music.provider.kugou.KugouProvider;
 import cn.sky.music.provider.netease.NeteaseProvider;
 import cn.sky.music.provider.qq.QqProvider;
 import cn.sky.music.provider.subsonic.SubsonicProvider;
+import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import cn.sky.music.spi.MusicProvider;
 import cn.sky.music.spi.MusicProvider.AccessModel;
@@ -148,8 +150,12 @@ class CapabilityMatrixBoundaryTest {
     void accountOnlySourcesRejectGuestSearch() {
         var f = fnmusic();
         var s = subsonic();
-        expectDomainOnly(() -> f.search(GUEST, "q", SearchScope.TRACK, 0, 20));
-        expectDomainOnly(() -> s.search(GUEST, "q", SearchScope.TRACK, 0, 20));
+        assertThatThrownBy(() -> f.search(GUEST, "q", SearchScope.TRACK, 0, 20).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.AUTH_REQUIRED));
+        assertThatThrownBy(() -> s.search(GUEST, "q", SearchScope.TRACK, 0, 20).block())
+            .isInstanceOfSatisfying(MusicException.class,
+                e -> assertThat(e.errorCode()).isEqualTo(MusicErrorCode.AUTH_REQUIRED));
     }
 
     @Test

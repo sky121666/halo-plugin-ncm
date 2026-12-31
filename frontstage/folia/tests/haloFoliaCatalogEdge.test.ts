@@ -12,18 +12,8 @@ type ReadRef = (view: string, ref: unknown, suffix?: string, query?: HaloQuery, 
 function track(provider: string, id: string) {
     return { ref: { provider, serverId: null, kind: 'TRACK', itemId: id }, title: `Track ${id}` };
 }
-function album(provider: string, id: string) {
-    return { ref: { provider, serverId: null, kind: 'ALBUM', itemId: id }, title: `Album ${id}` };
-}
-function artist(provider: string, id: string) {
-    return { ref: { provider, serverId: null, kind: 'ARTIST', itemId: id }, name: `Artist ${id}` };
-}
-function playlist(provider: string, id: string) {
-    return { ref: { provider, serverId: null, kind: 'PLAYLIST', itemId: id }, title: `Playlist ${id}` };
-}
 
 function makeClient(providerId: string, overrides: {
-    legacy?: boolean;
     read?: (path: string, query?: HaloQuery) => Promise<unknown>;
     readRef?: ReadRef;
 } = {}) {
@@ -32,7 +22,6 @@ function makeClient(providerId: string, overrides: {
     return {
         providerId,
         serverId: null,
-        legacy: overrides.legacy ?? false,
         canSearch: true,
         canReadCatalog: true,
         canExplore: false,
@@ -71,11 +60,7 @@ describe('Folia catalog empty / last pages across the five sources', () => {
 
     it.each(SOURCES)('%s: artist songs and albums terminate on an empty last page', async providerId => {
         const client = makeClient(providerId, {
-            readRef: async (_view, _ref, suffix) => (
-                suffix === '/albums'
-                    ? { items: [], total: 1, hasMore: false, nextOffset: 1 }
-                    : { items: [], total: 1, hasMore: false, nextOffset: 1 }
-            ),
+            readRef: async () => ({ items: [], total: 1, hasMore: false, nextOffset: 1 }),
         });
         const { catalog } = createHaloCatalog(client);
         await expect(catalog.getArtistSongs!('ar-1', 50, 1)).resolves.toMatchObject({ items: [], hasMore: false, nextOffset: 1 });
@@ -108,27 +93,13 @@ describe('Folia catalog empty / last pages across the five sources', () => {
     });
 });
 
-describe('Legacy catalog pagination must not throw on out-of-range reads', () => {
+describe('Catalog pagination must not throw on out-of-range reads', () => {
     it('sliceHaloPage clamps nextOffset so a past-the-end read is an empty terminal page', () => {
         // A restored pagination cursor can point past a collection that shrank since it was saved.
         const page = sliceHaloPage([track('netease', '1'), track('netease', '2')], 100, 50);
         expect(page.items).toEqual([]);
         expect(page.hasMore).toBe(false);
         expect(() => mapHaloPage('netease', page, 100, song => song)).not.toThrow();
-    });
-
-    it.each(SOURCES)('%s: legacy album tracks past the end return an empty page instead of invalid-response', async providerId => {
-        const client = makeClient(providerId, {
-            legacy: true,
-            readRef: async () => ({
-                summary: album(providerId, 'al-1'),
-                tracks: [track(providerId, '1'), track(providerId, '2')],
-            }),
-        });
-        const { catalog } = createHaloCatalog(client);
-        await expect(catalog.getAlbumTracks!('al-1', 50, 100)).resolves.toMatchObject({
-            items: [], hasMore: false, nextOffset: 100,
-        });
     });
 });
 

@@ -37,15 +37,4 @@ public enum ResourceKind {
         }
         throw new MusicException(MusicErrorCode.INVALID_REF, "Unknown resource kind code: " + code);
     }
-
-    public static ResourceKind fromSlug(String slug) {
-        if (slug != null) {
-            for (ResourceKind k : values()) {
-                if (k.slug.equals(slug)) {
-                    return k;
-                }
-            }
-        }
-        throw new MusicException(MusicErrorCode.INVALID_REF, "Unknown resource kind: " + slug);
-    }
 }

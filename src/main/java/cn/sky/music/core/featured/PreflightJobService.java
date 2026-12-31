@@ -172,7 +172,6 @@ public class PreflightJobService {
             job.outcomes.putAll(resumedBuckets);
             job.issues.addAll(initIssues);
 
-            evictOldIfNeeded();
             byId.put(jobId, job);
             latestByDedupe.put(dedupeKey, jobId);
             latestByFeatured.put(featuredId, jobId);
@@ -185,6 +184,8 @@ public class PreflightJobService {
         if (reused != null) {
             return reused;
         }
+
+        evictOldIfNeeded();
 
         ActiveJob job = createdRef.get();
         String jobId = job.jobId;
@@ -199,24 +200,36 @@ public class PreflightJobService {
             .flatMap(track -> classify(track, guestProbe).map(b -> new ClassifiedTrack(track, b)), parallel)
             .doOnNext(ct -> advanceCount(job, ct.track(), ct.bucket()))
             .then(Mono.defer(() -> {
-                JobStatus done;
+                JobStatus snapshot;
                 synchronized (job) {
                     JobStatus cur = job.status;
                     JobState endState = job.canceled.get() ? JobState.CANCELED : JobState.COMPLETED;
-                    done = new JobStatus(cur.jobId(), cur.featuredId(), cur.revision(),
+                    snapshot = new JobStatus(cur.jobId(), cur.featuredId(), cur.revision(),
                         endState, cur.total(), cur.full(), cur.trial(), cur.unavailable(), cur.pending(),
                         cur.startedAt(), clock.now(), null, job.issues);
-                    job.status = done;
                 }
-                runningByDedupe.remove(dedupeKey, jobId);
-                return onFinish != null ? onFinish.apply(done.toSummary()) : Mono.empty();
+                Mono<Void> finishHook = onFinish != null ? onFinish.apply(snapshot.toSummary()) : Mono.empty();
+                return finishHook.then(Mono.fromRunnable(() -> {
+                    synchronized (job) {
+                        JobStatus cur = job.status;
+                        if (cur.state() == JobState.RUNNING) {
+                            JobState finalState = job.canceled.get() ? JobState.CANCELED : snapshot.state();
+                            job.status = new JobStatus(cur.jobId(), cur.featuredId(), cur.revision(),
+                                finalState, cur.total(), cur.full(), cur.trial(), cur.unavailable(), cur.pending(),
+                                cur.startedAt(), snapshot.updatedAt(), null, job.issues);
+                        }
+                    }
+                    runningByDedupe.remove(dedupeKey, jobId);
+                }));
             }))
             .onErrorResume(err -> {
                 synchronized (job) {
                     JobStatus cur = job.status;
-                    job.status = new JobStatus(cur.jobId(), cur.featuredId(), cur.revision(),
-                        JobState.FAILED, cur.total(), cur.full(), cur.trial(), cur.unavailable(), cur.pending(),
-                        cur.startedAt(), clock.now(), err.getMessage(), job.issues);
+                    if (cur.state() == JobState.RUNNING) {
+                        job.status = new JobStatus(cur.jobId(), cur.featuredId(), cur.revision(),
+                            JobState.FAILED, cur.total(), cur.full(), cur.trial(), cur.unavailable(), cur.pending(),
+                            cur.startedAt(), clock.now(), err.getMessage(), job.issues);
+                    }
                 }
                 runningByDedupe.remove(dedupeKey, jobId);
                 return Mono.empty();
@@ -299,7 +312,7 @@ public class PreflightJobService {
     }
 
     private static TrackIssue toIssue(Track track, Bucket bucket) {
-        String artist = track.artists() == null ? "" : String.join(" / ",
+        String artist = String.join(" / ",
             track.artists().stream().map(a -> a.name() == null ? "" : a.name()).filter(s -> !s.isBlank()).toList());
         return new TrackIssue(
             track.ref().itemId(),

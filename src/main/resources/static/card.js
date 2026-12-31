@@ -83,8 +83,7 @@
       anchor.setAttribute('rel', 'noopener noreferrer')
       return
     }
-    var label = fallback.label || (anchor.textContent || '').trim()
-    anchor.replaceWith(h('span', 'ncm-card__title', label))
+    anchor.replaceWith(h('span', 'ncm-card__title', fallback.label))
   }
 
   function formatDuration(ms) {

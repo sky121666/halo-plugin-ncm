@@ -72,12 +72,7 @@ class QqCatalogRouteTest {
         var guard = new RequestGuard(client, null);
         var access = new MusicAccessService(registry, pools, secrets, client,
             new MediaTicketService(MediaTicketService.randomKey(), clock), clock);
-        var settings = new MusicSettings(null) {
-            @Override
-            public Mono<Network> network() {
-                return Mono.just(Network.DEFAULT);
-            }
-        };
+        var settings = new MusicSettings(null);
         var limiter = new RateLimiter(1024, clock);
         var proxy = new MediaProxyHandler(access, guard, settings, request -> Mono.error(new AssertionError("Unexpected media request")));
         var front = new MusicFrontstageRouter(registry, pools, access, proxy, guard, settings, limiter, client);

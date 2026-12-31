@@ -331,7 +331,7 @@ final class QqExplore {
             List<ExploreSection> shelves = new ArrayList<>();
             for (JsonNode group : groups) {
                 String title = QqProvider.firstText(group, "title");
-                if (title.isEmpty() || title.contains("最近") || title.contains("最近收听")) continue;
+                if (title.isEmpty() || title.contains("最近")) continue;
                 List<ExploreItem> items = new ArrayList<>();
                 for (JsonNode row : group.path("list")) {
                     long id = QqProvider.positivePlaylistId(row.path("id").asText());

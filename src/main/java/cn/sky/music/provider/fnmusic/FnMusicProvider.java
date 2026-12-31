@@ -474,9 +474,13 @@ public class FnMusicProvider implements
                 }
                 items.add(item);
             }
-            if (items.size() >= first.total()) return Mono.empty();
-            if (page.rows().size() != size || size == 0) {
-                return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "fnOS 歌单分页不完整"));
+            if (first.total() >= 0) {
+                if (items.size() >= first.total()) return Mono.empty();
+                if (page.rows().size() != size || size == 0) {
+                    return Mono.error(new MusicException(MusicErrorCode.PROTOCOL_ERROR, "fnOS 歌单分页不完整"));
+                }
+            } else if (size == 0 || page.rows().size() < size) {
+                return Mono.empty();
             }
             return getJson(ctx, pageUrl("/playlist/list", "", items.size() / size + 1L, size))
                 .map(FnMusicProvider::decodePage);
@@ -1066,7 +1070,7 @@ public class FnMusicProvider implements
                 null,
                 alCover != null ? alCover : directCover,
                 null);
-        } else if (n.has("albumGuid") || n.has("albumId") || firstText(n, "album", "albumName") != null) {
+        } else if (n.has("albumGUID") || n.has("albumGuid") || n.has("albumId") || firstText(n, "album", "albumName") != null) {
             String alId = firstId(n, "albumGUID", "albumGuid", "albumId");
             String alName = firstTextOr(n, "", "album", "albumName");
             album = new AlbumSummary(

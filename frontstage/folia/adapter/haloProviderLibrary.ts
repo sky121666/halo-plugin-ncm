@@ -33,7 +33,6 @@ type Query = Record<string, string> | URLSearchParams;
 export interface HaloPersonalClient {
     providerId: string;
     serverId: string | null;
-    legacy: boolean;
     preferenceEntries?: string[];
     cloudPlaybackEnabled?: boolean;
     cloudTrackDelivery?: 'DIRECT' | 'PROXY';
@@ -155,17 +154,6 @@ export function createHaloPersonalLibrary(client: HaloPersonalClient): {
             assertAccount(userId);
             const query = personalPageQuery(limit, offset);
             const page = await client.read<BackendPageDto<BackendAlbumSummaryDto>>('albums', query);
-            if (client.legacy && Array.isArray(page?.items)) {
-                const next = page.nextOffset;
-                if (typeof next === 'number' && next <= offset) {
-                    return mapHaloPage(providerId, { ...page, nextOffset: offset, hasMore: false }, offset, row => mapAlbum(providerId, row));
-                }
-                if (page.hasMore === undefined && page.total === undefined) {
-                    const hasMore = page.items.length >= Number(query.limit);
-                    return mapHaloPage(providerId, { ...page, hasMore, total: hasMore ? undefined : offset + page.items.length },
-                        offset, row => mapAlbum(providerId, row));
-                }
-            }
             return mapHaloPage(providerId, page, offset, row => mapAlbum(providerId, row));
         } : undefined,
         getLikedSongIds: readOperation('LIKED_TRACK_IDS') ? async userId => {
@@ -174,7 +162,7 @@ export function createHaloPersonalLibrary(client: HaloPersonalClient): {
             if (!Array.isArray(result?.ids) || result.ids.some(id => typeof id !== 'string')) {
                 throw invalidHaloResponse(providerId, 'liked song ids');
             }
-            return { ids: result.ids, whole: result.whole === true || (client.legacy && result.whole === undefined) };
+            return { ids: result.ids, whole: result.whole === true };
         } : undefined,
         getLikedSongCount: readOperation('LIKED_TRACK_COUNT') ? async userId => {
             assertAccount(userId);
@@ -379,9 +367,9 @@ export function createHaloPersonalLibrary(client: HaloPersonalClient): {
                     ...body, indices, expectedPlaylistRowIds: ids, expectedPlaylistRevision: rows[0]?.revision ?? undefined,
                 }, 'DELETE'));
             }
-            if (operation === 'add' || !serverId || client.legacy) {
+            if (operation === 'add' || !serverId) {
                 const send = () => write('playlist-tracks', body, operation === 'add' ? 'POST' : 'DELETE');
-                return serverId && !client.legacy ? serialPlaylistWrite(ref.itemId, send) : send();
+                return serverId ? serialPlaylistWrite(ref.itemId, send) : send();
             }
             const getTracks = client.getPlaylistTracks;
             if (!getTracks) throw unsupported('verify playlist rows');

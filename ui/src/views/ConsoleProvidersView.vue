@@ -557,6 +557,32 @@ async function applyChanges() {
       const d = drafts[id]
       const q = quotas[id]
       if (!d || !q) continue
+      const accessChanged =
+        'enabled' in edits ||
+        'publicReadMode' in edits ||
+        'bindMode' in edits ||
+        'libraryWriteMode' in edits
+      if (!accessChanged) continue
+      if (
+        d.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
+        d.publicReadRoles.length === 0
+      ) {
+        Toast.error(`${prov.displayName} 未选公开角色`)
+        return
+      }
+      if (
+        d.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
+        d.bindRoles.length === 0
+      ) {
+        Toast.error(`${prov.displayName} 未选绑定角色`)
+        return
+      }
+    }
+    for (const { provider: prov, edits } of targets) {
+      const id = prov.id
+      const d = drafts[id]
+      const q = quotas[id]
+      if (!d || !q) continue
       let version = q.poolVersion
 
       const accessChanged =
@@ -567,22 +593,6 @@ async function applyChanges() {
       const cloudChanged = 'cloudPlaybackEnabled' in edits
       const quotaChanged = 'effectiveMaxBindings' in edits
       if (accessChanged || cloudChanged) {
-        if (
-          accessChanged &&
-          d.publicReadMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
-          d.publicReadRoles.length === 0
-        ) {
-          Toast.error(`${prov.displayName} 未选公开角色`)
-          return
-        }
-        if (
-          accessChanged &&
-          d.bindMode === MusicProviderPolicyViewBindModeEnum.RoleAllowlist &&
-          d.bindRoles.length === 0
-        ) {
-          Toast.error(`${prov.displayName} 未选绑定角色`)
-          return
-        }
         const policy = policies[id]!
         const { data } = await musicConsoleApi.updateConsoleProviderPolicy({
           ...MUSIC_WRITE_HEADER,

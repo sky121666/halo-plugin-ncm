@@ -28,6 +28,8 @@ const emit = defineEmits<{
 const busy = ref(false)
 const resolving = ref(false)
 const serverCache = reactive<Record<string, MusicNasServerView[]>>({})
+let serverReqSeq = 0
+let lookupReqSeq = 0
 
 const form = ref({
   providerId: '',
@@ -64,14 +66,16 @@ const serverOptions = computed(() =>
 async function ensureServers(pid: string) {
   const prov = props.providers.find((p) => p.id === pid)
   if (!prov || prov.serverModel !== 'ADMIN_MANAGED_SERVER') return
+  const seq = ++serverReqSeq
   if (!serverCache[pid]) {
     try {
       const { data } = await musicConsoleApi.listConsoleNasServers({ p: pid })
       serverCache[pid] = data.items ?? []
     } catch {
-      serverCache[pid] = []
+      return
     }
   }
+  if (!props.open || seq !== serverReqSeq || form.value.providerId !== pid) return
   const first = serverCache[pid]?.find((s) => !s.retired)
   if (!form.value.serverId && first) {
     form.value.serverId = first.serverId
@@ -81,6 +85,9 @@ async function ensureServers(pid: string) {
 watch(
   () => props.open,
   (v) => {
+    serverReqSeq++
+    lookupReqSeq++
+    resolving.value = false
     if (!v) return
     if (props.editing) {
       form.value = {
@@ -117,6 +124,9 @@ watch(
 watch(
   () => form.value.providerId,
   (pid) => {
+    serverReqSeq++
+    lookupReqSeq++
+    resolving.value = false
     if (!isEdit.value && pid) {
       form.value.serverId = ''
       void ensureServers(pid)
@@ -131,6 +141,7 @@ async function lookupPlaylistMeta() {
     Toast.error('请先选择音源并填写歌单 ID')
     return
   }
+  const seq = ++lookupReqSeq
   resolving.value = true
   try {
     const { data } = await musicPublicApi.resolveMusicLink({
@@ -145,6 +156,7 @@ async function lookupPlaylistMeta() {
         preferredKind: 'PLAYLIST',
       },
     })
+    if (!props.open || seq !== lookupReqSeq || form.value.providerId !== pid) return
     if (data.itemId) form.value.playlistId = data.itemId
     if (data.title) form.value.title = data.title
     if (data.subtitle) form.value.creatorName = data.subtitle
@@ -158,9 +170,10 @@ async function lookupPlaylistMeta() {
       Toast.info(data.message ?? '已识别 ID，保存时将由服务端补全')
     }
   } catch (e) {
+    if (!props.open || seq !== lookupReqSeq || form.value.providerId !== pid) return
     Toast.error(formatApiError(e, '读取失败'))
   } finally {
-    resolving.value = false
+    if (seq === lookupReqSeq) resolving.value = false
   }
 }
 

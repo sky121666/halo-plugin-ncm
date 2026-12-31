@@ -73,14 +73,14 @@ public final class MediaProxyValidator {
         if (!m.matches()) {
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Malformed upstream Content-Range: " + contentRange);
         }
-        long start = parseNonNegativeLong(m.group(1));
-        long end = parseNonNegativeLong(m.group(2));
+        long start = parseNonNegativeLong(m.group(1), MusicErrorCode.PROTOCOL_ERROR, "Upstream Content-Range number overflow");
+        long end = parseNonNegativeLong(m.group(2), MusicErrorCode.PROTOCOL_ERROR, "Upstream Content-Range number overflow");
         if (end < start) {
             throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid upstream Content-Range end < start");
         }
         String totalStr = m.group(3);
         if (!"*".equals(totalStr)) {
-            long total = parseNonNegativeLong(totalStr);
+            long total = parseNonNegativeLong(totalStr, MusicErrorCode.PROTOCOL_ERROR, "Upstream Content-Range number overflow");
             if (end >= total) {
                 throw new MusicException(MusicErrorCode.PROTOCOL_ERROR, "Invalid upstream Content-Range end >= total");
             }
@@ -154,12 +154,14 @@ public final class MediaProxyValidator {
     }
 
     private static long parseNonNegativeLong(String digits) {
+        return parseNonNegativeLong(digits, MusicErrorCode.RANGE_NOT_SATISFIABLE, "Range number overflow");
+    }
+
+    private static long parseNonNegativeLong(String digits, MusicErrorCode overflowCode, String overflowMessage) {
         try {
-            long v = Long.parseLong(digits);
-            if (v < 0) throw new MusicException(MusicErrorCode.RANGE_NOT_SATISFIABLE, "Negative range value");
-            return v;
+            return Long.parseLong(digits);
         } catch (NumberFormatException e) {
-            throw new MusicException(MusicErrorCode.RANGE_NOT_SATISFIABLE, "Range number overflow", e);
+            throw new MusicException(overflowCode, overflowMessage, e);
         }
     }
 }

@@ -14,7 +14,7 @@ import {
 import { HaloApiError } from './haloApi';
 import { haloExploreHeaders } from './haloExploreRequest';
 import {
-    haloPlaylistRow, haloResourceRef, invalidHaloResponse, mapAlbum, mapArtist, mapHaloPage, mapPlaylist, mapTrack, resourceData, sliceHaloPage,
+    haloPlaylistRow, haloResourceRef, invalidHaloResponse, mapAlbum, mapArtist, mapHaloPage, mapPlaylist, mapTrack, resourceData,
     type BackendAlbumSummaryDto, type BackendArtistSummaryDto, type BackendPageDto, type BackendPlaylistSummaryDto, type BackendTrackDto,
 } from './haloProviderResources';
 import { getHaloSourcePolicy } from './haloSourcePolicy';
@@ -54,7 +54,6 @@ export type HaloQuery = URLSearchParams | Record<string, string>;
 interface HaloCatalogClient {
     providerId: string;
     serverId: string | null;
-    legacy: boolean;
     canSearch: boolean;
     canReadCatalog: boolean;
     canExplore: boolean;
@@ -141,11 +140,6 @@ export function createHaloCatalog(client: HaloCatalogClient): {
             };
         } : undefined,
         getAlbumTracks: supports('ALBUM_TRACKS') ? async (id, limit = 100, offset = 0, collection) => {
-            if (client.legacy) {
-                const result = await resource<BackendAlbumDetailDto>('ALBUM', id, collection);
-                if (!Array.isArray(result?.tracks)) throw invalidHaloResponse(providerId, 'album tracks');
-                return mapHaloPage(providerId, sliceHaloPage(result.tracks, offset, limit), offset, track);
-            }
             const page = await resource<BackendPageDto<BackendTrackDto>>('ALBUM', id, collection, '/tracks', pageQuery(limit, offset, 200));
             return mapHaloPage(providerId, page, offset, track);
         } : undefined,

@@ -656,7 +656,10 @@ public class NeteaseProvider implements
     public Mono<UpstreamMediaRequest> buildMediaRequest(
         CallerContext ctx, ResourceRef ref, String rangeHeader, String ifRangeHeader, String sizeVariant
     ) {
-        if (ref != null && ref.kind() == ResourceKind.COVER) {
+        if (ref == null || ref.itemId() == null) {
+            return Mono.error(new MusicException(MusicErrorCode.INVALID_REF, "无效的网易云云盘媒体引用"));
+        }
+        if (ref.kind() == ResourceKind.COVER) {
             return Mono.fromSupplier(() -> new UpstreamMediaRequest(
                 "GET", CoverMediaVariants.read(ID, ref).target(sizeVariant), Map.of(), true, 5L * 1024 * 1024));
         }
@@ -868,12 +871,7 @@ public class NeteaseProvider implements
                     Map<String, String> state = new LinkedHashMap<>();
                     state.put("unikey", key);
                     state.put("deviceId", devId);
-                    String respNmtid = extractCookieValue(resp.cookieHeader(), "NMTID");
-                    if (respNmtid != null && !respNmtid.isBlank()) {
-                        state.put("nmtid", respNmtid);
-                    } else if (existingNmtid != null && !existingNmtid.isBlank()) {
-                        state.put("nmtid", existingNmtid);
-                    }
+                    putNmtid(state, resp.cookieHeader(), existingNmtid);
                     return new AuthStartResult("qr", key, qrUrl, null, false, false,
                         clock.now().plus(Duration.ofMinutes(3)),
                         Map.copyOf(state), "请使用网易云音乐 App 扫码");
@@ -909,12 +907,7 @@ public class NeteaseProvider implements
                         state.put("phone", phone);
                         state.put("countryCode", ctcode);
                         state.put("deviceId", devId);
-                        String respNmtid = extractCookieValue(resp.cookieHeader(), "NMTID");
-                        if (respNmtid != null && !respNmtid.isBlank()) {
-                            state.put("nmtid", respNmtid);
-                        } else if (existingNmtid != null && !existingNmtid.isBlank()) {
-                            state.put("nmtid", existingNmtid);
-                        }
+                        putNmtid(state, resp.cookieHeader(), existingNmtid);
                         return new AuthStartResult("sms", null, null, null, true, true,
                             clock.now().plus(Duration.ofMinutes(5)),
                             Map.copyOf(state), "验证码已发送");
@@ -968,12 +961,7 @@ public class NeteaseProvider implements
                         Map<String, String> updated = new LinkedHashMap<>();
                         updated.put("cookie", cookie);
                         updated.put("deviceId", devId);
-                        String respNmtid = extractCookieValue(cookie, "NMTID");
-                        if (respNmtid != null && !respNmtid.isBlank()) {
-                            updated.put("nmtid", respNmtid);
-                        } else if (nmtid != null && !nmtid.isBlank()) {
-                            updated.put("nmtid", nmtid);
-                        }
+                        putNmtid(updated, cookie, nmtid);
                         yield new AuthPollResult(PollState.CONFIRMED, "803", null, null, msg, null, null, false,
                             Map.copyOf(updated), Map.of("cookie", cookie));
                     }
@@ -1044,15 +1032,9 @@ public class NeteaseProvider implements
             default -> Mono.error(new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Unsupported flow: " + flowId));
         };
         return cookieMono.flatMap(cookie -> {
-            if (cookie == null || cookie.isBlank()) {
-                return Mono.error(new MusicException(MusicErrorCode.AUTH_EXPIRED, "Upstream did not issue session cookie"));
-            }
             Map<String, String> outDev = new LinkedHashMap<>();
             outDev.put("deviceId", devId);
-            String resolvedNmtid = firstNonBlankStr(extractCookieValue(cookie, "NMTID"), nmtid);
-            if (resolvedNmtid != null) {
-                outDev.put("nmtid", resolvedNmtid);
-            }
+            putNmtid(outDev, cookie, nmtid);
             Map<String, String> finalDev = Map.copyOf(outDev);
             CallerContext temp = CallerContext.user("pending", "pending", null, null, null,
                 Map.of("cookie", cookie), finalDev);
@@ -1770,10 +1752,7 @@ public class NeteaseProvider implements
         if (nmtid != null && !nmtid.isBlank()) {
             header.put("NMTID", nmtid.trim());
         }
-        String cookieHeader = header.entrySet().stream()
-            .map(e -> e.getKey() + "=" + e.getValue())
-            .reduce((a, b) -> a + "; " + b)
-            .orElse("");
+        String cookieHeader = cookieHeader(header);
         Map<String, Object> mutable = new LinkedHashMap<>(body);
         mutable.put("e_r", false);
         mutable.put("header", header);
@@ -2428,10 +2407,14 @@ public class NeteaseProvider implements
                 cookies.put(name, val);
             }
         }
-        return cookies.entrySet().stream()
-            .map(e -> e.getKey() + "=" + e.getValue())
-            .reduce((a, b) -> a + "; " + b)
-            .orElse("");
+        return cookieHeader(cookies);
+    }
+
+    private static void putNmtid(Map<String, String> target, String cookie, String fallback) {
+        String resolved = firstNonBlankStr(extractCookieValue(cookie, "NMTID"), fallback);
+        if (resolved != null) {
+            target.put("nmtid", resolved);
+        }
     }
 
     static String extractCookieValue(String cookie, String name) {
@@ -2523,7 +2506,6 @@ public class NeteaseProvider implements
     }
 
     private static java.util.Optional<ParsedLink> toParsedLink(String type, String id) {
-        if (id == null || id.isBlank()) return java.util.Optional.empty();
         return switch (type.toLowerCase(java.util.Locale.ROOT)) {
             case "song" -> java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.TRACK, id));
             case "playlist" -> java.util.Optional.of(new ParsedLink(cn.sky.music.spi.ResourceKind.PLAYLIST, id));

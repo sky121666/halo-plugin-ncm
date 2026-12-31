@@ -64,10 +64,6 @@ export function setHaloFeaturedTabActive(active: boolean): void {
     }
 }
 
-export function isHaloFeaturedTabActive(): boolean {
-    return state.active && state.items.length > 0;
-}
-
 /** Fetches and caches published site featured playlists (deduped across boot & Grid3D mount). */
 export async function loadHaloFeaturedPlaylists(force = false): Promise<HaloFeaturedPlaylistDto[]> {
     if (!hasHaloRuntimeConfig()) return [];
@@ -88,10 +84,7 @@ export async function loadHaloFeaturedPlaylists(force = false): Promise<HaloFeat
             });
             return published;
         })
-        .catch(() => {
-            emit({ ...state, loaded: true });
-            return state.items;
-        })
+        .catch(() => state.items)
         .finally(() => {
             if (inFlight === req) inFlight = null;
         });

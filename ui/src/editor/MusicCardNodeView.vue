@@ -217,7 +217,7 @@ async function ensureUcServers(pid: string) {
         serverCache[pid] = data.items ?? []
       })
       .catch(() => {
-        serverCache[pid] = []
+        // 失败时不写入缓存，允许后续重试
       })
       .finally(() => {
         delete serverInFlight[pid]
@@ -255,11 +255,6 @@ async function hydrateExisting() {
       hydratedMeta.title = typeof card.title === 'string' ? card.title : ''
       hydratedMeta.subtitle = typeof card.subtitle === 'string' ? card.subtitle : ''
       hydratedMeta.coverUrl = typeof card.coverUrl === 'string' ? card.coverUrl : ''
-      if (!editing.value) {
-        if (hydratedMeta.title && !form.value.title) form.value.title = hydratedMeta.title
-        if (hydratedMeta.subtitle && !form.value.subtitle) form.value.subtitle = hydratedMeta.subtitle
-        if (hydratedMeta.coverUrl && !form.value.coverUrl) form.value.coverUrl = hydratedMeta.coverUrl
-      }
     } catch {
       // ignore
     }
@@ -278,8 +273,8 @@ async function loadProviders() {
       activeProvider.value = (searchableProviders.value[0] ?? fallback)?.id ?? ''
     }
     if (form.value.provider) await ensureUcServers(form.value.provider)
-  } catch {
-    // ignore
+  } catch (e) {
+    if (editing.value) Toast.error(formatApiError(e, '加载音源列表失败'))
   }
 }
 

@@ -26,8 +26,8 @@ function descriptor(): HaloProviderDescriptorDto {
 }
 
 function bind() {
-    setHaloProviderDescriptors([descriptor()]);
     setActivePrivacyScope('owner-a', { subsonic: { serverId, bindingId, authzEpoch: 0 } });
+    setHaloProviderDescriptors([descriptor()]);
 }
 
 const ref = (kind: 'ALBUM' | 'ARTIST' | 'TRACK', itemId: string) => ({ provider: 'subsonic', serverId, kind, itemId });
@@ -52,7 +52,6 @@ afterEach(() => {
 describe('NAS list empty / last pages', () => {
     it.each(['albums', 'artists'] as const)('%s terminates on an empty last page', async view => {
         bind();
-        const kind = view === 'albums' ? 'ALBUM' : 'ARTIST';
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({
             items: [], total: 2, hasMore: false, nextOffset: 2,
         })));

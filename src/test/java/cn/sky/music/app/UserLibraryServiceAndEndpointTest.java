@@ -177,11 +177,14 @@ class UserLibraryServiceAndEndpointTest {
     @Test
     void pluginStartAndStopRegisterAndUnregisterAllFourLibraryModels() {
         SchemeManager schemeManager = mock(SchemeManager.class);
-        Scheme dummy = mock(Scheme.class);
-        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryManifest.class))).thenReturn(Optional.of(dummy));
-        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryPlaylist.class))).thenReturn(Optional.of(dummy));
-        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryScratchpad.class))).thenReturn(Optional.of(dummy));
-        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryNotes.class))).thenReturn(Optional.of(dummy));
+        Scheme manifestScheme = mock(Scheme.class);
+        Scheme playlistScheme = mock(Scheme.class);
+        Scheme scratchpadScheme = mock(Scheme.class);
+        Scheme notesScheme = mock(Scheme.class);
+        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryManifest.class))).thenReturn(Optional.of(manifestScheme));
+        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryPlaylist.class))).thenReturn(Optional.of(playlistScheme));
+        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryScratchpad.class))).thenReturn(Optional.of(scratchpadScheme));
+        when(schemeManager.fetch(GroupVersionKind.fromExtension(UserLibraryNotes.class))).thenReturn(Optional.of(notesScheme));
 
         MusicPlugin plugin = new MusicPlugin(mock(PluginContext.class), schemeManager);
         plugin.start();
@@ -195,6 +198,10 @@ class UserLibraryServiceAndEndpointTest {
         verify(schemeManager).fetch(GroupVersionKind.fromExtension(UserLibraryPlaylist.class));
         verify(schemeManager).fetch(GroupVersionKind.fromExtension(UserLibraryScratchpad.class));
         verify(schemeManager).fetch(GroupVersionKind.fromExtension(UserLibraryNotes.class));
+        verify(schemeManager).unregister(manifestScheme);
+        verify(schemeManager).unregister(playlistScheme);
+        verify(schemeManager).unregister(scratchpadScheme);
+        verify(schemeManager).unregister(notesScheme);
     }
 
     @Test
@@ -478,13 +485,16 @@ class UserLibraryServiceAndEndpointTest {
         assertThat(libraryService.getManifest(caller).block().playlists()).hasSize(2);
     }
 
-    private UserLibraryService interceptLibrary(java.util.function.BiFunction<String, Object[], Object> interceptor) {
-        var proxy = (ReactiveExtensionClient) Proxy.newProxyInstance(ReactiveExtensionClient.class.getClassLoader(),
+    private ReactiveExtensionClient interceptClient(java.util.function.BiFunction<String, Object[], Object> interceptor) {
+        return (ReactiveExtensionClient) Proxy.newProxyInstance(ReactiveExtensionClient.class.getClassLoader(),
             new Class<?>[] { ReactiveExtensionClient.class }, (p, m, args) -> {
                 Object result = interceptor.apply(m.getName(), args);
                 return result != null ? result : m.invoke(fake.client(), args);
             });
-        return new UserLibraryService(proxy, registry, access, settings, clock);
+    }
+
+    private UserLibraryService interceptLibrary(java.util.function.BiFunction<String, Object[], Object> interceptor) {
+        return new UserLibraryService(interceptClient(interceptor), registry, access, settings, clock);
     }
 
     @Test
@@ -839,11 +849,8 @@ class UserLibraryServiceAndEndpointTest {
             .jsonPath("$.manifestRevision").isEqualTo(5);
 
         // 控制台汇总接口验证 activeUsers & totalUsedBytes
-        WebTestClient consoleWeb = WebTestClient.bindToRouterFunction(consoleEndpoint.endpoint())
-            .webFilter((ex, ch) -> ch.filter(ex).contextWrite(ReactiveSecurityContextHolder.withAuthentication(
-                new UsernamePasswordAuthenticationToken("admin", "n/a",
-                    List.of(new SimpleGrantedAuthority("ROLE_super-role"), new SimpleGrantedAuthority("ROLE_authenticated"))))))
-            .build();
+        WebTestClient consoleWeb = publicClientForRouter(
+            consoleEndpoint.endpoint(), "admin", List.of("super-role", "authenticated"));
         consoleWeb.get().uri("/library-sync/status")
             .exchange().expectStatus().isOk()
             .expectBody()
@@ -924,33 +931,27 @@ class UserLibraryServiceAndEndpointTest {
         AtomicInteger failPlaylistUpdates = new AtomicInteger(1);
         AtomicInteger failManifestUpdates = new AtomicInteger(0);
         AtomicInteger failConfigCreates = new AtomicInteger(1);
-        ReactiveExtensionClient flakyClient = (ReactiveExtensionClient) Proxy.newProxyInstance(
-            ReactiveExtensionClient.class.getClassLoader(),
-            new Class<?>[] { ReactiveExtensionClient.class },
-            (p, method, args) -> {
-                if ("create".equals(method.getName()) && args[0] instanceof UserLibraryPlaylist
-                    && failPlaylistUpdates.getAndDecrement() > 0) {
-                    return Mono.error(new OptimisticLockingFailureException("simulated race"));
-                }
-                if ("update".equals(method.getName()) && args[0] instanceof UserLibraryManifest
-                    && failManifestUpdates.getAndDecrement() > 0) {
-                    return Mono.error(new OptimisticLockingFailureException("transient manifest conflict"));
-                }
-                if ("create".equals(method.getName()) && args[0] instanceof ClientConfigExtension
-                    && failConfigCreates.getAndDecrement() > 0) {
-                    return Mono.error(new DuplicateKeyException("simulated duplicate key"));
-                }
-                return method.invoke(fake.client(), args);
-            });
+        ReactiveExtensionClient flakyClient = interceptClient((method, args) -> {
+            if ("create".equals(method) && args[0] instanceof UserLibraryPlaylist
+                && failPlaylistUpdates.getAndDecrement() > 0) {
+                return Mono.error(new OptimisticLockingFailureException("simulated race"));
+            }
+            if ("update".equals(method) && args[0] instanceof UserLibraryManifest
+                && failManifestUpdates.getAndDecrement() > 0) {
+                return Mono.error(new OptimisticLockingFailureException("transient manifest conflict"));
+            }
+            if ("create".equals(method) && args[0] instanceof ClientConfigExtension
+                && failConfigCreates.getAndDecrement() > 0) {
+                return Mono.error(new DuplicateKeyException("simulated duplicate key"));
+            }
+            return null;
+        });
 
         UserLibraryService flakyLib = new UserLibraryService(flakyClient, registry, access, settings, clock);
         MusicUcEndpoint flakyUc = new MusicUcEndpoint(registry, poolService, secretStore, flakyClient, access,
             new RequestGuard(flakyClient, null), clock, "node-1", settings, limiter, new byte[32], flakyLib);
-        WebTestClient flakyUcWeb = WebTestClient.bindToRouterFunction(flakyUc.endpoint())
-            .webFilter((ex, ch) -> ch.filter(ex).contextWrite(ReactiveSecurityContextHolder.withAuthentication(
-                new UsernamePasswordAuthenticationToken("admin", "n/a",
-                    List.of(new SimpleGrantedAuthority("ROLE_super-role"), new SimpleGrantedAuthority("ROLE_authenticated"))))))
-            .build();
+        WebTestClient flakyUcWeb = publicClientForRouter(
+            flakyUc.endpoint(), "admin", List.of("super-role", "authenticated"));
 
         flakyUcWeb.put().uri("/library/playlists/race/doc")
             .header(RequestGuard.WRITE_HEADER, "1")
@@ -973,11 +974,8 @@ class UserLibraryServiceAndEndpointTest {
         // MusicPublicEndpoint.putMyConfig / putConfigDefaults 并发冲突映射 409（非 503）
         MusicPublicEndpoint flakyPub = new MusicPublicEndpoint(registry, poolService, access,
             new RequestGuard(flakyClient, null), flakyClient, settings, null, limiter);
-        WebTestClient flakyPubWeb = WebTestClient.bindToRouterFunction(flakyPub.endpoint())
-            .webFilter((ex, ch) -> ch.filter(ex).contextWrite(ReactiveSecurityContextHolder.withAuthentication(
-                new UsernamePasswordAuthenticationToken("admin", "n/a",
-                    List.of(new SimpleGrantedAuthority("ROLE_super-role"), new SimpleGrantedAuthority("ROLE_authenticated"))))))
-            .build();
+        WebTestClient flakyPubWeb = publicClientForRouter(
+            flakyPub.endpoint(), "admin", List.of("super-role", "authenticated"));
 
         flakyPubWeb.put().uri("/my-configs/folia")
             .header(RequestGuard.WRITE_HEADER, "1")
@@ -1558,16 +1556,13 @@ class UserLibraryServiceAndEndpointTest {
     @Test
     void shardArrivingAfterAnotherInstanceClearsIsRemovedAndDoesNotBlockResume() {
         var caller = libraryCaller();
-        ReactiveExtensionClient racingClient = (ReactiveExtensionClient) Proxy.newProxyInstance(
-            ReactiveExtensionClient.class.getClassLoader(), new Class<?>[] { ReactiveExtensionClient.class },
-            (proxy, method, args) -> {
-                if ("create".equals(method.getName()) && args[0] instanceof UserLibraryPlaylist playlist) {
-                    // 分片已通过旧实例的写入检查，在真正落库前让另一实例完成清空。
-                    return libraryService.deleteAll(caller, 0L).then(fake.client().create(playlist));
-                }
-                return method.invoke(fake.client(), args);
-            });
-        var staleService = new UserLibraryService(racingClient, registry, access, settings, clock);
+        var staleService = interceptLibrary((method, args) -> {
+            if ("create".equals(method) && args[0] instanceof UserLibraryPlaylist playlist) {
+                // 分片已通过旧实例的写入检查，在真正落库前让另一实例完成清空。
+                return libraryService.deleteAll(caller, 0L).then(fake.client().create(playlist));
+            }
+            return null;
+        });
         var result = staleService.putPlaylist(caller, "late", MAPPER.valueToTree(Map.of(
             "expectedRevision", 0, "entries", List.of()))).materialize().block();
         assertThat(result.getThrowable()).isInstanceOfSatisfying(MusicException.class,
@@ -1589,18 +1584,13 @@ class UserLibraryServiceAndEndpointTest {
         String ownerHash = UserLibraryData.ownerHash(aliceKey);
         seedAllUserExtensions(aliceKey);
 
-        ReactiveExtensionClient failingProxy = (ReactiveExtensionClient) Proxy.newProxyInstance(
-            ReactiveExtensionClient.class.getClassLoader(),
-            new Class<?>[] { ReactiveExtensionClient.class },
-            (proxy, method, args) -> {
-                if ("delete".equals(method.getName()) && args != null && args.length == 1
-                    && args[0] instanceof UserLibraryNotes) {
-                    return Mono.error(new IllegalStateException("Simulated disk error"));
-                }
-                return method.invoke(fake.client(), args);
-            });
-
-        UserLibraryService failingService = new UserLibraryService(failingProxy, registry, access, settings, clock);
+        UserLibraryService failingService = interceptLibrary((method, args) -> {
+            if ("delete".equals(method) && args != null && args.length == 1
+                && args[0] instanceof UserLibraryNotes) {
+                return Mono.error(new IllegalStateException("Simulated disk error"));
+            }
+            return null;
+        });
         var caller = new RequestGuard.ResolvedCaller(
             true, "alice", aliceKey, AudiencePolicy.CallerRoles.session(Set.of("authenticated")));
 
@@ -1883,13 +1873,7 @@ class UserLibraryServiceAndEndpointTest {
     }
 
     private WebTestClient ucClientFor(String username, List<String> roles) {
-        var auth = new UsernamePasswordAuthenticationToken(
-            username, "n/a",
-            roles.stream().map(r -> new SimpleGrantedAuthority("ROLE_" + r)).toList());
-        return WebTestClient.bindToRouterFunction(ucEndpoint.endpoint())
-            .webFilter((ex, ch) -> ch.filter(ex)
-                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(auth)))
-            .build();
+        return publicClientForRouter(ucEndpoint.endpoint(), username, roles);
     }
 
     private static Map<String, Object> playlistEntry(String key, Map<String, Object> track) {

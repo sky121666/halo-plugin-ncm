@@ -105,18 +105,6 @@ public class MediaProxyHandler {
         MusicSettings settings,
         MusicProvider.SafeHttpClient http,
         ReactiveExtensionClient client,
-        Duration revocationPollInterval,
-        Duration maxAudioStreamLifetime
-    ) {
-        this(access, guard, settings, http, client, null, revocationPollInterval, maxAudioStreamLifetime);
-    }
-
-    MediaProxyHandler(
-        MusicAccessService access,
-        RequestGuard guard,
-        MusicSettings settings,
-        MusicProvider.SafeHttpClient http,
-        ReactiveExtensionClient client,
         MediaTrafficService traffic,
         Duration revocationPollInterval,
         Duration maxAudioStreamLifetime
@@ -215,6 +203,10 @@ public class MediaProxyHandler {
                                             releaseOnce, cloud ? "CLOUD" : "AUDIO"));
                                 });
                         }))
+                    .switchIfEmpty(Mono.defer(() -> {
+                        releaseOnce.run();
+                        return Mono.empty();
+                    }))
                     .doOnError(err -> releaseOnce.run())
                     .doOnCancel(releaseOnce);
             });

@@ -1,9 +1,12 @@
 package cn.sky.music.app;
 
 import cn.sky.music.core.cache.HierarchicalCache;
+import cn.sky.music.core.security.RateLimiter;
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,8 +23,34 @@ import reactor.core.publisher.Mono;
 public final class HttpSupport {
 
     private static final Logger LOG = LoggerFactory.getLogger(HttpSupport.class);
+    private static final HexFormat HEX = HexFormat.of();
 
     private HttpSupport() {
+    }
+
+    static String sha256Hex(String input) {
+        try {
+            return HEX.formatHex(MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static Mono<Void> enforceUserRateLimit(
+        MusicSettings settings,
+        RateLimiter limiter,
+        RequestGuard.ResolvedCaller caller,
+        String bucketPrefix,
+        boolean capWriteLimit
+    ) {
+        if (settings == null || limiter == null) return Mono.empty();
+        return settings.network().flatMap(net -> {
+            int limit = capWriteLimit ? Math.min(60, net.rateLimitUserPerMinute()) : net.rateLimitUserPerMinute();
+            if (!limiter.tryAcquire(bucketPrefix + caller.ownerKey(), limit)) {
+                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
+            }
+            return Mono.empty();
+        });
     }
 
     static long expectedRevision(ServerRequest req) {

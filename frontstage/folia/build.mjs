@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
-    cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync,
+    cpSync, existsSync, mkdirSync, mkdtempSync,
     readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -84,8 +84,7 @@ function writeSourceBundle(sourceOutDir, workDir, upstreamLicensePath, projectDi
     // 保留脚本实际依赖的相对目录结构，解压到空目录后可直接 `node frontstage/folia/build.mjs`
     cpSync(manifestPath, join(bundleStage, 'frontstage/build-manifest.json'));
     cpSync(join(directory, 'build.mjs'), join(bundleStage, 'frontstage/folia/build.mjs'));
-    const optimizerPath = join(directory, 'optimizeAssets.mjs');
-    if (existsSync(optimizerPath)) cpSync(optimizerPath, join(bundleStage, 'frontstage/folia/optimizeAssets.mjs'));
+    cpSync(join(directory, 'optimizeAssets.mjs'), join(bundleStage, 'frontstage/folia/optimizeAssets.mjs'));
     cpSync(join(directory, 'replayPatch.mjs'), join(bundleStage, 'frontstage/folia/replayPatch.mjs'));
     cpSync(patchFile, join(bundleStage, 'frontstage/folia/upstream.patch'));
     if (existsSync(adapterDir)) cpSync(adapterDir, join(bundleStage, 'frontstage/folia/adapter'), { recursive: true });

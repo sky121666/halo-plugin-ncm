@@ -1,7 +1,7 @@
 // AGPL-3.0 · cover update edge cases beyond the sizing/identity suites.
 import { describe, expect, it } from 'vitest';
 import { haloCoverRenewalKey } from '../../../src/halo/haloCoverRenewal';
-import { haloCoverTicketExpiry, needsHaloCoverRefresh } from '../../../src/halo/haloCoverRefresh';
+import { needsHaloCoverRefresh } from '../../../src/halo/haloCoverRefresh';
 import { haloCoverReadUrl, isHaloTicketedCoverUrl } from '../../../src/halo/haloProviderCovers';
 import { encodeResourceRef } from '../../../src/halo/resourceRef';
 
@@ -12,13 +12,6 @@ describe('Halo cover update edge cases', () => {
     it('does not treat a public CDN artwork as a renewable Halo ticket', () => {
         expect(isHaloTicketedCoverUrl('https://p1.music.126.net/hash/example.jpg?param=300y300')).toBe(false);
         expect(needsHaloCoverRefresh('https://p1.music.126.net/hash/example.jpg')).toBe(false);
-    });
-
-    it('ignores an out-of-range or absent expiry hint', () => {
-        expect(haloCoverTicketExpiry(null)).toBeNull();
-        expect(haloCoverTicketExpiry(ticketed() + '&exp=not-a-number')).toBeNull();
-        expect(haloCoverTicketExpiry(ticketed() + '&exp=9999999999999')).toBeNull();
-        expect(haloCoverTicketExpiry(ticketed() + '&exp=1700000600')).toBe(1700000600000);
     });
 
     it('flags an expired ticket as needing a metadata-backed refresh, not a renewal', () => {

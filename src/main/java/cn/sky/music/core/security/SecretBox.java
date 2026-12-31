@@ -153,10 +153,6 @@ public class SecretBox {
         return primaryKeyId;
     }
 
-    public Set<String> readableKeyIds() {
-        return keyring.keySet();
-    }
-
     /**
      * 使用 HKDF-SHA256 从当前主写密钥派生独立用途的 32 字节子密钥（如媒体票据与风控令牌 HMAC），
      * 保证多副本共享密钥源时票据可跨节点校验；fail-closed 时返回 {@code null}。
@@ -166,7 +162,6 @@ public class SecretBox {
             return null;
         }
         SecretKey primary = keyring.get(primaryKeyId);
-        if (primary == null) return null;
         return deriveAes256Key(primary.getEncoded(), "subkey|" + purpose).getEncoded();
     }
 
@@ -214,12 +209,6 @@ public class SecretBox {
     /** 提取密文使用的 {@code keyId}（不解密），用于轮换期清点与在途写入拦截。 */
     public static String extractKeyId(String ciphertext) {
         return parseCiphertext(ciphertext).keyId();
-    }
-
-    /** 判断密文是否需要按当前主写密钥重封。 */
-    public boolean needsReseal(String ciphertext) {
-        ensureWritable();
-        return !primaryKeyId.equals(extractKeyId(ciphertext));
     }
 
     private record ParsedCiphertext(String keyId, byte[] iv, byte[] body) {

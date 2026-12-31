@@ -66,7 +66,6 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final ObjectReader CONFIG_READER = MAPPER.reader().with(
         DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final HexFormat HEX = HexFormat.of();
     private static final int MAX_AI_CACHE_ENTRIES = 256;
     private static final Duration AI_CACHE_TTL = Duration.ofHours(24);
     private static final int AI_PER_USER_PER_MINUTE = 12;
@@ -402,30 +401,31 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private Mono<ServerResponse> getMyConfig(ServerRequest req) {
-        String clientId = req.pathVariable("client");
-        ClientConfigPolicy policy = requirePolicy(clientId);
-        return guard.requireAuthenticated(req)
-            .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
-            .flatMap(caller -> enforceUserConfigRateLimit(caller, false).thenReturn(caller))
-            .flatMap(caller -> client.fetch(ClientConfigExtension.class,
-                    ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey())))
-                .flatMap(ext -> verifyConfigOwnership(ext, caller.ownerKey()))
-                .filter(ext -> !ext.getSpec().isCleared())
-                .map(ext -> {
-                    Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("client", clientId);
-                    body.put("schemaVersion", policy.schemaVersion());
-                    body.put("revision", ext.getSpec().getRevision());
-                    body.put("config", configValues(policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), false)));
-                    return body;
-                })
-                .defaultIfEmpty(Map.of(
-                    "client", clientId,
-                    "schemaVersion", policy.schemaVersion(),
-                    "revision", 0L,
-                    "config", Map.of())))
-            .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE))
-            .onErrorResume(HttpSupport::handleError);
+        return Mono.defer(() -> {
+            String clientId = req.pathVariable("client");
+            ClientConfigPolicy policy = requirePolicy(clientId);
+            return guard.requireAuthenticated(req)
+                .doOnNext(caller -> guard.assertExpectedOwner(req, caller))
+                .flatMap(caller -> enforceUserConfigRateLimit(caller, false).thenReturn(caller))
+                .flatMap(caller -> client.fetch(ClientConfigExtension.class,
+                        ClientConfigExtension.userConfigName(clientId, sha256Short(caller.ownerKey())))
+                    .flatMap(ext -> verifyConfigOwnership(ext, caller.ownerKey()))
+                    .filter(ext -> !ext.getSpec().isCleared())
+                    .map(ext -> {
+                        Map<String, Object> body = new LinkedHashMap<>();
+                        body.put("client", clientId);
+                        body.put("schemaVersion", policy.schemaVersion());
+                        body.put("revision", ext.getSpec().getRevision());
+                        body.put("config", configValues(policy.sanitizeOrEmpty(ext.getSpec().getPayloadJson(), false)));
+                        return body;
+                    })
+                    .defaultIfEmpty(Map.of(
+                        "client", clientId,
+                        "schemaVersion", policy.schemaVersion(),
+                        "revision", 0L,
+                        "config", Map.of())))
+                .flatMap(body -> HttpSupport.okJson(body, HierarchicalCache.CACHE_CONTROL_PRIVATE_NO_STORE));
+        }).onErrorResume(HttpSupport::handleError);
     }
 
     private Mono<ServerResponse> putMyConfig(ServerRequest req) {
@@ -753,7 +753,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                 safeSnippet = snippet.substring(0, Math.min(snippet.length(), 3000));
                                 segLines = List.of();
                                 cacheKey = "theme|" + cfg.modelName() + "|"
-                                    + sha256Full(safeTitle + "\u0000" + safeSnippet + "\u0000" + pureMusic);
+                                    + HttpSupport.sha256Hex(safeTitle + "\u0000" + safeSnippet + "\u0000" + pureMusic);
                             } else {
                                 safeTitle = "";
                                 safeSnippet = "";
@@ -774,7 +774,7 @@ public class MusicPublicEndpoint implements CustomEndpoint {
                                         "lines must contain 1..240 non-empty items"));
                                 }
                                 segLines = List.copyOf(collected);
-                                cacheKey = "seg|" + cfg.modelName() + "|" + sha256Full(String.join("\u0000", segLines));
+                                cacheKey = "seg|" + cfg.modelName() + "|" + HttpSupport.sha256Hex(String.join("\u0000", segLines));
                             }
 
                             Instant now = clock.now();
@@ -839,15 +839,6 @@ public class MusicPublicEndpoint implements CustomEndpoint {
         }
     }
 
-    private static String sha256Full(String input) {
-        try {
-            byte[] d = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
-            return HEX.formatHex(d);
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
     private ClientConfigPolicy requirePolicy(String clientId) {
         ClientConfigPolicy p = policies.get(clientId);
         if (p == null) {
@@ -882,15 +873,8 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private Mono<Void> enforceUserConfigRateLimit(RequestGuard.ResolvedCaller caller, boolean write) {
-        if (settings == null || limiter == null) return Mono.empty();
-        return settings.network().flatMap(net -> {
-            int limit = write ? Math.min(60, net.rateLimitUserPerMinute()) : net.rateLimitUserPerMinute();
-            String bucket = (write ? "pub:cfg-write:" : "pub:cfg-read:") + caller.ownerKey();
-            if (!limiter.tryAcquire(bucket, limit)) {
-                return Mono.error(new MusicException(MusicErrorCode.RATE_LIMITED, "User rate limit exceeded"));
-            }
-            return Mono.empty();
-        });
+        return HttpSupport.enforceUserRateLimit(settings, limiter, caller,
+            write ? "pub:cfg-write:" : "pub:cfg-read:", write);
     }
 
     private Mono<Void> enforceLinkResolveRateLimit(ServerRequest req, RequestGuard.ResolvedCaller caller) {
@@ -916,11 +900,6 @@ public class MusicPublicEndpoint implements CustomEndpoint {
     }
 
     private static String sha256Short(String input) {
-        try {
-            byte[] d = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
-            return HEX.formatHex(d).substring(0, 24);
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return HttpSupport.sha256Hex(input).substring(0, 24);
     }
 }

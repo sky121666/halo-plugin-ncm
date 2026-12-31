@@ -24,8 +24,6 @@ public final class KugouCrypto {
     public static final String SALT_WEB = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     public static final String SALT_ANDROID_STD = "OIlwieks28dk2k092lksi2UIkp";
     public static final String SALT_ANDROID_LITE = "LnT6xpN3khm36zse0QzvmgTZ3waWdRSA";
-    public static final String SALT_REGISTER = "1014";
-    public static final String SALT_SIGN_PARAMS = "R6snCXJgbCaj9WFRJKefTMIFp0ey6Gza";
 
     private static final String RSA_PUB_STD_B64 =
         "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HX"
@@ -60,24 +58,6 @@ public final class KugouCrypto {
             .map(k -> k + "=" + (params.get(k) == null ? "" : params.get(k)))
             .collect(Collectors.joining());
         return md5Hex(salt + joined + (data == null ? "" : data) + salt);
-    }
-
-    /** 设备注册签名（仅取值、按字典序排序）：{@code md5("1014" + sort(values).join('') + "1014")}。 */
-    public static String signatureRegisterParams(Map<String, String> params) {
-        List<String> values = params.values().stream()
-            .map(v -> v == null ? "" : v)
-            .sorted()
-            .toList();
-        return md5Hex(SALT_REGISTER + String.join("", values) + SALT_REGISTER);
-    }
-
-    /** 通用 sign 签名：{@code md5(sortByKey(k+v).join('') + data + salt)}。 */
-    public static String signParams(Map<String, String> params, String data) {
-        String joined = params.keySet().stream()
-            .sorted()
-            .map(k -> k + (params.get(k) == null ? "" : params.get(k)))
-            .collect(Collectors.joining());
-        return md5Hex(joined + (data == null ? "" : data) + SALT_SIGN_PARAMS);
     }
 
     /** 参数密钥签名 {@code signParamsKey}：{@code md5(appid + salt + clientver + data)}。 */

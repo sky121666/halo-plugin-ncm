@@ -9,6 +9,8 @@ import {
 const key = 'halo_music_shared_playback_v1'
 const track = { ref: 'AQEHbmV0ZWFzZQAAAzEyMw', title: 'First', durationMs: 120000 }
 const cloud = { ...track, ref: 'AQgHbmV0ZWFzZQAAAzEyMw', title: 'Cloud' }
+const activePlayers: FoliaPlayer[] = []
+
 function seed(queue: unknown[], index = 1, resumeEnabled = true) {
   sessionStorage.setItem(
     key,
@@ -25,7 +27,9 @@ function seed(queue: unknown[], index = 1, resumeEnabled = true) {
       loopMode: 'one',
     }),
   )
-  return new FoliaPlayer(() => {}, undefined, resumeEnabled)
+  const player = new FoliaPlayer(() => {}, undefined, resumeEnabled)
+  activePlayers.push(player)
+  return player
 }
 
 beforeEach(() => {
@@ -33,6 +37,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn<Storage['setItem']>() })
 })
 afterEach(() => {
+  while (activePlayers.length > 0) activePlayers.pop()!.dispose()
   sessionStorage.removeItem(key)
   vi.unstubAllGlobals()
 })

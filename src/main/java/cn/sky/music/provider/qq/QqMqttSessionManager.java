@@ -113,10 +113,6 @@ public class QqMqttSessionManager implements Closeable {
         this.clock = clock;
     }
 
-    public LiveSession register(String sessionKey, String flowId, Instant deadline, Runnable onClose) {
-        return register(null, sessionKey, flowId, deadline, onClose);
-    }
-
     LiveSession register(String reservationId, String qrKey, String flowId, Instant deadline, Runnable onClose) {
         var key = new SessionKey(reservationId, qrKey);
         LiveSession session = new LiveSession(key, flowId, deadline, onClose);
@@ -127,19 +123,8 @@ public class QqMqttSessionManager implements Closeable {
         return session;
     }
 
-    public Optional<LiveSession> find(String sessionKey) {
-        return find(null, sessionKey);
-    }
-
     Optional<LiveSession> find(String reservationId, String qrKey) {
         return Optional.ofNullable(sessions.get(new SessionKey(reservationId, qrKey)));
-    }
-
-    public void closeSession(String sessionKey) {
-        LiveSession s = sessions.remove(new SessionKey(null, sessionKey));
-        if (s != null) {
-            s.closeInternal();
-        }
     }
 
     void closeSession(LiveSession session) {

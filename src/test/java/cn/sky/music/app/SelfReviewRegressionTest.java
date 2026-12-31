@@ -81,12 +81,26 @@ class SelfReviewRegressionTest {
         secretStore = new V1SecretStore(fake.client(), secretBox);
         poolService = new AccountPoolService(fake.client(), secretStore, clock, PoolAdmission.defaults(), "node-1");
         guard = new RequestGuard(fake.client(), null);
-        settings = new MusicSettings(null) {
-            @Override public Mono<Frontstage> frontstage() { return Mono.just(Frontstage.DEFAULT); }
-            @Override public Mono<Player> player() { return Mono.just(Player.DEFAULT); }
-            @Override public Mono<Network> network() { return Mono.just(Network.DEFAULT); }
-            @Override public Mono<Ai> ai() { return Mono.just(Ai.DEFAULT); }
-        };
+        settings = new MusicSettings(null);
+    }
+
+    private void publishShowcasePlaylist(String serverId, String playlistId) {
+        FeaturedPlaylist.Spec spec = new FeaturedPlaylist.Spec();
+        spec.setProviderId("subsonic");
+        spec.setServerId(serverId);
+        spec.setPlaylistId(playlistId);
+        spec.setTitle("Published " + playlistId);
+        spec.setPublished(true);
+        spec.setUsesShowcase(true);
+        fake.client().create(FeaturedPlaylist.create("fp-" + playlistId + "-" + UUID.randomUUID().toString().substring(0, 8), spec)).block();
+    }
+
+    private static SafeHttpClient.Response subsonicPlaylistResponse(String playlistId, String trackId, String coverArtId) {
+        String coverField = coverArtId == null ? "" : ",\"coverArt\":\"" + coverArtId + "\"";
+        String json = "{\"subsonic-response\":{\"status\":\"ok\",\"playlist\":{\"id\":\"" + playlistId
+            + "\",\"name\":\"Pub\",\"entry\":[{\"id\":\"" + trackId + "\",\"title\":\"T\"" + coverField + "}]}}}";
+        return new SafeHttpClient.Response(200, Map.of("Content-Type", List.of("application/json")),
+            json.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
@@ -322,7 +336,12 @@ class SelfReviewRegressionTest {
         // 5. MediaProxyHandler 在上游 416 时必须显式调用 StreamResponse.close() 释放底层连接
         AtomicBoolean closedOn416 = new AtomicBoolean(false);
         SafeHttpClient http416 = new SafeHttpClient() {
-            @Override public Mono<Response> execute(Request r) { return Mono.error(new AssertionError()); }
+            @Override public Mono<Response> execute(Request r) {
+                if (r.url().contains("getPlaylist")) {
+                    return Mono.just(subsonicPlaylistResponse("pl-416", "t416", null));
+                }
+                return Mono.error(new AssertionError("Unexpected buffered call: " + r.url()));
+            }
             @Override
             public <T> Mono<T> executeStream(Request r, Function<StreamResponse, Mono<T>> h) {
                 return h.apply(new StreamResponse(416, Map.of("Content-Range", List.of("bytes */100")),
@@ -344,7 +363,7 @@ class SelfReviewRegressionTest {
             Map.of("authType", "apiKey", "apiKey", "k")).block();
         poolService.commitShowcase("subsonic", srv, op, "ro", "k1").block();
         ResourceRef ref = new ResourceRef("subsonic", srv, ResourceKind.TRACK, "t416");
-        acc.recordShowcasePublishedItems(srv, Set.of("track:t416"));
+        publishShowcasePlaylist(srv, "pl-416");
         var resCtx = acc.resolvePlaybackOrRead("subsonic", srv, RequestGuard.ResolvedCaller.anonymous(), false, true, ref).block();
         String tk = acc.issueMediaTicket(resCtx, ref);
         var prx = new MediaProxyHandler(acc, guard, settings, http416, fake.client());
@@ -376,6 +395,9 @@ class SelfReviewRegressionTest {
         SafeHttpClient streamingHttp = new SafeHttpClient() {
             @Override
             public Mono<Response> execute(Request request) {
+                if (request.url().contains("getPlaylist")) {
+                    return Mono.just(subsonicPlaylistResponse("pl-stream", "t-flac", null));
+                }
                 return Mono.error(new AssertionError("Audio should stream via executeStream"));
             }
 
@@ -413,7 +435,7 @@ class SelfReviewRegressionTest {
         poolService.commitShowcase("subsonic", srvId, op, "ro-user", "k1").block();
 
         ResourceRef trRef = new ResourceRef("subsonic", srvId, ResourceKind.TRACK, "t-flac");
-        access.recordShowcasePublishedItems(srvId, Set.of(trRef.itemId()));
+        publishShowcasePlaylist(srvId, "pl-stream");
         var resolved = access.resolvePlaybackOrRead("subsonic", srvId, RequestGuard.ResolvedCaller.anonymous(), false, true, trRef).block();
         String ticket = access.issueMediaTicket(resolved, trRef);
         String url = "/music/v1/media/" + ResourceRefCodec.encode(trRef) + "?ticket=" + ticket;
@@ -464,6 +486,9 @@ class SelfReviewRegressionTest {
         java.util.concurrent.CountDownLatch audioEntered = new java.util.concurrent.CountDownLatch(1);
         SafeHttpClient stubHttp = new SafeHttpClient() {
             @Override public Mono<Response> execute(Request req) {
+                if (req.url().contains("getPlaylist")) {
+                    return Mono.just(subsonicPlaylistResponse("pl-cover", "tr-1", "cov-1"));
+                }
                 return Mono.error(new AssertionError("Unexpected buffered call: " + req.url()));
             }
 
@@ -506,7 +531,7 @@ class SelfReviewRegressionTest {
 
         ResourceRef trRef = new ResourceRef("subsonic", srvId, ResourceKind.TRACK, "tr-1");
         ResourceRef covRef = new ResourceRef("subsonic", srvId, ResourceKind.COVER, "cov-1");
-        access.recordShowcasePublishedItems(srvId, Set.of("tr-1", "cov-1"));
+        publishShowcasePlaylist(srvId, "pl-cover");
         var resTr = access.resolvePlaybackOrRead("subsonic", srvId, RequestGuard.ResolvedCaller.anonymous(), false, true, trRef).block();
         var resCov = access.resolvePlaybackOrRead("subsonic", srvId, RequestGuard.ResolvedCaller.anonymous(), false, true, covRef).block();
         String trUrl = "/music/v1/media/" + ResourceRefCodec.encode(trRef) + "?ticket=" + access.issueMediaTicket(resTr, trRef);
@@ -679,11 +704,8 @@ class SelfReviewRegressionTest {
         access = new MusicAccessService(registry, poolService, secretStore, fake.client(), tickets, clock);
 
         var aiEnabledAdminSettings = new MusicSettings(null) {
-            @Override public Mono<Frontstage> frontstage() { return Mono.just(Frontstage.DEFAULT); }
-            @Override public Mono<Player> player() { return Mono.just(Player.DEFAULT); }
-            @Override public Mono<Network> network() { return Mono.just(Network.DEFAULT); }
             @Override public Mono<Ai> ai() {
-                return Mono.just(new Ai(true, "demo-model", AudiencePolicy.Mode.ADMIN_ONLY, Set.of(), 5));
+                return Mono.just(new Ai(true, "demo-model", AudiencePolicy.Mode.ADMIN_ONLY, Set.of(), 20));
             }
         };
 
@@ -754,14 +776,15 @@ class SelfReviewRegressionTest {
         adminWeb.get().uri("/ai-status").exchange().expectStatus().isOk()
             .expectBody().jsonPath("$.usedToday").isEqualTo(1);
 
-        // 第 3~12 次不同请求放行后，第 13 次同分钟内命中单用户 12 RPM 限流返回 429
-        for (int i = 0; i < 10; i++) {
+        // 前面已发 4 次请求（400/503/200/200缓存），再发 8 次不同请求共 12 次均应放行，第 13 次同分钟内命中单用户 12 RPM 限流返回 429
+        for (int i = 0; i < 8; i++) {
             adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
                 .bodyValue(Map.of("title", "Track-" + i, "snippet", "Lyric-" + i))
-                .exchange();
+                .exchange().expectStatus().isOk();
         }
         adminWeb.post().uri("/ai-themes").header(RequestGuard.WRITE_HEADER, "1")
             .bodyValue(Map.of("title", "Track-limit", "snippet", "Lyric-limit"))
-            .exchange().expectStatus().isEqualTo(429);
+            .exchange().expectStatus().isEqualTo(429)
+            .expectBody(String.class).value(body -> assertThat(body).contains("12 per minute"));
     }
 }

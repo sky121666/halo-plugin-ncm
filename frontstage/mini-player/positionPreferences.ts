@@ -3,7 +3,6 @@
 import { applyEdits, readEdits, type Layout, type Point, type PositionEdits, type Positions } from './placement.js';
 
 const POS_PREF_KEY = 'halo_music_mini_positions_v1';
-const LEGACY_POS_KEY = 'halo_music_mini_pos_v1';
 
 export function parsePositionSpec(raw?: string | null): Point | undefined {
     if (!raw) return undefined;
@@ -27,11 +26,6 @@ function readStoredEdits(): PositionEdits {
     try {
         const raw = window.localStorage.getItem(POS_PREF_KEY);
         if (raw) return readEdits(JSON.parse(raw));
-        const legacy = window.localStorage.getItem(LEGACY_POS_KEY);
-        if (legacy) {
-            const p = parsePositionSpec(legacy);
-            if (p) return {wide: p};
-        }
     } catch {
         // ignore storage restrictions
     }
@@ -62,7 +56,7 @@ export class PositionPreferences {
         this.changed();
     }
 
-    async refresh(_force = false, _signal?: AbortSignal): Promise<void> {
+    refresh(): void {
         const latest = readStoredEdits();
         if (JSON.stringify(latest) !== JSON.stringify(this.edits)) {
             this.edits = latest;

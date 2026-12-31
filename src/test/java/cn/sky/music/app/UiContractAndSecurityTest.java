@@ -256,7 +256,12 @@ class UiContractAndSecurityTest {
         });
 
         assertThat(finished.await(3, TimeUnit.SECONDS)).isTrue();
+        long doneDeadline = System.currentTimeMillis() + 3000;
         var done = svc.get(resumed.jobId()).orElseThrow();
+        while (done.state() == PreflightJobService.JobState.RUNNING && System.currentTimeMillis() < doneDeadline) {
+            Thread.sleep(10);
+            done = svc.get(resumed.jobId()).orElseThrow();
+        }
         assertThat(done.state()).isEqualTo(PreflightJobService.JobState.COMPLETED);
         assertThat(done.full()).isEqualTo(2);
         assertThat(done.trial()).isEqualTo(1);

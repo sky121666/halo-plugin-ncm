@@ -54,12 +54,21 @@ function provider(owner: string, id = 'netease') {
   }
 }
 
+const activePlayers: FoliaPlayer[] = []
+
+function createPlayer() {
+  const player = new FoliaPlayer(() => {}, undefined, false)
+  activePlayers.push(player)
+  return player
+}
+
 beforeEach(() => {
   vi.stubGlobal('BroadcastChannel', undefined)
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn<Storage['setItem']>() })
   sessionStorage.clear()
 })
 afterEach(() => {
+  while (activePlayers.length > 0) activePlayers.pop()!.dispose()
   document.querySelector('dialog[data-ncm-folia-view]')?.remove()
   vi.unstubAllGlobals()
 })
@@ -72,7 +81,7 @@ describe('mini-player provider handoff', () => {
         items: [provider('listener')],
       }),
     )
-    const playback = new FoliaPlayer(() => {}, undefined, false)
+    const playback = createPlayer()
     await playback.refreshProvidersAndScope(false)
 
     const frame = await openFrame(playback)
@@ -113,7 +122,7 @@ describe('mini-player provider handoff', () => {
     vi.stubGlobal('fetch', async () =>
       Response.json({ ownerKey: 'listener', items: [provider('listener')] }),
     )
-    const playback = new FoliaPlayer(() => {}, undefined, false)
+    const playback = createPlayer()
     await playback.refreshProvidersAndScope(false)
     playback.clear()
 
@@ -133,7 +142,7 @@ describe('mini-player provider handoff', () => {
       }),
     ]
     vi.stubGlobal('fetch', () => responses.shift()!)
-    const playback = new FoliaPlayer(() => {}, undefined, false)
+    const playback = createPlayer()
     const first = playback.refreshProvidersAndScope(false)
     const second = playback.refreshProvidersAndScope(false)
 

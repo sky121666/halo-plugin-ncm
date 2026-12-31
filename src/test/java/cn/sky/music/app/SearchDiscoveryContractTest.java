@@ -46,12 +46,7 @@ class SearchDiscoveryContractTest {
         var access = new MusicAccessService(registry, poolService, secretStore, fake.client(),
             new MediaTicketService(MediaTicketService.randomKey(), () -> NOW), () -> NOW);
         var guard = new RequestGuard(fake.client(), null);
-        var settings = new MusicSettings(null) {
-            @Override
-            public Mono<Network> network() {
-                return Mono.just(Network.DEFAULT);
-            }
-        };
+        var settings = new MusicSettings(null);
         var front = new MusicFrontstageRouter(registry, poolService, access,
             new MediaProxyHandler(access, guard, settings, request -> Mono.error(new AssertionError("Unexpected HTTP"))),
             guard, settings, new RateLimiter(1024, () -> NOW), fake.client());

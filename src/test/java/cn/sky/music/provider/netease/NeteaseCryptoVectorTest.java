@@ -125,11 +125,6 @@ class NeteaseCryptoVectorTest {
             assertThat(eapiOut.get("params")).isEqualTo(eapi.path("params").asText());
             assertThat(NeteaseCrypto.eapiReqDecrypt(eapiOut.get("params"))).contains(eapi.path("text").asText());
 
-            // LinuxAPI
-            JsonNode linux = v.path("linuxapi");
-            assertThat(NeteaseCrypto.linuxapi(linux.path("json").asText()).get("eparams"))
-                .isEqualTo(linux.path("eparams").asText());
-
             // Anonymous XOR username
             JsonNode anon = v.path("anonymous");
             assertThat(NeteaseCrypto.encodeAnonymousUsername(anon.path("deviceId").asText()))

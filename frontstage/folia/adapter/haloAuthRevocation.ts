@@ -41,20 +41,7 @@ const localTabId = `folia:${typeof crypto !== 'undefined' && typeof crypto.rando
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`}`;
 
-const trackedBlobUrls = new Set<string>();
-const activeControllers = new Set<AbortController>();
 let broadcastInstalled = false;
-
-export function trackHaloBlobUrl(url: string | null | undefined): void {
-    if (url && url.startsWith('blob:')) {
-        trackedBlobUrls.add(url);
-    }
-}
-
-export function registerScopedAbortController(controller: AbortController): () => void {
-    activeControllers.add(controller);
-    return () => { activeControllers.delete(controller); };
-}
 
 export function broadcastHaloAuthChange(action: AuthChangeAction, providerId?: string): void {
     if (typeof window === 'undefined') return;
@@ -100,20 +87,6 @@ function stopAndStripAllAudioElements(): void {
     });
 }
 
-function revokeAllTrackedBlobs(): void {
-    trackedBlobUrls.forEach(url => {
-        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
-    });
-    trackedBlobUrls.clear();
-}
-
-function abortAllScopedRequests(): void {
-    activeControllers.forEach(ctrl => {
-        try { ctrl.abort(); } catch { /* ignore */ }
-    });
-    activeControllers.clear();
-}
-
 const HALO_CACHE_TABLES = ['api_cache', 'user_cache', 'media_cache', 'metadata_cache'] as const;
 
 /** Delete IndexedDB cache entries matching any of `prefixes` and clean matching OPFS cover binaries. */
@@ -153,15 +126,6 @@ export async function purgeIndexedDbCacheByPrefixes(prefixes: readonly string[])
     return removedCount;
 }
 
-/** Surgically purge ONLY Tier-2 cache entries (`prov::<ownerSafe>::<pid>::*`) for one revoked provider. */
-export async function purgeProviderIndexedDbCache(ownerKey: string, providerId: string): Promise<number> {
-    if (!providerId) return 0;
-    return purgeIndexedDbCacheByPrefixes([
-        buildProviderPurgePrefix(ownerKey, providerId),
-        buildProviderPurgePrefix(ownerKey, '_shared'),
-    ]);
-}
-
 /** Purge ALL Tier-2 ephemeral provider caches for `ownerKey`, leaving Tier-1 owner artifacts intact. */
 export async function purgeOwnerEphemeralIndexedDbCache(
     ownerKey: string,
@@ -172,12 +136,6 @@ export async function purgeOwnerEphemeralIndexedDbCache(
         prefixes.push(`halo::${legacyScopeTag}::key::`);
     }
     return purgeIndexedDbCacheByPrefixes(prefixes);
-}
-
-/** Delete IndexedDB cache entries belonging to a specific legacy monolithic scope prefix asynchronously. */
-export async function purgeScopeIndexedDbCache(revokedScopeTag: string): Promise<void> {
-    if (!revokedScopeTag) return;
-    await purgeIndexedDbCacheByPrefixes([`halo::${revokedScopeTag}::key::`]);
 }
 
 export function clearRevokedPlaybackState(options: {
@@ -194,7 +152,6 @@ export function clearRevokedPlaybackState(options: {
     } else {
         revokedProviders?.forEach(dropPlaysOfProvider);
     }
-    abortAllScopedRequests();
 
     const pb = usePlaybackStore.getState();
     const shown = pb.currentSong;
@@ -208,7 +165,6 @@ export function clearRevokedPlaybackState(options: {
         if (pb.audioSrc?.startsWith('blob:')) {
             try { URL.revokeObjectURL(pb.audioSrc); } catch { /* ignore */ }
         }
-        revokeAllTrackedBlobs();
         try { window.__HALO_MUSIC_AUDIO_LOCK__?.release(); } catch { /* ignore */ }
 
         if (fullReset) {

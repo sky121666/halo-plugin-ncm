@@ -651,7 +651,7 @@ async function applyRemotePlaylistDoc(
         const existing = isFav
             ? rows.find(r => r.isFavorite === true)
             : rows.find(r => r.id === doc.id);
-        const localId = existing?.id ?? (isFav ? rows.find(r => r.isFavorite)?.id ?? FAVORITES_CLOUD_ID : doc.id);
+        const localId = existing?.id ?? (isFav ? FAVORITES_CLOUD_ID : doc.id);
         const existingEntries = existing ? await readEntryRows(localId) : [];
         const combine = shouldMerge(`playlist:${localId}`, resolve);
         const remote = mergeRemotePlaylistEntriesWithLocal(combine ? [] : existingEntries, doc.entries ?? []);
@@ -1562,10 +1562,8 @@ export async function initHaloLibrarySyncDriver(): Promise<void> {
     // Boot repair runs for guests too: their favorites never come back through a cloud pull.
     void repairHaloFavoriteCovers();
     const ownerKey = normalizeOwnerKey(getActivePrivacyScope().ownerKey);
-    const rt = getHaloRuntimeConfig();
     const syncEnabled = readLibrarySyncEnabled();
-    const isAuthed = ownerKey !== 'guest' || rt.authenticated;
-    if (!isAuthed || ownerKey === 'guest') {
+    if (ownerKey === 'guest') {
         tryRefreshScratchpad();
         updateSnapshot({
             authenticated: false, lastSyncedAt: undefined,

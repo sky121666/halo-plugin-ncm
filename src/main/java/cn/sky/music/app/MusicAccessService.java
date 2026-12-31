@@ -89,7 +89,6 @@ public class MusicAccessService {
     private final MediaTicketService ticketService;
     private final HaloCoverProxy coverProxy;
     private final MusicProvider.MusicClock clock;
-    private final HierarchicalCache<Object> cache;
     /** 以展示凭据及发布记录的版本为边界保存白名单，读写与撤销共用同一把锁。 */
     private final Map<ShowcasePlaylist, ShowcaseSnapshot> showcasePlaylistItems = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
@@ -97,8 +96,6 @@ public class MusicAccessService {
             return size() > MAX_SHOWCASE_SNAPSHOTS;
         }
     };
-    /** 兼容单测或直登项（serverId -> Set<itemId or kind:itemId>）。 */
-    private final Map<String, Set<String>> showcaseDirectItems = new ConcurrentHashMap<>();
 
     public MusicAccessService(
         ProviderRegistry registry,
@@ -115,7 +112,6 @@ public class MusicAccessService {
         this.ticketService = ticketService;
         this.coverProxy = new HaloCoverProxy(ticketService);
         this.clock = clock;
-        this.cache = new HierarchicalCache<>(4096, clock);
     }
 
     public record AuthorizedContext(
@@ -150,10 +146,6 @@ public class MusicAccessService {
                 ? "public, max-age=0, s-maxage=" + publicEdgeSeconds
                 : HierarchicalCache.CACHE_CONTROL_NO_STORE;
         }
-    }
-
-    public HierarchicalCache<Object> cache() {
-        return cache;
     }
 
     private record ShowcaseSource(String provider, String serverId, long poolEpoch, long showcaseEpoch, String secretName) {
@@ -339,12 +331,6 @@ public class MusicAccessService {
         return snapshot;
     }
 
-    /** 兼容辅助：直接登记允许的 Showcase 子资源 ID（仅供内部或单元测试）。 */
-    public void recordShowcasePublishedItems(String serverId, Set<String> itemIds) {
-        if (serverId == null || itemIds == null || itemIds.isEmpty()) return;
-        showcaseDirectItems.computeIfAbsent(serverId, k -> ConcurrentHashMap.newKeySet()).addAll(itemIds);
-    }
-
     /** 撤下/删除单张 Showcase 精选歌单时立即回收其子资源白名单。 */
     public void evictShowcasePlaylist(String serverId, String playlistId) {
         if (serverId == null || playlistId == null) return;
@@ -358,12 +344,7 @@ public class MusicAccessService {
             synchronized (showcasePlaylistItems) {
                 showcasePlaylistItems.keySet().removeIf(pl -> serverId.equals(pl.source().serverId()));
             }
-            showcaseDirectItems.remove(serverId);
         }
-    }
-
-    private static String showcaseKey(ResourceRef ref) {
-        return ref.kind().slug() + ":" + ref.itemId();
     }
 
     /** 解析公开/自动身份上下文：优先使用本人有效绑定；否则按源类型降级为纯游客或已启用的 Showcase 展示号。 */
@@ -1078,11 +1059,8 @@ public class MusicAccessService {
         // 热路径不缓存发布清单：先用未过期的成员快照找候选发布记录，再按 publication name
         // 实时读取 FeaturedPlaylist 复核发布开关、来源、创建时间与 metadata.version。
         // 撤下 / 重发 / 删除 / 记录缺失都会让快照立即失效，不推迟到新的 TTL。
-        Set<String> direct = ref.kind() == ResourceKind.PLAYLIST ? null : showcaseDirectItems.get(serverId);
-        boolean directItem = direct != null
-            && (direct.contains(showcaseKey(ref)) || direct.contains(ref.itemId()));
-        Mono<Boolean> confirmed = directItem || ref.kind() == ResourceKind.PLAYLIST
-            ? Mono.just(directItem)
+        Mono<Boolean> confirmed = ref.kind() == ResourceKind.PLAYLIST
+            ? Mono.just(false)
             : confirmedSnapshotPublications(source, playlist -> lookupShowcaseItem(playlist, ref).found())
                 .map(playlists -> !playlists.isEmpty());
         return confirmed.flatMap(confirmedItem -> {

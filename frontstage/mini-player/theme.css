@@ -1,19 +1,5 @@
 ncm-mini-player:not([data-ready]) { visibility: hidden; }
 
-/* Keep the public attribute, Halo classes and legacy theme name independent. */
-:where(html, body)[data-theme="light"] { --_ncm-legacy-scheme: light; }
-:where(html, body)[data-theme="dark"] { --_ncm-legacy-scheme: dark; }
-
-:where(html, body):where(.light) { --_ncm-class-scheme: light; }
-:where(html, body):where(.dark) { --_ncm-class-scheme: dark; }
-:where(html, body).color-scheme-light { --_ncm-class-scheme: light; }
-:where(html, body).color-scheme-dark { --_ncm-class-scheme: dark; }
-:where(html, body).color-scheme-auto { --_ncm-class-scheme: light dark; }
-
-:where(html, body)[data-color-scheme="light"] { --_ncm-halo-scheme: light; }
-:where(html, body)[data-color-scheme="dark"] { --_ncm-halo-scheme: dark; }
-:where(html, body)[data-color-scheme="auto"] { --_ncm-halo-scheme: light dark; }
-
 dialog[data-ncm-folia-view] {
     inset: 0;
     width: 100%;

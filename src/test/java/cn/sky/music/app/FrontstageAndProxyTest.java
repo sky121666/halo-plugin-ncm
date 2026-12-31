@@ -555,4 +555,23 @@ class FrontstageAndProxyTest {
             .expectStatus().isEqualTo(301)
             .expectHeader().valueEquals(HttpHeaders.LOCATION, "/music/netease/playlist/999");
     }
+
+    @Test
+    void playlistCardHandlesNullTrackTitleWithoutNullPointerException() {
+        String serverId = "null-title-nas";
+        registerShowcase(serverId);
+        publishPlaylist(serverId);
+        playlists.put(serverId, Mono.just(jsonResponse("""
+            {"subsonic-response":{"status":"ok","playlist":{"id":"%s","name":"NullTitle","songCount":1,
+            "entry":[{"id":"t-null","duration":42}]}}}
+            """.formatted(PLAYLIST_ID))));
+
+        web.get().uri("/music/v1/cards/" + encoded(serverId, ResourceKind.PLAYLIST, PLAYLIST_ID))
+            .exchange()
+            .expectStatus().isOk()
+            .expectBody()
+            .jsonPath("$.type").isEqualTo("playlist")
+            .jsonPath("$.tracks[0].id").isEqualTo("t-null")
+            .jsonPath("$.tracks[0].title").isEqualTo("");
+    }
 }

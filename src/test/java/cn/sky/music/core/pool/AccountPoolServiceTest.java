@@ -543,4 +543,47 @@ class AccountPoolServiceTest {
         assertThat(preserved.getNickname()).isEqualTo("sky");
         assertThat(preserved.getAvatarUrl()).isEqualTo("https://thirdqq.qlogo.cn/g?b=qq&k=abc&s=140");
     }
+
+    @Test
+    void zeroQuotaBlocksNewReservations() {
+        nodeA.updatePolicy("netease", new PolicyUpdate(true, Mode.ALL, Set.of(), Mode.AUTHENTICATED, Set.of(), LibraryWriteMode.INHERIT_BIND, null)).block();
+        nodeA.updateQuota("netease", 0, nodeA.readQuota("netease").block().poolVersion()).block();
+
+        assertThatThrownBy(() -> nodeA.reserve(new ReserveRequest("netease", "u1#t1", USER, ROLES, "qr", null, Duration.ofMinutes(5))).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode())
+            .isEqualTo(MusicErrorCode.QUOTA_EXCEEDED);
+    }
+
+    @Test
+    void rebindCommitTargetMismatchPersistsReservationRetirementAndSecretDelete() {
+        nodeA.updatePolicy("netease", new PolicyUpdate(true, Mode.ALL, Set.of(), Mode.AUTHENTICATED, Set.of(), LibraryWriteMode.INHERIT_BIND, null)).block();
+        var initialRes = nodeA.reserve(new ReserveRequest("netease", "u1#t1", USER, ROLES, "qr", null, Duration.ofMinutes(5))).block();
+        var initialBinding = nodeA.commit(new CommitRequest("netease", "u1#t1", initialRes.opId(), null, "k1", USER, ROLES, "acc-1", null)).block();
+        assertThat(initialBinding).isNotNull();
+
+        // 发起 REBIND 预留（锁定 targetBindingId = initialBinding.bindingId）
+        var rebindRes = nodeA.reserve(new ReserveRequest("netease", "u1#t1", USER, ROLES, "qr", null, Duration.ofMinutes(5))).block();
+        assertThat(rebindRes.kind()).isEqualTo(cn.sky.music.core.pool.ProviderAccountPool.ReservationKind.REBIND);
+
+        // 模拟当前绑定已被替换为其他 bindingId，而 REBIND 预留仍指向旧 targetBindingId
+        var pool = nodeB.getOrCreatePool("netease").block();
+        pool.getSpec().getBindings().get("u1#t1").setBindingId("other-binding-id");
+        fake.client().update(pool).block();
+
+        // REBIND 提交检测到目标绑定不再匹配 -> 抛 CONFLICT，且必须持久化退役预留并入队删 Secret
+        assertThatThrownBy(() -> nodeA.commit(new CommitRequest(
+            "netease", "u1#t1", rebindRes.opId(), null, "k1", USER, ROLES, "acc-2", null)).block())
+            .isInstanceOf(MusicException.class)
+            .extracting(e -> ((MusicException) e).errorCode())
+            .isEqualTo(MusicErrorCode.CONFLICT);
+
+        var spec = nodeA.getOrCreatePool("netease").block().getSpec();
+        assertThat(spec.getReservations()).doesNotContainKey("u1#t1");
+        assertThat(spec.getTerminalOps().get(rebindRes.opId())).isNotNull();
+        assertThat(spec.getTerminalOps().get(rebindRes.opId()).getState())
+            .isEqualTo(cn.sky.music.core.pool.ProviderAccountPool.TerminalState.REVOKED);
+        assertThat(spec.getPendingSecretDeletes().keySet())
+            .contains(rebindRes.sessionSecretName(), rebindRes.candidateCredSecretName());
+    }
 }

@@ -480,8 +480,7 @@ export function useHaloLoginPane(params: {
             ? trackHaloLoginProfile(pid, ownerKey, bindingId, attempt) : null;
         stopProfileTrackingRef.current = stopTracking;
         const completion = await onComplete(pid, { __haloConfirmedBindingId: bindingId }).catch(error => {
-            if (!attempt) throw error;
-            if (!attempt.has('profile')) attempt.recordError('profile', error, profileStarted);
+            if (attempt && !attempt.has('profile')) attempt.recordError('profile', error, profileStarted);
             return null;
         }).finally(() => {
             stopTracking?.();
@@ -766,15 +765,15 @@ export function useHaloLoginPane(params: {
                 flowId: currentFlow.id,
                 serverId: needsServer ? serverId : undefined,
                 input,
-            });
+            }, ownerKey);
             if (turnRef.current !== myTurn) {
-                if (started.opId) void cancelHaloBinding(providerId, started.opId);
+                if (started.opId) void cancelHaloBinding(providerId, started.opId, ownerKey);
                 return;
             }
             if (!started.opId) {
                 throw new HaloApiError(500, 'INVALID_RESPONSE', '未返回验证码会话');
             }
-            activeOpRef.current = { providerId, opId: started.opId };
+            activeOpRef.current = { providerId, opId: started.opId, ownerKey };
             setSmsOpId(started.opId);
             setSmsNotice('验证码已发送');
             setSmsCooldownUntil(Date.now() + SMS_COOLDOWN_SEC * 1000);
@@ -793,7 +792,7 @@ export function useHaloLoginPane(params: {
         } finally {
             if (turnRef.current === myTurn) setSendingSms(false);
         }
-    }, [providerId, currentFlow, sendingSms, submitting, smsSecondsLeft, needsServer, serverId, values, releaseActiveOp]);
+    }, [providerId, currentFlow, sendingSms, submitting, smsSecondsLeft, needsServer, serverId, values, ownerKey, releaseActiveOp]);
 
     const handleFormSubmit = useCallback(async (ev?: React.FormEvent) => {
         ev?.preventDefault();

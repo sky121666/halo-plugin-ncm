@@ -45,6 +45,7 @@ let pollTimer: number | null = null
 let qrExpiryTimer: number | null = null
 let pollController: AbortController | null = null
 let sessionVersion = 0
+let confirmingSession: number | null = null
 
 const isManaged = computed(() => props.provider?.serverModel === 'ADMIN_MANAGED_SERVER')
 const currentFlow = computed<MusicAuthFlowView | null>(() => {
@@ -86,7 +87,7 @@ const confirmFields = computed(() => {
 
 function stopPolling() {
   if (pollTimer !== null) {
-    window.clearInterval(pollTimer)
+    window.clearTimeout(pollTimer)
     pollTimer = null
   }
   if (qrExpiryTimer !== null) {
@@ -306,6 +307,7 @@ async function startBinding() {
     clearCredentialInputsOnly()
     Toast.error(cookie ? cookieError(e) : formatApiError(e, '发起失败'))
   } finally {
+    if (confirmingSession === startedOn) confirmingSession = null
     if (startedOn === sessionVersion) busy.value = false
   }
 }
@@ -318,6 +320,8 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
   const current = () => !controller.signal.aborted && activeStart.value?.opId === opId
   let deadline = Date.now() + 300_000
   let polling = false
+  let consecutiveErrors = 0
+  const MAX_POLL_ERRORS = 5
   const end = () => {
     stopPolling()
     qrDataUrl.value = ''
@@ -328,6 +332,12 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
     pollState.value = { opId, state: 'EXPIRED' }
     end()
   }
+  const failPolling = (message: string) => {
+    if (!current()) return
+    pollState.value = { opId, state: 'CHANNEL_UNAVAILABLE', message }
+    end()
+    Toast.error(message)
+  }
   const armExpiry = (slotDeadline?: string) => {
     const announced = slotDeadline ? Date.parse(slotDeadline) : NaN
     if (Number.isFinite(announced)) deadline = Math.min(deadline, announced)
@@ -335,9 +345,14 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
     if (Date.now() >= deadline) expire()
     else qrExpiryTimer = window.setTimeout(expire, deadline - Date.now())
   }
-  armExpiry(start.slotDeadline)
-  if (!current()) return
-  pollTimer = window.setInterval(async () => {
+  const scheduleNext = (delayMs: number) => {
+    if (!current()) return
+    pollTimer = window.setTimeout(() => {
+      pollTimer = null
+      void runPoll()
+    }, delayMs)
+  }
+  const runPoll = async () => {
     if (!current()) return
     if (Date.now() >= deadline) {
       expire()
@@ -345,9 +360,11 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
     }
     if (polling) return
     polling = true
+    let nextDelay = 1800
     try {
       const { data } = await musicUcApi.pollUcBinding({ p: pid, opId }, { signal: controller.signal })
       if (!current()) return
+      consecutiveErrors = 0
       armExpiry(data.slotDeadline)
       if (!current()) return
       pollState.value = data
@@ -359,17 +376,41 @@ function startQrPolling(pid: string, start: MusicUcBindingStartView) {
       }
     } catch (error) {
       if (!current() || offerCookieOnQrLimit(error)) return
-      if (isAxiosError(error) && error.response?.status === 410) expire()
+      const status = isAxiosError(error) ? error.response?.status : undefined
+      if (status === 410) {
+        expire()
+        return
+      }
+      if (status === 401 || status === 403 || status === 404 || status === 429) {
+        failPolling(formatApiError(error, '轮询扫码状态失败'))
+        return
+      }
+      consecutiveErrors += 1
+      const msg = formatApiError(error, '轮询扫码状态失败')
+      if (consecutiveErrors >= MAX_POLL_ERRORS) {
+        failPolling(msg)
+        return
+      }
+      pollState.value = { opId, state: 'TRANSIENT_ERROR', message: msg }
+      nextDelay = Math.min(10_000, 1800 * Math.pow(2, consecutiveErrors - 1))
     } finally {
       polling = false
+      if (current() && !qrEnded.value) {
+        scheduleNext(nextDelay)
+      }
     }
-  }, 1800)
+  }
+  armExpiry(start.slotDeadline)
+  if (!current()) return
+  scheduleNext(1800)
 }
 
 async function confirmBinding(cookie?: string) {
   const p = props.provider
   if (!p || !activeStart.value) return
+  if (confirmingSession === sessionVersion) return
   const startedOn = sessionVersion
+  confirmingSession = startedOn
   const input: Record<string, string> = {}
   if (isCookie.value && cookie) input.cookie = cookie
   for (const f of currentFlow.value?.fields ?? []) {
@@ -422,6 +463,7 @@ async function confirmBinding(cookie?: string) {
     clearCredentialInputsOnly()
     Toast.error(cookie ? cookieError(e) : formatApiError(e, '绑定失败'))
   } finally {
+    if (confirmingSession === startedOn) confirmingSession = null
     if (startedOn === sessionVersion) busy.value = false
   }
 }

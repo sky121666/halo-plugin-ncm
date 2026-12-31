@@ -191,7 +191,6 @@ describe('ConsoleFeaturedView quick-add preview invalidation', () => {
     let resolveStep = 0
     let finishPeekA!: (value: { data: unknown }) => void
     let rejectLatePeek!: (err: Error) => void
-    let catalogMode: 'normal' | 'late-error' = 'normal'
     mockState.send.mockImplementation(async (req) => {
       const url = req.url ?? ''
       if (url.includes('/providers')) return { data: { items: [] } }
@@ -269,7 +268,6 @@ describe('ConsoleFeaturedView quick-add preview invalidation', () => {
     expect(wrapper.find('.wb-list-rows').text()).not.toContain('过期 A 歌曲')
 
     // 第二阶段：验证晚到的旧曲目失败也不会清空当前 B 的曲目
-    catalogMode = 'late-error'
     resolveStep = 0
     await input.setValue('https://music.163.com/playlist?id=111')
     await wrapper.findAll('button').find((b) => b.text() === '识别')!.trigger('click')
@@ -282,7 +280,6 @@ describe('ConsoleFeaturedView quick-add preview invalidation', () => {
     await wrapper.findAll('button').find((b) => b.text() === '曲目')!.trigger('click')
     await flushPromises()
 
-    expect(catalogMode).toBe('late-error')
     rejectLatePeek(new Error('late timeout'))
     await flushPromises()
     expect(wrapper.find('.wb-list-rows').text()).toContain('B 的歌曲')
