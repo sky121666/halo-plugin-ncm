@@ -30,9 +30,12 @@ class SafeNetworkGuardTest {
         assertThatThrownBy(() -> SafeNetworkGuard.assertConnectAddressAllowed(
             InetAddress.getByName("192.168.2.50"), lanPolicy)).isInstanceOf(MusicException.class);
 
-        // 回环 / AWS IMDS / 阿里云元数据 / IPv4-mapped IPv6 永久拒绝
+        // 回环 / AWS IMDS / 阿里云元数据 / IPv4 嵌入 IPv6 过渡段永久拒绝
         for (String bad : List.of("127.0.0.1", "169.254.169.254", "100.100.100.200", "::1", "fe80::1",
-            "fd00:ec2::254", "::ffff:127.0.0.1", "::ffff:169.254.169.254")) {
+            "fd00:ec2::254", "::ffff:127.0.0.1", "::ffff:169.254.169.254",
+            "::127.0.0.1", "::169.254.169.254",
+            "64:ff9b::127.0.0.1", "64:ff9b::169.254.169.254", "64:ff9b:1::10.0.0.1",
+            "2002:7f00:0001::1", "2002:a9fe:a9fe::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2")) {
             assertThatThrownBy(() -> SafeNetworkGuard.assertConnectAddressAllowed(
                 InetAddress.getByName(bad), lanPolicy))
                 .as("must block %s", bad)

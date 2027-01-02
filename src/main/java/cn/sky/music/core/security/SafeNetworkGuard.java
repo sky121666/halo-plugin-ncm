@@ -47,8 +47,11 @@ public final class SafeNetworkGuard {
         Cidr.parse("224.0.0.0/4"),       // multicast
         Cidr.parse("240.0.0.0/4"),       // reserved / broadcast
         Cidr.parse("100.64.0.0/10"),     // CGNAT (includes Alibaba Cloud metadata 100.100.100.200)
-        Cidr.parse("::/128"),            // IPv6 unspecified
-        Cidr.parse("::1/128"),           // IPv6 loopback
+        Cidr.parse("::/96"),             // IPv4-compatible IPv6 (deprecated, includes ::/128 and ::1/128)
+        Cidr.parse("64:ff9b::/96"),      // NAT64 well-known prefix (RFC 6052)
+        Cidr.parse("64:ff9b:1::/48"),    // NAT64 local-use prefix (RFC 8215)
+        Cidr.parse("2001::/32"),         // Teredo IPv4-embedded IPv6 tunneling (RFC 4380)
+        Cidr.parse("2002::/16"),         // 6to4 IPv4-embedded IPv6 (RFC 3056)
         Cidr.parse("fe80::/10"),         // IPv6 link-local
         Cidr.parse("ff00::/8"),          // IPv6 multicast
         Cidr.parse("fd00:ec2::/32")      // AWS IPv6 IMDS
