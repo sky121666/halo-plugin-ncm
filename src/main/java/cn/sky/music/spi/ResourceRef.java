@@ -37,8 +37,29 @@ public record ResourceRef(
         }
     }
 
+    public static boolean isValidProviderIdFormat(String providerId) {
+        if (providerId == null) {
+            return false;
+        }
+        int len = providerId.length();
+        if (len < 2 || len > 32) {
+            return false;
+        }
+        char c0 = providerId.charAt(0);
+        if (c0 < 'a' || c0 > 'z') {
+            return false;
+        }
+        for (int i = 1; i < len; i++) {
+            char c = providerId.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static void validateProviderId(String providerId) {
-        if (providerId == null || !PROVIDER_ID_PATTERN.matcher(providerId).matches()) {
+        if (!isValidProviderIdFormat(providerId)) {
             throw new MusicException(MusicErrorCode.INVALID_REF,
                 "Invalid provider id (expected ^[a-z][a-z0-9-]{1,31}$): " + providerId);
         }

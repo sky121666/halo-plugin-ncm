@@ -28,8 +28,12 @@ public class MediaTicketService {
 
     private static final String PROTECTED_COVER_PREFIX = "cover.";
     private static final String OPAQUE_COVER_REF_PREFIX = "opaque:";
+    private static final Base64.Encoder B64_URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder B64_URL_DECODER = Base64.getUrlDecoder();
 
     private final byte[] hmacKey;
+    private final SecretKeySpec hmacKeySpec;
+    private final ThreadLocal<Mac> hmacLocal;
     private final MusicProvider.MusicClock clock;
     private final SecretBox protectedCovers;
 
@@ -52,6 +56,16 @@ public class MediaTicketService {
             throw new IllegalArgumentException("HMAC key must be at least 32 bytes");
         }
         this.hmacKey = hmacKey.clone();
+        this.hmacKeySpec = new SecretKeySpec(this.hmacKey, "HmacSHA256");
+        this.hmacLocal = ThreadLocal.withInitial(() -> {
+            try {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(this.hmacKeySpec);
+                return mac;
+            } catch (GeneralSecurityException e) {
+                throw new IllegalStateException(e);
+            }
+        });
         this.clock = Objects.requireNonNull(clock);
         this.protectedCovers = SecretBox.fromMasterKeys("media-cover", Map.of("media-cover", this.hmacKey));
     }
@@ -64,7 +78,10 @@ public class MediaTicketService {
 
     public String issue(TicketClaims claims) {
         String payload = payload(claims);
-        return b64(payload) + "." + sign(payload);
+        byte[] payloadBytes = asciiBytes(payload);
+        String encodedPayload = B64_URL_ENCODER.encodeToString(payloadBytes);
+        String signature = B64_URL_ENCODER.encodeToString(hmacLocal.get().doFinal(payloadBytes));
+        return encodedPayload + "." + signature;
     }
 
     /**
@@ -84,15 +101,18 @@ public class MediaTicketService {
     }
 
     private static String payload(TicketClaims claims) {
-        return String.join("|",
-            "v2",
-            b64(claims.scope()),
-            b64(claims.bindingId() == null ? "" : claims.bindingId()),
-            Long.toString(claims.authzEpoch()),
-            Long.toString(claims.showcaseEpoch()),
-            Long.toString(claims.poolAuthzEpoch()),
-            ResourceRefCodec.encode(claims.ref()),
-            Long.toString(claims.expiresAt().getEpochSecond()));
+        String scopeB64 = b64(claims.scope());
+        String bindingId = claims.bindingId();
+        String bindingB64 = (bindingId == null || bindingId.isEmpty()) ? "" : b64(bindingId);
+        String refEnc = ResourceRefCodec.encode(claims.ref());
+        StringBuilder sb = new StringBuilder(scopeB64.length() + bindingB64.length() + refEnc.length() + 48);
+        sb.append("v2|").append(scopeB64).append('|').append(bindingB64).append('|')
+            .append(claims.authzEpoch()).append('|')
+            .append(claims.showcaseEpoch()).append('|')
+            .append(claims.poolAuthzEpoch()).append('|')
+            .append(refEnc).append('|')
+            .append(claims.expiresAt().getEpochSecond());
+        return sb.toString();
     }
 
     public TicketClaims verify(String token, ResourceRef expectedRef) {
@@ -123,17 +143,23 @@ public class MediaTicketService {
         if (dot <= 0 || dot == token.length() - 1 || token.indexOf('.', dot + 1) >= 0) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Malformed media ticket");
         }
-        final String payload;
+        final byte[] payloadBytes;
         try {
-            payload = new String(Base64.getUrlDecoder().decode(token.substring(0, dot)), StandardCharsets.UTF_8);
+            payloadBytes = B64_URL_DECODER.decode(token.substring(0, dot));
         } catch (IllegalArgumentException e) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid media ticket encoding", e);
         }
-        String expectedSig = sign(payload);
-        String actualSig = token.substring(dot + 1);
-        if (!MessageDigest.isEqual(expectedSig.getBytes(StandardCharsets.UTF_8), actualSig.getBytes(StandardCharsets.UTF_8))) {
+        byte[] expectedMac = hmacLocal.get().doFinal(payloadBytes);
+        final byte[] actualMac;
+        try {
+            actualMac = B64_URL_DECODER.decode(token.substring(dot + 1));
+        } catch (IllegalArgumentException e) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid media ticket signature", e);
+        }
+        if (!MessageDigest.isEqual(expectedMac, actualMac)) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Invalid media ticket signature");
         }
+        String payload = new String(payloadBytes, StandardCharsets.ISO_8859_1);
         TicketClaims claims = parsePayload(payload);
         if (!claims.ref().equals(expectedRef)) {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Media ticket resource mismatch");
@@ -159,17 +185,26 @@ public class MediaTicketService {
     }
 
     private static TicketClaims parsePayload(String payload) {
-        String[] parts = payload.split("\\|", -1);
-        if (parts.length != 8 || !"v2".equals(parts[0])) {
+        int p0 = payload.indexOf('|');
+        if (p0 != 2 || payload.charAt(0) != 'v' || payload.charAt(1) != '2') {
             throw new MusicException(MusicErrorCode.FORBIDDEN, "Unsupported media ticket payload");
         }
-        String scope = unb64(parts[1]);
-        String bindingId = unb64(parts[2]);
-        long authzEpoch = Long.parseLong(parts[3]);
-        long showcaseEpoch = Long.parseLong(parts[4]);
-        long poolAuthzEpoch = Long.parseLong(parts[5]);
-        ResourceRef ref = ResourceRefCodec.decode(parts[6]);
-        Instant expiresAt = Instant.ofEpochSecond(Long.parseLong(parts[7]));
+        int p1 = payload.indexOf('|', p0 + 1);
+        int p2 = p1 < 0 ? -1 : payload.indexOf('|', p1 + 1);
+        int p3 = p2 < 0 ? -1 : payload.indexOf('|', p2 + 1);
+        int p4 = p3 < 0 ? -1 : payload.indexOf('|', p3 + 1);
+        int p5 = p4 < 0 ? -1 : payload.indexOf('|', p4 + 1);
+        int p6 = p5 < 0 ? -1 : payload.indexOf('|', p5 + 1);
+        if (p6 < 0 || payload.indexOf('|', p6 + 1) >= 0) {
+            throw new MusicException(MusicErrorCode.FORBIDDEN, "Unsupported media ticket payload");
+        }
+        String scope = unb64(payload.substring(p0 + 1, p1));
+        String bindingId = unb64(payload.substring(p1 + 1, p2));
+        long authzEpoch = Long.parseLong(payload, p2 + 1, p3, 10);
+        long showcaseEpoch = Long.parseLong(payload, p3 + 1, p4, 10);
+        long poolAuthzEpoch = Long.parseLong(payload, p4 + 1, p5, 10);
+        ResourceRef ref = ResourceRefCodec.decode(payload.substring(p5 + 1, p6));
+        Instant expiresAt = Instant.ofEpochSecond(Long.parseLong(payload, p6 + 1, payload.length(), 10));
         return new TicketClaims(scope, bindingId.isEmpty() ? null : bindingId, authzEpoch, showcaseEpoch, poolAuthzEpoch, ref, expiresAt);
     }
 
@@ -189,22 +224,25 @@ public class MediaTicketService {
         return new SecretBox.Aad(ResourceRefCodec.encode(opaque), "ref", opaque.provider(), "media-cover", "ticket");
     }
 
-    private String sign(String payload) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
-            return Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException(e);
+    private static byte[] asciiBytes(String s) {
+        int len = s.length();
+        byte[] out = new byte[len];
+        for (int i = 0; i < len; i++) {
+            out[i] = (byte) s.charAt(i);
         }
+        return out;
+    }
+
+    private String sign(String payload) {
+        Mac mac = hmacLocal.get();
+        return B64_URL_ENCODER.encodeToString(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String b64(String s) {
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+        return B64_URL_ENCODER.encodeToString(s.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String unb64(String s) {
-        return new String(Base64.getUrlDecoder().decode(s), StandardCharsets.UTF_8);
+        return new String(B64_URL_DECODER.decode(s), StandardCharsets.UTF_8);
     }
 }

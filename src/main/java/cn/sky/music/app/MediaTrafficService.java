@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -56,6 +57,7 @@ public class MediaTrafficService {
     private final ReactiveExtensionClient client;
     private final ZoneId zone = ZoneId.systemDefault();
     private final Map<Key, Meter> meters = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Meter[]> metersByProvider = new ConcurrentHashMap<>();
     private final String writer = UUID.randomUUID() + ":";
     private Disposable timer;
 
@@ -97,21 +99,38 @@ public class MediaTrafficService {
         }
     }
 
+    private static int kindIndex(String kind) {
+        if (kind.length() == 5) {
+            char c0 = kind.charAt(0);
+            if (c0 == 'A' && "AUDIO".equals(kind)) return 0;
+            if (c0 == 'C') {
+                if ("CLOUD".equals(kind)) return 1;
+                if ("COVER".equals(kind)) return 2;
+            }
+        }
+        return -1;
+    }
+
     public void record(String provider, String kind, int bytes) {
         if (bytes <= 0 || provider == null || kind == null) return;
-        var key = new Key(provider, kind);
-        Meter meter = meters.get(key);
+        int kindIdx = kindIndex(kind);
+        if (kindIdx < 0) return;
+        Meter[] slots = metersByProvider.get(provider);
+        Meter meter = slots != null ? slots[kindIdx] : null;
         if (meter == null) {
+            var key = new Key(provider, kind);
             if (!key.valid()) return;
             synchronized (meters) {
                 if (meters.size() >= MAX_ROWS && !meters.containsKey(key)) return;
                 meter = meters.computeIfAbsent(key, ignored -> new Meter());
+                Meter[] row = metersByProvider.computeIfAbsent(provider, ignored -> new Meter[3]);
+                row[kindIdx] = meter;
             }
         }
         meter.add(bytes);
         if (phase != Phase.RUNNING) {
             // 封面是单块响应。跨重载的长音频仍按原周期合并，结束时提前补写。
-            if ("COVER".equals(kind)) streamFinished();
+            if (kindIdx == 2) streamFinished();
             else scheduleLateFlush();
         }
     }
@@ -371,58 +390,124 @@ public class MediaTrafficService {
         }
     }
 
-    /** 每行独立短锁，播放路径不等待存储或全表合并。每秒首个块才换算本地日期。 */
-    private final class Meter {
-        private final long[] seconds = new long[RECENT_SECONDS];
-        private final long[] bytes = new long[RECENT_SECONDS];
-        private LocalDate date = LocalDate.MIN;
-        private long today;
-        private long month;
+    private static final class Slot {
+        final long second;
+        final LocalDate date;
+        final LongAdder bytes = new LongAdder();
 
-        Meter() {
-            Arrays.fill(seconds, Long.MIN_VALUE);
+        Slot(long second, LocalDate date) {
+            this.second = second;
+            this.date = date;
+        }
+    }
+
+    private static boolean sameYearMonth(LocalDate a, LocalDate b) {
+        return a.getYear() == b.getYear() && a.getMonthValue() == b.getMonthValue();
+    }
+
+    /** 热路径单 LongAdder 无锁计数，冷路径从同一快照计算 today/month/recent，保证并发读写严格一致。 */
+    private final class Meter {
+        private final Slot[] slots = new Slot[RECENT_SECONDS];
+        private LocalDate date = LocalDate.MIN;
+        private long closedToday;
+        private long closedMonth;
+        private volatile Slot active;
+
+        void add(int count) {
+            long second = clock.now().getEpochSecond();
+            Slot cur = active;
+            if (cur != null && cur.second == second) {
+                cur.bytes.add(count);
+                return;
+            }
+            addSlow(count);
         }
 
-        synchronized void add(int count) {
+        private synchronized void addSlow(int count) {
             Instant now = clock.now();
             long second = now.getEpochSecond();
+            Slot cur = active;
+            if (cur != null && cur.second == second) {
+                cur.bytes.add(count);
+                return;
+            }
             int index = Math.floorMod(second, RECENT_SECONDS);
-            if (seconds[index] != second) {
+            Slot existing = slots[index];
+            if (existing == null || existing.second != second) {
                 LocalDate on = LocalDate.ofInstant(now, zone);
                 if (!date.equals(on)) {
-                    month = amount().month(on);
-                    today = 0;
+                    if (!sameYearMonth(date, on)) {
+                        closedMonth = 0;
+                    }
+                    closedToday = 0;
                     date = on;
                 }
-                seconds[index] = second;
-                bytes[index] = 0;
+                if (existing != null) {
+                    long oldVal = existing.bytes.sum();
+                    if (existing.date.equals(date)) {
+                        closedToday += oldVal;
+                        closedMonth += oldVal;
+                    } else if (sameYearMonth(existing.date, date)) {
+                        closedMonth += oldVal;
+                    }
+                }
+                existing = new Slot(second, date);
+                slots[index] = existing;
             }
-            bytes[index] += count;
-            today += count;
-            month += count;
+            active = existing;
+            existing.bytes.add(count);
         }
 
         synchronized boolean dirty() {
-            return month > 0;
+            return amount().month > 0;
         }
 
         synchronized Amount amount() {
-            return new Amount(date, today, month);
+            long liveToday = 0;
+            long liveMonth = 0;
+            for (Slot slot : slots) {
+                if (slot == null) continue;
+                if (slot.date.equals(date)) {
+                    long v = slot.bytes.sum();
+                    liveToday += v;
+                    liveMonth += v;
+                } else if (sameYearMonth(slot.date, date)) {
+                    liveMonth += slot.bytes.sum();
+                }
+            }
+            return new Amount(date, closedToday + liveToday, closedMonth + liveMonth);
         }
 
         synchronized void acknowledge(Amount saved) {
-            today -= saved.day(date);
-            month -= saved.month(date);
+            closedToday -= saved.day(date);
+            closedMonth -= saved.month(date);
         }
 
         synchronized void append(List<TrafficRow> rows, Key key, long second, LocalDate on, Amount saved) {
-            Amount total = saved == null ? amount() : amount().plus(saved);
+            long[] values = new long[RECENT_SECONDS];
+            long liveToday = 0;
+            long liveMonth = 0;
+            for (int i = 0; i < RECENT_SECONDS; i++) {
+                Slot slot = slots[i];
+                if (slot == null) continue;
+                long v = slot.bytes.sum();
+                values[i] = v;
+                if (slot.date.equals(date)) {
+                    liveToday += v;
+                    liveMonth += v;
+                } else if (sameYearMonth(slot.date, date)) {
+                    liveMonth += v;
+                }
+            }
+            Amount local = new Amount(date, closedToday + liveToday, closedMonth + liveMonth);
+            Amount total = saved == null ? local : local.plus(saved);
             long rate = 0;
             var recent = new ArrayList<Long>(RECENT_SECONDS);
             boolean live = false;
             for (int age = RECENT_SECONDS - 1; age >= 0; age--) {
                 int index = Math.floorMod(second - age, RECENT_SECONDS);
-                long value = seconds[index] == second - age ? bytes[index] : 0;
+                Slot slot = slots[index];
+                long value = (slot != null && slot.second == second - age) ? values[index] : 0;
                 recent.add(value);
                 if (value > 0) live = true;
                 if (age < RATE_SECONDS) rate += value;

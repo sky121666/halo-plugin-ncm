@@ -209,20 +209,39 @@ public final class SafeNetworkGuard {
     /** 对实际连接 IP 执行 SSRF 策略校验（调用方应在连接建立时使用校验通过的 IP，同时保留原主机名作 SNI）。 */
     public static void assertConnectAddressAllowed(InetAddress rawAddress, ServerTrustPolicy policy) {
         InetAddress addr = normalize(rawAddress);
-        for (Cidr blocked : ALWAYS_BLOCKED) {
-            if (blocked.matches(addr)) {
+        byte[] bytes = addr.getAddress();
+        boolean isV4 = bytes.length == 4;
+        int v4 = isV4 ? Cidr.packInt(bytes, 0) : 0;
+        long v6Hi = isV4 ? 0L : Cidr.packLong(bytes, 0);
+        long v6Lo = isV4 ? 0L : Cidr.packLong(bytes, 8);
+
+        for (int i = 0, n = ALWAYS_BLOCKED.size(); i < n; i++) {
+            if (ALWAYS_BLOCKED.get(i).matchesPacked(isV4, v4, v6Hi, v6Lo)) {
                 throw new MusicException(MusicErrorCode.FORBIDDEN,
                     "Blocked reserved/loopback/metadata IP address");
             }
         }
-        boolean isPrivate = PRIVATE_LAN_RANGES.stream().anyMatch(c -> c.matches(addr));
+        boolean isPrivate = false;
+        for (int i = 0, n = PRIVATE_LAN_RANGES.size(); i < n; i++) {
+            if (PRIVATE_LAN_RANGES.get(i).matchesPacked(isV4, v4, v6Hi, v6Lo)) {
+                isPrivate = true;
+                break;
+            }
+        }
         if (isPrivate) {
             if (!policy.allowLan()) {
                 throw new MusicException(MusicErrorCode.FORBIDDEN,
                     "Private LAN address rejected (allowLan is disabled)");
             }
-            if (policy.allowedLanCidrs().isEmpty()
-                || policy.allowedLanCidrs().stream().noneMatch(c -> c.matches(addr))) {
+            List<Cidr> allowed = policy.allowedLanCidrs();
+            boolean permitted = false;
+            for (int i = 0, n = allowed.size(); i < n; i++) {
+                if (allowed.get(i).matchesPacked(isV4, v4, v6Hi, v6Lo)) {
+                    permitted = true;
+                    break;
+                }
+            }
+            if (!permitted) {
                 throw new MusicException(MusicErrorCode.FORBIDDEN,
                     "Private LAN address outside server's approved CIDR allowlist");
             }
@@ -491,10 +510,79 @@ public final class SafeNetworkGuard {
         return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 
-    /** 不可变 CIDR 匹配器（支持 IPv4 与 IPv6；按字节内容实现值相等，避免策略缓存失效）。 */
-    public record Cidr(byte[] network, int prefixBits) {
-        public Cidr {
-            network = network == null ? new byte[0] : network.clone();
+    /** 不可变 CIDR 匹配器（支持 IPv4 与 IPv6；预计算整型位掩码实现零分配 O(1) 匹配）。 */
+    public static final class Cidr {
+        private final byte[] network;
+        private final int prefixBits;
+        private final boolean v4;
+        private final int v4Mask;
+        private final int v4Net;
+        private final long v6MaskHi;
+        private final long v6MaskLo;
+        private final long v6NetHi;
+        private final long v6NetLo;
+
+        public Cidr(byte[] network, int prefixBits) {
+            this.network = network == null ? new byte[0] : network.clone();
+            this.prefixBits = prefixBits;
+            this.v4 = this.network.length == 4;
+            if (this.v4) {
+                this.v4Mask = prefixBits == 0 ? 0 : (0xFFFFFFFF << (32 - prefixBits));
+                this.v4Net = packInt(this.network, 0) & this.v4Mask;
+                this.v6MaskHi = 0L;
+                this.v6MaskLo = 0L;
+                this.v6NetHi = 0L;
+                this.v6NetLo = 0L;
+            } else if (this.network.length == 16) {
+                this.v4Mask = 0;
+                this.v4Net = 0;
+                this.v6MaskHi = prefixBits == 0 ? 0L : (prefixBits >= 64 ? -1L : (-1L << (64 - prefixBits)));
+                this.v6MaskLo = prefixBits <= 64 ? 0L : (prefixBits >= 128 ? -1L : (-1L << (128 - prefixBits)));
+                this.v6NetHi = packLong(this.network, 0) & this.v6MaskHi;
+                this.v6NetLo = packLong(this.network, 8) & this.v6MaskLo;
+            } else {
+                this.v4Mask = 0;
+                this.v4Net = 0;
+                this.v6MaskHi = 0L;
+                this.v6MaskLo = 0L;
+                this.v6NetHi = 0L;
+                this.v6NetLo = 0L;
+            }
+        }
+
+        public byte[] network() {
+            return network.clone();
+        }
+
+        public int prefixBits() {
+            return prefixBits;
+        }
+
+        static int packInt(byte[] b, int off) {
+            return ((b[off] & 0xFF) << 24)
+                | ((b[off + 1] & 0xFF) << 16)
+                | ((b[off + 2] & 0xFF) << 8)
+                | (b[off + 3] & 0xFF);
+        }
+
+        static long packLong(byte[] b, int off) {
+            return (((long) b[off] & 0xFF) << 56)
+                | (((long) b[off + 1] & 0xFF) << 48)
+                | (((long) b[off + 2] & 0xFF) << 40)
+                | (((long) b[off + 3] & 0xFF) << 32)
+                | (((long) b[off + 4] & 0xFF) << 24)
+                | (((long) b[off + 5] & 0xFF) << 16)
+                | (((long) b[off + 6] & 0xFF) << 8)
+                | ((long) b[off + 7] & 0xFF);
+        }
+
+        boolean matchesPacked(boolean targetIsV4, int targetV4, long targetV6Hi, long targetV6Lo) {
+            if (v4) {
+                return targetIsV4 && ((targetV4 & v4Mask) == v4Net);
+            }
+            return !targetIsV4 && network.length == 16
+                && ((targetV6Hi & v6MaskHi) == v6NetHi)
+                && ((targetV6Lo & v6MaskLo) == v6NetLo);
         }
 
         @Override
@@ -515,6 +603,7 @@ public final class SafeNetworkGuard {
                 return Arrays.toString(network) + "/" + prefixBits;
             }
         }
+
         public static Cidr parse(String text) {
             if (text == null) {
                 throw new MusicException(MusicErrorCode.INVALID_ARGUMENT, "Invalid CIDR: null");
@@ -546,21 +635,14 @@ public final class SafeNetworkGuard {
 
         public boolean matches(InetAddress raw) {
             InetAddress addr = normalize(raw);
-            if ((network.length == 4 && !(addr instanceof Inet4Address))
-                || (network.length == 16 && !(addr instanceof Inet6Address))) {
-                return false;
-            }
             byte[] target = addr.getAddress();
-            int fullBytes = prefixBits / 8;
-            for (int i = 0; i < fullBytes; i++) {
-                if (network[i] != target[i]) return false;
+            if (target.length == 4) {
+                return matchesPacked(true, packInt(target, 0), 0L, 0L);
             }
-            int rem = prefixBits % 8;
-            if (rem > 0) {
-                int mask = (0xFF << (8 - rem)) & 0xFF;
-                return (network[fullBytes] & mask) == (target[fullBytes] & mask);
+            if (target.length == 16) {
+                return matchesPacked(false, 0, packLong(target, 0), packLong(target, 8));
             }
-            return true;
+            return false;
         }
     }
 }

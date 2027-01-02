@@ -267,19 +267,24 @@ public class MediaProxyHandler {
             return err;
         }
         long limit = Math.min(maxBytes, MediaProxyValidator.MAX_COVER_BYTES);
+        int initialCapacity = 8192;
         String cl = firstHeader(resp.headerValues(HttpHeaders.CONTENT_LENGTH));
         if (cl != null) {
             try {
-                if (Long.parseLong(cl.trim()) > limit) {
+                long parsed = Long.parseLong(cl.trim());
+                if (parsed > limit) {
                     resp.close();
                     return Mono.error(new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Cover exceeds 5 MiB limit"));
+                }
+                if (parsed > 0) {
+                    initialCapacity = (int) Math.min(parsed, 256 * 1024);
                 }
             } catch (NumberFormatException ignored) {
                 // fall back to chunk counting
             }
         }
         return resp.bodyChunks()
-            .reduce(new ByteArrayOutputStream(), (buf, chunk) -> {
+            .reduce(new DirectByteArrayOutputStream(initialCapacity), (buf, chunk) -> {
                 if (buf.size() + chunk.length > limit) {
                     throw new MusicException(MusicErrorCode.UNSUPPORTED_FORMAT, "Cover exceeds 5 MiB limit");
                 }
@@ -288,7 +293,7 @@ public class MediaProxyHandler {
             })
             .doFinally(sig -> resp.close())
             .flatMap(buf -> {
-                byte[] body = buf.toByteArray();
+                byte[] body = buf.toByteArrayZeroCopyIfExact();
                 String safeType = MediaProxyValidator.verifyRasterImage(firstHeader(resp.headerValues(HttpHeaders.CONTENT_TYPE)), body);
                 var out = ServerResponse.status(status)
                     .header(HttpHeaders.CONTENT_TYPE, safeType)
@@ -505,6 +510,16 @@ public class MediaProxyHandler {
         String v = firstHeader(vals);
         if (v != null && !v.isBlank()) {
             out.header(name, v);
+        }
+    }
+
+    private static final class DirectByteArrayOutputStream extends ByteArrayOutputStream {
+        DirectByteArrayOutputStream(int size) {
+            super(size);
+        }
+
+        byte[] toByteArrayZeroCopyIfExact() {
+            return count == buf.length ? buf : toByteArray();
         }
     }
 }

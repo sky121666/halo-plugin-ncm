@@ -2,7 +2,6 @@ package cn.sky.music.core.security;
 
 import cn.sky.music.spi.MusicErrorCode;
 import cn.sky.music.spi.MusicException;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,10 +50,20 @@ public class SecretBox {
     public static final String PREFIX = "enc:v2:";
     public static final int IV_BYTES = 12;
     public static final int TAG_BITS = 128;
+    private static final int TAG_BYTES = TAG_BITS / 8;
     public static final int MIN_MASTER_KEY_BYTES = 32;
     private static final Pattern KEY_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,32}$");
     private static final byte[] HKDF_SALT = "cn.sky.music.secretbox.v2.salt".getBytes(StandardCharsets.UTF_8);
-    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final Base64.Encoder B64_ENCODER = Base64.getEncoder();
+    private static final Base64.Decoder B64_DECODER = Base64.getDecoder();
+    private static final ThreadLocal<SecureRandom> THREAD_RANDOM = ThreadLocal.withInitial(SecureRandom::new);
+    private static final ThreadLocal<Cipher> AES_GCM_CIPHER = ThreadLocal.withInitial(() -> {
+        try {
+            return Cipher.getInstance("AES/GCM/NoPadding");
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("AES/GCM/NoPadding unavailable", e);
+        }
+    });
 
     private final String primaryKeyId;
     private final Map<String, SecretKey> keyring;
@@ -80,23 +89,37 @@ public class SecretBox {
         }
 
         public byte[] encode() {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(128);
-            writeField(out, secretName);
-            writeField(out, fieldName);
-            writeField(out, provider);
-            writeField(out, purpose);
-            writeField(out, scope);
-            return out.toByteArray();
+            byte[] b0 = secretName.getBytes(StandardCharsets.UTF_8);
+            byte[] b1 = fieldName.getBytes(StandardCharsets.UTF_8);
+            byte[] b2 = provider.getBytes(StandardCharsets.UTF_8);
+            byte[] b3 = purpose.getBytes(StandardCharsets.UTF_8);
+            byte[] b4 = scope.getBytes(StandardCharsets.UTF_8);
+            checkFieldLen(b0);
+            checkFieldLen(b1);
+            checkFieldLen(b2);
+            checkFieldLen(b3);
+            checkFieldLen(b4);
+            byte[] out = new byte[10 + b0.length + b1.length + b2.length + b3.length + b4.length];
+            int pos = 0;
+            pos = writeField(out, pos, b0);
+            pos = writeField(out, pos, b1);
+            pos = writeField(out, pos, b2);
+            pos = writeField(out, pos, b3);
+            writeField(out, pos, b4);
+            return out;
         }
 
-        private static void writeField(ByteArrayOutputStream out, String value) {
-            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        private static void checkFieldLen(byte[] bytes) {
             if (bytes.length > 0xFFFF) {
                 throw new IllegalArgumentException("AAD field exceeds 65535 UTF-8 bytes");
             }
-            out.write((bytes.length >>> 8) & 0xFF);
-            out.write(bytes.length & 0xFF);
-            out.writeBytes(bytes);
+        }
+
+        private static int writeField(byte[] out, int pos, byte[] bytes) {
+            out[pos++] = (byte) ((bytes.length >>> 8) & 0xFF);
+            out[pos++] = (byte) (bytes.length & 0xFF);
+            System.arraycopy(bytes, 0, out, pos, bytes.length);
+            return pos + bytes.length;
         }
 
         private static void requireNonEmpty(String v, String name) {
@@ -170,17 +193,20 @@ public class SecretBox {
         Objects.requireNonNull(aad, "aad must not be null");
         ensureWritable();
         SecretKey key = keyring.get(primaryKeyId);
+        byte[] plainBytes = plaintext.getBytes(StandardCharsets.UTF_8);
+        byte[] combined = new byte[IV_BYTES + plainBytes.length + TAG_BYTES];
         byte[] iv = new byte[IV_BYTES];
-        RANDOM.nextBytes(iv);
+        THREAD_RANDOM.get().nextBytes(iv);
+        System.arraycopy(iv, 0, combined, 0, IV_BYTES);
         try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            Cipher cipher = AES_GCM_CIPHER.get();
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
             cipher.updateAAD(aad.encode());
-            byte[] ct = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
-            byte[] combined = new byte[IV_BYTES + ct.length];
-            System.arraycopy(iv, 0, combined, 0, IV_BYTES);
-            System.arraycopy(ct, 0, combined, IV_BYTES, ct.length);
-            return PREFIX + primaryKeyId + ":" + Base64.getEncoder().encodeToString(combined);
+            int written = cipher.doFinal(plainBytes, 0, plainBytes.length, combined, IV_BYTES);
+            if (written != plainBytes.length + TAG_BYTES) {
+                combined = Arrays.copyOf(combined, IV_BYTES + written);
+            }
+            return PREFIX + primaryKeyId + ":" + B64_ENCODER.encodeToString(combined);
         } catch (GeneralSecurityException e) {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Failed to encrypt secret", e);
         }
@@ -194,11 +220,12 @@ public class SecretBox {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE,
                 "Unknown decryption keyId: " + parsed.keyId());
         }
+        byte[] combined = parsed.combined();
         try {
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, parsed.iv()));
+            Cipher cipher = AES_GCM_CIPHER.get();
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, combined, 0, IV_BYTES));
             cipher.updateAAD(aad.encode());
-            byte[] pt = cipher.doFinal(parsed.body());
+            byte[] pt = cipher.doFinal(combined, IV_BYTES, combined.length - IV_BYTES);
             return new String(pt, StandardCharsets.UTF_8);
         } catch (GeneralSecurityException e) {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE,
@@ -211,32 +238,29 @@ public class SecretBox {
         return parseCiphertext(ciphertext).keyId();
     }
 
-    private record ParsedCiphertext(String keyId, byte[] iv, byte[] body) {
+    private record ParsedCiphertext(String keyId, byte[] combined) {
     }
 
     private static ParsedCiphertext parseCiphertext(String ciphertext) {
         if (ciphertext == null || !ciphertext.startsWith(PREFIX)) {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Invalid ciphertext prefix");
         }
-        String rest = ciphertext.substring(PREFIX.length());
-        int sep = rest.indexOf(':');
-        if (sep <= 0 || sep == rest.length() - 1) {
+        int sep = ciphertext.indexOf(':', PREFIX.length());
+        if (sep <= PREFIX.length() || sep == ciphertext.length() - 1) {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Malformed ciphertext header");
         }
-        String keyId = rest.substring(0, sep);
+        String keyId = ciphertext.substring(PREFIX.length(), sep);
         validateKeyId(keyId);
         final byte[] combined;
         try {
-            combined = Base64.getDecoder().decode(rest.substring(sep + 1));
+            combined = B64_DECODER.decode(ciphertext.substring(sep + 1));
         } catch (IllegalArgumentException e) {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Malformed base64 ciphertext", e);
         }
-        if (combined.length < IV_BYTES + (TAG_BITS / 8)) {
+        if (combined.length < IV_BYTES + TAG_BYTES) {
             throw new MusicException(MusicErrorCode.SECRET_KEY_UNAVAILABLE, "Truncated ciphertext");
         }
-        byte[] iv = Arrays.copyOfRange(combined, 0, IV_BYTES);
-        byte[] body = Arrays.copyOfRange(combined, IV_BYTES, combined.length);
-        return new ParsedCiphertext(keyId, iv, body);
+        return new ParsedCiphertext(keyId, combined);
     }
 
     private void ensureWritable() {
@@ -328,7 +352,7 @@ public class SecretBox {
             }
             Files.createDirectories(path.getParent());
             byte[] generated = new byte[32];
-            RANDOM.nextBytes(generated);
+            THREAD_RANDOM.get().nextBytes(generated);
             String encoded = "base64:" + Base64.getEncoder().encodeToString(generated) + "\n";
             Path tmp = null;
             try {
